@@ -167,7 +167,7 @@
 /* short landscape phones: fold the side column into two columns, slimmer chrome */
 @media(max-height:530px){
   .sc-col{display:grid;grid-template-rows:repeat(3,auto);grid-auto-flow:column;column-gap:calc(var(--sk) * .16);align-items:end}
-  .hero-card-hud{width:min(40vw,400px);min-width:230px;padding:5px 9px 5px 6px}.hc-side .inventory{display:none}.hc-bar{height:13px}.hc-stats{gap:7px;font-size:10px}
+  .hero-card-hud{width:min(38vw,380px,calc(100vw - 2 * max(14px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)) - var(--sk) * 7.64 - 40px));min-width:0;padding:5px 9px 5px 6px}.hc-side .inventory{display:none}.hc-bar{height:13px}.hc-stats{gap:7px;font-size:10px}
   .objective{top:calc(max(8px,env(safe-area-inset-top)) + 58px);font-size:12px}.tutorial-pill,.kill-banner{top:calc(max(8px,env(safe-area-inset-top)) + 94px)}
   .team-strip{display:none}.sb-team b{font-size:18px}.sb-clock b{font-size:16px}.sb-team{padding:3px 9px}
 }
@@ -221,11 +221,23 @@
 @media(orientation:landscape) and (max-height:530px){
   .hc-side .inventory{display:grid}
   .hc-side .inventory button{width:17px;height:17px}
-  .hero-card-hud{width:min(44vw,440px);gap:6px}
+  .hero-card-hud{width:min(38vw,380px,calc(100vw - 2 * max(14px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)) - var(--sk) * 7.64 - 40px));min-width:0;gap:6px}
   .hc-stats strong{flex-basis:100%;font-size:11px}
 }
+@media(orientation:landscape) and (max-width:660px){
+  .hud{--sk:clamp(30px,6.6vw,42px);--vs:clamp(76px,17vw,112px)}
+  .vstick{left:max(10px,env(safe-area-inset-left,0px));bottom:max(12px,env(safe-area-inset-bottom,0px));width:var(--vs)}
+  .jt.e{transform:translateX(calc(var(--vs) * .4)) rotate(90deg)}.jt.w{transform:translateX(calc(var(--vs) * -.4)) rotate(90deg)}
+  .skill-cluster{right:max(8px,env(safe-area-inset-right,0px));bottom:max(10px,env(safe-area-inset-bottom,0px));gap:3px 4px}
+  .hero-card-hud{left:calc(max(10px,env(safe-area-inset-left,0px)) + var(--vs) + 8px);right:calc(max(8px,env(safe-area-inset-right,0px)) + var(--sk) * 3.82 + 16px);width:auto;max-width:340px;margin-inline:auto;min-width:0;transform:none;padding:4px 6px;gap:5px}
+  .hc-portrait{width:34px}.hc-portrait>b{right:-4px;bottom:-4px;min-width:16px;height:16px;font-size:10px}
+  .hc-stats{gap:1px 5px;font-size:9.5px}.hc-stats strong{flex-basis:100%;font-size:11px}
+  .hc-bar{height:12px}.hc-bar.mp{height:11px}.hc-bar span{font-size:9.5px}
+  .hc-side{gap:3px}.hc-side .inventory{display:grid;gap:2px}.hc-side .inventory button{width:15px;height:15px;padding:1px}
+  .hc-gold{padding:1px 6px;gap:3px;font-size:10px}
+}
 @media(orientation:portrait){
-  .hud{--sk:clamp(35px,10vw,57px);--map:clamp(72px,21vw,145px);--top:max(6px,env(safe-area-inset-top));--edge:max(6px,env(safe-area-inset-right));--above-card:calc(max(7px,env(safe-area-inset-bottom)) + 77px)}
+  .hud{--sk:clamp(35px,10vw,57px);--map:clamp(72px,21vw,145px);--top:max(6px,env(safe-area-inset-top));--edge:max(6px,env(safe-area-inset-right));--above-card:calc(max(7px,env(safe-area-inset-bottom)) + 77px);display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:calc(var(--top) + 86px) var(--edge) 0 calc(max(6px,env(safe-area-inset-left)) + var(--map) + 8px)}
   .mini-wrap{top:var(--top);left:max(6px,env(safe-area-inset-left));width:var(--map)}
   .mini-tools{gap:2px}.mini-tools .bag-button{padding:1px 5px 1px 1px;height:27px;font-size:11px}.mini-tools .mini-follow{width:25px}
   .scorebar{top:var(--top);left:auto;right:var(--edge);transform:none}
@@ -234,14 +246,16 @@
   .hud-top-right .kda{padding:3px;font-size:11px;gap:4px}
   .hud-top-right .icon-button{width:27px;height:27px;font-size:14px}.hud-top-right .icon-button small{display:none}
   .hud-top-right .gold-chip{min-width:0;padding:3px 5px;font-size:11px;gap:2px}
-  .objective,.tutorial-pill{left:calc(max(6px,env(safe-area-inset-left)) + var(--map) + 8px);right:var(--edge);transform:none;width:auto;max-width:none;font-size:11px}
-  .objective{top:calc(var(--top) + 86px);gap:3px;padding:3px 5px;border-radius:6px;white-space:normal}
+  .objective,.tutorial-pill,.kill-banner{position:relative;top:auto;left:auto;right:auto;transform:none;width:auto;max-width:none;min-width:0;flex:none}
+  .objective,.tutorial-pill{font-size:11px}
+  .objective{order:1;gap:3px;padding:3px 5px;border-radius:6px;white-space:normal}
   .objective span{padding:1px 4px;font-size:10px}.objective b{line-height:1.25}
-  .tutorial-pill{top:calc(var(--top) + 115px);display:grid;grid-template-columns:auto 1fr auto auto;gap:3px;padding:5px;border-radius:7px}
+  .tutorial-pill{order:2;display:grid;grid-template-columns:auto 1fr auto auto;gap:3px;padding:5px;border-radius:7px}
   .tutorial-pill span{grid-column:1/-1;grid-row:2;line-height:1.3}
   .tutorial-pill button{grid-row:1;font-size:10px;padding:3px 5px}
-  .killfeed{top:calc(var(--top) + 180px)}
-  .kill-banner{top:calc(var(--top) + 180px);max-width:95vw}
+  .killfeed{position:relative;top:auto;left:auto;right:auto;align-self:flex-end;max-width:min(190px,100%);flex:none;order:4;pointer-events:none}
+  .killfeed:empty{display:none}
+  .kill-banner{order:3;padding:5px 10px;gap:6px}
   .toast{top:calc(var(--top) + 230px)}
   .hero-card-hud{width:min(95vw,490px);min-width:0;bottom:max(4px,env(safe-area-inset-bottom));gap:7px;padding:4px 7px}
   .hc-portrait{width:35px}.hc-stats{font-size:9px}.hc-stats strong{font-size:11px}.hc-side{gap:2px}.hc-side .inventory button{width:15px;height:15px}.hc-gold{font-size:10px}
