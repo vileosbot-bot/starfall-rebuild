@@ -14,7 +14,7 @@ export const shade = (c, k) => [clamp(c[0] * k, 0, 1), clamp(c[1] * k, 0, 1), cl
 
 // ---- mat4 (column-major Float32Array) -------------------------------------
 export const M = {
-  ident() { const m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; },
+  ident(m = new Float32Array(16)) { m.fill(0); m[0] = m[5] = m[10] = m[15] = 1; return m; },
   mul(a, b, o = new Float32Array(16)) {
     const r = M._t;
     for (let c = 0; c < 4; c++) for (let w = 0; w < 4; w++)
@@ -26,27 +26,34 @@ export const M = {
     const m = new Float32Array(16), c = Math.cos(ry) * s, n = Math.sin(ry) * s;
     m[0] = c; m[2] = -n; m[5] = s; m[8] = n; m[10] = c; m[12] = x; m[13] = y; m[14] = z; m[15] = 1; return m;
   },
-  translate(x, y, z) { const m = M.ident(); m[12] = x; m[13] = y; m[14] = z; return m; },
-  scale(x, y = x, z = x) { const m = M.ident(); m[0] = x; m[5] = y; m[10] = z; return m; },
-  rotX(a) { const m = M.ident(), c = Math.cos(a), s = Math.sin(a); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; },
-  rotY(a) { const m = M.ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; },
-  rotZ(a) { const m = M.ident(), c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; },
+  translate(x, y, z, m = new Float32Array(16)) { M.ident(m); m[12] = x; m[13] = y; m[14] = z; return m; },
+  scale(x, y = x, z = x, m = new Float32Array(16)) { M.ident(m); m[0] = x; m[5] = y; m[10] = z; return m; },
+  rotX(a, m = new Float32Array(16)) { M.ident(m); const c = Math.cos(a), s = Math.sin(a); m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m; },
+  rotY(a, m = new Float32Array(16)) { M.ident(m); const c = Math.cos(a), s = Math.sin(a); m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m; },
+  rotZ(a, m = new Float32Array(16)) { M.ident(m); const c = Math.cos(a), s = Math.sin(a); m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m; },
   chain(...ms) { let r = ms[0]; for (let i = 1; i < ms.length; i++) r = M.mul(r, ms[i]); return r; },
   // rotate about a pivot: T(p) * R * T(-p)
-  pivot(p, r) { return M.chain(M.translate(p[0], p[1], p[2]), r, M.translate(-p[0], -p[1], -p[2])); },
+  _pivotTranslation: new Float32Array(16),
+  pivot(p, r, out = new Float32Array(16)) {
+    const t = M._pivotTranslation;
+    M.mul(M.translate(p[0], p[1], p[2], t), r, out);
+    return M.mul(out, M.translate(-p[0], -p[1], -p[2], t), out);
+  },
   perspective(fovy, aspect, near, far) {
     const f = 1 / Math.tan(fovy / 2), m = new Float32Array(16);
     m[0] = f / aspect; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m;
   },
-  lookAt(e, t, up = [0, 1, 0]) {
+  lookAt(e, t, up = [0, 1, 0], m = new Float32Array(16)) {
     let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2]; const zl = Math.hypot(zx, zy, zz); zx /= zl; zy /= zl; zz /= zl;
     let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx; const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
-    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx, m = new Float32Array(16);
+    const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+    m[3] = m[7] = m[11] = 0;
     m[0] = xx; m[1] = yx; m[2] = zx; m[4] = xy; m[5] = yy; m[6] = zy; m[8] = xz; m[9] = yz; m[10] = zz;
     m[12] = -(xx * e[0] + xy * e[1] + xz * e[2]); m[13] = -(yx * e[0] + yy * e[1] + yz * e[2]); m[14] = -(zx * e[0] + zy * e[1] + zz * e[2]); m[15] = 1; return m;
   },
-  invert(a) {
-    const o = new Float32Array(16), b = new Float64Array(12);
+  _cofactors: new Float64Array(12),
+  invert(a, out = new Float32Array(16)) {
+    const o = M._t, b = M._cofactors;
     b[0] = a[0] * a[5] - a[1] * a[4]; b[1] = a[0] * a[6] - a[2] * a[4]; b[2] = a[0] * a[7] - a[3] * a[4]; b[3] = a[1] * a[6] - a[2] * a[5];
     b[4] = a[1] * a[7] - a[3] * a[5]; b[5] = a[2] * a[7] - a[3] * a[6]; b[6] = a[8] * a[13] - a[9] * a[12]; b[7] = a[8] * a[14] - a[10] * a[12];
     b[8] = a[8] * a[15] - a[11] * a[12]; b[9] = a[9] * a[14] - a[10] * a[13]; b[10] = a[9] * a[15] - a[11] * a[13]; b[11] = a[10] * a[15] - a[11] * a[14];
@@ -58,7 +65,8 @@ export const M = {
     o[8] = (a[4] * b[10] - a[5] * b[8] + a[7] * b[6]) * d; o[9] = (a[1] * b[8] - a[0] * b[10] - a[3] * b[6]) * d;
     o[10] = (a[12] * b[4] - a[13] * b[2] + a[15] * b[0]) * d; o[11] = (a[9] * b[2] - a[8] * b[4] - a[11] * b[0]) * d;
     o[12] = (a[5] * b[7] - a[4] * b[9] - a[6] * b[6]) * d; o[13] = (a[0] * b[9] - a[1] * b[7] + a[2] * b[6]) * d;
-    o[14] = (a[13] * b[1] - a[12] * b[3] - a[14] * b[0]) * d; o[15] = (a[8] * b[3] - a[9] * b[1] + a[10] * b[0]) * d; return o;
+    o[14] = (a[13] * b[1] - a[12] * b[3] - a[14] * b[0]) * d; o[15] = (a[8] * b[3] - a[9] * b[1] + a[10] * b[0]) * d;
+    out.set(o); return out;
   },
   // returns [x,y,z,w] in clip space
   project(m, x, y, z) { return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14], m[3] * x + m[7] * y + m[11] * z + m[15]]; }
@@ -285,8 +293,8 @@ export function stoneTexture(size = 512, cells = 8) {
   const P = (i, j) => pts[((j % cells) + cells) % cells * cells + ((i % cells) + cells) % cells];
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const fx = x / size * cells, fy = y / size * cells, cx = Math.floor(fx), cy = Math.floor(fy); let d1 = 9, d2 = 9, best = null;
-    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = Math.hypot(dx, dy); if (d < d1) { d2 = d1; d1 = d; best = p; } else if (d < d2) d2 = d; }
-    const edge = d2 - d1, grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 - .1 * (1 - smooth(0, .3, edge)) * (best[3] > .5 ? 1 : 0);
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = p; } else if (d < d2) d2 = d; }
+    const edge = Math.sqrt(d2) - Math.sqrt(d1), grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 - .1 * (1 - smooth(0, .3, edge)) * (best[3] > .5 ? 1 : 0);
     const veinX = Math.abs(Math.sin((fx * 5.7 + Math.sin(fy * 3.2) * .24) * Math.PI * 2)), veinY = Math.abs(Math.sin((fy * 6.1 + Math.sin(fx * 2.7) * .22) * Math.PI * 2));
     const vein = 1 - smooth(.008, .075, Math.min(veinX, veinY)), pit = r() > .997 ? .76 : 1;
     const c = [lerp(.60, .77, tone), lerp(.57, .73, tone), lerp(.51, .65, tone)], o = (y * size + x) * 4;

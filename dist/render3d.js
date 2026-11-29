@@ -49,6 +49,8 @@ class GLBase {
     const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
     if (!gl) throw new Error('WebGL2 unavailable');
     this.meshP = program(gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye']);
+    this.rootMatrix = M.ident(); this.bodyMatrix = M.ident(); this.partMatrix = M.ident();
+    this.view = M.ident(); this.ivp = M.ident();
     this.models = new Map(); this.vp = M.ident(); this.eye = [0, 10, 10];
   }
   _model(key, build) {
@@ -65,17 +67,26 @@ class GLBase {
     gl.uniformMatrix4fv(u.uM, false, matrix); gl.uniform4fv(u.uTint, tint || WHITE); gl.uniform3fv(u.uAdd, add || ZERO);
     gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count);
   }
+  _drawJoint(mesh, body, pivot, rotation, tint, add) {
+    const part = M.pivot(pivot, rotation, this.partMatrix);
+    this._draw(mesh, M.mul(body, part, part), tint, add);
+  }
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
   _drawModel(model, root, st, tint, add) {
     const P = model.pivots, G = model.meshes, s = model.style || {}, sw = Math.sin(st.walk) * st.move, a = st.atk;
-    if (s.cart) { const rec = a >= 0 ? Math.sin(a * Math.PI) * -.25 : 0; this._draw(G.body, M.mul(root, M.translate(0, 0, rec)), tint, add); this._draw(G.wheels, M.mul(root, M.translate(0, 0, rec)), tint, add); return; }
+    const r = this.bodyMatrix, part = this.partMatrix;
+    if (s.cart) {
+      const rec = a >= 0 ? Math.sin(a * Math.PI) * -.25 : 0; M.mul(root, M.translate(0, 0, rec, part), r);
+      this._draw(G.body, r, tint, add); this._draw(G.wheels, r, tint, add); return;
+    }
     if (s.beast) {
-      const lunge = a >= 0 ? Math.sin(a * Math.PI) : 0, r = M.mul(root, M.translate(0, Math.abs(sw) * .05, lunge * .35));
+      const lunge = a >= 0 ? Math.sin(a * Math.PI) : 0;
+      M.mul(root, M.translate(0, Math.abs(sw) * .05, lunge * .35, part), r);
       this._draw(G.body, r, tint, add);
-      this._draw(G.head, M.mul(r, M.pivot(P.head, M.rotX(lunge * .5 + Math.sin(st.t * 2) * .05))), tint, add);
-      this._draw(G.legFL, M.mul(r, M.pivot(P.legFL, M.rotX(sw * .7))), tint, add); this._draw(G.legBR, M.mul(r, M.pivot(P.legBR, M.rotX(sw * .7))), tint, add);
-      this._draw(G.legFR, M.mul(r, M.pivot(P.legFR, M.rotX(-sw * .7))), tint, add); this._draw(G.legBL, M.mul(r, M.pivot(P.legBL, M.rotX(-sw * .7))), tint, add);
-      if (G.wingL) { const f = Math.sin(st.t * 9) * .55 + .15; this._draw(G.wingL, M.mul(r, M.pivot(P.wingL, M.rotZ(-f))), tint, add); this._draw(G.wingR, M.mul(r, M.pivot(P.wingR, M.rotZ(f))), tint, add); }
+      this._drawJoint(G.head, r, P.head, M.rotX(lunge * .5 + Math.sin(st.t * 2) * .05, part), tint, add);
+      this._drawJoint(G.legFL, r, P.legFL, M.rotX(sw * .7, part), tint, add); this._drawJoint(G.legBR, r, P.legBR, M.rotX(sw * .7, part), tint, add);
+      this._drawJoint(G.legFR, r, P.legFR, M.rotX(-sw * .7, part), tint, add); this._drawJoint(G.legBL, r, P.legBL, M.rotX(-sw * .7, part), tint, add);
+      if (G.wingL) { const f = Math.sin(st.t * 9) * .55 + .15; this._drawJoint(G.wingL, r, P.wingL, M.rotZ(-f, part), tint, add); this._drawJoint(G.wingR, r, P.wingR, M.rotZ(f, part), tint, add); }
       return;
     }
     let aR = (s.armBase ?? 0) + sw * .22, aL = (s.armLBase ?? 0) - sw * (s.shield ? .15 : .5), twist = 0, bodyLean = st.move * .1;
@@ -87,14 +98,16 @@ class GLBase {
       else if (s.attack === 'cast') { const up = Math.sin(a * Math.PI); aR = lerp(aR, -2.3, up); aL = lerp(aL, -1.2, up * .5); }
       else if (s.attack === 'shoot') { aL = lerp(aL, -1.57, smooth(0, .25, a) * (1 - smooth(.8, 1, a))); aR = a < .45 ? k(0, .45, aR, -1.5) : k(.45, 1, -.9, aR); twist = -.5 * Math.sin(a * Math.PI); }
     }
-    const r = M.chain(root, M.translate(0, Math.abs(sw) * .09 + (st.move < .05 ? Math.sin(st.t * 2.2) * .012 : 0), 0), M.rotY(twist), M.rotX(bodyLean));
+    M.mul(root, M.translate(0, Math.abs(sw) * .09 + (st.move < .05 ? Math.sin(st.t * 2.2) * .012 : 0), 0, part), r);
+    M.mul(r, M.rotY(twist, part), r);
+    M.mul(r, M.rotX(bodyLean, part), r);
     this._draw(G.body, r, tint, add);
-    this._draw(G.head, M.mul(r, M.pivot(P.head, M.rotX(-bodyLean * .6 + Math.sin(st.walk * 2) * .03 * st.move))), tint, add);
-    this._draw(G.legL, M.mul(r, M.pivot(P.legL, M.rotX(sw * .8 - bodyLean))), tint, add);
-    this._draw(G.legR, M.mul(r, M.pivot(P.legR, M.rotX(-sw * .8 - bodyLean))), tint, add);
-    this._draw(G.armL, M.mul(r, M.pivot(P.armL, M.rotX(aL))), tint, add);
-    this._draw(G.armR, M.mul(r, M.pivot(P.armR, M.rotX(aR))), tint, add);
-    if (G.cape) this._draw(G.cape, M.mul(r, M.pivot(P.cape, M.rotX(.1 + st.move * .45 + Math.sin(st.t * 3.1 + st.walk * .5) * (.04 + st.move * .06)))), tint, add);
+    this._drawJoint(G.head, r, P.head, M.rotX(-bodyLean * .6 + Math.sin(st.walk * 2) * .03 * st.move, part), tint, add);
+    this._drawJoint(G.legL, r, P.legL, M.rotX(sw * .8 - bodyLean, part), tint, add);
+    this._drawJoint(G.legR, r, P.legR, M.rotX(-sw * .8 - bodyLean, part), tint, add);
+    this._drawJoint(G.armL, r, P.armL, M.rotX(aL, part), tint, add);
+    this._drawJoint(G.armR, r, P.armR, M.rotX(aR, part), tint, add);
+    if (G.cape) this._drawJoint(G.cape, r, P.cape, M.rotX(.1 + st.move * .45 + Math.sin(st.t * 3.1 + st.walk * .5) * (.04 + st.move * .06), part), tint, add);
   }
   _hero(id) { return this._model('hero:' + id, HERO_BUILDERS[id] || HERO_BUILDERS.fighter); }
 }
@@ -165,7 +178,7 @@ export class Renderer3D extends GLBase {
     const gl = this.gl;
     this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
-    const [ma, mb] = maskCanvases(); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = dataTexture(gl, stoneTexture());
+    const [ma, mb] = maskCanvases(); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this._buildScenery();
     this.fx = { ground: this._fxBuffer(4096), glow: this._fxBuffer(4096) };
@@ -250,7 +263,7 @@ export class Renderer3D extends GLBase {
   _updateCamera() {
     const tx = this.camera.x, tz = this.camera.y, ty = 1.2, d = this.distance;
     this.eye = [tx, ty + Math.sin(CAMERA_PITCH) * d, tz + Math.cos(CAMERA_PITCH) * d];
-    this.view = M.lookAt(this.eye, [tx, ty, tz]); this.vp = M.mul(this.proj, this.view, new Float32Array(16)); this.ivp = M.invert(this.vp);
+    M.lookAt(this.eye, [tx, ty, tz], undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
   /** Fraction of the viewport height covered by a hero standing at the camera target. */
@@ -320,7 +333,12 @@ export class Renderer3D extends GLBase {
     // ground
     const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.stoneTex); gl.uniform1i(G.u.uStone, 3);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
+    if (!this.stoneTex && quality !== 'low') {
+      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
+      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
     gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
     // static scenery
     this._useMesh(0); const I = IDENT; let calls = 1;
@@ -395,12 +413,12 @@ export class Renderer3D extends GLBase {
     if (e.type === 'tower' || e.type === 'core') {
       const key = e.type + e.team + (e.tier || 0); let m = this.towerModels.get(key);
       if (!m) { const src = e.type === 'tower' ? tower(e.team, e.tier || 1) : core(e.team); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
-      const root = M.translate(e.x, 0, e.y);
+      const root = M.translate(e.x, 0, e.y, this.rootMatrix);
       if (!e.alive) { this._draw(m.ruin, root); return 1; }
       this._draw(m.base, root, null, hit);
       const c = hex(tm), bob = Math.sin(T * 1.6 + e.id) * .12, shielded = e.protected ? .55 : 1;
-      if (e.type === 'tower') { this._draw(m.gem, M.chain(M.translate(e.x, m.gemY + bob, e.y), M.rotY(T * .9 + e.id)), [shielded, shielded, shielded, 1], hit); this._bill(fa, e.x, m.gemY + bob + .7, e.y, 1.7, BLOB, [c[0], c[1], c[2], .33 * shielded]); }
-      else { this._draw(m.gem, M.chain(M.translate(e.x, m.gemY + bob * .6, e.y), M.rotY(T * .35)), null, hit); this._bill(fa, e.x, m.gemY + 2.6, e.y, 5.2, BLOB, [c[0], c[1], c[2], .3 + Math.sin(T * 2) * .05]); this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.5 + Math.sin(T * 3) * .15, SPARK, [1, 1, 1, .75]); }
+      if (e.type === 'tower') { this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob, e.y, root), M.rotY(T * .9 + e.id, this.partMatrix), root), [shielded, shielded, shielded, 1], hit); this._bill(fa, e.x, m.gemY + bob + .7, e.y, 1.7, BLOB, [c[0], c[1], c[2], .33 * shielded]); }
+      else { this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob * .6, e.y, root), M.rotY(T * .35, this.partMatrix), root), null, hit); this._bill(fa, e.x, m.gemY + 2.6, e.y, 5.2, BLOB, [c[0], c[1], c[2], .3 + Math.sin(T * 2) * .05]); this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.5 + Math.sin(T * 3) * .15, SPARK, [1, 1, 1, .75]); }
       return 2;
     }
     let model, scale = 1;
@@ -408,10 +426,14 @@ export class Renderer3D extends GLBase {
     else if (e.type === 'minion') { scale = e.variant === 'super' ? .82 : e.variant === 'siege' ? .95 : MINION_SCALE; model = this._model(`minion:${e.variant}:${e.team}`, () => e.variant === 'siege' ? siegeCart(e.team) : minion(e.variant, e.team)); }
     else { scale = MONSTER_SCALE[e.variant] || 1; model = this._model('monster:' + e.variant, MONSTER_BUILDERS[e.variant] || MONSTER_BUILDERS.mossback); }
     const fall = e.alive ? 0 : smooth(0, e.type === 'hero' ? .5 : .3, st.dead), sink = e.alive ? 0 : (1 - st.fade) * .9;
-    let root = M.chain(M.translate(e.x, st.gy - sink, e.y), M.rotY(Math.PI / 2 - st.yaw));
-    if (fall > 0) root = M.chain(root, M.rotX(-fall * 1.5), M.translate(0, fall * .1, 0));
-    if (e.stunTimer > 0 && e.alive) root = M.mul(root, M.rotZ(Math.sin(T * 14) * .06));
-    root = M.mul(root, M.scale(scale));
+    const root = M.translate(e.x, st.gy - sink, e.y, this.rootMatrix), part = this.partMatrix;
+    M.mul(root, M.rotY(Math.PI / 2 - st.yaw, part), root);
+    if (fall > 0) {
+      M.mul(root, M.rotX(-fall * 1.5, part), root);
+      M.mul(root, M.translate(0, fall * .1, 0, part), root);
+    }
+    if (e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
+    M.mul(root, M.scale(scale, scale, scale, part), root);
     const stealth = e.invisibleTimer > 0, tint = stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
     if (e.type === 'hero' && e.alive && e.shield > 0) this._bill(fa, e.x, st.gy + 1.2, e.y, 1.7, BLOB, [1, .9, .55, .22]);
