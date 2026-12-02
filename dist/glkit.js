@@ -207,23 +207,37 @@ export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
 // ---- shaders ---------------------------------------------------------------
 export const MESH_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol;
-uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW;
-void main(){ vec4 w = uM * vec4(aPos, 1.0); vW = w.xyz; vN = mat3(uM) * aNrm; vC = aCol; gl_Position = uVP * w; }`;
+uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW;
+void main(){ vec4 w = uM * vec4(aPos, 1.0); // Grass stores local bend weight above the lit material range.
+  w.x += max(aCol.a - 2.0, 0.0) * sin(uTime * 1.8 + w.x * .5 + w.z * .4) * .08;
+  vW = w.xyz; vN = mat3(uM) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); gl_Position = uVP * w; }`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
+const finishColor = `
+uniform vec2 uViewport;
+vec3 finishColor(vec3 color, float dist) {
+  vec3 x = max(color, vec3(0.0)) * 1.05;
+  vec3 mapped = clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14), 0.0, 1.0);
+  vec2 screen = gl_FragCoord.xy / uViewport * 2.0 - 1.0;
+  return mix(mapped, vec3(.56,.64,.73), smoothstep(23.,65.,dist)*.07)
+       * (1.0 - .035 * smoothstep(.48,1.8,dot(screen,screen)));
+}`;
 export const MESH_FS = `#version 300 es
 precision mediump float;
 in vec3 vN; in vec4 vC; in vec3 vW; uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye; out vec4 o;
+${finishColor}
 void main(){
   if (uMode == 1) { o = vec4(vC.rgb * uTint.rgb + uAdd, vC.a * uTint.a); return; }
   vec3 n = normalize(vN), L = normalize(vec3(-0.42, 0.80, 0.43)), v = normalize(uEye - vW);
   if (dot(n, v) < 0.0) n = -n; // winding-agnostic: every solid is viewed from outside
-  float d = dot(n, L), wrap = clamp(d * 0.55 + 0.45, 0.0, 1.0);
-  vec3 hemi = mix(vec3(0.46, 0.50, 0.44), vec3(0.62, 0.70, 0.86), n.y * 0.5 + 0.5);
-  vec3 lit = vC.rgb * uTint.rgb * (hemi * 0.62 + vec3(1.0, 0.95, 0.84) * wrap * 0.72);
+  float d = dot(n, L), lit = mix(clamp(d*.5+.5,0.,1.), smoothstep(-.08,.28,d), .65);
+  vec3 light = .45*vec3(.76,.82,.96) + lit*.68*vec3(1.05,.96,.82);
+  vec3 shaded = vC.rgb * uTint.rgb * light;
+  float spec = pow(max(dot(n,normalize(v+L)),0.),48.) * max(-vC.a,0.) * lit;
+  shaded += spec * vec3(1.,.96,.85);
   float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
-  lit += rim * 0.10 * vec3(0.8, 0.9, 1.0);
-  vec3 c = mix(lit, vC.rgb * uTint.rgb * 1.25, clamp(vC.a, 0.0, 1.0)) + uAdd;
-  o = vec4(c, uTint.a);
+  shaded += rim * (.25+.75*lit) * .22 * vec3(1.,.94,.80);
+  vec3 c = mix(shaded, vC.rgb * uTint.rgb * 1.25, clamp(vC.a, 0.0, 1.0)) + uAdd;
+  o = vec4(finishColor(c, distance(uEye,vW)), uTint.a);
 }`;
 
 export const GROUND_VS = `#version 300 es
@@ -235,41 +249,43 @@ void main(){ vW = aPos.xz; gl_Position = uVP * vec4(aPos, 1.0); }`;
 export const GROUND_FS = `#version 300 es
 precision highp float;
 in vec2 vW; uniform sampler2D uMaskA, uMaskB, uNoise, uStone; uniform float uTime, uExtent; uniform int uDetail; out vec4 o;
-float h21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+uniform vec3 uEye;
+${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
   vec4 nz = texture(uNoise, vW / 48.0); float n1 = nz.r, n2 = nz.g, n3 = texture(uNoise, vW / 8.0).g;
   float wob = (n2 - 0.5) * 0.16;
   // grass
-  vec3 col = mix(vec3(0.36, 0.60, 0.20), vec3(0.50, 0.72, 0.26), smoothstep(0.25, 0.75, n1 * 0.65 + n2 * 0.35));
-  col = mix(col, vec3(0.58, 0.79, 0.31), smoothstep(0.62, 0.9, n3) * 0.35);
+  vec3 col = mix(vec3(0.24, 0.43, 0.22), vec3(0.32, 0.50, 0.23), smoothstep(0.25, 0.75, n1 * 0.65 + n2 * 0.35));
+  col = mix(col, vec3(0.45, 0.57, 0.26), smoothstep(0.62, 0.9, n3) * 0.35);
   col *= 0.93 + 0.12 * texture(uNoise, vW / 3.4).b;
   float bush = smoothstep(0.4, 0.6, a.b + wob); col = mix(col, vec3(0.20, 0.44, 0.17) * (0.85 + 0.3 * n3), bush * 0.85);
   float dirt = smoothstep(0.42, 0.58, b.r + wob * 0.6); col = mix(col, vec3(0.34, 0.23, 0.15) * (0.8 + 0.4 * n2), dirt);
   // stone lanes and base plaza: irregular flagstones
   float stone = max(smoothstep(0.44, 0.56, a.r + wob), smoothstep(0.45, 0.55, b.g + wob * 0.5));
+  float shoulder = smoothstep(.04,.46,a.r+wob);
+  col = mix(col, mix(vec3(.25,.18,.12),vec3(.31,.38,.21), smoothstep(.60,.78,n3))*(.86+.25*n2), shoulder);
   if (stone > 0.001) {
     vec3 s = uDetail > 0 ? texture(uStone, vW / 13.0).rgb * (0.92 + 0.14 * n3) : vec3(0.68, 0.65, 0.58) * (0.9 + 0.2 * n2);
     s = mix(s, vec3(0.42, 0.50, 0.30), (1.0 - smoothstep(0.5, 0.75, max(a.r, b.g) + wob)) * 0.55); // mossy rim
     col = mix(col, s, stone);
   }
-  // river: bright blue water, drifting highlights, expanding ripple rings, foam at the bank
-  float water = smoothstep(0.46, 0.54, a.g + wob * 0.7);
-  if (water > 0.001) {
-    float depth = smoothstep(0.5, 0.95, a.g);
-    float c1 = texture(uNoise, vW / 21.0 + vec2(uTime * 0.011, -uTime * 0.008)).a, c2 = texture(uNoise, vW / 9.0 - vec2(uTime * 0.017, uTime * 0.006)).a;
-    vec3 w = mix(vec3(0.30, 0.74, 0.86), vec3(0.14, 0.56, 0.80), depth);
-    w += vec3(0.20, 0.24, 0.22) * smoothstep(0.58, 0.74, c1 * 0.6 + c2 * 0.4);
-    vec2 cell = floor(vW / 4.2), lp = fract(vW / 4.2) - 0.5; float rnd = h21(cell + 9.1), ph = fract(uTime * 0.33 + rnd);
-    vec2 rc = vec2(h21(cell + 1.7), h21(cell + 5.3)) * 0.5 - 0.25; float ringd = abs(length(lp - rc) - ph * 0.42);
-    w += vec3(0.5) * smoothstep(0.022, 0.0, ringd) * (1.0 - ph) * step(0.35, rnd);
-    w = mix(vec3(0.80, 0.93, 0.93), w, smoothstep(0.0, 0.2, a.g - 0.5 + wob * 0.6));
-    col = mix(col, w, water);
+  float bankDist = abs(vW.x-vW.y)*.7071;
+  float bank = (1.-smoothstep(4.4,5.1,bankDist+wob))*(1.-stone);
+  col = mix(col, mix(col,vec3(.30,.24,.18),.42)*.75,bank);
+  float water = smoothstep(.18,.82,a.g+wob)*(1.-stone);
+  if (water > .001) {
+    float depth = 1.-smoothstep(.6,4.55,bankDist+n2*.22);
+    vec3 w = mix(vec3(.18,.50,.58),vec3(.08,.30,.48),depth);
+    float wave = sin(dot(vW,vec2(2.7,-4.4))+n2*2.+uTime*1.4);
+    float crossWave = sin(dot(vW,vec2(4.2,2.1))+n3*1.8-uTime);
+    w += vec3(.05,.075,.08)*smoothstep(.32,.92,wave*.55+crossWave*.45);
+    col = mix(col,w,water);
   }
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);
-  o = vec4(col, 1.0);
+  o = vec4(finishColor(col*b.a,distance(uEye,vec3(vW.x,0.,vW.y))), 1.0);
 }`;
 
 /** Tiling value-noise texture data: R 3-unit blotches, G fine, B grain, A water (at 48 units per tile). */
@@ -292,9 +308,9 @@ export function stoneTexture(size = 512, cells = 8) {
   for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++) pts.push([i + .15 + .7 * r(), j + .15 + .7 * r(), r(), r()]);
   const P = (i, j) => pts[((j % cells) + cells) % cells * cells + ((i % cells) + cells) % cells];
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const fx = x / size * cells, fy = y / size * cells, cx = Math.floor(fx), cy = Math.floor(fy); let d1 = 9, d2 = 9, best = null;
-    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = p; } else if (d < d2) d2 = d; }
-    const edge = Math.sqrt(d2) - Math.sqrt(d1), grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 - .1 * (1 - smooth(0, .3, edge)) * (best[3] > .5 ? 1 : 0);
+    const fx = x / size * cells, fy = y / size * cells, cx = Math.floor(fx), cy = Math.floor(fy); let d1 = 9, d2 = 9, best = null, bevelDir = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = p; bevelDir = clamp((dx + dy) * 1.5, -1, 1); } else if (d < d2) d2 = d; }
+    const edge = Math.sqrt(d2) - Math.sqrt(d1), grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 + .19 * bevelDir * (1 - smooth(.035, .27, edge));
     const veinX = Math.abs(Math.sin((fx * 5.7 + Math.sin(fy * 3.2) * .24) * Math.PI * 2)), veinY = Math.abs(Math.sin((fy * 6.1 + Math.sin(fx * 2.7) * .22) * Math.PI * 2));
     const vein = 1 - smooth(.008, .075, Math.min(veinX, veinY)), pit = r() > .997 ? .76 : 1;
     const c = [lerp(.60, .77, tone), lerp(.57, .73, tone), lerp(.51, .65, tone)], o = (y * size + x) * 4;

@@ -15,39 +15,49 @@ function newGroups() { return { body: new Geo(), head: new Geo(), armL: new Geo(
 function body(g, o) {
   const k = o.bulk || 1;
   g.body.color(o.torso).at(M.scale(k, 1, .8 * k)).cyl(.33, .41, .7, 10, 0, .5, 0);
-  g.body.color(o.belt || o.torso2).at(M.scale(k, 1, .82 * k)).cyl(.36, .36, .1, 10, 0, .5, 0);
   if (o.robe) g.body.color(o.robe).at(M.scale(k, 1, .9 * k)).cyl(.56, .33, .56, 12, 0, .04, 0);
   else g.body.color(o.torso2).at(M.scale(k, 1, .85 * k)).cyl(.44, .35, .24, 10, 0, .34, 0, { caps: false });
   g.body.at(null);
-  if (o.chest) g.body.color(o.chest).at(M.translate(0, .82, .25 * k)).sphere(.27 * k, .25, .12);
-  g.body.at(null);
-  // Small baked-in armour seams and a raised clasp make silhouettes readable
-  // without textures, post-processing, or per-frame work.
+  if (o.chest) {
+    const first = g.body.n, armor = hex(o.chest, -.62);
+    for (const side of [-1, 1]) {
+      const edge = (width,y,z) => [side*width*k,y,z*k];
+      const ridge = [0,.96,.375*k], mid = edge(.28,.94,.23);
+      g.body.color(shade(armor,.82)).quad([0,.76,.32*k],edge(.21,.80,.22),mid,ridge);
+      g.body.color(armor).quad(ridge,mid,edge(.34,1.12,.22),[0,1.15,.33*k]);
+    }
+    for (let i=first; i<g.body.n; i+=10) {
+      const tone=.88+.15*(g.body.buf[i+1]-.76)/.39;
+      for(let ch=6;ch<9;ch++) g.body.buf[i+ch]*=tone;
+    }
+  }
   const trim = o.trim || o.belt || o.torso2;
-  g.body.color(trim).box(.28 * k, .11, .055, 0, .53, .34 * k);
-  g.body.color(o.chest || o.shoulder || trim).box(.075 * k, .3, .045, 0, .83, .36 * k);
-  g.body.color('#e8d5a0').sphere(.045 * k, .045, .025, 0, .53, .39 * k, 6, 4);
+  g.body.color('#372e34').at(M.scale(k,1,.82*k)).cyl(.354,.36,.10,10,0,.54,0,{caps:false}).at(null);
+  g.body.color(trim,-.52).box(.17*k,.075,.035,0,.556,.29*k);
   for (const s of [-1, 1]) {
     const arm = s < 0 ? g.armL : g.armR, leg = s < 0 ? g.legL : g.legR;
     arm.color(o.arm).cyl(.1, .115, .5, 8, s * SHOULDER_X * k, .63, 0);
     arm.color(o.glove || o.skin).sphere(.125, .125, .125, s * SHOULDER_X * k, .6, .02, 8, 5);
-    arm.color(trim).cyl(.12 * k, .12 * k, .075, 8, s * SHOULDER_X * k, .48, 0);
+    arm.color(trim).cyl(.12 * k, .12 * k, .075, 8, s * SHOULDER_X * k, .65, 0);
     if (o.shoulder) arm.color(o.shoulder).sphere(.21 * k, .17, .21 * k, s * SHOULDER_X * k, 1.17, 0, 8, 5);
     leg.color(o.leg).cyl(.125, .145, .4, 8, s * .17, .16, 0);
     leg.color(trim).box(.22 * k, .09, .055, s * .17, .25, .18);
-    leg.color(o.boot).box(.25, .17, .36, s * .17, 0, .04);
+    leg.color(o.boot).at(M.chain(M.translate(s*.17,0,0),M.rotZ(-Math.PI/2)))
+      .prism([[0,-.12],[-.18,-.10],[-.16,.09],[-.105,.25],[-.045,.28],[-.01,.16]],-.12,.12).at(null);
   }
 }
 function head(g, o) {
   g.head.color(o.skin).sphere(HEAD_R, HEAD_R * .96, HEAD_R * .95, 0, HEAD_Y, 0, 12, 8);
   for (const s of [-1, 1]) {
-    g.head.color('#1d1a22').sphere(.055, .09, .04, s * .15, HEAD_Y - .02, .375, 6, 4);
-    g.head.color('#ffffff').sphere(.02, .028, .015, s * .15 + .018, HEAD_Y + .02, .41, 5, 3);
+    const face = (x,y,z) => [s*x,HEAD_Y+y,z];
+    g.head.color('#292131').quad(face(.09,.018,.392),face(.205,.036,.35),face(.196,-.054,.354),face(.116,-.061,.384));
+    g.head.color('#302431').quad(face(.065,.067,.392),face(.225,.126,.322),face(.21,.078,.345),face(.08,.044,.389));
+    g.head.color('#44323b').tri(face(.23,.18,.29),face(.36,.14,.18),face(.33,.042,.245));
     if (o.cheek) g.head.color(o.cheek).sphere(.06, .035, .02, s * .26, HEAD_Y - .14, .32, 6, 3);
   }
 }
 const helmet = (g, color, band, depth = .55) => {
-  g.head.color(color).sphere(HEAD_R + .045, HEAD_R + .05, HEAD_R + .045, 0, HEAD_Y + .01, 0, 12, 6, 0, depth);
+  g.head.color(color,-.55).sphere(HEAD_R + .045, HEAD_R + .05, HEAD_R + .045, 0, HEAD_Y + .01, 0, 12, 6, 0, depth);
   if (band) g.head.color(band).cyl(HEAD_R + .06, HEAD_R + .05, .07, 12, 0, HEAD_Y - .07, 0, { caps: false });
 };
 function cape(g, color, lining, w = .88, len = 1.08) {
@@ -63,54 +73,60 @@ function plate(geo, pts, thick, m) {
   geo.at(M.chain(m, M.rotX(-Math.PI / 2))).prism(pts.map(p => [p[0], p[1]]), -thick / 2, thick / 2).at(null);
 }
 
-// Colour adjacent facets of an existing band at build time. Vertex positions,
-// triangle counts and animated groups are preserved.
-function inlayBand(mesh, band, highlight, facets, build) {
+// Smooth band between two narrow raised piping lines.
+function inlayBand(mesh, band, highlight, seg, r0, r1, height, y) {
   const start = mesh.n;
-  build(mesh.color(band));
-  const stride = (mesh.n - start) / facets;
-  const rgb = hex(highlight).slice(0, 3);
-  for (let facet = 0; facet < facets; facet += 2) {
-    for (let i = start + facet * stride; i < start + (facet + 1) * stride; i += 10) {
-      mesh.buf.set(rgb, i + 6);
-    }
+  mesh.color(band).cyl(r0,r1,height,seg,0,y,0,{caps:false});
+  for (let i=start; i<mesh.n; i+=10) {
+    const tone = mesh.buf[i+1] < y+height*.5 ? .81 : 1;
+    for (let ch=6; ch<9; ch++) mesh.buf[i+ch] *= tone;
+  }
+  mesh.color(highlight,-.45).cyl(r0+.004,r0+.004,.014,seg,0,y,0,{caps:false})
+    .cyl(r1+.004,r1+.004,.014,seg,0,y+height-.014,0,{caps:false});
+}
+function tails(g,color,length,width) {
+  for (const side of [-1,1]) {
+    const at=(x,y,z)=>[side*x,1.25-y,-.27-z];
+    g.cape.color(color).quad(at(.08,0,0),at(.08+width,0,0),at(.17+width,length*.55,.22),at(.17,length*.56,.23))
+      .tri(at(.17,length*.56,.23),at(.17+width,length*.55,.22),at(.34+width,length,.42));
   }
 }
-
 // ---- heroes ----------------------------------------------------------------
 function fighter() { // 程咬金: red cape, crested helmet, plate armour, great two-handed axe
   const g = newGroups(), gold = '#e0a63c', iron = '#4a4650', red = '#cf2f22';
   body(g, { skin: '#f2c391', torso: gold, torso2: iron, belt: '#7a2a1c', chest: '#f1c257', arm: iron, glove: '#7a4a2a', leg: '#5a3a2a', boot: iron, shoulder: gold, bulk: 1.06 });
-  for (let i = 0; i < 4; i++) g.body.color(i % 2 ? gold : '#b9822c').at(M.chain(M.rotY(i * TAU / 4 + TAU / 8), M.translate(0, .3, .36))).box(.3, .26, .06).at(null); // tassets
+  for (let i = 0; i < 4; i++) g.body.color(i % 2 ? gold : '#b9822c').at(M.chain(M.rotY(i * TAU / 4 + TAU / 8), M.translate(0, .3, .36))).quad([-.12,.29,-.04],[.12,.29,-.04],[.155,.055,.028],[-.155,.055,.028]).at(null); // tassets
   g.body.color('#9d4d25').quad([-.18,1.00,.354],[0,.89,.397],[.18,1.00,.354],[0,.82,.397]);
   head(g, { skin: '#f2c391', cheek: '#e79a7b' });
   helmet(g, iron, null, .5);
-  inlayBand(g.head, gold, '#ffdc79', 12, band => band.cyl(.48, .46, .10, 12, 0, HEAD_Y + .045, 0, { caps: false }));
+  inlayBand(g.head, gold, '#ffdc79', 12, .48, .46, .10, HEAD_Y + .045);
   g.head.color('#3a2a22').sphere(.2, .13, .1, 0, HEAD_Y - .23, .3, 7, 4); // beard
-  inlayBand(g.head, gold, '#fff0a8', 6, band => band.cyl(.09, .07, .16, 6, 0, HEAD_Y + .44, 0));
+  inlayBand(g.head, gold, '#fff0a8', 6, .09, .07, .16, HEAD_Y + .44);
   g.head.color(red).sphere(.1, .2, .26, 0, HEAD_Y + .66, -.1, 8, 6).sphere(.07, .12, .2, 0, HEAD_Y + .5, -.36, 6, 4); // plume
   cape(g, red, '#8f1f18');
-  const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(.95));
+  for (const side of [-1,1]) g.body.color(gold,-.7).sphere(.07,.065,.09,side*.31,1.18,-.18,6,3);
+  const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotZ(-1.08), M.rotX(.24));
   g.armR.color('#6b4a2b').at(m).cyl(.05, .05, 1.95, 6, 0, -.55, 0).color(gold).cyl(.08, .08, .12, 6, 0, 1.4, 0).cyl(.07, .0, .22, 6, 0, 1.52, 0).at(null);
   for (const s of [-1, 1]) {
-    g.armR.color('#d5dbe2');
-    plate(g.armR, [[s * .05, .95], [s * .5, .78], [s * .62, 1.2], [s * .5, 1.62], [s * .05, 1.45]], .06, m);
-    g.armR.color(gold); plate(g.armR, [[s * .5, .78], [s * .6, .76], [s * .73, 1.2], [s * .6, 1.64], [s * .5, 1.62], [s * .62, 1.2]], .075, m);
+    g.armR.color('#c3ced8',-.9);
+    plate(g.armR, [[s*.05,1.09],[s*.30,1.04],[s*.50,.78],[s*.62,1.2],[s*.50,1.62],[s*.30,1.37],[s*.05,1.31]], .06, m);
+    g.armR.at(m).color('#596777').tri([s*.12,1.2,.041],[s*.49,1.14,.041],[s*.55,1.2,.041]).at(null);
+    g.armR.color(gold,-.8); plate(g.armR, [[s * .5, .78], [s * .6, .76], [s * .73, 1.2], [s * .6, 1.64], [s * .5, 1.62], [s * .62, 1.2]], .075, m);
   }
-  return { groups: g, pivots: PIVOTS, height: 2.5, style: { twoHanded: true, attack: 'swing', armBase: -.55 } };
+  return { groups: g, pivots: PIVOTS, height: 2.5, style: { twoHanded: true, attack: 'swing', armBase: -.16 } };
 }
 function tank() { // 樊哙: heavy steel, tower shield, short mace
   const g = newGroups(), steel = '#74808e', dark = '#48525e', gold = '#d9a441', brown = '#7a4e30';
   body(g, { skin: '#e9b98c', torso: steel, torso2: dark, belt: brown, chest: '#8c98a6', arm: dark, glove: brown, leg: '#4a3a30', boot: dark, shoulder: steel, bulk: 1.16 });
   head(g, { skin: '#e9b98c' });
   helmet(g, steel, null, .56);
-  inlayBand(g.head, gold, '#f9d888', 12, band => band.cyl(.48, .46, .09, 12, 0, HEAD_Y + .045, 0, { caps: false }));
+  inlayBand(g.head, gold, '#f9d888', 12, .48, .46, .09, HEAD_Y + .045);
   g.head.color(dark).box(.1, .3, .08, 0, HEAD_Y - .12, .4); // nose guard
   for (const s of [-1, 1]) g.head.color('#e8e0cc').at(M.chain(M.translate(s * .42, HEAD_Y + .2, 0), M.rotZ(-s * .9))).cyl(.07, 0, .34, 6).at(null); // horns
   g.head.color('#4a3324').sphere(.24, .16, .12, 0, HEAD_Y - .25, .28, 7, 4);
   cape(g, brown, '#5a3822', .8, .9);
   const hl = hand(-1), sm = M.chain(M.translate(hl[0] - .12, hl[1] + .12, hl[2] + .2), M.rotY(-.25));
-  g.armL.color(steel).at(sm).box(.78, 1.05, .09, 0, -.5, 0).color(gold).box(.84, .1, .11, 0, .5, 0).box(.84, .1, .11, 0, -.52, 0).box(.1, 1.05, .11, -.38, -.5, 0).box(.1, 1.05, .11, .38, -.5, 0)
+  g.armL.color(steel).at(sm).box(.78, 1.05, .09, 0, -.5, 0).color(gold,-.7).box(.84, .1, .11, 0, .5, 0).box(.84, .1, .11, 0, -.52, 0).box(.1, 1.05, .11, -.38, -.5, 0).box(.1, 1.05, .11, .38, -.5, 0)
     .at(M.chain(sm, M.translate(0, 0, .06), M.rotX(Math.PI / 2))).cyl(.2, .1, .1, 8).at(null);
   for (const side of [-1,1]) {
     g.armL.color('#314256').at(sm).quad([0,.28,.052],[side*.29,.38,.052],[side*.24,.25,.052],[0,.13,.052]).at(null);
@@ -121,20 +137,26 @@ function tank() { // 樊哙: heavy steel, tower shield, short mace
 }
 function mage() { // 王昭君: indigo robe, long hair, pipa with a glowing string bridge
   const g = newGroups(), indigo = '#4353b4', cream = '#f6f0e6', red = '#c8324a';
-  body(g, { skin: '#fbe0cf', torso: cream, torso2: indigo, belt: red, arm: indigo, leg: cream, boot: indigo, robe: indigo, bulk: .92 });
-  inlayBand(g.body, '#7d9fe4', '#e6edff', 12, hem => hem.cyl(.58, .54, .11, 12, 0, .04, 0, { caps: false }));
+  body(g, { skin: '#fbe0cf', torso: cream, torso2: indigo, belt: red, arm: indigo, leg: cream, boot: indigo, robe: null, bulk: .92 });
+  g.body.color('#9bbfe7').cyl(.56,.445,.25,16,0,.035,0,{caps:false})
+    .color('#d2e5fa').cyl(.465,.32,.34,16,0,.25,0,{caps:false});
+  for (const side of [-1,1]) {
+    g.body.color('#accce7').quad([side*.26,1.16,.19],[side*.19,1.17,.24],[-side*.08,.91,.31],[-side*.14,.92,.29]);
+    (side<0?g.armL:g.armR).color(cream).cyl(.18,.11,.36,10,side*SHOULDER_X*.92,.68,0,{caps:false});
+  }
   head(g, { skin: '#fbe0cf', cheek: '#f4a9a9' });
-  g.head.color('#231c2c').sphere(HEAD_R + .05, HEAD_R + .05, HEAD_R + .05, 0, HEAD_Y + .02, -.03, 12, 6, 0, .5); // hair cap
+  g.head.color('#231c2c').sphere(HEAD_R + .05, HEAD_R + .05, HEAD_R + .05, 0, HEAD_Y + .018, -.04, 12, 6, 0, .42); // hair cap
   g.head.sphere(.3, .62, .16, 0, HEAD_Y - .5, -.36, 8, 6).sphere(.17, .17, .17, 0, HEAD_Y + .5, -.05, 8, 5); // long hair, bun
-  g.head.color(red).sphere(.07, .07, .07, .2, HEAD_Y + .42, .12, 6, 4).color('#f3d27a').cyl(.02, .02, .5, 5, -.25, HEAD_Y + .35, -.05);
-  cape(g, cream, '#c9d6f5', .8, 1.0);
-  const h = hand(-1), m = M.chain(M.translate(h[0] + .2, h[1] + .25, h[2] + .26), M.rotZ(-.5), M.rotX(.15));
-  g.armL.color('#a66a3a').at(m).sphere(.24, .32, .09, 0, 0, 0, 9, 6).color('#6f4324').cyl(.045, .04, .6, 6, 0, .25, 0).color('#f3d27a').box(.2, .05, .06, 0, .82, 0)
+  g.head.color('#d6ac5a',-.7).at(M.chain(M.translate(-.25,2.04,-.05),M.rotZ(-1.24))).cyl(.021,.026,.55,6).at(null);
+  for (const side of [-1,0,1]) g.head.color('#a3dafa',.18).crystal(.065,.16-Math.abs(side)*.04,5,side*.11,2.02,.22);
+  tails(g,'#86b7df',1.06,.12);
+  const m = M.chain(M.translate(.19,.75,.50), M.rotZ(.90));
+  g.armL.color('#a66a3a').at(m).sphere(.22,.225,.09,0,-.06,0,10,5).at(M.chain(m,M.scale(1,1,.42))).cyl(.205,.048,.35,10,0,-.025,0).at(m).color('#6f4324').cyl(.045, .04, .6, 6, 0, .25, 0).color('#f3d27a').box(.2, .05, .06, 0, .82, 0)
     .color(hex('#bfe4ff', .9)).box(.16, .03, .03, 0, -.08, .09).at(null);
-  for (const x of [-.046,0,.046]) {
+  for (const x of [-.052,-.017,.017,.052]) {
     g.armL.color('#ffe4ab').at(m).quad([x-.005,-.07,.097],[x+.005,-.07,.097],[x*.55+.005,.79,.048],[x*.55-.005,.79,.048]).at(null);
   }
-  return { groups: g, pivots: PIVOTS, height: 2.3, style: { attack: 'cast', armBase: -.9, armLBase: -.75 } };
+  return { groups: g, pivots: PIVOTS, height: 2.3, style: { attack: 'cast', armBase: -.9, armLBase: -.10 } };
 }
 function marksman() { // 李广: teal coat, cream trousers, long bow and quiver
   const g = newGroups(), teal = '#2f8f8a', cream = '#e9e2cf', gold = '#c99a45', leather = '#7b5433';
@@ -143,7 +165,7 @@ function marksman() { // 李广: teal coat, cream trousers, long bow and quiver
     .quad([.01,.80,.389],[.07,.83,.389],[.28,.60,.25],[.23,.56,.27]);
   head(g, { skin: '#f0c79c' });
   g.head.color('#2b2422').sphere(HEAD_R + .04, HEAD_R + .04, HEAD_R + .04, 0, HEAD_Y + .02, -.02, 12, 6, 0, .47);
-  inlayBand(g.head, gold, '#f2e7bf', 12, band => band.cyl(.47, .46, .10, 12, 0, HEAD_Y + .1, 0, { caps: false }));
+  inlayBand(g.head, gold, '#f2e7bf', 12, .47, .46, .10, HEAD_Y + .1);
   g.head.color('#2b2422').sphere(.12, .12, .12, 0, HEAD_Y + .5, -.08, 5, 4).color('#eaf7f0').at(M.chain(M.translate(.1, HEAD_Y + .52, -.1), M.rotZ(-.5))).cyl(.03, 0, .4, 5).at(null); // topknot + feather
   g.body.color(leather).at(M.chain(M.translate(.22, .75, -.36), M.rotZ(.35))).cyl(.11, .12, .62, 8).color('#eaf7f0').cyl(.09, .02, .16, 6, 0, .62, 0).at(null); // quiver
   cape(g, teal, '#1f5f5c', .7, .8);
@@ -156,20 +178,23 @@ function marksman() { // 李广: teal coat, cream trousers, long bow and quiver
   g.armL.color('#f4f0e2').at(m).box(.015, 1.74, .015, 0, -.87, -.16).at(null);
   return { groups: g, pivots: PIVOTS, height: 2.35, style: { attack: 'shoot', armBase: -.3, armLBase: -1.35 } };
 }
-function assassin() { // 荆轲: black garb, white hair and scarf, twin daggers
+function assassin() { // 荆轲: violet hood, split scarf, twin daggers
   const g = newGroups(), black = '#2a2538', violet = '#4a3e6e', white = '#ece8de', glow = '#b48cff';
   body(g, { skin: '#f1d2b6', torso: black, torso2: violet, belt: glow, arm: black, glove: violet, leg: black, boot: '#1c1926', shoulder: violet, bulk: .95 });
   head(g, { skin: '#f1d2b6' });
-  g.head.color(white).sphere(HEAD_R + .05, HEAD_R + .06, HEAD_R + .05, 0, HEAD_Y + .02, -.03, 12, 5, 0, .5);
-  for (let i = 0; i < 5; i++) g.head.at(M.chain(M.translate(0, HEAD_Y + .2, 0), M.rotY(i * 1.1 + 2.2), M.rotX(1.9))).cyl(.14, 0, .5, 5).at(null); // spiky hair
-  g.head.color(black).cyl(HEAD_R + .02, HEAD_R + .02, .16, 12, 0, HEAD_Y - .3, 0, { caps: false }); // mask
-  inlayBand(g.body, white, '#ada3cb', 10, scarf => scarf.cyl(.33, .38, .17, 10, 0, 1.12, 0));
+  g.head.color('#392c54').sphere(.475,.49,.46,0,HEAD_Y+.03,-.045,12,5,0,.45);
+  g.head.color('#47355f').at(M.chain(M.translate(0,2.01,-.045),M.rotX(-.47))).cyl(.27,0,.30,7).at(null);
+  for (const side of [-1,1]) g.head.color('#49385f').quad([0,1.90,.37],[side*.38,1.86,.24],[side*.37,1.48,.22],[side*.24,1.77,.33]);
+  g.head.color(white).tri([-.34,1.81,.258],[-.25,1.78,.32],[-.34,1.55,.28]);
+  g.head.color(black).at(M.scale(1,1,.96)).cyl(.30,.437,.23,12,0,1.32,.024,{caps:false}).at(null);
+  inlayBand(g.body, white, '#ada3cb', 10, .33, .38, .17, 1.12);
   g.body.color('#87789c').quad([-.23,1.10,.20],[-.18,1.13,.24],[.21,.66,.25],[.16,.63,.27]);
-  cape(g, white, '#c9c2d8', .5, .95);
+  tails(g,white,1.08,.14);
   for (const s of [-1, 1]) {
-    const h = hand(s), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(1.45)), arm = s < 0 ? g.armL : g.armR;
-    arm.color('#3a3348').at(m).cyl(.045, .045, .2, 6, 0, -.1, 0).color(glow).box(.2, .04, .07, 0, .1, 0).color(hex('#e9e4ff', .25)).at(null);
+    const h = hand(s), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotY(-s*.94), M.rotX(-1.79), M.scale(1.45)), arm = s < 0 ? g.armL : g.armR;
+    arm.color('#3a3348').at(m).cyl(.045, .045, .2, 6, 0, -.1, 0).color(glow).box(.2, .04, .07, 0, .1, 0).color(hex('#a8a6cb', -.76)).at(null);
     plate(arm, [[-.06, .14], [.06, .14], [.05, .6], [0, .78], [-.05, .6]], .03, m);
+    arm.at(m).color(glow,.35).tri([-.06,.14,.019],[-.05,.60,.019],[0,.78,.019]).at(null);
   }
   return { groups: g, pivots: PIVOTS, height: 2.3, style: { attack: 'stab', armBase: -.5, armLBase: -.35, dual: true } };
 }
@@ -178,13 +203,18 @@ export const HERO_BUILDERS = { fighter, tank, mage, marksman, assassin };
 // ---- minions ---------------------------------------------------------------
 export function minion(variant, team) {
   const g = newGroups(), armor = '#7f90a6', dark = '#566579', tc = TEAM[team] || TEAM.neutral, big = variant === 'super';
-  body(g, { skin: '#eac9a4', torso: armor, torso2: dark, belt: tc, chest: big ? '#e2b64e' : '#9fb0c4', arm: dark, glove: '#5a4636', leg: '#4c5666', boot: '#39414e', shoulder: big ? '#e2b64e' : armor, bulk: big ? 1.15 : 1 });
-  g.body.color(tc).at(M.translate(0, .52, .34)).box(.3, .5, .04).at(null); // team tabard
-  g.body.color('#dce5ee').at(M.translate(0, .52, .37)).box(.055, .34, .025).color('#e2b64e').sphere(.075, .075, .035, 0, .84, .38, 6, 4).at(null);
-  head(g, { skin: '#eac9a4' });
-  helmet(g, armor, tc, .56);
-  g.head.color(tc).sphere(.07, .17, .2, 0, HEAD_Y + .55, -.06, 6, 4);
-  g.head.color('#dce5ee').box(.08, .2, .055, 0, HEAD_Y + .25, .38);
+  g.body.color(armor,-.4).cyl(.32,big ? .45 : .39,.66,8,0,.51,0)
+    .color(tc).box(.28,.45,.045,0,.48,.31).color('#b49a69',-.4).cyl(.34,.34,.075,8,0,.54,0,{caps:false})
+    .color('#d8b48e').sphere(.37,.33,.36,0,HEAD_Y-.02,0,8,5)
+    .color(armor,-.55).sphere(.447,.447,.447,0,HEAD_Y+.025,0,8,5,0,.59)
+    .color(tc).cyl(.439,.45,.065,8,0,1.54,0,{caps:false})
+    .color(tc).sphere(.065,.14,.18,0,2.08,-.04,6,3);
+  for (const side of [-1,1]) {
+    const arm = side<0 ? g.armL : g.armR, leg=side<0 ? g.legL : g.legR;
+    arm.color(dark).cyl(.105,.125,.53,6,side*SHOULDER_X,.60,0)
+      .color(big?'#e2b64e':armor,-.4).sphere(.18,.14,.18,side*SHOULDER_X,1.13,0,8,4,0,.6);
+    leg.color(dark).cyl(.12,.14,.40,6,side*.17,.12,0,{caps:false}).color('#39414e').box(.25,.16,.34,side*.17,0,.04);
+  }
   const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(1.0));
   if (variant === 'ranged') {
     g.armR.color('#7a5a36').at(m).cyl(.04, .04, 1.5, 6, 0, -.5, 0).color('#dfe6ee').cyl(.07, 0, .3, 6, 0, 1.0, 0).at(null); // javelin
@@ -196,7 +226,7 @@ export function minion(variant, team) {
     g.armR.color('#5a4632').at(m).cyl(.045, .045, .2, 6, 0, -.1, 0).color('#e2b64e').box(.26, .05, .08, 0, .1, 0).color('#dfe6ee').at(null);
     plate(g.armR, [[-.07, .15], [.07, .15], [.06, .85], [0, 1.0], [-.06, .85]], .035, m);
     const hl = hand(-1); // round shield
-    g.armL.color(tc).at(M.chain(M.translate(hl[0] - .1, hl[1] + .15, hl[2] + .18), M.rotX(Math.PI / 2))).cyl(.36, .36, .06, 10).color('#e8edf2').cyl(.12, .06, .1, 8, 0, .06, 0).color('#e2b64e').sphere(.09, .09, .055, 0, 0, .12, 8, 5).at(null);
+    g.armL.color(tc).at(M.chain(M.translate(hl[0] - .1, hl[1] + .15, hl[2] + .18), M.rotX(Math.PI / 2))).cyl(.36, .36, .06, 8).color('#e2b64e',-.5).cyl(.12,.06,.09,6,0,.06,0).at(null);
   }
   return { groups: g, pivots: PIVOTS, height: 2.3, style: { attack: variant === 'ranged' ? 'stab' : 'swing', armBase: -.5 } };
 }
@@ -291,25 +321,63 @@ export function core(team) {
 }
 
 // ---- scenery (appended to static batches by the renderer) ----------------------
-export function addTree(g, x, y, z, s, r) {
-  const trunk = shade(hex('#7a5433'), .85 + r() * .3), leaf = shade(hex('#3f8f3a'), .85 + r() * .35), leaf2 = shade(leaf, 1.22), ry = r() * TAU;
-  g.at(M.trs(x, y, z, ry, s)).color(trunk).cyl(.24, .17, 1.3, 5, 0, 0, 0, { caps: false }).color(shade(leaf, .78)).sphere(1.0, .82, 1.0, 0, 1.75, 0, 7, 4).color(leaf).sphere(.86, .76, .86, .22, 2.25, .1, 7, 4).color(leaf2).sphere(.6, .52, .6, -.12, 2.72, -.08, 6, 3).at(null);
+// Fourteen alternating radii trace seven scallops around a low, flat lip.
+function canopyLobe(g,x,y,z,radius,height,phase,color) {
+  const vertex = (i,upper) => {
+    const angle = phase+i*TAU/14, dx=Math.cos(angle), dz=Math.sin(angle);
+    const radial = (i%2 ? .84 : 1) * (upper ? .72 : 1);
+    const lift = upper ? .65 : 0;
+    const p=[x+dx*radius*radial,y+height*lift,z+dz*radius*radial];
+    const ny=upper ? .75 : .15, local=Math.hypot(1,ny), dome=Math.hypot(radial,lift-.24);
+    const lateral=.65/local+.35*radial/dome, vertical=.65*ny/local+.35*(lift-.24)/dome;
+    const len=Math.hypot(lateral,vertical);
+    return {p,n:[dx*lateral/len,vertical/len,dz*lateral/len]};
+  };
+  const down=[0,-1,0], up=[0,1,0], crown=[x,y+height,z], base=[x,y,z];
+  for (let i=0;i<14;i++) {
+    const a=vertex(i,false), b=vertex(i+1,false), c=vertex(i+1,true), d=vertex(i,true);
+    g.color(shade(color,.76)).tri(base,a.p,b.p,down,down,down);
+    g.color(color).tri(a.p,c.p,b.p,a.n,c.n,b.n).tri(a.p,d.p,c.p,a.n,d.n,c.n)
+      .tri(d.p,crown,c.p,d.n,up,c.n);
+  }
+}
+export function addTree(g,x,y,z,s,r) {
+  const leaf=shade(hex('#416f3d'),.9+r()*.22), root=M.trs(x,y,z,r()*TAU,s);
+  g.at(root).color('#314932').ring(0,.47,10,0,.022,0);
+  const start=g.n;
+  g.at(M.mul(root,M.rotZ(.085))).color('#79563b').cyl(.235,.14,1.54,6,0,0,0,{caps:false});
+  for (let i=start;i<g.n;i+=10) if (g.buf[i+1]<y+.25*s) {
+    for(let k=6;k<9;k++) g.buf[i+k]*=.72;
+  }
+  g.at(root);
+  if (r()<.20) {
+    for (let i=0;i<3;i++) g.color(shade(leaf,.84+i*.12)).cyl(1.04-i*.22,0,1.27-i*.12,11,-.1,1.04+i*.57,0);
+  } else {
+    canopyLobe(g,-.09,1.16,0,1.04,1.04,0,shade(leaf,.85));
+    canopyLobe(g,.14,1.75,.09,.90,.92,.48,leaf);
+    canopyLobe(g,-.13,2.25,-.07,.67,.74,.2,shade(leaf,1.16));
+  }
+  g.at(null);
 }
 export function addRock(g, x, y, z, s, r) {
   const c = shade(hex('#9a9a96'), .8 + r() * .35);
   g.at(M.chain(M.trs(x, y, z, r() * TAU, s), M.rotZ((r() - .5) * .5))).color(c).sphere(.6, .42, .5, 0, .3, 0, 6, 4).color(shade(c, 1.15)).sphere(.38, .3, .34, .3, .52, .12, 5, 3).color(shade(c, .85)).sphere(.3, .22, .3, -.42, .16, .2, 5, 3).at(null);
 }
 export function addMushroom(g, x, y, z, s, r) {
-  g.at(M.trs(x, y, z, r() * TAU, s)).color('#f3ead8').cyl(.07, .06, .26, 6).color('#d8302a').sphere(.22, .16, .22, 0, .26, 0, 8, 4, 0, .5).color('#fff6e6');
-  for (let i = 0; i < 4; i++) g.sphere(.035, .02, .035, Math.cos(i * 1.7) * .12, .36 - (i % 2) * .03, Math.sin(i * 1.7) * .12, 5, 2);
-  g.color('#f3ead8').cyl(.05, .04, .16, 5, .2, 0, .1).color('#e0453a').sphere(.13, .1, .13, .2, .16, .1, 7, 3, 0, .5).at(null);
+  g.at(M.trs(x,y,z,r()*TAU,s)).color('#deceaf').cyl(.07,.055,.24,5,0,0,0,{caps:false})
+    .color('#ba4936').sphere(.235,.16,.235,0,.24,0,8,2,0,.5)
+    .color('#ebcaae').tri([.07,.373,.075],[.11,.372,.014],[.045,.39,.046]).at(null);
 }
-export function addGrassTuft(g, x, y, z, s, r) { // upright blade cluster, used densely in tall-grass areas
-  const n = 7 + Math.floor(r() * 4);
-  for (let i = 0; i < n; i++) {
-    const a = r() * TAU, d = r() * .55 * s, bx = x + Math.cos(a) * d, bz = z + Math.sin(a) * d, h = (.75 + r() * .7) * s, w = .11 * s, lean = (r() - .5) * .5, ya = r() * Math.PI;
-    const dx = Math.cos(ya) * w, dz = Math.sin(ya) * w, c0 = shade(hex('#2f7a2c'), .8 + r() * .3), c1 = shade(hex('#7fcf4a'), .85 + r() * .3), up = [0, 1, 0];
-    g.tri([bx - dx, y, bz - dz], [bx + dx, y, bz + dz], [bx + lean * h, y + h, bz + lean * h * .5], up, up, up, c0, c0, c1);
+export function addGrassTuft(g,x,y,z,s,r) {
+  const n=5+Math.floor(r()*2), up=[0,1,0];
+  for (let i=0;i<n;i++) {
+    const angle=r()*TAU, ax=Math.cos(angle), az=Math.sin(angle), d=r()*.52*s;
+    const bx=x+ax*d, bz=z+az*d, h=(.75+r()*.65)*s, w=.105*s;
+    const point=(side,lift,bend)=>[bx+az*w*side+ax*bend*h,y+lift*h,bz-ax*w*side+az*bend*h];
+    const a=point(-1,0,0), b=point(1,0,0), c=point(.57,.55,.07), e=point(-.57,.55,.07);
+    const root=hex('#1d4620',2), mid=hex('#487537',2+Math.min(.55*h,1.2)), tip=hex('#6ca144',2+Math.min(h,1.2));
+    g.tri(a,b,c,up,up,up,root,root,mid).tri(a,c,e,up,up,up,root,mid,mid)
+      .tri(e,c,point(0,1,.30),up,up,up,mid,mid,tip);
   }
 }
 export function addLilyPad(g, x, y, z, s, r) {
@@ -318,7 +386,7 @@ export function addLilyPad(g, x, y, z, s, r) {
   if (r() < .35) g.color('#ffe1ee').at(M.translate(x + .1 * s, y, z)).crystal(.13 * s, .2 * s, 6, 0, 0, 0, .5).color('#ffd34a').sphere(.04 * s, .04 * s, .04 * s, 0, .12 * s, 0, 5, 3).at(null);
 }
 export function addWall(g, pts, h, r, planted = true) { // stone block wall around a polygon with a planted top
-  const side = hex('#8e8d88'), cap = hex('#b4b2aa');
+  const side = hex('#7a756b'), cap = hex('#b4b2aa');
   let area = 0; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; area += a[0] * b[1] - b[0] * a[1]; }
   const p = area > 0 ? pts.slice().reverse() : pts;
   let cx = 0, cz = 0; for (const q of p) { cx += q[0]; cz += q[1]; } cx /= p.length; cz /= p.length;
@@ -328,7 +396,9 @@ export function addWall(g, pts, h, r, planted = true) { // stone block wall arou
     for (let row = 0; row < rows; row++) for (let j = 0; j < n; j++) {
       const o = row % 2 ? .5 : 0, t0 = Math.max(0, (j - o) / n), t1 = Math.min(1, (j + 1 - o) / n); if (t1 <= t0) continue;
       const y0 = h * row / rows, y1 = h * (row + 1) / rows - .03, x0 = a[0] + (b[0] - a[0]) * t0, z0 = a[1] + (b[1] - a[1]) * t0, x1 = a[0] + (b[0] - a[0]) * (t1 - .03 / n), z1 = a[1] + (b[1] - a[1]) * (t1 - .03 / n);
+      const start=g.n;
       g.color(shade(side, .82 + r() * .3)).quad([x0, y0, z0], [x1, y0, z1], [x1, y1, z1], [x0, y1, z0]);
+      for (let v=start; v<g.n; v+=10) for (let ch=6; ch<9; ch++) g.buf[v+ch] *= .75+.25*g.buf[v+1]/h;
     }
     const ma = inward(a, .05), mb = inward(b, .05);
     g.color('#5d5c58').quad([ma[0], 0, ma[1]], [mb[0], 0, mb[1]], [mb[0], h - .01, mb[1]], [ma[0], h - .01, ma[1]]); // recessed mortar
@@ -338,7 +408,8 @@ export function addWall(g, pts, h, r, planted = true) { // stone block wall arou
   for (let i = 0; i < p.length; i++) {
     const a = p[i], b = p[(i + 1) % p.length], ia = inset[i], ib = inset[(i + 1) % p.length];
     g.color(shade(cap, .92 + r() * .14)).tri([a[0], h, a[1]], [ib[0], h, ib[1]], [b[0], h, b[1]], up, up, up).tri([a[0], h, a[1]], [ia[0], h, ia[1]], [ib[0], h, ib[1]], up, up, up);
-    g.color(planted ? shade(hex('#4f9440'), .9 + r() * .2) : shade(cap, .9)).tri([cx, h - .02, cz], [ia[0], h - .02, ia[1]], [ib[0], h - .02, ib[1]], up, up, up);
+    const top=(x,z)=>planted ? shade(hex('#3a6c34'),1+.09*Math.sin(x*.54+z*.36)) : shade(cap,.90);
+    g.tri([cx, h - .02, cz], [ia[0], h - .02, ia[1]], [ib[0], h - .02, ib[1]], up, up, up, top(cx,cz),top(...ia),top(...ib));
   }
 }
 // Spawn platform: low round grey stone dais with gold ring, blue ring and star inlay.
@@ -354,7 +425,7 @@ export function addSpawnDais(g, decal, x, z, R, h, team) {
 }
 // Monster camp marking: red pentagram outline, ring and tick dots on dark earth.
 export function addCampMark(decal, x, z, R) {
-  const red = hex('#e03a2e', .9), y = .03;
+  const red = hex('#955836', .45), y = .03;
   decal.color(red).ring(R * .96, R * 1.02, 40, x, y, z).star(R * .93, 5, .1, x, y, z);
   for (let i = 0; i < 20; i++) { const a = i * TAU / 20; decal.ring(0, .09, 6, x + Math.cos(a) * R * 1.14, y, z + Math.sin(a) * R * 1.14); }
 }
