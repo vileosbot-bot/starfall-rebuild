@@ -18,7 +18,7 @@ function polyDist(x, y, pts) { let d = Infinity; for (let i = 1; i < pts.length;
 function inside(x, y, poly) { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const a = poly[i], b = poly[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; }
 function edgeDist(x, y, poly) { let d = Infinity; for (let i = 0; i < poly.length; i++) d = Math.min(d, segDist(x, y, poly[i], poly[(i + 1) % poly.length])); return d; }
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
-const RIVER = [{ x: -45.5, y: -45.5 }, { x: 0, y: 0 }, { x: 45.5, y: 45.5 }];
+const RIVER = [{ x: -57, y: -57 }, { x: 0, y: 0 }, { x: 57, y: 57 }];
 
 // The simulation advances at 30 Hz while rendering commonly runs at 60 Hz.
 // Keep a short movement hold across the intervening zero-displacement render
@@ -48,18 +48,19 @@ class GLBase {
     this.canvas = canvas;
     const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
     if (!gl) throw new Error('WebGL2 unavailable');
-    this.meshP = program(gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye']);
+    this.meshP = program(gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport']);
     this.rootMatrix = M.ident(); this.bodyMatrix = M.ident(); this.partMatrix = M.ident();
     this.view = M.ident(); this.ivp = M.ident();
     this.models = new Map(); this.vp = M.ident(); this.eye = [0, 10, 10];
   }
   _model(key, build) {
     let m = this.models.get(key);
-    if (!m) { const src = build(); m = { ...src, meshes: Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g) : null])) }; this.models.set(key, m); }
+    if (!m) { const src = build(); m = { ...src, meshes: Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g) : null])) }; m.drawCalls = Object.values(m.meshes).filter(Boolean).length; this.models.set(key, m); }
     return m;
   }
   _useMesh(mode = 0) {
     const gl = this.gl, P = this.meshP; gl.useProgram(P.p); gl.uniformMatrix4fv(P.u.uVP, false, this.vp); gl.uniform3fv(P.u.uEye, this.eye); gl.uniform1i(P.u.uMode, mode);
+    gl.uniform1f(P.u.uTime,this.clock); gl.uniform2f(P.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight);
     gl.uniform4f(P.u.uTint, 1, 1, 1, 1); gl.uniform3f(P.u.uAdd, 0, 0, 0);
   }
   _draw(m, matrix, tint, add) {
@@ -73,7 +74,9 @@ class GLBase {
   }
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
   _drawModel(model, root, st, tint, add) {
-    const P = model.pivots, G = model.meshes, s = model.style || {}, sw = Math.sin(st.walk) * st.move, a = st.atk;
+    const P = model.pivots, G = model.meshes, s = model.style || {}, sw = Math.sin(st.walk) * st.move, phase = st.atk;
+    // Hold the fully wound pose, then release quickly through contact.
+    const a = s.hero && phase >= 0 ? (phase < .24 ? phase/.24*.30 : phase < .43 ? .30 : .30+.70*(phase-.43)/.57) : phase;
     const r = this.bodyMatrix, part = this.partMatrix;
     if (s.cart) {
       const rec = a >= 0 ? Math.sin(a * Math.PI) * -.25 : 0; M.mul(root, M.translate(0, 0, rec, part), r);
@@ -92,8 +95,9 @@ class GLBase {
     let aR = (s.armBase ?? 0) + sw * .22, aL = (s.armLBase ?? 0) - sw * (s.shield ? .15 : .5), twist = 0, bodyLean = st.move * .1;
     if (s.twoHanded) aL = aR;
     if (a >= 0) {
+      if (s.hero) bodyLean += -.10*smooth(0,.25,phase)+.37*smooth(.43,.56,phase)-.40*smooth(.56,.73,phase)+.13*smooth(.73,1,phase);
       const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
-      if (s.attack === 'swing') { aR = a < .32 ? k(0, .32, aR, -2.75) : a < .62 ? k(.32, .62, -2.75, -.3) : k(.62, 1, -.3, aR); twist = a < .32 ? k(0, .32, 0, -.35) : a < .62 ? k(.32, .62, -.35, .3) : k(.62, 1, .3, 0); bodyLean += a > .3 && a < .7 ? .18 : 0; if (s.twoHanded) aL = aR; }
+      if (s.attack === 'swing') { aR = a < .32 ? k(0, .32, aR, -2.75) : a < .62 ? k(.32, .62, -2.75, -.3) : k(.62, 1, -.3, aR); twist = a < .32 ? k(0, .32, 0, -.35) : a < .62 ? k(.32, .62, -.35, .3) : k(.62, 1, .3, 0);  if (s.twoHanded) aL = aR; }
       else if (s.attack === 'stab') { aR = a < .3 ? k(0, .3, aR, .35) : a < .55 ? k(.3, .55, .35, -1.55) : k(.55, 1, -1.55, aR); if (s.dual) aL = a < .5 ? k(.2, .5, aL, -1.5) : k(.5, 1, -1.5, aL); twist = Math.sin(a * Math.PI) * .25; }
       else if (s.attack === 'cast') { const up = Math.sin(a * Math.PI); aR = lerp(aR, -2.3, up); aL = lerp(aL, -1.2, up * .5); }
       else if (s.attack === 'shoot') { aL = lerp(aL, -1.57, smooth(0, .25, a) * (1 - smooth(.8, 1, a))); aR = a < .45 ? k(0, .45, aR, -1.5) : k(.45, 1, -.9, aR); twist = -.5 * Math.sin(a * Math.PI); }
@@ -102,14 +106,14 @@ class GLBase {
     M.mul(r, M.rotY(twist, part), r);
     M.mul(r, M.rotX(bodyLean, part), r);
     this._draw(G.body, r, tint, add);
-    this._drawJoint(G.head, r, P.head, M.rotX(-bodyLean * .6 + Math.sin(st.walk * 2) * .03 * st.move, part), tint, add);
+    if (G.head) this._drawJoint(G.head, r, P.head, M.rotX(-bodyLean * .6 + Math.sin(st.walk * 2) * .03 * st.move, part), tint, add);
     this._drawJoint(G.legL, r, P.legL, M.rotX(sw * .8 - bodyLean, part), tint, add);
     this._drawJoint(G.legR, r, P.legR, M.rotX(-sw * .8 - bodyLean, part), tint, add);
     this._drawJoint(G.armL, r, P.armL, M.rotX(aL, part), tint, add);
     this._drawJoint(G.armR, r, P.armR, M.rotX(aR, part), tint, add);
     if (G.cape) this._drawJoint(G.cape, r, P.cape, M.rotX(.1 + st.move * .45 + Math.sin(st.t * 3.1 + st.walk * .5) * (.04 + st.move * .06), part), tint, add);
   }
-  _hero(id) { return this._model('hero:' + id, HERO_BUILDERS[id] || HERO_BUILDERS.fighter); }
+  _hero(id) { return this._model('hero:' + id, () => { const model=(HERO_BUILDERS[id] || HERO_BUILDERS.fighter)(); model.style.hero=true; return model; }); }
 }
 const WHITE = new Float32Array([1, 1, 1, 1]), ZERO = new Float32Array([0, 0, 0]);
 
@@ -145,7 +149,7 @@ function atlasCanvas() { // 2x2 cells: soft blob, thin ring, magic circle, four-
 const CELL = i => { const u = (i % 2) * .5, v = Math.floor(i / 2) * .5, e = .006; return [u + e, v + e, u + .5 - e, v + .5 - e]; };
 const UV = [CELL(0), CELL(1), CELL(2), CELL(3)], BLOB = 0, RING = 1, CIRCLE = 2, SPARK = 3;
 
-function maskCanvases() {
+function maskCanvases(trees) {
   const S = 1024, k = S / (EXTENT * 2), X = v => (v + EXTENT) * k, mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#000'; g.fillRect(0, 0, S, S); g.globalCompositeOperation = 'lighter'; g.lineCap = g.lineJoin = 'round'; return [c, g]; };
   // Edges are softened by a two-step downsample (1024 -> 512 -> 256) instead of a blur filter; the shader
   // thresholds the bilinear gradient and adds noise, so 256 px is plenty.
@@ -153,11 +157,30 @@ function maskCanvases() {
   const [ca, a] = mk(), [cb, b] = mk();
   const path = (g, pts, close) => { g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y))); if (close) g.closePath(); };
   a.strokeStyle = '#f00'; a.lineWidth = 7.8 * k; for (const lane of Object.values(MAP.lanes)) { path(a, lane); a.stroke(); }
-  a.strokeStyle = '#0f0'; a.lineWidth = (MAP.riverWidth || 10.6) * .86 * k; path(a, RIVER); a.stroke();
+  a.lineCap = 'butt'; a.strokeStyle = '#0f0'; a.lineWidth = (MAP.riverWidth || 10.6) * .86 * k; path(a, RIVER); a.stroke();
   a.fillStyle = '#00f'; for (const poly of MAP.bushes || []) { path(a, poly, true); a.fill(); a.strokeStyle = '#00f'; a.lineWidth = .8 * k; a.stroke(); }
   b.fillStyle = '#f00'; for (const c of MAP.camps || []) { b.beginPath(); b.arc(X(c.x), X(c.y), (c.radius + .7) * k, 0, TAU); b.fill(); }
   b.fillStyle = '#0f0'; for (const team of ['blue', 'red']) { const c = MAP.cores[team], f = MAP.fountains[team]; b.beginPath(); b.arc(X(c.x), X(c.y), 10.5 * k, 0, TAU); b.fill(); b.beginPath(); b.arc(X(f.x), X(f.y), 9 * k, 0, TAU); b.fill(); }
   b.fillStyle = '#00f'; const B = MAP.bound + EDGE; b.fillRect(X(-B), X(-B), B * 2 * k, B * 2 * k);
+  // Store remaining ground light in B alpha, preserving the three coverage channels.
+  b.globalCompositeOperation = 'destination-out';
+  b.filter = 'blur(2px)';
+  b.fillStyle = 'rgba(0,0,0,.36)';
+  b.save();
+  b.strokeStyle = 'rgba(0,0,0,.19)'; b.lineWidth = 1.65*k;
+  for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
+  b.translate(.84*k,-.86*k);
+  for (const w of MAP.walls) { path(b,w,true); b.fill(); }
+  b.restore();
+  b.fillStyle = 'rgba(0,0,0,.20)';
+  for (const bush of MAP.bushes) { path(b,bush,true); b.fill(); }
+  function shadeDisk(x,z,r,amount) {
+    const grad=b.createRadialGradient(X(x),X(z),0,X(x),X(z),r*k);
+    grad.addColorStop(0,`rgba(0,0,0,${amount})`); grad.addColorStop(1,'transparent');
+    b.fillStyle=grad; b.fillRect(X(x-r),X(z-r),2*r*k,2*r*k);
+  }
+  for (const [x,z,r] of trees) shadeDisk(x+.65*r,z-.65*r,1.65*r,.42);
+  for (const t of MAP.towers) shadeDisk(t.x+.45,t.y-.45,3.4,.50);
   return [soften(ca), soften(cb)];
 }
 
@@ -171,16 +194,16 @@ export class Renderer3D extends GLBase {
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye']); this._init(); this.lost = false; });
+    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport']); this._init(); this.lost = false; });
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
   }
   _init() {
     const gl = this.gl;
-    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail']);
+    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
-    const [ma, mb] = maskCanvases(); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
+    const trees = this._buildScenery();
+    const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
-    this._buildScenery();
     this.fx = { ground: this._fxBuffer(4096), glow: this._fxBuffer(4096) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
@@ -199,6 +222,8 @@ export class Renderer3D extends GLBase {
     const open = (x, z, pad = 0) => Math.abs(x) < this.bound - 1 && Math.abs(z) < this.bound - 1 && !lanes.some(l => polyDist(x, z, l) < 5.2 + pad) && polyDist(x, z, RIVER) > 5.6 + pad &&
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
+    const trees = [];
+    const plantTree = (geo,x,y,z,size) => { trees.push([x,z,size]); addTree(geo,x,y,z,size,r); };
     // stone walls with trees and rocks planted on top (their footprint is impassable in the sim)
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
@@ -207,7 +232,7 @@ export class Renderer3D extends GLBase {
       const xs = w.map(p => p.x), zs = w.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), placed = [];
       for (let i = 0; i < (x1 - x0) * (z1 - z0) * .5; i++) {
         const x = lerp(x0, x1, r()), z = lerp(z0, z1, r()); if (!inside(x, z, w)) continue; const ed = edgeDist(x, z, w);
-        if (ed > 1.5 && !placed.some(p => Math.hypot(p[0] - x, p[1] - z) < 2.5)) { placed.push([x, z]); addTree(c.geo, x, WALL_H - .05, z, .85 + r() * .5, r); }
+        if (ed > 1.5 && !placed.some(p => Math.hypot(p[0] - x, p[1] - z) < 3.1)) { placed.push([x, z]); plantTree(c.geo, x, WALL_H - .02, z, .85 + r() * .5); }
         else if (ed > .9 && ed < 1.5 && r() < .16) addRock(c.geo, x, WALL_H - .05, z, .7 + r() * .6, r);
         else if (ed > 1.0 && r() < .1) addGrassTuft(c.geo, x, WALL_H - .03, z, .8, r);
       }
@@ -218,10 +243,10 @@ export class Renderer3D extends GLBase {
       const t0 = i / 5, t1 = (i + 1) / 5, x0 = lerp(ax, bx, t0), z0 = lerp(az, bz, t0), x1 = lerp(ax, bx, t1), z1 = lerp(az, bz, t1), nx = (bz - az) / (2 * B) * 1.3, nz = -(bx - ax) / (2 * B) * 1.3;
       const c = chunk(chunks, (x0 + x1) / 2, (z0 + z1) / 2); addWall(c.geo, [[x0, z0], [x1, z1], [x1 + nx, z1 + nz], [x0 + nx, z0 + nz]], .9, r, false); grow(c, x0, z0, 2); grow(c, x1, z1, 2);
     }
-    for (let i = 0; i < 260; i++) { // side 2 is the south edge, nearest the camera: only low rocks there so nothing blocks the view
+    for (let i = 0; i < 135; i++) { // side 2 is the south edge, nearest the camera: only low rocks there so nothing blocks the view
       const side = Math.floor(r() * 4), u = lerp(-EXTENT + 3, EXTENT - 3, r()), v = this.bound + EDGE + 2.4 + r() * 8, x = side === 0 ? u : side === 1 ? v : side === 2 ? u : -v, z = side === 0 ? -v : side === 1 ? u : side === 2 ? v : u;
       const c = chunk(chunks, x, z); grow(c, x, z, 2);
-      if (side === 2 || z > this.bound - 6) { if (r() < .5) addRock(c.geo, x, 0, z, .6 + r() * .8, r); } else addTree(c.geo, x, 0, z, 1 + r() * .7, r);
+      if (side === 2 || z > this.bound - 6) { if (r() < .5) addRock(c.geo, x, 0, z, .6 + r() * .8, r); } else plantTree(c.geo, x, 0, z, 1 + r() * .7);
     }
     // jungle dressing: rocks, red mushrooms, loose trees in open pockets
     for (let i = 0; i < 2600; i++) {
@@ -231,17 +256,24 @@ export class Renderer3D extends GLBase {
     // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts
     for (const b of bushes) {
       const xs = b.map(p => p.x), zs = b.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      for (let x = x0; x <= x1; x += .62) for (let z = z0; z <= z1; z += .62) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); addGrassTuft(c.geo, px, 0, pz, 1.15 + r() * .5, r); grow(c, px, pz, 1); }
+      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); addGrassTuft(c.geo, px, 0, pz, 1.15 + r() * .5, r); grow(c, px, pz, 1); }
     }
-    for (let i = 0; i < 2200; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(c.geo, x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
+    for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(c.geo, x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
     // river: lily pads
     for (let i = 0; i < 150; i++) { const t = lerp(-44, 44, r()), o = (r() - .5) * 6.4, x = t + o * .707, z = t - o * .707; if (Math.abs(t) < 5.5 || lanes.some(l => polyDist(x, z, l) < 4.4)) continue; const c = chunk(chunks, x, z); addLilyPad(c.geo, x, .035, z, .7 + r() * .7, r); grow(c, x, z, 1); }
     // spawn daises and camp markings
     for (const team of ['blue', 'red']) { const f = MAP.fountains[team], c = chunk(chunks, f.x, f.y); addSpawnDais(c.geo, decal, f.x, f.y, DAIS_R, DAIS_H, team); grow(c, f.x, f.y, DAIS_R + 1); }
-    for (const c of camps) addCampMark(decal, c.x, c.y, c.radius);
+    for (const c of camps) {
+      addCampMark(decal,c.x,c.y,c.radius);
+      for (let i=0;i<4;i++) {
+        const angle=i*TAU/4+.38, x=c.x+Math.cos(angle)*c.radius*1.08, z=c.y+Math.sin(angle)*c.radius*1.08;
+        const block=chunk(chunks,x,z); block.geo.color('#736757').cyl(.24,.17,.22,5,x,0,z); grow(block,x,z,.3);
+      }
+    }
     const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
     this.chunks = bake(chunks); this.tuftChunks = bake(tufts); this.decals = mesh(this.gl, decal);
     this.triangles = [...chunks.values(), ...tufts.values()].reduce((n, c) => n + c.geo.count / 3, 0);
+    return trees;
   }
   // ---- camera ---------------------------------------------------------------
   resize(width, height, dpr = 1) {
@@ -291,9 +323,9 @@ export class Renderer3D extends GLBase {
     const put = (q, u, v) => { d[o++] = q[0]; d[o++] = q[1]; d[o++] = q[2]; d[o++] = u; d[o++] = v; d[o++] = c[0]; d[o++] = c[1]; d[o++] = c[2]; d[o++] = c[3]; };
     put(p[0], uv[0], uv[1]); put(p[1], uv[2], uv[1]); put(p[2], uv[2], uv[3]); put(p[0], uv[0], uv[1]); put(p[2], uv[2], uv[3]); put(p[3], uv[0], uv[3]); b.n += 6;
   }
-  _flat(b, x, z, r, cell, c, rot = 0, y = null) { // quad lying on the ground
+  _flat(b, x, z, r, cell, c, rot = 0, y = null, stretch = 1) { // quad lying on the ground
     const gy = (y ?? groundY(x, z)) + .045, cs = Math.cos(rot) * r, sn = Math.sin(rot) * r;
-    this._push(b, [[x - cs + sn, gy, z - sn - cs], [x + cs + sn, gy, z + sn - cs], [x + cs - sn, gy, z + sn + cs], [x - cs - sn, gy, z - sn + cs]], UV[cell], c);
+    this._push(b, [[x - cs*stretch + sn, gy, z - sn*stretch - cs], [x + cs*stretch + sn, gy, z + sn*stretch - cs], [x + cs*stretch - sn, gy, z + sn*stretch + cs], [x - cs*stretch - sn, gy, z - sn*stretch + cs]], UV[cell], c);
   }
   _bill(b, x, y, z, r, cell, c) { // camera-facing quad
     const R = this.right, U = this.up;
@@ -325,13 +357,20 @@ export class Renderer3D extends GLBase {
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
     else if (p) { const k = 1 - Math.exp(-dt * 8); this.camera.x += (p.x - this.camera.x) * k; this.camera.y += (p.y - this.camera.y) * k; }
     this._updateCamera();
-    const cx = this.camera.x, cz = this.camera.y, reach = this.viewSpan * 1.25 + this.viewSpan * (this.width / this.height) * .62 + 4;
-    const near = (x0, x1, z0, z1) => Math.hypot(Math.max(x0 - cx, 0, cx - x1), Math.max(z0 - (cz - 6), 0, (cz - 6) - z1)) < reach;
+    // Test conservative world bounds against the four sides of the actual view.
+    // Padding covers crowns, weapons, structure glows and head bars at the edge.
+    const vp = this.vp, planes = [];
+    for (const row of [0,1]) for (const sign of [-1,1]) {
+      planes.push([vp[3]+sign*vp[row],vp[7]+sign*vp[row+4],
+        vp[11]+sign*vp[row+8],vp[15]+sign*vp[row+12]]);
+    }
+    const near = (x0,x1,z0,z1) => planes.every(([x,y,z,w]) =>
+      x*(x>0 ? x1 : x0) + Math.max(y*10,-y) + z*(z>0 ? z1 : z0) + w >= 0);
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     // ground
-    const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
+    const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
     if (!this.stoneTex && quality !== 'low') {
@@ -348,7 +387,8 @@ export class Renderer3D extends GLBase {
     // gather visible units
     const units = [], seen = new Set();
     for (const e of world.entities || []) {
-      if (Math.abs(e.x - cx) > reach || Math.abs(e.y - (cz - 6)) > reach) continue;
+      const pad = Math.max(4,(e.radius || 1)*2);
+      if (!near(e.x-pad,e.x+pad,e.y-pad,e.y+pad)) continue;
       const friendly = e.team === team || e.team === 'neutral', vis = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       if (!vis && e.type !== 'tower' && e.type !== 'core') continue;
       units.push(e); seen.add(e.id);
@@ -361,7 +401,7 @@ export class Renderer3D extends GLBase {
       const st = this._state(e, dt), structure = e.type === 'tower' || e.type === 'core';
       if (st.hidden) continue;
       const r = structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5;
-      this._flat(fg, e.x, e.y, r, BLOB, [0, 0, 0, .34 * st.fade]);
+      this._flat(fg, e.x+.17*r, e.y-.17*r, r, BLOB, [0, 0, 0, .45 * st.fade], -Math.PI/4, groundY(e.x,e.y), 1.35);
       if (e.type === 'hero' && e.alive) {
         if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, e.x, e.y, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, e.x, e.y, 1.05, BLOB, [.3, 1, .4, .22]); }
         else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, e.x, e.y, 1.05, RING, c); }
@@ -437,7 +477,7 @@ export class Renderer3D extends GLBase {
     const stealth = e.invisibleTimer > 0, tint = stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
     if (e.type === 'hero' && e.alive && e.shield > 0) this._bill(fa, e.x, st.gy + 1.2, e.y, 1.7, BLOB, [1, .9, .55, .22]);
-    return 7;
+    return model.drawCalls;
   }
   _effects(world, dt, fg, fa, p) {
     const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a]; };
@@ -513,17 +553,22 @@ export class Renderer3D extends GLBase {
 }
 const IDENT = M.ident(), HIT_ADD = new Float32Array([.28, .26, .22]), STEALTH = new Float32Array([.5, .58, .9, 1]);
 
-// Hero-select stage: one hero standing on a purple-and-gold round pedestal.
+// Hero-select stage: one hero standing on a slate-and-gold round pedestal.
 export class HeroStage extends GLBase {
   constructor(canvas) {
     super(canvas, { alpha: true, premultipliedAlpha: false });
-    const g = new Geo(), gold = '#e7bd55';
-    g.color('#3a2a66').cyl(1.95, 1.75, .3, 40).color(gold).cyl(1.8, 1.78, .12, 40, 0, .3, 0).color('#6b46b8').ring(0, 1.72, 40, 0, .425, 0).color('#8a63d6').ring(1.1, 1.45, 40, 0, .43, 0)
-      .color(hex(gold, .7)).ring(1.5, 1.6, 40, 0, .435, 0).ring(.92, .98, 32, 0, .435, 0).star(.9, 5, .07, 0, .44, 0).color(hex('#fff0b8', .9)).star(.42, 5, .05, 0, .445, 0);
+    const g = new Geo(), gold = '#d9ae54';
+    g.color('#1b2442').cyl(1.95, 1.75, .3, 40).color(gold).cyl(1.8, 1.78, .12, 40, 0, .3, 0).color('#28355e').ring(0, 1.72, 40, 0, .425, 0).color('#1b2442').ring(1.1, 1.45, 40, 0, .43, 0)
+      .color(hex(gold, .7)).ring(1.5, 1.6, 40, 0, .435, 0).star(.9, 5, .07, 0, .44, 0).color(hex('#fff0b8', .9)).star(.42, 5, .05, 0, .445, 0);
     for (let i = 0; i < 12; i++) { const a = i * TAU / 12; g.color(hex(gold, .6)).ring(0, .06, 6, Math.cos(a) * 1.3, .44, Math.sin(a) * 1.3); }
-    this.pedestal = mesh(this.gl, g); this.heroId = 'fighter'; this.clock = 0;
+    this.innerRing=mesh(this.gl,new Geo().color('#ffffff',.32).ring(.92,.99,40,0,.44,0));
+    const shadow=new Geo(), up=[0,1,0], center=[.10,.452,-.10], dark=[0,0,0,.45], clear=[0,0,0,0];
+    const edge=a=>[center[0]+.64*Math.cos(a)+.42*Math.sin(a),center[1],center[2]-.64*Math.cos(a)+.42*Math.sin(a)];
+    for (let i=0;i<32;i++) shadow.tri(center,edge(i*TAU/32),edge((i+1)*TAU/32),up,up,up,dark,clear,clear);
+    this.footShadow=mesh(this.gl,shadow);
+    this.pedestal = mesh(this.gl, g); this.heroId = 'fighter'; this.accent=hex(HERO_COLOR.fighter,1); this.clock = 0;
   }
-  setHero(id) { if (id !== this.heroId) { this.heroId = id; this.spin = 0; } }
+  setHero(id) { if (id !== this.heroId) { this.heroId = id; this.accent=hex(HERO_COLOR[id] || HERO_COLOR.fighter,1); } }
   draw(dt = 1 / 60) {
     const gl = this.gl, c = this.canvas, w = Math.max(1, Math.round(c.clientWidth * Math.min(devicePixelRatio || 1, 2))), h = Math.max(1, Math.round(c.clientHeight * Math.min(devicePixelRatio || 1, 2)));
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -531,6 +576,10 @@ export class HeroStage extends GLBase {
     this.eye = [0, 2.75, 7.1]; this.vp = M.mul(M.perspective(34 * Math.PI / 180, w / h, .5, 40), M.lookAt(this.eye, [0, 1.42, 0]), new Float32Array(16));
     gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     this._useMesh(0); this._draw(this.pedestal, M.rotY(T * .15));
+    this._draw(this.innerRing,IDENT,this.accent);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    this._useMesh(1); this._draw(this.footShadow,IDENT);
+    gl.depthMask(true); gl.disable(gl.BLEND); this._useMesh(0);
     const cycle = T % 4.2, atk = cycle > 3.2 ? (cycle - 3.2) / 1.0 : -1;
     this._drawModel(this._hero(this.heroId), M.chain(M.translate(0, .43, 0), M.rotY(Math.sin(T * .5) * .45 + .2), M.scale(1.02)), { walk: 0, move: 0, atk, t: T });
     gl.bindVertexArray(null);

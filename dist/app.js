@@ -86,8 +86,14 @@ function radarSVG(values,labels){
   const grid=[14,28,42].map(r=>`<polygon points="${values.map((_,i)=>pt(i,r)).join(' ')}" fill="none" stroke="#7f95c044"/>`).join('');
   return `<svg class="radar" viewBox="-14 -6 148 132" aria-hidden="true">${grid}${values.map((_,i)=>`<line x1="60" y1="60" x2="${pt(i,42).split(',')[0]}" y2="${pt(i,42).split(',')[1]}" stroke="#7f95c033"/>`).join('')}<polygon points="${values.map((v,i)=>pt(i,42*v/5)).join(' ')}" fill="#e7bd5540" stroke="#f1cf7a" stroke-width="1.5"/>${labels.map((t,i)=>{const [x,y]=pt(i,54).split(',');return `<text x="${x}" y="${y}" font-size="9.5" fill="#b9c8e2" text-anchor="middle" dominant-baseline="middle">${t}</text>`;}).join('')}</svg>`;
 }
+const contrastInk = hex => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#0b1224';
+  const n = parseInt(m[1], 16);
+  return (((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) > 140 ? '#0b1224' : '#f8f4e8';
+};
 function renderSelected(){
-  const h=getHero(selectedHero),s=h.skills[detailSkill];$('#selection').style.setProperty('--hero',h.color);
+  const h=getHero(selectedHero),s=h.skills[detailSkill];$('#selection').style.setProperty('--hero',h.color);$('#selection').style.setProperty('--hero-ink',contrastInk(h.color));
   $('#stage-name').textContent=h.name;$('#stage-title').textContent=h.title;$('#stage-role').textContent=h.role;
   if(!heroStage&&!heroStageFailed&&webgl2Available()){try{heroStage=new HeroStage($('#hero-stage-canvas'));}catch(err){console.warn('hero stage falls back to 2D art',err);heroStageFailed=true;}}
   if(heroStage){heroStage.setHero(h.id);$('#hero-art').hidden=true;$('#hero-stage-canvas').hidden=false;}
@@ -133,7 +139,7 @@ async function startMatch(options={}){
     world.command({type:'autoBuy',enabled:settings.autoBuy});
     renderer??=makeRenderer();changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;tutorialStep=0;tutorialStart={x:world.player.x,y:world.player.y};
-    setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');$('#kill-banner').hidden=true;
+    setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
     audio.play('start');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
   }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。');changeScreen('selection');}
@@ -242,11 +248,15 @@ $('#minimap').addEventListener('pointerdown',e=>{if(panPointer!==null)return;e.p
 $('#minimap').addEventListener('pointermove',e=>{if(e.pointerId===panPointer)panMinimap(e);});
 $('#minimap').addEventListener('pointerup',endPan);$('#minimap').addEventListener('pointercancel',endPan);
 
+function setKillBannerVisible(visible){
+  $('#kill-banner').hidden=!visible;
+  $('#hud').classList.toggle('has-kill-banner',!!visible);
+}
 function showKillBanner(e,sticky=false){
   const b=killBanner(world,e);if(!b)return;const el=$('#kill-banner');
   el.className=`kill-banner ${b.tone}${b.first?' first':''}`;$('#kb-text').textContent=b.text;$('#kb-first').hidden=!b.first;
   $('#kb-killer').innerHTML=b.killerHeroId?portrait(b.killerHeroId):'';$('#kb-victim').innerHTML=b.victimHeroId?portrait(b.victimHeroId):'';
-  el.hidden=false;clearTimeout(bannerTimer);if(!sticky)bannerTimer=setTimeout(()=>{el.hidden=true;},3800);
+  setKillBannerVisible(true);clearTimeout(bannerTimer);if(!sticky)bannerTimer=setTimeout(()=>{setKillBannerVisible(false);},3800);
 }
 function updateHUD(){
   if(!world)return;const p=world.player;
@@ -257,14 +267,17 @@ function updateHUD(){
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
   $('#player-level').textContent=p.level;$('#stat-ad').textContent=Math.round(p.ad);$('#stat-armor').textContent=Math.round(p.armor);$('#stat-mr').textContent=Math.round(p.mr);$('#stat-speed').textContent=(Math.round(p.speed*10)/10).toFixed(1);
   $('#health-fill').style.width=`${clamp(p.hp/p.maxHp*100,0,100)}%`;$('#mana-fill').style.width=`${clamp(p.mp/p.maxMp*100,0,100)}%`;
+  $('#health-fill').parentElement.style.setProperty('--hp-tick',`${(1000/Math.max(1000,p.maxHp)*100).toFixed(3)}%`);
   $('#health-text').textContent=`${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)}`;$('#mana-text').textContent=`${Math.floor(p.mp)}/${Math.floor(p.maxMp)}`;
   $('#xp-fill').style.width=`${p.level>=15?100:clamp((p.xp||0)/(p.xpToNext||1)*100,0,100)}%`;
-  const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1);
-  $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1;const locked=!rank;
-    btn.classList.toggle('locked',locked);btn.classList.toggle('on-cooldown',!locked&&cd>.05);btn.classList.toggle('aiming',slot===aimSlot);btn.querySelector('.cooldown').textContent=!locked&&cd>.05?cdText(cd):'';
-    btn.setAttribute('aria-disabled',String(locked||!p.alive||cd>.05));
+  const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
+  $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;
+    const sDef=heroDef.skills[slot],baseCd=sDef?.cooldowns?.[Math.max(0,rank-1)]??sDef?.cooldown??1,maxCd=Math.max(.1,baseCd*(1-(p.cdr||0)));
+    btn.classList.toggle('locked',locked);btn.classList.toggle('on-cooldown',cooling);btn.classList.toggle('aiming',slot===aimSlot);btn.querySelector('.cooldown').textContent=cooling?cdText(cd):'';
+    btn.style.setProperty('--cd-pct',cooling?`${clamp(cd/maxCd*100,0,100).toFixed(1)}%`:'0%');
+    btn.setAttribute('aria-disabled',String(locked||!p.alive||cooling));
   });
-  for(const [id,cd] of [['flash',p.flashCooldown],['heal',p.healCooldown]]){const b=$('#'+id);b.classList.toggle('on-cooldown',cd>.05);b.querySelector('.cooldown').textContent=cd>.05?cdText(cd):'';b.setAttribute('aria-disabled',String(cd>.05||!p.alive));}
+  for(const [id,cd,maxCd] of [['flash',p.flashCooldown,110],['heal',p.healCooldown,60]]){const b=$('#'+id),cooling=cd>.05;b.classList.toggle('on-cooldown',cooling);b.querySelector('.cooldown').textContent=cooling?cdText(cd):'';b.style.setProperty('--cd-pct',cooling?`${clamp(cd/maxCd*100,0,100).toFixed(1)}%`:'0%');b.setAttribute('aria-disabled',String(cooling||!p.alive));}
   $('#recall').classList.toggle('channeling',p.recallTimer>0);
   $('#skill-controls').classList.toggle('dead',!p.alive);battle.classList.toggle('player-dead',!p.alive&&!world.winner);
   $$('#inventory button').forEach((btn,i)=>{const id=p.items[i]||'';if(btn.dataset.item!==id){btn.dataset.item=id;btn.classList.toggle('filled',!!id);btn.innerHTML=id?iconSVG(id,{color:'#e6cc8b'}):'';btn.title=id?getItem(id)?.name:'空装备栏';btn.setAttribute('aria-label',id?`${getItem(id)?.name}，查看商店`:`空装备栏 ${i+1}`);}});
@@ -272,7 +285,7 @@ function updateHUD(){
   $('#channel').hidden=!(p.recallTimer>0);if(p.recallTimer>0)$('#channel b').style.width=`${(1-p.recallTimer/5)*100}%`;
   const dead=!p.alive&&!world.winner;
   if(dead&&$('#respawn').hidden){const d=deathLines(world);$('#death-killer').textContent=d.killer;}
-  $('#respawn').hidden=!dead;if(dead)$('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';$('#kill-banner').hidden=true;}
+  $('#respawn').hidden=!dead;if(dead)$('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
   if(modalType==='shop'&&Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
   if(modalType==='scoreboard'&&world.time-lastBoard>.5){updateScoreboard();lastBoard=world.time;}
