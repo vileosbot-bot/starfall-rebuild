@@ -16,12 +16,6 @@ export function pickEntityAt(entities, renderer, sx, sy, team='blue') {
 }
 
 export function nearestAimTarget(entities, player, maxRange=14){
-  // A quick roll aims along the stick. Explicit drag/cursor casts bypass auto-aim.
-  if (player.heroId === 'marksman' && skillTap?.slot === 1) {
-    const held = skillTap.x || skillTap.y;
-    return { x: player.x + (held ? skillTap.x : Math.cos(player.facing)),
-      y: player.y + (held ? skillTap.y : Math.sin(player.facing)) };
-  }
   let target=null,distance=maxRange;
   for(const e of entities){
     if(!e.alive||e.team===player.team||e.visibleTo?.[player.team]===false||(e.invisibleTimer||0)>0||!['hero','minion','monster'].includes(e.type))continue;
@@ -29,4 +23,42 @@ export function nearestAimTarget(entities, player, maxRange=14){
     if(d<distance){distance=d;target=e;}
   }
   return target;
+}
+
+// The app samples world.input once per frame. Its live input getter reads the same
+// key set and stick immediately, including a key pressed or released this frame.
+export function movementAim(world, slot, x, y, range) {
+  const player = world.player;
+  const app = globalThis.window?.__starfall;
+  const live = app?.world === world;
+  const press = skillTap?.slot === slot ? skillTap : null;
+  const held = press ?? (live ? app.input : world.input);
+  const length = Math.hypot(held.x, held.y);
+  if (length > 0) {
+    if (player.heroId === 'assassin' && slot === 2) {
+      // This finisher needs a hero. Never acquire one behind the escape direction.
+      let target = null, bestDistance = Infinity;
+      for (const e of world.entities) {
+        if (e.type !== 'hero' || !world._validTarget(player, e)) continue;
+        const dx = e.x - player.x, dy = e.y - player.y, distance = Math.hypot(dx, dy);
+        const forward = (dx * held.x + dy * held.y) / length;
+        const lateral = Math.abs(dx * held.y - dy * held.x) / length;
+        if (forward > 0 && lateral <= e.radius && distance <= range + e.radius && distance < bestDistance) {
+          target = e; bestDistance = distance;
+        }
+      }
+      return target || null;
+    }
+    return { x: player.x + range * held.x / length, y: player.y + range * held.y / length };
+  }
+  // A quick flash has no targeting phase. Its UI coordinates may be a stale cursor.
+  const event = live && globalThis.window.event;
+  const quickCast = (press && !press.dragged) || (event && (slot === 'flash' || event.type === 'keydown' || event.type === 'click'));
+  if (!quickCast && Number.isFinite(x) && Number.isFinite(y))
+    return { x, y };
+  const units = player.heroId === 'assassin' && slot === 2
+    ? world.entities.filter(e => e.type === 'hero' && world._validTarget(player, e)) : world.entities;
+  return nearestAimTarget(units, player) || {
+    x: player.x + range * Math.cos(player.facing), y: player.y + range * Math.sin(player.facing)
+  };
 }

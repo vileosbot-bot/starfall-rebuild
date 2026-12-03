@@ -1,7 +1,7 @@
 // Multi-touch input built on Pointer Events. Every control tracks its own pointerId, so a
 // thumb holding the joystick never blocks (or is disturbed by) another finger on a button.
 
-// Only set during synchronous dispatch of an undragged touch skill release.
+// Snapshot for the skill button currently dispatching a release.
 export let skillTap = null;
 let stickDirection = { x: 0, y: 0 };
 
@@ -45,7 +45,7 @@ export function createJoystick(root, knob, { onVector = () => {}, deadzone = .14
  * or `cancel()`. Keyboard activation (Enter/Space) arrives as a click with detail 0 -> `key`.
  */
 export function bindPress(el, { down, up, drag, cancel, key, threshold = 14 } = {}) {
-  let id = null, sx = 0, sy = 0, dragged = false;
+  let id = null, sx = 0, sy = 0, dragged = false, pressDirection;
   const finish = (e, cancelled) => {
     if (id === null || e.pointerId !== id) return;
     try { el.releasePointerCapture(id); } catch {}
@@ -53,8 +53,8 @@ export function bindPress(el, { down, up, drag, cancel, key, threshold = 14 } = 
     if (cancelled) cancel?.(e);
     else {
       const previous = skillTap;
-      if (!dragged && e.pointerType === 'touch' && el.dataset.skill !== undefined)
-        skillTap = { slot: Number(el.dataset.skill), ...stickDirection };
+      if (el.dataset.skill !== undefined)
+        skillTap = { slot: Number(el.dataset.skill), ...pressDirection, dragged };
       try { up?.({ dragged, event: e }); } finally { skillTap = previous; }
     }
     dragged = false;
@@ -63,6 +63,8 @@ export function bindPress(el, { down, up, drag, cancel, key, threshold = 14 } = 
     if (id !== null || (e.pointerType === 'mouse' && e.button !== 0)) return;
     e.preventDefault(); id = e.pointerId; sx = e.clientX; sy = e.clientY; dragged = false; el.classList.add('pressed');
     try { el.setPointerCapture(id); } catch {}
+    if (el.dataset.skill !== undefined)
+      pressDirection = globalThis.window?.__starfall?.input || stickDirection;
     down?.(e);
   });
   el.addEventListener('pointermove', e => {
