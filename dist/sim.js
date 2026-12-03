@@ -1,6 +1,10 @@
 // Original deterministic simulation for the Starfall web recreation.
 // Numeric rules were independently transcribed from the public reference.
 
+import { movementAim } from './controls.js';
+
+const MOBILITY_SLOTS = { tank: [0, 2], fighter: [1], marksman: [1], assassin: [0, 2] };
+
 export const HEROES = [
   {
     "id": "tank",
@@ -2820,7 +2824,8 @@ export class World {
   }
   _stop(e) { e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
   _moveSpeed(e) {
-    const slow = e.slowTimer > 0 && (e._spinUntil || 0) <= this.time ? e.slowAmount : 0;
+    const shieldSlow = e._shieldSlowUntil > this.time ? HERO_BY_ID.get('tank').passive.values.slow : 0;
+    const slow = e._spinUntil > this.time ? 0 : Math.max(shieldSlow, e.slowTimer > 0 ? e.slowAmount : 0);
     const haste = e.hasteTimer > 0 ? e.hasteAmount : 0;
     const gale = e.heroId === 'marksman' && e._passiveUntil > this.time && e._passiveStacks >= 5 ? .1 : 0;
     return e.speed * (1 - slow) * (1 + haste + gale);
@@ -2845,8 +2850,8 @@ export class World {
     e.facing = Math.atan2(y, x); e.moving = true;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
-    let dx = x - e.x, dy = y - e.y, length = Math.hypot(dx, dy);
-    if (length < .01) { dx = Math.cos(e.facing); dy = Math.sin(e.facing); length = 1; }
+    const dx = x - e.x, dy = y - e.y, length = Math.hypot(dx, dy);
+    if (length < 1e-8) return { x: e.x, y: e.y };
     const travel = Math.min(length, maxRange), start = { x: e.x, y: e.y };
     const end = { ...start }, steps = Math.ceil(travel / .25);
     for (let i = 1; i <= steps; i++) {
@@ -2885,7 +2890,14 @@ export class World {
         if (!this._validTarget(h, target)) return { ok: false, message: '附近没有可攻击目标' };
         this._cancelRecall(h); h.targetId = target.id; h._attackOrder = true; return { ok: true };
       }
-      case 'cast': return this._cast(h, command.slot, command.x, command.y);
+      case 'cast': {
+        const { slot } = command;
+        if (!MOBILITY_SLOTS[h.heroId]?.includes(slot)) return this._cast(h, slot, command.x, command.y);
+        const range = HERO_BY_ID.get(h.heroId).skills[slot].range;
+        const aim = movementAim(this, slot, command.x, command.y, range);
+        if (!aim) return { ok: false, message: '移动方向上没有敌方英雄' };
+        return this._cast(h, slot, aim.x, aim.y);
+      }
       case 'recall': {
         if (h.recallTimer > 0) return { ok: false, message: '正在回城' };
         this._stop(h); h._attackOrder = false; h.targetId = null; h.recallTimer = 5;
@@ -2893,7 +2905,10 @@ export class World {
         return { ok: true, message: '保持原地 5 秒以回城' };
       }
       case 'heal': return this._healAbility(h);
-      case 'flash': return this._flash(h, command.x, command.y);
+      case 'flash': {
+        const aim = movementAim(this, 'flash', command.x, command.y, 5);
+        return this._flash(h, aim.x, aim.y);
+      }
       default: return { ok: false, message: '未知指令' };
     }
   }
@@ -2924,6 +2939,27 @@ export class World {
       return Math.atan2(this.input.y, this.input.x);
     return h.facing;
   }
+  _flashEnd(h, x, y, angle) {
+    const desired = { x, y }, radius = Math.min(h.radius, .7);
+    if (terrainFree(x, y, radius)) return desired;
+
+    // Include the straight-line landing, then look for a closer walkable node
+    // beside the obstructed endpoint. Never exceed range or move backwards.
+    const along = this._dashEnd(h, x, y, 5, true);
+    let best = distance(along, h) > .001 ? along : null;
+    let bestError = best ? distance(best, desired) : Infinity;
+    const grid = getNavigation(), forwardX = Math.cos(angle), forwardY = Math.sin(angle);
+    const firstX = grid.origin + Math.ceil((h.x - 5 - grid.origin) / grid.cell) * grid.cell;
+    const firstY = grid.origin + Math.ceil((h.y - 5 - grid.origin) / grid.cell) * grid.cell;
+    for (let px = firstX; px <= h.x + 5; px += grid.cell) {
+      for (let py = firstY; py <= h.y + 5; py += grid.cell) {
+        const dx = px - h.x, dy = py - h.y, error = Math.hypot(px - x, py - y);
+        if (error >= bestError || dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
+        if (terrainFree(px, py, radius)) { best = { x: px, y: py }; bestError = error; }
+      }
+    }
+    return best;
+  }
   _flash(h, x, y) {
     if (h.flashCooldown > 0) return { ok: false, message: `闪现还有 ${Math.ceil(h.flashCooldown)} 秒` };
     const angle = this._mobilityAngle(h, x, y);
@@ -2931,8 +2967,10 @@ export class World {
     if (h._roll) {
       h._roll.next = { type: 'flash', dx: x - h.x, dy: y - h.y }; return { ok: true };
     }
+    const end = this._flashEnd(h, x, y, angle);
+    if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
     this._cancelRecall(h); h.flashCooldown = 110;
-    this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, x, y, 5, true);
+    this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, end.x, end.y, 5, true);
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
   }
   _purchase(h, id) {
@@ -3007,12 +3045,13 @@ export class World {
     this._effect('cast', h, { life: .45, color: h.color, radius: Math.max(1.5, def.radius || 1.5), slot });
     const v = name => skillValue(def, name, rank);
     const damage = v('damage') + v('adRatio') * h.ad + v('apRatio') * h.ap + v('hpRatio') * h.maxHp;
-    if (h.heroId === 'fighter') h._empoweredUntil = this.time + 4;
+    if (h.heroId === 'fighter') h._empoweredUntil = this.time + HERO_BY_ID.get('fighter').passive.values.window;
     if (h.heroId === 'tank') {
       if (slot === 0) {
         const intended = { x: h.x + dx / length * def.range, y: h.y + dy / length * def.range };
         const blocker = this._lineTargets(h, h, intended, def.width).filter(e => e.type === 'hero').sort((a, b) => distance(h, a) - distance(h, b))[0];
-        const destination = blocker || intended;
+        const travel = blocker ? clamp(((blocker.x - h.x) * dx + (blocker.y - h.y) * dy) / length, 0, def.range) : def.range;
+        const destination = { x: h.x + dx / length * travel, y: h.y + dy / length * travel };
         const line = this._dash(h, destination.x, destination.y, def.range);
         this._circleDamage(h, h, v('impactRadius'), damage, 'physical', { stun: v('knockup') });
         this._effect('ring', line.end, { team: h.team, color: h.color, radius: v('impactRadius'), life: .55 });
@@ -3101,12 +3140,20 @@ export class World {
     if (status.stun) e.stunTimer = Math.max(e.stunTimer, status.stun);
     if (status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
     if (h.items?.includes('winter_scepter')) { e.slowAmount = Math.max(e.slowAmount, .2); e.slowTimer = Math.max(e.slowTimer, 1); }
-    if (h.heroId === 'mage' && amount > 0) {
-      e._marks ||= new Map(); let mark = e._marks.get(h.id); if (!mark || mark.until < this.time) mark = { count: 0, until: this.time + 5 };
-      mark.count++; mark.until = this.time + 5;
-      if (mark.count >= 3) { mark.count = 0; e.stunTimer = Math.max(e.stunTimer, .75); this._damage(h, e, e.type === 'hero' ? e.maxHp * .06 : Math.min(300, e.maxHp * .06), 'magic', 'passive'); }
-      e._marks.set(h.id, mark);
+  }
+  _markResonance(h, e) {
+    const v = HERO_BY_ID.get('mage').passive.values;
+    e._marks ||= new Map();
+    const previous = e._marks.get(h.id);
+    const count = (previous && previous.until > this.time ? previous.count : 0) + 1;
+    if (count < v.stacks) {
+      e._marks.set(h.id, { count, until: this.time + v.duration });
+      return;
     }
+    e._marks.delete(h.id);
+    if (e.variant !== 'abyss_drake' && e.variant !== 'star_colossus') e.stunTimer = Math.max(e.stunTimer, v.stun);
+    const damage = e.maxHp * v.hpRatio;
+    this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
   }
   _addZone(h, center, radius, duration, interval, amount, dtype, status, style, follow = false, delay = 0) {
     this._zones.push({ sourceId: h.id, x: center.x, y: center.y, radius, until: this.time + duration, next: this.time + delay, interval, amount, dtype, status, style, follow, remaining: Math.max(1, Math.round((duration - delay) / interval)), team: h.team });
@@ -3117,7 +3164,11 @@ export class World {
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source) {
-      if (source.heroId === 'assassin') { if (target.hp / target.maxHp < .4) amount *= 1.18; if (target.type === 'monster') amount *= 1.25; }
+      if (!structure && source.heroId === 'assassin') {
+        const v = HERO_BY_ID.get('assassin').passive.values;
+        if (target.hp < target.maxHp * v.threshold) amount *= 1 + v.bonus;
+        if (target.type === 'monster') amount *= 1 + v.monsterBonus;
+      }
       if (!structure && source.items?.includes('starfall_blade') && target.hp / target.maxHp < .5) amount *= 1.15;
       if (this._blessing[source.team] > this.time && source.type === 'hero') amount *= 1.15;
     }
@@ -3153,6 +3204,7 @@ export class World {
       target.shield += 600 + target.level * 60; target.shieldTimer = Math.max(target.shieldTimer, 4); target._shieldProcAt = this.time + 60;
     }
     if (target.hp <= 0) this._kill(target, source);
+    else if (!structure && reason === 'skill' && source?.heroId === 'mage') this._markResonance(source, target);
     return hpDamage;
   }
   _earnGold(h, amount) { const value = Math.round(amount); h.gold += value; h.goldEarned += value; }
@@ -3169,8 +3221,12 @@ export class World {
   }
   _kill(target, source) {
     target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; this._stop(target);
+    target._marks?.clear();
+    target._shieldSlowUntil = 0;
     this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
     if (target.type === 'hero') {
+      target._passiveHits = target._empoweredUntil = 0;
+      if (target.heroId === 'assassin') this.effects = this.effects.filter(fx => !(fx.shadow && fx.followId === target.id));
       if (target.heroId === 'marksman') {
         target._roll = null;
         target._passiveStacks = target._passiveUntil = target._critUntil = target.hasteTimer = 0;
@@ -3189,7 +3245,15 @@ export class World {
         for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length); }
         const xpHeroes = [...new Set([killer, ...assists, ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.team === killer.team)])];
         for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
-        for (const h of [killer, ...assists]) if (h.heroId === 'assassin') { h.cooldowns[0] = 0; h.cooldowns[1] = 0; if (h.alive) h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .08); }
+        for (const h of [killer, ...assists]) if (h.heroId === 'assassin') {
+          h.cooldowns[0] = h.cooldowns[1] = 0;
+          if (h.alive) {
+            h.hp = Math.min(h.maxHp, h.hp + h.maxHp * HERO_BY_ID.get('assassin').passive.values.healHpRatio);
+            const shadow = this.effects.find(fx => fx.shadow && fx.followId === h.id);
+            if (shadow) shadow.life = shadow.maxLife;
+            else this._effect('heal', h, { followId: h.id, shadow: true, life: 3, color: h.color });
+          }
+        }
         const prefix = first ? '首杀 · ' : killer._multiKill >= 2 ? `${['', '', '双杀', '三杀', '四杀', '五杀'][Math.min(5, killer._multiKill)]} · ` : '';
         this._event('kill', `${prefix}${killer.name} 击败 ${target.name}`, killer.team, { killerId: killer.id, victimId: target.id, bounty, firstBlood: first });
       } else this._event('kill', `${target.name} 阵亡`, OTHER[target.team], { victimId: target.id });
@@ -3250,11 +3314,6 @@ export class World {
       critical = source._critUntil > this.time || this.random() < source.critChance;
       if (critical) raw *= source.critDamage;
       source._critUntil = 0;
-      if (source.heroId === 'fighter' && source._empoweredUntil > this.time) {
-        raw += 80 + source.ad * .5; source._empoweredUntil = 0;
-        source.hp = Math.min(source.maxHp, source.hp + source.maxHp * .05);
-        this._effect('heal', source, { life: .4, color: '#86e89e' });
-      }
     }
     const ranged = source.range > 3;
     if (ranged) {
@@ -3280,16 +3339,29 @@ export class World {
         source._critUntil = 0;
       }
     }
+    const heavyAxe = !structure && source.heroId === 'fighter' && source._empoweredUntil > this.time
+      ? HERO_BY_ID.get('fighter').passive.values : null;
+    const shield = !structure && source.heroId === 'tank' ? HERO_BY_ID.get('tank').passive.values : null;
+    // Capture the third hit's damage before a last hit can level the attacker or thorns can kill it.
+    const shieldDamage = shield && source._passiveHits === shield.hits - 1 ? source.maxHp * shield.hpRatio : 0;
+    if (heavyAxe) raw += heavyAxe.damage + source.ad * heavyAxe.adRatio;
     this._damage(source, target, raw, dtype, 'attack');
+    if (shieldDamage) this._damage(source, target, shieldDamage, 'magic', 'passive');
+    if (heavyAxe && source.alive) {
+      source._empoweredUntil = 0;
+      source.hp = Math.min(source.maxHp, source.hp + source.maxHp * heavyAxe.healHpRatio);
+      this._effect('heal', source, { life: .4, color: '#86e89e' });
+    }
     if (source.heroId === 'marksman' && source.alive) {
       source._passiveStacks = source._passiveUntil > this.time ? Math.min(5, source._passiveStacks + 1) : 1;
       source._passiveUntil = this.time + 3;
     }
-    if (!target.alive) return;
-    if (source.heroId === 'tank') {
-      source._passiveHits++;
-      if (source._passiveHits % 3 === 0 && !structure) { this._damage(source, target, source.maxHp * .04, 'magic', 'passive'); target.slowAmount = .3; target.slowTimer = 1; this._effect('ring', target, { radius: 1.6, life: .35, color: '#e3bf75' }); }
+    if (shield && source.alive && ++source._passiveHits === shield.hits) {
+      source._passiveHits = 0;
+      if (target.alive && !(target._spinUntil > this.time)) target._shieldSlowUntil = this.time + shield.slowDur;
+      this._effect('ring', target, { radius: 1.6, life: .35, color: '#e3bf75' });
     }
+    if (!target.alive) return;
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
     if (!structure && source._burnUntil > this.time) {
       target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
@@ -3376,7 +3448,7 @@ export class World {
       e._burn.next += 1; const source = this.getEntity(e._burn.sourceId); this._damage(source, e, e._burn.damage, 'true', 'burn');
     }
     if (e._burn?.until < this.time) e._burn = null;
-    if (e._marks) for (const [id, mark] of e._marks) if (mark.until < this.time) e._marks.delete(id);
+    if (e._marks) for (const [id, mark] of e._marks) if (mark.until <= this.time) e._marks.delete(id);
   }
   _tickHero(h, dt) {
     h.gold += 3.9 * dt; h.goldEarned += 3.9 * dt;

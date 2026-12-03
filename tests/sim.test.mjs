@@ -219,3 +219,255 @@ test('short aim gives a full roll and flash; landing grants the roll buffs', () 
   assert.equal(h.flashCooldown, 110);
   assert.equal(h.invulnerableTimer, 0);
 });
+
+test('one attack order sustains Li Guang’s combo and the sixth impact changes both HP and damage text', () => {
+  const w = fixture({ heroId: 'marksman' }), h = w.player, t = enemy(w);
+  colocate(w, h, t);
+  t.hpRegen = 0;
+  t._buyTimer = Infinity;
+  assert.ok(w.command({ type: 'attack', targetId: t.id }).ok);
+  const hits = [];
+  for (let frame = 0; frame < 210 && hits.length < 7; frame++) {
+    const before = t.hp;
+    w.step(1 / 30);
+    if (before > t.hp) {
+      const damage = before - t.hp;
+      const text = w.effects.filter(e => e.kind === 'text').at(-1);
+      assert.equal(text.text, String(Math.round(damage)));
+      hits.push(damage);
+    }
+  }
+  const reduction = 600 / (600 + t.armor);
+  assert.equal(hits.length, 7);
+  hits.forEach((damage, i) => {
+    const expected = (h.ad + (i >= 5 ? 20 + 4 * h.level : 0)) * reduction;
+    assert.ok(Math.abs(damage - expected) < 1e-8);
+  });
+  assert.ok(hits[5] > hits[4]);
+});
+
+for (const hero of HEROES) {
+  test(hero.name + ' flashes five units along held input, then auto-aims when idle', () => {
+    const w = fixture({ heroId: hero.id }), h = w.player, t = enemy(w);
+    colocate(w, h, t, 0, 0, 2, 0);
+    w.input = { x: -.3, y: -.4 };
+    assert.ok(w.command({ type: 'flash', x: t.x, y: t.y }).ok);
+    assert.ok(Math.hypot(h.x + 3, h.y + 4) < 1e-8);
+    assert.equal(h.flashCooldown, 110);
+    assert.equal(h.invulnerableTimer, 0);
+    assert.equal(w.command({ type: 'flash' }).ok, false);
+    w.input = { x: 0, y: 0 };
+    h.x = h.y = h.flashCooldown = 0;
+    assert.ok(w.command({ type: 'flash' }).ok);
+    assert.ok(Math.hypot(h.x - 5, h.y) < 1e-8);
+    t.visibleTo.blue = false;
+    h.x = h.y = h.flashCooldown = 0;
+    h.facing = Math.PI / 2;
+    assert.ok(w.command({ type: 'flash' }).ok);
+    assert.ok(Math.hypot(h.x, h.y - 5) < 1e-8);
+  });
+}
+
+test('flash uses a legal landing beside a blocked endpoint and preserves cooldown at a sealed boundary', () => {
+  for (const hero of HEROES) {
+    const w = fixture({ heroId: hero.id }), h = w.player;
+    h.x = -41.45; h.y = 35; w.input.x = -1;
+    assert.ok(w.command({ type: 'flash' }).ok);
+    assert.ok(h.x < -45.5 && h.y > 35.7);
+    assert.ok(Math.hypot(h.x + 41.45, h.y - 35) <= 5);
+    h.x = -MAP.bound + Math.min(.7, h.radius); h.y = h.flashCooldown = 0;
+    assert.equal(w.command({ type: 'flash' }).ok, false);
+    assert.equal(h.flashCooldown, 0);
+  }
+});
+
+for (const [id, slot] of [['tank', 0], ['tank', 2], ['fighter', 1], ['marksman', 1], ['assassin', 0]]) {
+  test(id + '/' + slot + ' follows escape input and quick-casts toward the nearest enemy when idle', () => {
+    for (const held of [true, false]) {
+      const w = fixture({ heroId: id }), h = w.player, t = enemy(w);
+      h.skillLevels[slot] = 1;
+      colocate(w, h, t, 0, 0, 3, id === 'tank' && slot === 0 ? .5 : 0);
+      h.facing = Math.PI;
+      w.input.x = held ? -1 : 0;
+      const aim = held ? { x: t.x, y: t.y } : {};
+      assert.ok(w.command({ type: 'cast', slot, ...aim }).ok);
+      w.input.x = 0;
+      if (id === 'marksman') advance(w, 6/30);
+      const range = HEROES.find(hero => hero.id === id).skills[slot].range;
+      if (held) assert.ok(Math.hypot(h.x + range, h.y) < 1e-8);
+      else assert.ok(h.x > 2.9 && Math.abs(h.y - h.x * t.y / t.x) < 1e-8);
+    }
+  });
+}
+
+test('tank charge stays on its axis at an off-centre impact; assassin finisher requires a hero along the held direction', () => {
+  const w = fixture({ heroId: 'tank' }), h = w.player;
+  colocate(w, h, enemy(w), 0, 0, 3, .6);
+  w.input.x = 1;
+  assert.ok(w.command({ type: 'cast', slot: 0 }).ok);
+  assert.equal(h.x, 3); assert.equal(h.y, 0);
+  const a = fixture({ heroId: 'assassin' }), attacker = a.player, t = enemy(a);
+  colocate(a, attacker, t);
+  attacker.skillLevels[2] = 1; a.input.x = -1;
+  assert.equal(a.command({ type: 'cast', slot: 2, x: t.x, y: t.y }).ok, false);
+  assert.equal(attacker.x, 0); assert.equal(attacker.cooldowns[2], 0);
+  colocate(a, attacker, t, 0, 0, -4, 0);
+  assert.ok(a.command({ type: 'cast', slot: 2, x: 2, y: 0 }).ok);
+  assert.equal(attacker.x, -4);
+});
+
+test('battle keyboard and two-finger skill buttons use input at press time', async t => {
+  const { serveDist, launch, openGame, startFrozen } = await import('./browser-harness.mjs');
+  const { browser, skip } = await launch();
+  if (skip) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    const { page, errors } = await openGame(browser, server.url, { width: 844, height: 390, touch: true, query: '?renderer=2d' });
+    await startFrozen(page, { heroId: 'fighter' });
+    const reset = () => page.evaluate(() => {
+      const w = window.__starfall.world, h = w.player;
+      h.x = h.y = 0; h.facing = Math.PI; h.skillLevels[1] = 1;
+      h.cooldowns[1] = h.flashCooldown = h._castingUntil = 0; h.mp = h.maxMp;
+      const target = w.entities.find(e => e.type === 'hero' && e.team === 'red');
+      target.x = 2; target.y = 0; target.visibleTo.blue = true;
+      w._buildGrid();
+    });
+    const x = () => page.evaluate(() => window.__starfall.world.player.x);
+    for (const key of ['ArrowLeft', 'a']) {
+      await reset();
+      await page.keyboard.down(key);
+      await page.keyboard.press('e'); await page.keyboard.press('e');
+      assert.equal(await x(), -5.5);
+      await page.keyboard.up(key);
+      await reset();
+      await page.keyboard.press('f');
+      assert.equal(await x(), 5);
+    }
+    await reset();
+    const result = await page.evaluate(() => {
+      const stick = document.querySelector('#joystick'), skill = document.querySelector('[data-skill="1"].sk-skill');
+      const rect = stick.getBoundingClientRect(), cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+      const send = (el, type, id, x, y) => el.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerType: 'touch', pointerId: id, clientX: x, clientY: y
+      }));
+      send(stick, 'pointerdown', 21, cx - rect.width * .4, cy);
+      send(skill, 'pointerdown', 22, 10, 10);
+      send(stick, 'pointerup', 21, cx, cy);
+      send(skill, 'pointerup', 22, 10, 10);
+      return window.__starfall.world.player.x;
+    });
+    assert.equal(result, -5.5);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); await server.close(); }
+});
+
+function strike(w, target) {
+  const h = w.player;
+  colocate(w, h, target, target.x - 1, target.y, target.x, target.y);
+  h.attackTimer = 0;
+  const hp = target.hp;
+  assert.ok(w._basicAttack(h, target));
+  return hp - target.hp;
+}
+
+test('Fan Kuai counts last hits, preserves charges on towers and slows on the third unit hit', () => {
+  const w = fixture({ heroId: 'tank' }), h = w.player, t = enemy(w);
+  h.critChance = 0;
+  t.armor = 0; t.mr = 600;
+  w._spawnMinion({ variant: 'melee', team: 'red', lane: 'mid', x: 0, y: 0 });
+  const minion = w.entities.at(-1);
+  minion.hp = 1;
+  assert.equal(strike(w, minion), 1);
+  assert.equal(strike(w, t), h.ad);
+  strike(w, tower(w, 'red', 'mid', 1));
+  w.time += 30;
+  assert.equal(strike(w, t), h.ad + h.maxHp * .04 / 2);
+  assert.equal(w._moveSpeed(t), t.speed * .7);
+  w.time += 1;
+  assert.equal(w._moveSpeed(t), t.speed);
+  assert.equal(strike(w, t), h.ad);
+  w._kill(h, null);
+  assert.equal(h._passiveHits, 0);
+});
+
+test('Cheng Yaojin keeps the heavy axe on towers and heals on its first eligible hit within four seconds', () => {
+  const w = fixture({ heroId: 'fighter' }), h = w.player, t = enemy(w);
+  h.hp = 1000; h.critChance = 0; t.armor = 0;
+  const cast = () => {
+    h.cooldowns[0] = 0;
+    assert.ok(w.command({ type: 'cast', slot: 0, x: h.x + 2, y: h.y }).ok);
+  };
+  cast();
+  w.time += 1;
+  strike(w, tower(w, 'red', 'mid', 1));
+  assert.equal(h.hp, 1000);
+  assert.equal(strike(w, t), h.ad + 80 + h.ad * .5);
+  assert.equal(h.hp, 1000 + h.maxHp * .05);
+  assert.equal(strike(w, t), h.ad);
+  cast();
+  w.time += 4;
+  assert.equal(strike(w, t), h.ad);
+  assert.equal(h.hp, 1000 + h.maxHp * .05);
+});
+
+test('Wang Zhaojun refreshes marks on skill hits, bursts at three, and respects expiry and epic stun immunity', () => {
+  const w = fixture(), h = w.player, t = enemy(w);
+  const spell = unit => {
+    colocate(w, h, unit, 0, 0, 2, 0);
+    h.cooldowns[0] = 0; h.mp = h.maxMp;
+    const hp = unit.hp;
+    assert.ok(w.command({ type: 'cast', slot: 0, x: 2, y: 0 }).ok);
+    return hp - unit.hp;
+  };
+  t.hp = t.maxHp = 10000; t.mr = 0;
+  const base = spell(t);
+  w.time += 4;
+  assert.equal(spell(t), base);
+  w.time += 5;
+  assert.equal(spell(t), base);
+  w.time += 4;
+  assert.equal(spell(t), base);
+  w.time += 4;
+  assert.equal(spell(t), base + 600);
+  assert.equal(t.stunTimer, .75);
+  for (const variant of ['abyss_drake', 'star_colossus']) {
+    w._spawnCamp(w._camps.find(c => c.variant === variant));
+    const epic = w.entities.at(-1);
+    epic.mr = 0;
+    for (const expected of [base, base, base + 300]) {
+      w.time += 1;
+      assert.equal(spell(epic), expected);
+    }
+    assert.equal(epic.stunTimer, 0);
+  }
+});
+
+test('Jing Ke excludes structures, combines monster and low-health bonuses and refreshes on assist or kill', () => {
+  const w = fixture({ heroId: 'assassin' }), h = w.player, t = enemy(w);
+  const building = tower(w, 'red', 'mid', 1);
+  const hit = unit => w._damage(h, unit, 100, 'true');
+  const towerDamage = hit(building);
+  building.hp = building.maxHp * .3;
+  assert.equal(hit(building), towerDamage);
+  w._spawnCamp(w._camps[0]);
+  const monster = w.entities.at(-1);
+  monster.hp = monster.maxHp * .4;
+  assert.equal(hit(monster), 125);
+  assert.equal(hit(monster), 147.5);
+  w._gainXp(h, 100000);
+  const ally = w.entities.find(e => e.team === h.team && e.type === 'hero' && e !== h);
+  for (const killer of [ally, h]) {
+    const victim = w.entities.find(e => e.team === t.team && e.type === 'hero' && e.alive);
+    h.cooldowns = [5, 6, 7]; h.hp = 1000;
+    hit(victim);
+    w._damage(killer, victim, 100000, 'true');
+    assert.deepEqual(h.cooldowns, [0, 0, 7]);
+    assert.equal(h.hp, 1000 + h.maxHp * .08);
+    const shadows = w.effects.filter(fx => fx.shadow && fx.followId === h.id);
+    assert.equal(shadows.length, 1);
+    assert.equal(shadows[0].life, 3);
+    w._advanceEffects(1);
+  }
+  w._advanceEffects(2);
+  assert.ok(!w.effects.some(fx => fx.shadow));
+});
