@@ -169,7 +169,8 @@ function marksman() { // 李广: teal coat, cream trousers, long bow and quiver
   g.head.color('#2b2422').sphere(.12, .12, .12, 0, HEAD_Y + .5, -.08, 5, 4).color('#eaf7f0').at(M.chain(M.translate(.1, HEAD_Y + .52, -.1), M.rotZ(-.5))).cyl(.03, 0, .4, 5).at(null); // topknot + feather
   g.body.color(leather).at(M.chain(M.translate(.22, .75, -.36), M.rotZ(.35))).cyl(.11, .12, .62, 8).color('#eaf7f0').cyl(.09, .02, .16, 6, 0, .62, 0).at(null); // quiver
   cape(g, teal, '#1f5f5c', .7, .8);
-  const h = hand(-1), m = M.chain(M.translate(h[0], h[1], h[2] + .08));
+  // Put the centre of the curved stave in the palm and counter the raised arm.
+  const h = hand(-1), m = M.chain(M.translate(...h), M.rotX(1.4), M.translate(0, 0, -.4));
   const seg = 9; g.armL.color('#8a5a2c');
   for (let i = 0; i < seg; i++) { // bow arc in the Y-Z plane
     const a0 = -1.15 + 2.3 * i / seg, a1 = -1.15 + 2.3 * (i + 1) / seg, r = .95, y0 = Math.sin(a0) * r, z0 = Math.cos(a0) * r - .55, y1 = Math.sin(a1) * r, z1 = Math.cos(a1) * r - .55;

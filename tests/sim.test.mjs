@@ -166,3 +166,56 @@ test('all fifteen hero abilities execute without nonfinite state', () => {
     if (!(def.id === 'marksman' && slot === 1)) assert.ok(target.hp < target.maxHp || h.shield > 0, `${def.id}/${slot} did not affect its target`);
   }
 });
+
+test('Li Guang gains stacks on impact including last hits, with bonus damage only after five', () => {
+  const w = fixture({ heroId: 'marksman' }), h = w.player, target = enemy(w);
+  colocate(w, h, target, 0, 0, 2, 0);
+  target.armor = 0; target.hp = target.maxHp = 10000;
+  h.critChance = 0;
+  const shoot = unit => {
+    h.attackTimer = 0;
+    assert.ok(w._basicAttack(h, unit));
+    const before = unit.hp;
+    w.time += .1; w._processPending();
+    return before - unit.hp;
+  };
+  for (let hit = 1; hit <= 5; hit++) {
+    assert.equal(shoot(target), h.ad);
+    assert.equal(h._passiveStacks, hit);
+  }
+  assert.equal(shoot(target), h.ad + 20 + 4 * h.level);
+  assert.equal(h._passiveStacks, 5);
+  w.time = h._passiveUntil - .05; // The stack expires while the arrow is in flight.
+  assert.equal(shoot(target), h.ad);
+  assert.equal(h._passiveStacks, 1);
+  target.hp = 1;
+  assert.equal(shoot(target), 1);
+  assert.equal(h._passiveStacks, 2);
+  const building = tower(w, 'red', 'mid', 1);
+  h.x = building.x - 1; h.y = building.y;
+  building.visibleTo.blue = true;
+  h._critUntil = w.time + 4;
+  shoot(building);
+  assert.equal(h._passiveStacks, 3);
+  assert.ok(h._critUntil > w.time, 'buildings preserve the empowered arrow');
+  w._kill(h, null);
+  assert.equal(h._passiveStacks, 0);
+  assert.equal(h._critUntil, 0);
+});
+
+test('short aim gives a full roll and flash; landing grants the roll buffs', () => {
+  const w = fixture({ heroId: 'marksman' }), h = w.player;
+  h.x = h.y = 0; h.skillLevels[1] = 1;
+  assert.ok(w.command({ type: 'cast', slot: 1, x: .2, y: 0 }).ok);
+  w.step(1/30);
+  assert.ok(Math.abs(h.x - 26/30) < 1e-8);
+  assert.equal(h._critUntil, 0);
+  advance(w, 5/30);
+  assert.equal(h.x, 5);
+  assert.equal(h.hasteTimer, 2);
+  assert.equal(h._critUntil, w.time + 4);
+  assert.ok(w.command({ type: 'flash', x: 4.9, y: 0 }).ok);
+  assert.ok(Math.abs(h.x) < 1e-8);
+  assert.equal(h.flashCooldown, 110);
+  assert.equal(h.invulnerableTimer, 0);
+});
