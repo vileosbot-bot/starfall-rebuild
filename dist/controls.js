@@ -1,3 +1,5 @@
+import { skillTap } from './touch.js';
+
 /** Pick the visible rendered body, including its elevation above the ground. */
 export function pickEntityAt(entities, renderer, sx, sy, team='blue') {
   let chosen=null,best=Infinity;
@@ -14,6 +16,12 @@ export function pickEntityAt(entities, renderer, sx, sy, team='blue') {
 }
 
 export function nearestAimTarget(entities, player, maxRange=14){
+  // A quick roll aims along the stick. Explicit drag/cursor casts bypass auto-aim.
+  if (player.heroId === 'marksman' && skillTap?.slot === 1) {
+    const held = skillTap.x || skillTap.y;
+    return { x: player.x + (held ? skillTap.x : Math.cos(player.facing)),
+      y: player.y + (held ? skillTap.y : Math.sin(player.facing)) };
+  }
   let target=null,distance=maxRange;
   for(const e of entities){
     if(!e.alive||e.team===player.team||e.visibleTo?.[player.team]===false||(e.invisibleTimer||0)>0||!['hero','minion','monster'].includes(e.type))continue;

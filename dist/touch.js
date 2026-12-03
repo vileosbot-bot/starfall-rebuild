@@ -1,6 +1,10 @@
 // Multi-touch input built on Pointer Events. Every control tracks its own pointerId, so a
 // thumb holding the joystick never blocks (or is disturbed by) another finger on a button.
 
+// Only set during synchronous dispatch of an undragged touch skill release.
+export let skillTap = null;
+let stickDirection = { x: 0, y: 0 };
+
 /**
  * Virtual joystick. Owns exactly one pointerId while held; other pointers are ignored.
  * onVector({x,y}) receives a vector with length 0..1 (screen axes: +x right, +y down).
@@ -9,7 +13,7 @@ export function createJoystick(root, knob, { onVector = () => {}, deadzone = .14
   const state = { pointerId: null, x: 0, y: 0 };
   const set = (x, y, px = 0, py = 0) => {
     state.x = x; state.y = y; knob.style.transform = `translate(${px.toFixed(1)}px,${py.toFixed(1)}px)`;
-    root.classList.toggle('active', state.pointerId !== null); onVector({ x, y });
+    root.classList.toggle('active', state.pointerId !== null); stickDirection = { x, y }; onVector({ x, y });
   };
   const update = e => {
     const b = root.getBoundingClientRect(), dx = e.clientX - (b.left + b.width / 2), dy = e.clientY - (b.top + b.height / 2);
@@ -46,7 +50,13 @@ export function bindPress(el, { down, up, drag, cancel, key, threshold = 14 } = 
     if (id === null || e.pointerId !== id) return;
     try { el.releasePointerCapture(id); } catch {}
     id = null; el.classList.remove('pressed');
-    if (cancelled) cancel?.(e); else up?.({ dragged, event: e });
+    if (cancelled) cancel?.(e);
+    else {
+      const previous = skillTap;
+      if (!dragged && e.pointerType === 'touch' && el.dataset.skill !== undefined)
+        skillTap = { slot: Number(el.dataset.skill), ...stickDirection };
+      try { up?.({ dragged, event: e }); } finally { skillTap = previous; }
+    }
     dragged = false;
   };
   el.addEventListener('pointerdown', e => {

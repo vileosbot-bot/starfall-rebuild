@@ -2793,9 +2793,12 @@ export class World {
     const oldHp = h.maxHp, oldMp = h.maxMp;
     const sum = { hp: 0, mana: 0, ad: 0, ap: 0, apPct: 0, armor: 0, mr: 0, attackSpeedPct: 0, moveSpeed: 0, cdr: 0, critChance: 0, critDamage: 0, armorPen: 0, magicPen: 0, lifesteal: 0 };
     for (const id of h.items) { const item = ITEM_BY_ID.get(id); if (item) for (const [k, v] of Object.entries(item.stats)) sum[k] = (sum[k] || 0) + v; }
+    const levelAttackSpeed = b.attackSpeed * (1 + g.attackSpeedPct * level);
+    const equippedAttackSpeed = h.heroId === 'marksman' ? levelAttackSpeed * (1 + sum.attackSpeedPct)
+      : b.attackSpeed * (1 + g.attackSpeedPct * level + sum.attackSpeedPct);
     Object.assign(h, { maxHp: b.hp + g.hp * level + sum.hp, maxMp: b.mp + g.mana * level + sum.mana,
       ad: b.ad + g.ad * level + sum.ad, ap: sum.ap * (1 + sum.apPct), armor: b.armor + g.armor * level + sum.armor,
-      mr: b.mr + g.mr * level + sum.mr, attackSpeed: Math.min(2.5, b.attackSpeed * (1 + g.attackSpeedPct * level + sum.attackSpeedPct)),
+      mr: b.mr + g.mr * level + sum.mr, attackSpeed: Math.min(2.5, equippedAttackSpeed),
       speed: b.speed + sum.moveSpeed, range: b.range, cdr: Math.min(.4, sum.cdr + (h._frostUntil > this.time ? .2 : 0)),
       critChance: Math.min(1, sum.critChance), critDamage: 2 + sum.critDamage, armorPen: Math.min(.8, sum.armorPen), magicPen: Math.min(.8, sum.magicPen),
       lifesteal: sum.lifesteal, hpRegen: b.hpRegen + level * .6, manaRegen: b.manaRegen + level * .2 });
@@ -2816,26 +2819,32 @@ export class World {
     e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius); e._pathIndex = 0;
   }
   _stop(e) { e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
+  _moveSpeed(e) {
+    const slow = e.slowTimer > 0 && (e._spinUntil || 0) <= this.time ? e.slowAmount : 0;
+    const haste = e.hasteTimer > 0 ? e.hasteAmount : 0;
+    const gale = e.heroId === 'marksman' && e._passiveUntil > this.time && e._passiveStacks >= 5 ? .1 : 0;
+    return e.speed * (1 - slow) * (1 + haste + gale);
+  }
   _move(e, dt) {
     if (!e.moveTarget || e.stunTimer > 0 || e.recallTimer > 0 || e._castingUntil > this.time) return;
     let goal = e._path[e._pathIndex];
     if (!goal) { this._stop(e); return; }
     const dx = goal.x - e.x, dy = goal.y - e.y, dist = Math.hypot(dx, dy);
-    const speed = e.speed * (e.slowTimer > 0 && (e._spinUntil || 0) <= this.time ? 1 - e.slowAmount : 1) * (e.hasteTimer > 0 ? 1 + e.hasteAmount : 1);
+    const speed = this._moveSpeed(e);
     const step = speed * dt;
     if (dist <= step + .08) { e.x = goal.x; e.y = goal.y; e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e); }
     else { e.x += dx / dist * step; e.y += dy / dist * step; e.facing = Math.atan2(dy, dx); e.moving = true; }
   }
   _directMove(e, x, y, dt) {
     const len = Math.hypot(x, y); if (!len) return;
-    const speed = e.speed * (e.slowTimer > 0 && (e._spinUntil || 0) <= this.time ? 1 - e.slowAmount : 1) * (e.hasteTimer > 0 ? 1 + e.hasteAmount : 1);
+    const speed = this._moveSpeed(e);
     const dx = x / Math.max(1, len) * speed * dt, dy = y / Math.max(1, len) * speed * dt, r = Math.min(.72, e.radius);
     if (terrainFree(e.x + dx, e.y + dy, r)) { e.x += dx; e.y += dy; }
     else if (terrainFree(e.x + dx, e.y, r)) e.x += dx;
     else if (terrainFree(e.x, e.y + dy, r)) e.y += dy;
     e.facing = Math.atan2(y, x); e.moving = true;
   }
-  _dash(e, x, y, maxRange, passWalls = false) {
+  _dashEnd(e, x, y, maxRange, passWalls) {
     let dx = x - e.x, dy = y - e.y, length = Math.hypot(dx, dy);
     if (length < .01) { dx = Math.cos(e.facing); dy = Math.sin(e.facing); length = 1; }
     const travel = Math.min(length, maxRange), start = { x: e.x, y: e.y };
@@ -2844,7 +2853,12 @@ export class World {
       const p = { x: start.x + dx / length * travel * i / steps, y: start.y + dy / length * travel * i / steps };
       if (terrainFree(p.x, p.y, Math.min(e.radius, .7))) { end.x = p.x; end.y = p.y; } else if (!passWalls) break;
     }
-    e.x = end.x; e.y = end.y; e.facing = Math.atan2(dy, dx); this._stop(e);
+    return end;
+  }
+  _dash(e, x, y, maxRange, passWalls = false) {
+    const start = { x: e.x, y: e.y }, end = this._dashEnd(e, x, y, maxRange, passWalls);
+    if (Math.hypot(x - e.x, y - e.y) >= .01) e.facing = Math.atan2(y - e.y, x - e.x);
+    e.x = end.x; e.y = end.y; this._stop(e);
     this._effect('beam', start, { team: e.team, toX: end.x, toY: end.y, color: e.color, life: .3, radius: .7 });
     return { start, end };
   }
@@ -2903,9 +2917,20 @@ export class World {
     h.healCooldown = 60; h._restoreUntil = this.time + 5;
     this._effect('heal', h, { life: 1, radius: 1.8, color: '#72f2a3' }); return { ok: true };
   }
+  _mobilityAngle(h, x, y) {
+    if (Number.isFinite(x) && Number.isFinite(y) && Math.hypot(x - h.x, y - h.y) > 1e-8)
+      return Math.atan2(y - h.y, x - h.x);
+    if (h.isPlayer && !this.options.demo && Math.hypot(this.input.x, this.input.y) > .05)
+      return Math.atan2(this.input.y, this.input.x);
+    return h.facing;
+  }
   _flash(h, x, y) {
     if (h.flashCooldown > 0) return { ok: false, message: `闪现还有 ${Math.ceil(h.flashCooldown)} 秒` };
-    if (!Number.isFinite(x) || !Number.isFinite(y)) { x = h.x + Math.cos(h.facing) * 5; y = h.y + Math.sin(h.facing) * 5; }
+    const angle = this._mobilityAngle(h, x, y);
+    x = h.x + Math.cos(angle) * 5; y = h.y + Math.sin(angle) * 5;
+    if (h._roll) {
+      h._roll.next = { type: 'flash', dx: x - h.x, dy: y - h.y }; return { ok: true };
+    }
     this._cancelRecall(h); h.flashCooldown = 110;
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, x, y, 5, true);
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
@@ -2953,7 +2978,14 @@ export class World {
     if (h.cooldowns[slot] > 0) return { ok: false, message: `技能还有 ${Math.ceil(h.cooldowns[slot])} 秒` };
     if (h.stunTimer > 0 || h._castingUntil > this.time) return { ok: false, message: '当前无法施放' };
     const cost = def.manaCosts[rank - 1]; if (h.mp < cost) return { ok: false, message: '法力不足' };
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    if (h._roll) {
+      h._roll.next = { type: 'cast', slot, x, y }; return { ok: true };
+    }
+    const roll = h.heroId === 'marksman' && slot === 1;
+    if (roll) {
+      const angle = this._mobilityAngle(h, x, y);
+      x = h.x + Math.cos(angle) * def.range; y = h.y + Math.sin(angle) * def.range;
+    } else if (!Number.isFinite(x) || !Number.isFinite(y)) {
       const target = this._selectTarget(h, def.range + 2);
       x = target ? target.x : h.x + Math.cos(h.facing) * def.range;
       y = target ? target.y : h.y + Math.sin(h.facing) * def.range;
@@ -2971,7 +3003,7 @@ export class World {
       if (!chosen) return { ok: false, message: '瞄准范围内没有敌方英雄' };
     }
     h.mp -= cost; h.cooldowns[slot] = def.cooldowns[rank - 1] * (1 - h.cdr); this._cancelRecall(h);
-    h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + Math.min(.25, def.castTime);
+    h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + (roll ? 0 : Math.min(.25, def.castTime));
     this._effect('cast', h, { life: .45, color: h.color, radius: Math.max(1.5, def.radius || 1.5), slot });
     const v = name => skillValue(def, name, rank);
     const damage = v('damage') + v('adRatio') * h.ad + v('apRatio') * h.ap + v('hpRatio') * h.maxHp;
@@ -3022,8 +3054,9 @@ export class World {
         for (const e of hits) { this._skillHit(h, e, damage * (e.type === 'hero' ? 1 : v('minionRatio')), 'physical', { slow: v('slow'), slowDur: v('slowDur') }); if (e.type === 'hero') break; }
         this._effect('beam', h, { toX: end.x, toY: end.y, color: '#edecb2', radius: .65, life: .35 });
       } else if (slot === 1) {
-        this._dash(h, h.x + dx / length * Math.min(length, def.range), h.y + dy / length * Math.min(length, def.range), def.range, true);
-        h.hasteTimer = v('hasteDur'); h.hasteAmount = v('haste'); h._critUntil = this.time + v('critWindow');
+        this._stop(h);
+        h._roll = { end: this._dashEnd(h, x, y, def.range, false), speed: v('dashSpeed'),
+          haste: v('haste'), hasteDur: v('hasteDur'), critWindow: v('critWindow') };
       } else this._addZone(h, aim, def.radius, v('duration') + v('delay'), v('tick'), damage, 'physical', { slow: v('slow'), slowDur: v('slowDur') }, 'arrows', false, v('delay'));
     } else if (h.heroId === 'assassin') {
       if (slot === 0) {
@@ -3138,6 +3171,10 @@ export class World {
     target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; this._stop(target);
     this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
     if (target.type === 'hero') {
+      if (target.heroId === 'marksman') {
+        target._roll = null;
+        target._passiveStacks = target._passiveUntil = target._critUntil = target.hasteTimer = 0;
+      }
       target.deaths++; target.recallTimer = 0; target._restoreUntil = 0; target.targetId = null; target._attackOrder = false;
       target.respawnTimer = Math.min(PACING.respawnMax, PACING.respawnBase + target.level * PACING.respawnPerLevel + Math.max(0, this.time - PACING.respawnLateStart) / PACING.respawnLateDivisor);
       let killer = source?.type === 'hero' && source.team !== target.team ? source : null;
@@ -3193,7 +3230,11 @@ export class World {
     let attackSpeed = source.attackSpeed;
     if (source.attackBuffTimer > 0) attackSpeed *= 1 + source.attackBuff;
     if (source._crippledUntil > this.time) attackSpeed *= .8;
-    if (source.heroId === 'marksman' && source._passiveUntil > this.time) attackSpeed *= 1 + source._passiveStacks * .06;
+    if (source.heroId === 'marksman' && source._passiveUntil > this.time) {
+      const def = HERO_BY_ID.get('marksman');
+      const base = def.stats.attackSpeed * (1 + def.growth.attackSpeedPct * (source.level - 1));
+      attackSpeed += base * source._passiveStacks * def.passive.values.asPerStack;
+    }
     source.attackTimer = 1 / Math.min(2.5, Math.max(.1, attackSpeed)); source.attackFlash = .24;
     source.facing = Math.atan2(target.y - source.y, target.x - source.x); source._revealedUntil = this.time + 1.5;
     if (source.type === 'hero') this._cancelRecall(source);
@@ -3205,7 +3246,7 @@ export class World {
       if (source._focusTarget !== target.id || this.time - (source._lastShotAt || 0) > 3) source._focusHits = 0;
       raw *= 1 + Math.min(1, source._focusHits * .25); source._focusHits++; source._focusTarget = target.id; source._lastShotAt = this.time;
     }
-    if (source.type === 'hero') {
+    if (source.type === 'hero' && source.heroId !== 'marksman') {
       critical = source._critUntil > this.time || this.random() < source.critChance;
       if (critical) raw *= source.critDamage;
       source._critUntil = 0;
@@ -3214,7 +3255,6 @@ export class World {
         source.hp = Math.min(source.maxHp, source.hp + source.maxHp * .05);
         this._effect('heal', source, { life: .4, color: '#86e89e' });
       }
-      if (source.heroId === 'marksman' && source._passiveStacks >= 5 && source._passiveUntil > this.time && !structure) raw += 20 + source.level * 4;
     }
     const ranged = source.range > 3;
     if (ranged) {
@@ -3230,17 +3270,25 @@ export class World {
   }
   _applyBasic(source, target, raw, dtype, critical) {
     if (!target.alive || target.team === source.team) return;
-    this._damage(source, target, raw, dtype, 'attack');
-    if (!target.alive) return;
     const structure = target.type === 'tower' || target.type === 'core';
+    if (source.heroId === 'marksman') {
+      if (target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target)) return;
+      raw = source.ad;
+      if (!structure) {
+        if (source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance)) raw *= source.critDamage;
+        if (source._passiveStacks >= 5 && source._passiveUntil > this.time) raw += 20 + source.level * 4;
+        source._critUntil = 0;
+      }
+    }
+    this._damage(source, target, raw, dtype, 'attack');
+    if (source.heroId === 'marksman' && source.alive) {
+      source._passiveStacks = source._passiveUntil > this.time ? Math.min(5, source._passiveStacks + 1) : 1;
+      source._passiveUntil = this.time + 3;
+    }
+    if (!target.alive) return;
     if (source.heroId === 'tank') {
       source._passiveHits++;
       if (source._passiveHits % 3 === 0 && !structure) { this._damage(source, target, source.maxHp * .04, 'magic', 'passive'); target.slowAmount = .3; target.slowTimer = 1; this._effect('ring', target, { radius: 1.6, life: .35, color: '#e3bf75' }); }
-    }
-    if (source.heroId === 'marksman') {
-      source._passiveStacks = source._passiveUntil > this.time ? Math.min(5, source._passiveStacks + 1) : 1;
-      source._passiveUntil = this.time + 3;
-      if (source._passiveStacks >= 5) { source.hasteAmount = Math.max(source.hasteAmount, .1); source.hasteTimer = Math.max(source.hasteTimer, 3); }
     }
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
     if (!structure && source._burnUntil > this.time) {
@@ -3351,6 +3399,21 @@ export class World {
     if (h._restoreUntil > this.time) { h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .06 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .06 * dt); }
     if (distance(h, MAP.fountains[h.team]) <= MAP.fountainRadius) {
       h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .12 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
+    }
+    if (h._roll) {
+      const roll = h._roll, left = distance(h, roll.end), step = roll.speed * dt;
+      if (step >= left) {
+        h.x = roll.end.x; h.y = roll.end.y; h._roll = null;
+        h.hasteTimer = roll.hasteDur; h.hasteAmount = roll.haste; h._critUntil = this.time + roll.critWindow;
+        const next = roll.next;
+        if (next && h.stunTimer <= 0) {
+          if (next.type === 'flash') this._flash(h, h.x + next.dx, h.y + next.dy);
+          else this._cast(h, next.slot, next.x, next.y);
+        }
+      } else {
+        h.x += (roll.end.x - h.x) * step / left; h.y += (roll.end.y - h.y) * step / left;
+      }
+      h.moving = true; return;
     }
     const human = h.isPlayer && !this.options.demo;
     if (human && Math.hypot(this.input.x, this.input.y) > .05) {
