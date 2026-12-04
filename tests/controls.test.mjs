@@ -21,8 +21,8 @@ test('touch aim resolves nearby visible target and returns nothing when out of r
 test('turning off recommended purchases changes only the player, while bots still equip themselves',()=>{
   const world=new World({heroId:'mage',seed:1122});
   world.command({type:'autoBuy',enabled:false});
-  // Starting gold is 50 (original value): bots can afford the 250-gold boots after ~52s of passive income.
-  for(let i=0;i<58*30;i++)world.step(1/30);
+  // Income starts at 10s. Allow 52s to earn the remaining 200 gold and time for bots to shop.
+  for(let i=0;i<68*30;i++)world.step(1/30);
   assert.equal(world.player.autoBuy,false);
   assert.equal(world.player.items.length,0);
   const bots=world.entities.filter(e=>e.type==='hero'&&!e.isPlayer);
