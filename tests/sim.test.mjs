@@ -518,3 +518,102 @@ test('passive income starts at ten seconds and pays whole gold with fractional c
   assert.equal(h.gold, 53);
   assert.equal(h.goldEarned, 53);
 });
+
+test('tower bolts switch to a recent attacker unless the current hero is still attacking allies', () => {
+  for (const [age, currentAlsoHit, expectSwitch] of [[2, false, true], [2.01, false, false], [1, true, false]]) {
+    const w = fixture(), t = tower(w, 'blue', 'mid', 1);
+    const [current, attacker] = w.entities.filter(e => e.type === 'hero' && e.team === 'red');
+    colocate(w, attacker, current, t.x + 1, t.y, t.x + 3, t.y);
+    current.visibleTo.blue = attacker.visibleTo.blue = true;
+    t.targetId = current.id;
+    w._damage(attacker, w.player, 10, 'true');
+    if (currentAlsoHit) w._damage(current, w.player, 10, 'true');
+    const shot = expectSwitch ? attacker : current, spared = expectSwitch ? current : attacker;
+    const before = shot.hp, safeHp = spared.hp;
+    w.time = age;
+    w._tickStructure(t, .1);
+    w.time += .2;
+    w._processPending();
+    assert.ok(shot.hp < before, 'expected hero takes the bolt at age ' + age);
+    assert.equal(spared.hp, safeHp);
+  }
+});
+
+test('tower reacquires after a tenth of a second and its bolt hits the newly aggressive hero', () => {
+  const w = fixture(), t = tower(w, 'blue', 'mid', 1), hero = enemy(w);
+  const minion = w._unit('minion', 'red', t.x + 1, t.y, '小兵');
+  minion.variant = 'melee';
+  w.entities.push(minion);
+  colocate(w, hero, minion, t.x + 2, t.y, minion.x, minion.y);
+  hero.visibleTo.blue = true;
+  t.attackTimer = .1;
+  w._tickStructure(t, .01);
+  assert.equal(t.targetId, minion.id);
+  w._damage(hero, w.player, 10, 'true');
+  w.time += .1;
+  t.attackTimer = 0;
+  w._tickStructure(t, .1);
+  const before = hero.hp;
+  w.time += .1;
+  w._processPending();
+  assert.ok(hero.hp < before);
+  assert.equal(minion.hp, minion.maxHp);
+});
+
+test('tower focus survives target swaps and counts each tower separately from impact to impact', () => {
+  const w = fixture(), t = tower(w, 'blue', 'mid', 1), other = tower(w, 'blue', 'top', 1);
+  const [a, b] = w.entities.filter(e => e.type === 'hero' && e.team === 'red');
+  other.x = t.x; other.y = t.y;
+  colocate(w, a, b, t.x + 2, t.y, t.x + 2, t.y);
+  for (const h of [a, b]) {
+    h.visibleTo.blue = true;
+    h.hp = h.maxHp = 20000;
+    h.armor = 0;
+  }
+  function hit(at, source, target) {
+    w.time = at;
+    source.attackTimer = 0;
+    const before = target.hp;
+    assert.ok(w._basicAttack(source, target));
+    w.time += .1;
+    w._processPending();
+    return before - target.hp;
+  }
+  assert.equal(hit(0, t, a), t.ad);
+  assert.equal(hit(1, t, b), t.ad);
+  assert.equal(hit(2, t, a), t.ad * 1.25);
+  assert.equal(hit(2, other, a), other.ad);
+  for (const [at, multiplier] of [[3, 1.5], [4, 1.75], [5, 2], [6, 2]]) {
+    assert.equal(hit(at, t, a), t.ad * multiplier);
+  }
+  // Fire just before the mark expires. The bolt lands after expiry.
+  a.x = t.x + 8;
+  w.time = 9;
+  t.attackTimer = 0;
+  assert.ok(w._basicAttack(t, a));
+  const before = a.hp;
+  w.time += .32;
+  w._processPending();
+  assert.equal(before - a.hp, t.ad);
+});
+
+test('a tower with no current target picks a siege minion over infantry and ignores enemy buildings', () => {
+  const w = fixture(), t = tower(w, 'blue', 'mid', 1), building = tower(w, 'red', 'mid', 1);
+  const infantry = w._unit('minion', 'red', t.x + 1, t.y, '近战兵');
+  const siege = w._unit('minion', 'red', t.x + 4, t.y, '攻城兵');
+  infantry.variant = 'melee'; siege.variant = 'siege';
+  w.entities.push(infantry, siege);
+  building.x = t.x + 2; building.y = t.y;
+  w._buildGrid();
+  w._tickStructure(t, .1);
+  w.time = .2;
+  w._processPending();
+  assert.equal(siege.alive, false);
+  assert.equal(infantry.alive, true);
+  infantry.alive = false;
+  t.attackTimer = 0;
+  w._tickStructure(t, .2);
+  w.time += .2;
+  w._processPending();
+  assert.equal(building.hp, building.maxHp);
+});

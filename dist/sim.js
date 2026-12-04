@@ -2733,7 +2733,7 @@ export class World {
         items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
         _think: i * .04, _buyTimer: .7, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
-        _damagers: new Map(), _marks: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
+        _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
         _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: 100 + i * 8 });
       this._recalculate(hero, true); this.entities.push(hero);
@@ -2742,12 +2742,12 @@ export class World {
     for (const spec of MAP.towers) {
       const values = [[7200, 420, 80], [8500, 480, 110], [12000, 540, 140]][spec.tier - 1];
       const tower = this._unit('tower', spec.team, spec.x, spec.y, `${{top:'上路',mid:'中路',bot:'下路'}[spec.lane]}${spec.tier === 3 ? '高地塔' : `${spec.tier}塔`}`);
-      Object.assign(tower, spec, { id: tower.id, type: 'tower', hp: values[0], maxHp: values[0], ad: values[1], armor: values[2], mr: values[2], range: 8.5, attackSpeed: 1, radius: 1.6, protected: spec.tier > 1, _focusHits: 0, _focusTarget: -1 });
+      Object.assign(tower, spec, { id: tower.id, type: 'tower', hp: values[0], maxHp: values[0], ad: values[1], armor: values[2], mr: values[2], range: 8.5, attackSpeed: 1, radius: 1.6, protected: spec.tier > 1 });
       this.entities.push(tower);
     }
     for (const team of TEAMS) {
       const p = MAP.cores[team], core = this._unit('core', team, p.x, p.y, team === 'blue' ? '我方水晶' : '敌方水晶');
-      Object.assign(core, { hp: 19000, maxHp: 19000, ad: 560, armor: 150, mr: 150, range: 9, attackSpeed: 1, radius: 2.6, protected: true, _focusHits: 0, _focusTarget: -1 });
+      Object.assign(core, { hp: 19000, maxHp: 19000, ad: 560, armor: 150, mr: 150, range: 9, attackSpeed: 1, radius: 2.6, protected: true });
       this.entities.push(core);
     }
     this._buildGrid(); this._updateVisibility();
@@ -3311,10 +3311,6 @@ export class World {
     const structure = target.type === 'tower' || target.type === 'core';
     if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
     if ((source.type === 'tower' || source.type === 'core') && target.type === 'minion') raw *= 1.4;
-    if ((source.type === 'tower' || source.type === 'core') && target.type === 'hero') {
-      if (source._focusTarget !== target.id || this.time - (source._lastShotAt || 0) > 3) source._focusHits = 0;
-      raw *= 1 + Math.min(1, source._focusHits * .25); source._focusHits++; source._focusTarget = target.id; source._lastShotAt = this.time;
-    }
     if (source.type === 'hero' && source.heroId !== 'marksman') {
       critical = source._critUntil > this.time || this.random() < source.critChance;
       if (critical) raw *= source.critDamage;
@@ -3335,6 +3331,13 @@ export class World {
   _applyBasic(source, target, raw, dtype, critical) {
     if (!target.alive || target.team === source.team) return;
     const structure = target.type === 'tower' || target.type === 'core';
+    if ((source.type === 'tower' || source.type === 'core') && target.type === 'hero') {
+      if (target.invulnerableTimer > 0 || target.invisibleTimer > 0) return;
+      const mark = target._towerFocus.get(source.id);
+      const stacks = mark && mark.until > this.time ? mark.stacks : 0;
+      raw *= 1 + .25 * stacks;
+      target._towerFocus.set(source.id, { stacks: Math.min(4, stacks + 1), until: this.time + 3 });
+    }
     if (source.heroId === 'marksman') {
       if (target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target)) return;
       raw = source.ad;
@@ -3669,18 +3672,28 @@ export class World {
   }
   _tickStructure(e, dt) {
     e._think -= dt;
-    if (e._think <= 0) {
-      e._think = .12;
-      const targets = this._near(e.x, e.y, e.range + 2).filter(t => t.team === OTHER[e.team] && this._validTarget(e, t) && distance(e, t) <= e.range + t.radius);
-      const offender = targets.filter(t => t.type === 'hero' && this.time - (t._hitHeroAt || -100) < 2).sort((a, b) => distance(e, a) - distance(e, b))[0];
-      const old = this.getEntity(e.targetId), hold = old && targets.includes(old);
-      if (offender && !(hold && old.type === 'hero')) e.targetId = offender.id;
-      else if (!hold) {
-        targets.sort((a, b) => {
-          const priority = t => t.type === 'minion' ? t.variant === 'siege' || t.variant === 'super' ? -10 : -5 : 0;
-          return priority(a) - priority(b) || distance(e, a) - distance(e, b);
-        }); e.targetId = targets[0]?.id || null;
+    if (e._think <= 1e-8) {
+      e._think = .1;
+      const since = this.time - 2;
+      const current = this.getEntity(e.targetId);
+      let best = null, bestRank = Infinity, bestDistance = Infinity;
+      for (const candidate of this._near(e.x, e.y, e.range + 2)) {
+        if (candidate.type !== 'hero' && candidate.type !== 'minion') continue;
+        if (candidate.team !== OTHER[e.team] || !this._validTarget(e, candidate)) continue;
+        const range = distance(e, candidate);
+        if (range > e.range + candidate.radius) continue;
+        let rank;
+        if (candidate.type === 'hero' && candidate._hitHeroAt >= since) rank = candidate === current ? 0 : 1;
+        else if (candidate === current) rank = 2;
+        else if (candidate.type === 'hero') rank = 5;
+        else rank = candidate.variant === 'siege' || candidate.variant === 'super' ? 3 : 4;
+        if (rank < bestRank || (rank === bestRank && range < bestDistance)) {
+          best = candidate;
+          bestRank = rank;
+          bestDistance = range;
+        }
       }
+      e.targetId = best?.id ?? null;
     }
     const target = this.getEntity(e.targetId); if (target) this._basicAttack(e, target);
     if (e.type === 'core' && this.time - e.lastHitTime > PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
