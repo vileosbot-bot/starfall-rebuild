@@ -89,7 +89,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.ok(sk.flash.cx > sk.heal.cx && sk.flash.cy < sk.move.cy, 'flash is upper right');
     assert.ok(Math.abs(sk.heal.cx - sk.recall.cx) < 2 && sk.heal.cy < sk.recall.cy, 'heal and recall share the left column');
     assert.ok(sk.attack.cx > sk.burst.cx && sk.attack.cy > sk.move.cy && sk.attack.cy > sk.ult.cy, 'attack is bottom right, below dash and ultimate');
-    assert.deepEqual(await page.evaluate(() => ['#flash', '#heal', '#recall', '.sk-skill[data-skill="1"]', '.sk-skill[data-skill="2"]', '.sk-skill[data-skill="0"]'].map(s => document.querySelector(s + ' small').textContent)), ['闪现', '治疗', '回城', '位移', '大招', '爆发']);
+    assert.deepEqual(await page.evaluate(() => ['#flash', '#heal', '#recall', '.sk-skill[data-skill="1"]', '.sk-skill[data-skill="2"]', '.sk-skill[data-skill="0"]'].map(s => document.querySelector(s + ' small').textContent)), ['闪现', '疗伤', '回城', '位移', '大招', '爆发']);
     const hud = await page.evaluate(() => ({ time: document.querySelector('#match-time').textContent, wave: document.querySelector('#wave-time').textContent, objective: document.querySelector('#objective').textContent, gold: document.querySelector('#gold').textContent, stats: document.querySelector('.hc-stats').textContent, hp: document.querySelector('#health-text').textContent,
       locked: [...document.querySelectorAll('.sk-skill')].map(b => [b.dataset.skill, b.classList.contains('locked'), getComputedStyle(b.querySelector('.sk-lock')).display]), border: getComputedStyle(document.querySelector('#flash .sk-face')).borderTopColor, round: getComputedStyle(document.querySelector('#flash .sk-face')).borderTopLeftRadius }));
     assert.equal(hud.time, '00:02'); assert.equal(hud.wave, '8秒'); assert.equal(hud.objective, '当前目标小兵 8 秒后出发，先去上路一塔等着');
@@ -141,20 +141,30 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
   } finally { await browser.close(); await server.close(); }
 });
 
-test('selection layout: portrait and short-landscape cards and difficulty buttons stay single-line without clipping', async t => {
+test('selection layout: 960x540, portrait and short-landscape cards and difficulty buttons stay single-line without clipping', async t => {
   const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
   const server = await serveDist();
   try {
-    for (const view of [{ width: 390, height: 844, touch: true, portrait: true }, { width: 844, height: 390, touch: true, portrait: false }]) {
+    for (const view of [
+      { width: 960, height: 540, touch: false, portrait: false, expectRoleVisible: true },
+      { width: 390, height: 844, touch: true, portrait: true, expectRoleVisible: false },
+      { width: 844, height: 390, touch: true, portrait: false, expectRoleVisible: false }
+    ]) {
       const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
       await page.evaluate(() => { window.__starfall.freeze(true); window.__starfall.select(); });
       await page.waitForSelector('#roster .hero-card');
       const m = await page.evaluate(() => ({
-        cards: [...document.querySelectorAll('#roster .hero-card')].map(c => ({
-          sh: c.scrollHeight, ch: c.clientHeight,
-          roleDisplay: getComputedStyle(c.querySelector('.card-role')).display,
-          nameH: Math.round(c.querySelector('strong').getBoundingClientRect().height)
-        })),
+        cards: [...document.querySelectorAll('#roster .hero-card')].map(c => {
+          const role = c.querySelector('.card-role');
+          return {
+            sh: c.scrollHeight, ch: c.clientHeight,
+            sw: c.scrollWidth, cw: c.clientWidth,
+            roleDisplay: getComputedStyle(role).display,
+            roleRects: role.getClientRects().length,
+            nameH: Math.round(c.querySelector('strong').getBoundingClientRect().height)
+          };
+        }),
+        healTitle: document.querySelector('#hero-detail .detail-skill.mini:last-child')?.getAttribute('title'),
         diffRow: document.querySelector('.difficulty-row').getBoundingClientRect().toJSON(),
         enter: document.querySelector('#enter-match').getBoundingClientRect().toJSON(),
         diffs: [...document.querySelectorAll('.difficulty-seg button')].map(b => {
@@ -163,9 +173,16 @@ test('selection layout: portrait and short-landscape cards and difficulty button
         })
       }));
       assert.equal(m.cards.length, 5);
+      assert.equal(m.healTitle, '疗伤', 'hero detail mini heal icon uses 疗伤');
       for (const c of m.cards) {
-        assert.equal(c.roleDisplay, 'none', `compact card hides inline role badge (${view.width}x${view.height})`);
+        if (view.expectRoleVisible) {
+          assert.notEqual(c.roleDisplay, 'none', `960x540 card keeps role badge visible (${view.width}x${view.height})`);
+          assert.equal(c.roleRects, 1, `role badge stays single-line without wrapping (${view.width}x${view.height})`);
+        } else {
+          assert.equal(c.roleDisplay, 'none', `compact card hides inline role badge (${view.width}x${view.height})`);
+        }
         assert.ok(c.sh <= c.ch + 1, `hero card does not clip vertically (${c.sh} <= ${c.ch} at ${view.width}x${view.height})`);
+        assert.ok(c.sw <= c.cw + 1, `hero card does not clip horizontally (${c.sw} <= ${c.cw} at ${view.width}x${view.height})`);
         assert.ok(c.nameH <= 26, `hero name stays single-line (${c.nameH}px at ${view.width}x${view.height})`);
       }
       if (view.portrait) {

@@ -24,7 +24,8 @@
 .stage-arrow{position:absolute;top:52%;z-index:4;width:40px;height:64px;border:1px solid #d9c38a55;border-radius:8px;background:#0b1428b0;color:#f1cf7a;font-size:30px;line-height:1;transition:border-color .18s ease,background .18s ease,color .18s ease,box-shadow .18s ease,transform .14s ease}
 .stage-arrow:hover,.stage-arrow:focus-visible{border-color:#f6dd9c;background:linear-gradient(180deg,#352c16dd,#131b30ee);color:#fff4c6;box-shadow:0 0 18px #f1cf7a66,inset 0 1px #fff4c666;filter:none}
 .stage-arrow.prev{left:3%}.stage-arrow.next{right:3%}
-.card-role{font-style:normal;font-size:11px;margin-left:8px;padding:1px 6px;border-radius:3px;border:1px solid color-mix(in srgb,var(--hero,#9cf) 60%,transparent);color:var(--hero,#9cf);vertical-align:middle;letter-spacing:.05em}
+.card-info strong{white-space:nowrap}
+.card-role{display:inline-block;white-space:nowrap;font-style:normal;font-size:11px;margin-left:8px;padding:1px 6px;border-radius:3px;border:1px solid color-mix(in srgb,var(--hero,#9cf) 60%,transparent);color:var(--hero,#9cf);vertical-align:middle;letter-spacing:.05em}
 .hero-card[aria-selected="true"]{border-color:#f1cf7a;box-shadow:0 0 0 1px #f1cf7a,0 0 18px #e2b64e40;background:linear-gradient(100deg,#3a3320cc,#151b2ccc)}
 .hero-detail{padding:16px 18px}
 .hero-description{margin-top:6px;line-height:1.58;font-size:13.5px}
@@ -57,6 +58,7 @@
 .difficulty-seg{display:flex;flex:1;border:1px solid #b9903c88;border-radius:6px;overflow:hidden}
 .difficulty-seg button{flex:1;padding:7px 4px;border:0;background:#0d1730;color:#b9c8e2;font-weight:700;letter-spacing:.2em}
 .difficulty-seg button[aria-checked="true"]{background:linear-gradient(#f6dd9c,#d3a548);color:#2b1c05}
+@media(min-width:761px) and (max-width:1050px) and (min-height:531px) and (orientation:landscape){.hero-card{padding:4px 8px}.card-info strong{font-size:17px;letter-spacing:.03em;line-height:1.2}.card-role{font-size:10px;margin-left:5px;padding:0 4px;letter-spacing:.02em}.card-info small{margin:2px 0 3px;line-height:1.2}.card-info em,.card-info .difficulty-stars{line-height:1.2}}
 @media(max-height:530px),(max-width:760px){.difficulty-row small,.detail-h,.passive-line,.card-role{display:none}.stage-plate small{display:none}.stat-grid b{font-size:12px}.radar{max-width:96px}.detail-skills{width:auto;margin:0 0 18px}.detail-skills .detail-skill{height:auto;aspect-ratio:1}}
 @media(orientation:portrait){.card-role{display:none}.selection-go{display:flex;flex-direction:column;gap:8px}.difficulty-row{padding:7px 10px;gap:8px}.difficulty-seg button{white-space:nowrap;letter-spacing:.12em}.selection-go .primary{min-height:46px;padding:10px 18px}}
 
