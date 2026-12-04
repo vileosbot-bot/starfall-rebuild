@@ -25,7 +25,7 @@ export function objectiveText(world) {
   const towers = world.entities.filter(e => e.type === 'tower');
   const enemyCore = world.entities.find(e => e.type === 'core' && e.team === enemy), ownCore = world.entities.find(e => e.type === 'core' && e.team === p.team);
   if (ownCore && world.entities.some(e => e.type === 'hero' && e.team === enemy && e.alive && dist(e, ownCore) < 16) && ['top', 'mid', 'bot'].some(l => !towers.some(t => t.team === p.team && t.lane === l && t.tier === 3 && t.alive))) return '敌人打到家了，回防我方水晶';
-  if (enemyCore && ['top', 'mid', 'bot'].some(l => !towers.some(t => t.team === enemy && t.lane === l && t.tier === 3 && t.alive))) return '敌方高地已破，跟著小兵拆水晶';
+  if (enemyCore && ['top', 'mid', 'bot'].some(l => !towers.some(t => t.team === enemy && t.lane === l && t.tier === 3 && t.alive))) return '敌方高地已破，跟着小兵拆水晶';
   if (world.wave === 0) {
     const n = Math.max(0, Math.ceil((world.nextWaveIn ?? 0) - 1e-6));
     return p.lane === 'jungle' ? `小兵 ${n} 秒后出发，先去野区打野怪` : `小兵 ${n} 秒后出发，先去${name}一塔等着`;
@@ -34,10 +34,10 @@ export function objectiveText(world) {
     const camp = (world.camps || []).some(c => c.side === p.team && c.alive);
     if (camp) return '清理我方野区的野怪，再去支援中路';
   }
-  if (laneDistance(p, lane) > 13) return `回到${name}，跟著小兵打`;
+  if (laneDistance(p, lane) > 13) return `回到${name}，跟着小兵打`;
   const next = towers.filter(t => t.team === enemy && t.lane === lane && t.alive).sort((a, b) => a.tier - b.tier)[0];
-  if (!next) return `${name}已打通，跟著小兵拆水晶`;
-  return `跟著小兵推掉敌方${name}${next.tier === 3 ? '高地塔' : ['一', '二'][next.tier - 1] + '塔'}`;
+  if (!next) return `${name}已打通，跟着小兵拆水晶`;
+  return `跟着小兵推掉敌方${name}${next.tier === 3 ? '高地塔' : ['一', '二'][next.tier - 1] + '塔'}`;
 }
 
 /** Who killed the player most recently: { killer, first } from the event log, or null. */

@@ -140,3 +140,43 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     await f.context.close();
   } finally { await browser.close(); await server.close(); }
 });
+
+test('selection layout: portrait and short-landscape cards and difficulty buttons stay single-line without clipping', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  try {
+    for (const view of [{ width: 390, height: 844, touch: true, portrait: true }, { width: 844, height: 390, touch: true, portrait: false }]) {
+      const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await page.evaluate(() => { window.__starfall.freeze(true); window.__starfall.select(); });
+      await page.waitForSelector('#roster .hero-card');
+      const m = await page.evaluate(() => ({
+        cards: [...document.querySelectorAll('#roster .hero-card')].map(c => ({
+          sh: c.scrollHeight, ch: c.clientHeight,
+          roleDisplay: getComputedStyle(c.querySelector('.card-role')).display,
+          nameH: Math.round(c.querySelector('strong').getBoundingClientRect().height)
+        })),
+        diffRow: document.querySelector('.difficulty-row').getBoundingClientRect().toJSON(),
+        enter: document.querySelector('#enter-match').getBoundingClientRect().toJSON(),
+        diffs: [...document.querySelectorAll('.difficulty-seg button')].map(b => {
+          const r = b.getBoundingClientRect();
+          return { text: b.textContent, w: Math.round(r.width), h: Math.round(r.height), sw: b.scrollWidth, cw: b.clientWidth };
+        })
+      }));
+      assert.equal(m.cards.length, 5);
+      for (const c of m.cards) {
+        assert.equal(c.roleDisplay, 'none', `compact card hides inline role badge (${view.width}x${view.height})`);
+        assert.ok(c.sh <= c.ch + 1, `hero card does not clip vertically (${c.sh} <= ${c.ch} at ${view.width}x${view.height})`);
+        assert.ok(c.nameH <= 26, `hero name stays single-line (${c.nameH}px at ${view.width}x${view.height})`);
+      }
+      if (view.portrait) {
+        assert.ok(m.diffRow.width > 300 && m.enter.width > 300, 'portrait difficulty row and start button span full width');
+        assert.ok(m.enter.top >= m.diffRow.bottom - 1, 'start button stacks below difficulty row');
+      }
+      for (const b of m.diffs) {
+        assert.ok(b.w > b.h && b.h <= 42 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line (${b.w}x${b.h} at ${view.width}x${view.height})`);
+      }
+      assert.deepEqual(errors, [], `no page errors at ${view.width}x${view.height}`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});

@@ -57,7 +57,8 @@
 .difficulty-seg{display:flex;flex:1;border:1px solid #b9903c88;border-radius:6px;overflow:hidden}
 .difficulty-seg button{flex:1;padding:7px 4px;border:0;background:#0d1730;color:#b9c8e2;font-weight:700;letter-spacing:.2em}
 .difficulty-seg button[aria-checked="true"]{background:linear-gradient(#f6dd9c,#d3a548);color:#2b1c05}
-@media(max-height:530px),(max-width:760px){.difficulty-row small,.detail-h,.passive-line{display:none}.stage-plate small{display:none}.stat-grid b{font-size:12px}.radar{max-width:96px}.detail-skills{width:auto;margin:0 0 18px}.detail-skills .detail-skill{height:auto;aspect-ratio:1}}
+@media(max-height:530px),(max-width:760px){.difficulty-row small,.detail-h,.passive-line,.card-role{display:none}.stage-plate small{display:none}.stat-grid b{font-size:12px}.radar{max-width:96px}.detail-skills{width:auto;margin:0 0 18px}.detail-skills .detail-skill{height:auto;aspect-ratio:1}}
+@media(orientation:portrait){.card-role{display:none}.selection-go{display:flex;flex-direction:column;gap:8px}.difficulty-row{padding:7px 10px;gap:8px}.difficulty-seg button{white-space:nowrap;letter-spacing:.12em}.selection-go .primary{min-height:46px;padding:10px 18px}}
 
 /* ---------- battle HUD ---------- */
 .battle{background:#12281a;touch-action:none}
