@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { World, HEROES, ITEMS, MAP } from '../dist/sim.js';
 import { renderCombatRecord, objectiveText, waveCountdown, deathLines, killBanner } from '../dist/hud.js';
 import { mapToMini, miniToMap } from '../dist/minimap.js';
@@ -106,4 +108,18 @@ test('HUD records hero kills and lane last hits independently', () => {
   advance(world, 10.1);
   world._kill(world.entities.find(e => e.type === 'minion' && e.team !== player.team), player);
   assert.deepEqual(read(), ['1/0/0','1']);
+});
+
+test('UI copy unifies the G summoner skill name as 疗伤 without 治疗', () => {
+  const distDir = path.resolve(import.meta.dirname, '..', 'dist');
+  const html = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(distDir, 'app.js'), 'utf8');
+  const hud = fs.readFileSync(path.join(distDir, 'hud.js'), 'utf8');
+  assert.match(html, /id="heal"[^>]*aria-label="疗伤（G）"[\s\S]*?<small>疗伤<\/small>/);
+  assert.match(app, /title="疗伤"/);
+  assert.match(app, /B 回城、F 闪现、G 疗伤/);
+  assert.equal((app.match(/闪现 \/ 疗伤 \/ 回城/g) || []).length, 2);
+  for (const [name, src] of [['index.html', html], ['app.js', app], ['hud.js', hud]]) {
+    assert.doesNotMatch(src, /治疗/, `${name} must not call the G skill 治疗`);
+  }
 });
