@@ -617,3 +617,71 @@ test('a tower with no current target picks a siege minion over infantry and igno
   w._processPending();
   assert.equal(building.hp, building.maxHp);
 });
+
+test('attack orders without a valid target still interrupt recall', () => {
+  for (const command of [{ type: 'attack' }, { type: 'attack', targetId: -42 }]) {
+    const w = fixture(), h = w.player;
+    h.x = h.y = 0;
+    assert.ok(w.command({ type: 'recall' }).ok);
+    assert.equal(w.command(command).ok, false);
+    advance(w, 5.1);
+    assert.deepEqual([h.x, h.y], [0, 0]);
+  }
+});
+
+test('only a successful heal interrupts recall', () => {
+  const w = fixture(), h = w.player;
+  h.x = h.y = 0;
+  h.hp = h.maxHp / 2;
+  assert.ok(w.command({ type: 'recall' }).ok);
+  assert.ok(w.command({ type: 'heal' }).ok);
+  advance(w, 5.1);
+  assert.deepEqual([h.x, h.y], [0, 0]);
+  assert.ok(h.hp >= h.maxHp * .8);
+  assert.ok(w.command({ type: 'recall' }).ok);
+  assert.equal(w.command({ type: 'heal' }).ok, false);
+  advance(w, 5.1);
+  assert.deepEqual([h.x, h.y], [MAP.fountains.blue.x, MAP.fountains.blue.y]);
+});
+
+function injuredPlayer(w) {
+  const h = w.player;
+  h.x = h.y = 0;
+  h.hp = h.mp = 100;
+  // Isolate spell recovery from passive regeneration and periodic stat recalculation.
+  h.hpRegen = h.manaRegen = 0;
+  h._buyTimer = 10;
+  return h;
+}
+
+test('heal pays exactly ten half-second ticks across different simulation step sizes', () => {
+  for (const framesPerSecond of [25, 30]) {
+    const w = fixture(), h = injuredPlayer(w);
+    assert.ok(w.command({ type: 'heal' }).ok);
+    for (let frame = 1; frame <= 6 * framesPerSecond; frame++) {
+      w.step(1 / framesPerSecond);
+      const ticks = Math.min(10, Math.floor(2 * frame / framesPerSecond));
+      assert.ok(Math.abs(h.hp - (100 + ticks * .03 * h.maxHp)) < 1e-7, 'HP at frame ' + frame);
+      assert.ok(Math.abs(h.mp - (100 + ticks * .03 * h.maxMp)) < 1e-7, 'mana at frame ' + frame);
+    }
+  }
+});
+
+test('heal keeps earned ticks and only hero or structure damage stops future recovery', () => {
+  for (const [kind, reason, stops] of [
+    ['hero', 'attack', true], ['hero', 'skill', true], ['tower', 'attack', true],
+    ['core', 'attack', true], ['minion', 'attack', false], ['monster', 'attack', false],
+  ]) {
+    const w = fixture(), h = injuredPlayer(w);
+    w._spawnMinion({ team: 'red', lane: 'mid', variant: 'melee', x: 36, y: -36 });
+    w._spawnCamp(w._camps[0]);
+    const source = w.entities.find(e => e.type === kind && e.team !== h.team);
+    assert.ok(w.command({ type: 'heal' }).ok);
+    advance(w, .6);
+    assert.equal(w._damage(source, h, 10, 'true', reason), 10);
+    advance(w, 4.5);
+    const fraction = stops ? .03 : .30;
+    assert.ok(Math.abs(h.hp - (90 + fraction * h.maxHp)) < 1e-7, kind + ' HP');
+    assert.ok(Math.abs(h.mp - (100 + fraction * h.maxMp)) < 1e-7, kind + ' mana');
+  }
+});
