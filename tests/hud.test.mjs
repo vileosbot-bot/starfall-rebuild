@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { World, HEROES, ITEMS, MAP } from '../dist/sim.js';
-import { renderCombatRecord, objectiveText, waveCountdown, deathLines, killBanner } from '../dist/hud.js';
+import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner } from '../dist/hud.js';
 import { mapToMini, miniToMap } from '../dist/minimap.js';
 import { run } from './tools-fullsim.mjs';
 
@@ -121,5 +121,21 @@ test('UI copy unifies the G summoner skill name as 疗伤 without 治疗', () =>
   assert.equal((app.match(/闪现 \/ 疗伤 \/ 回城/g) || []).length, 2);
   for (const [name, src] of [['index.html', html], ['app.js', app], ['hud.js', hud]]) {
     assert.doesNotMatch(src, /治疗/, `${name} must not call the G skill 治疗`);
+  }
+});
+
+test('bottom HUD offense stat switches to 法强 (p.ap) for mage and stays 物攻 (p.ad) for non-mages', () => {
+  const mageWorld = quiet({ heroId: 'mage' });
+  assert.deepEqual(primaryOffenseStat(mageWorld.player), { label: '法强', value: Math.round(mageWorld.player.ap) });
+  assert.equal(primaryOffenseStat(mageWorld.player).value, 0);
+  mageWorld.player.gold = 5000;
+  const buy = mageWorld.command({ type: 'purchase', itemId: 'sage_codex' });
+  assert.equal(buy.ok, true);
+  assert.ok(mageWorld.player.ap > 0);
+  assert.deepEqual(primaryOffenseStat(mageWorld.player), { label: '法强', value: Math.round(mageWorld.player.ap) });
+
+  for (const heroId of ['fighter', 'tank', 'marksman', 'assassin']) {
+    const w = quiet({ heroId });
+    assert.deepEqual(primaryOffenseStat(w.player), { label: '物攻', value: Math.round(w.player.ad) }, heroId);
   }
 });

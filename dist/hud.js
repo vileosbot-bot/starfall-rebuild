@@ -70,3 +70,10 @@ export function renderCombatRecord(player, kda, lastHits) {
   kda.textContent = `${player.kills}/${player.deaths}/${player.assists}`;
   lastHits.textContent = String(player.cs);
 }
+
+/** Primary offense label and rounded value for the bottom hero status card: AP for mage, AD otherwise. */
+export function primaryOffenseStat(player) {
+  return player?.heroId === 'mage'
+    ? { label: '法强', value: Math.round(player.ap || 0) }
+    : { label: '物攻', value: Math.round(player?.ad || 0) };
+}

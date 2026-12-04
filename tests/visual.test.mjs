@@ -48,7 +48,8 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(await page.evaluate(() => document.querySelectorAll('#roster .hero-card').length), 5);
     assert.ok(roster.cx < stage.cx && stage.cx < detail.cx, 'roster | stage | detail from left to right');
     assert.deepEqual(await page.evaluate(() => [document.querySelector('#stage-name').textContent, document.querySelector('#stage-role').textContent]), ['程咬金', '战士']);
-    assert.match(await page.evaluate(() => document.querySelector('#hero-detail').textContent), /拦腰一斧.*冷却 6\.5~5 秒.*消耗 40~60.*距离 5\.5 米.*220\/275\/330\/385\/440\/495\(\+80%物攻\).*生命3450.*法力430.*物攻172.*攻速0\.90.*护甲104.*魔抗55/s);
+    assert.match(await page.evaluate(() => document.querySelector('#hero-detail').textContent), /拦腰一斧.*冷却 6\.5~5 秒.*消耗 40~60.*距离 5\.5 米.*220\/275\/330\/385\/440\/495\(\+80%物攻\).*生命3450.*法力430.*物攻172.*攻速0\.90.*护甲104.*魔抗55.*移速6\.3.*射程2\.3/s);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#hero-detail .stat-grid span')].map(s => s.textContent)), ['生命3450', '法力430', '物攻172', '攻速0.90', '护甲104', '魔抗55', '移速6.3', '射程2.3']);
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('[data-difficulty]')].map(b => b.textContent)), ['简单', '普通', '困难']);
     const selectShot = await baseline('select');
     const pedestal = await analyse(page, selectShot, { x: Math.round(stage.x), y: Math.round(stage.y + stage.h * .25), w: Math.round(stage.w), h: Math.round(stage.h * .75) });
@@ -113,8 +114,27 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(cast.ok, true); assert.equal(cast.circles.length, 1, 'one magic circle per cast');
     assert.deepEqual([cast.circles[0].purple, cast.circles[0].life], [true, 1], 'purple variant for the mage, lasting about one second'); assert.ok(cast.circles[0].r >= 3, 'large circle');
     assert.match(cast.cd, /^\d+$/, 'cooldown shows a big countdown number'); assert.equal(cast.cooling, true);
+    const mageHud = await page.evaluate(() => ({
+      stats: document.querySelector('.hc-stats').textContent,
+      label: document.querySelector('#stat-offense-label').textContent,
+      value: Number(document.querySelector('#stat-ad').textContent),
+      ap: Math.round(window.__starfall.world.player.ap)
+    }));
+    assert.equal(mageHud.label, '法强', 'mage bottom status card switches primary offense label to 法强');
+    assert.equal(mageHud.value, mageHud.ap, 'mage bottom status card value matches p.ap');
+    assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 5\.5/);
     const river = await analyse(page, await baseline('river'));
     assert.ok(river.water > .12, `bright blue water (${river.water})`); assert.ok(river.green > .12, `grass and tall-grass blades (${river.green})`);
+    const mageEquipped = await page.evaluate(() => {
+      const w = window.__starfall.world, p = w.player;
+      p.gold = 5000;
+      const bought = w.command({ type: 'purchase', itemId: 'sage_codex' });
+      window.__starfall.hud();
+      return { ok: bought.ok, label: document.querySelector('#stat-offense-label').textContent, value: Number(document.querySelector('#stat-ad').textContent), ap: Math.round(p.ap) };
+    });
+    assert.equal(mageEquipped.ok, true);
+    assert.equal(mageEquipped.label, '法强');
+    assert.ok(mageEquipped.ap > 0 && mageEquipped.value === mageEquipped.ap, 'mage bottom status card tracks p.ap after AP purchase');
 
     // ---- death screen -----------------------------------------------------------------------------
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 40, clock: 2 });
@@ -165,6 +185,7 @@ test('selection layout: 960x540, portrait and short-landscape cards and difficul
           };
         }),
         healTitle: document.querySelector('#hero-detail .detail-skill.mini:last-child')?.getAttribute('title'),
+        statCells: [...document.querySelectorAll('#hero-detail .stat-grid span')].map(s => ({ text: s.textContent, sw: s.scrollWidth, cw: s.clientWidth })),
         diffRow: document.querySelector('.difficulty-row').getBoundingClientRect().toJSON(),
         enter: document.querySelector('#enter-match').getBoundingClientRect().toJSON(),
         diffs: [...document.querySelectorAll('.difficulty-seg button')].map(b => {
@@ -174,6 +195,9 @@ test('selection layout: 960x540, portrait and short-landscape cards and difficul
       }));
       assert.equal(m.cards.length, 5);
       assert.equal(m.healTitle, '疗伤', 'hero detail mini heal icon uses 疗伤');
+      assert.equal(m.statCells.length, 8, `hero detail stat-grid renders all 8 base stats (${view.width}x${view.height})`);
+      assert.ok(m.statCells.some(s => s.text.startsWith('移速')) && m.statCells.some(s => s.text.startsWith('射程')), 'stat-grid includes 移速 and 射程');
+      assert.ok(m.statCells.every(s => !s.text.startsWith('法强') && s.sw <= s.cw + 1), `stat-grid omits 法强 and avoids horizontal clipping (${view.width}x${view.height})`);
       for (const c of m.cards) {
         if (view.expectRoleVisible) {
           assert.notEqual(c.roleDisplay, 'none', `960x540 card keeps role badge visible (${view.width}x${view.height})`);
