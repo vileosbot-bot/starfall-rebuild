@@ -2886,9 +2886,10 @@ export class World {
         return { ok: true };
       }
       case 'attack': {
+        this._cancelRecall(h);
         const target = command.targetId != null ? this.getEntity(command.targetId) : this._selectTarget(h, h.range + 6);
         if (!this._validTarget(h, target)) return { ok: false, message: '附近没有可攻击目标' };
-        this._cancelRecall(h); h.targetId = target.id; h._attackOrder = true; return { ok: true };
+        h.targetId = target.id; h._attackOrder = true; return { ok: true };
       }
       case 'cast': {
         const { slot } = command;
@@ -2929,7 +2930,9 @@ export class World {
   _cancelRecall(h) { if (h.recallTimer > 0) { h.recallTimer = 0; for (const fx of this.effects) if (fx.followId === h.id && fx.kind === 'ring') fx.life = Math.min(fx.life, .1); } }
   _healAbility(h) {
     if (h.healCooldown > 0) return { ok: false, message: `疗伤还有 ${Math.ceil(h.healCooldown)} 秒` };
-    h.healCooldown = 60; h._restoreUntil = this.time + 5;
+    this._cancelRecall(h);
+    h.healCooldown = 60;
+    h._restore = { nextTick: this.time + .5, ticksLeft: 10 };
     this._effect('heal', h, { life: 1, radius: 1.8, color: '#72f2a3' }); return { ok: true };
   }
   _mobilityAngle(h, x, y) {
@@ -3188,7 +3191,7 @@ export class World {
     target.lastHitTime = this.time; target._lastAttackerId = source?.id;
     if (target.type === 'hero') {
       this._cancelRecall(target); target._lastCombat = this.time;
-      if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restoreUntil = 0;
+      if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restore = null;
       if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; }
     }
     if (target.type === 'monster' && source) { target.targetId = source.id; target._aggroAt = this.time; }
@@ -3231,7 +3234,7 @@ export class World {
         target._roll = null;
         target._passiveStacks = target._passiveUntil = target._critUntil = target.hasteTimer = 0;
       }
-      target.deaths++; target.recallTimer = 0; target._restoreUntil = 0; target.targetId = null; target._attackOrder = false;
+      target.deaths++; target.recallTimer = 0; target._restore = null; target.targetId = null; target._attackOrder = false;
       target.respawnTimer = Math.min(PACING.respawnMax, PACING.respawnBase + target.level * PACING.respawnPerLevel + Math.max(0, this.time - PACING.respawnLateStart) / PACING.respawnLateDivisor);
       let killer = source?.type === 'hero' && source.team !== target.team ? source : null;
       if (!killer) { let recent = -Infinity; for (const [id, at] of target._damagers) if (this.time - at <= 10 && at > recent) { const h = this.getEntity(id); if (h && h.team !== target.team) { killer = h; recent = at; } } }
@@ -3485,7 +3488,13 @@ export class World {
     h.hp = Math.min(h.maxHp, h.hp + (h.hpRegen + (this._blessing[h.team] > this.time ? h.maxHp * .01 : 0)) * dt);
     h.mp = Math.min(h.maxMp, h.mp + (h.manaRegen + (h._frostUntil > this.time ? h.maxMp * .015 : 0)) * dt);
     if (h.items.includes('undying_heart') && this.time - h._lastCombat >= 5) h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .02 * dt);
-    if (h._restoreUntil > this.time) { h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .06 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .06 * dt); }
+    const restore = h._restore;
+    if (restore && this.time + 1e-9 >= restore.nextTick) {
+      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .03);
+      h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .03);
+      restore.nextTick += .5;
+      if (--restore.ticksLeft === 0) h._restore = null;
+    }
     if (distance(h, MAP.fountains[h.team]) <= MAP.fountainRadius) {
       h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .12 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
     }
