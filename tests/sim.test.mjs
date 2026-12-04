@@ -471,3 +471,50 @@ test('Jing Ke excludes structures, combines monster and low-health bonuses and r
   w._advanceEffects(2);
   assert.ok(!w.effects.some(fx => fx.shadow));
 });
+
+test('a breached lane adds a super minion while keeping both melee minions and the siege unit', () => {
+  const w = fixture({ noSpawns: false });
+  for (const tier of [1, 2, 3]) w._damage(w.player, tower(w, 'red', 'mid', tier), 1e6, 'true');
+  assert.equal(tower(w, 'red', 'mid', 3).hp, 0);
+  w.wave = 2;
+  w.nextWave = 70;
+  w.time = 69.95;
+  advance(w, 2.6);
+  const lineup = (team, lane) => w.entities.filter(e => e.type === 'minion' && e.team === team && e.lane === lane).map(e => e.variant);
+  assert.deepEqual(lineup('blue', 'mid'), ['melee', 'melee', 'super', 'ranged', 'siege']);
+  assert.deepEqual(lineup('red', 'mid'), ['melee', 'melee', 'ranged', 'siege']);
+  assert.deepEqual(lineup('blue', 'top'), lineup('red', 'mid'));
+});
+
+test('monster XP includes the killer and living allies within twelve units', () => {
+  const w = fixture(), killer = w.player;
+  const camp = w._camps.find(c => c.variant === 'mossback');
+  w._spawnCamp(camp);
+  const monster = w.getEntity(camp.members[0]);
+  const allies = w.entities.filter(h => h.type === 'hero' && h.team === killer.team && h !== killer);
+  const [near, far, dead] = allies, rival = enemy(w);
+  for (const [hero, offset] of [[killer, 13], [near, 12], [far, 12.01], [dead, 0], [rival, 0]]) {
+    hero.x = monster.x + offset;
+    hero.y = monster.y;
+  }
+  dead.alive = false;
+  w._buildGrid();
+  w._damage(killer, monster, 1e5, 'true');
+  assert.equal(monster.hp, 0);
+  assert.equal(killer.xp, 77 * .7);
+  assert.equal(near.xp, killer.xp);
+  for (const h of [far, dead, rival]) assert.equal(h.xp, 0);
+  assert.equal(killer.gold, 104);
+  assert.equal(near.gold, 50);
+});
+
+test('passive income starts at ten seconds and pays whole gold with fractional carry', () => {
+  const w = fixture(), h = w.player;
+  advance(w, 9.9);
+  assert.equal(h.gold, 50);
+  advance(w, .7);
+  assert.equal(h.gold, 52);
+  advance(w, .2);
+  assert.equal(h.gold, 53);
+  assert.equal(h.goldEarned, 53);
+});

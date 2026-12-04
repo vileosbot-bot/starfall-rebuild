@@ -2729,7 +2729,7 @@ export class World {
       const base = MAP.fountains[team], o = offsets[i];
       const hero = this._unit('hero', team, base.x + (team === 'blue' ? o[0] : o[1]), base.y + (team === 'blue' ? o[1] : o[0]), def.name);
       Object.assign(hero, { heroId: def.id, role: def.role, color: def.color, lane: def.lane, radius: def.radius,
-        level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, kills: 0, deaths: 0, assists: 0, cs: 0,
+        level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
         items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
         _think: i * .04, _buyTimer: .7, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
@@ -3276,7 +3276,12 @@ export class World {
       const camp = this._camps.find(c => c.id === target.campId);
       if (camp) { camp.members = camp.members.filter(id => id !== target.id); if (!camp.members.length) camp.spawnAt = this.time + camp.respawn; }
       if (source?.type === 'hero') {
-        const def = MONSTERS[target.variant]; this._earnGold(source, def.gold); this._gainXp(source, def.xp);
+        const def = MONSTERS[target.variant];
+        this._earnGold(source, def.gold);
+        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.team === source.team && h !== source);
+        recipients.push(source);
+        const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
+        for (const h of recipients) this._gainXp(h, xp);
         if (target.variant === 'frost_golem') { source._frostUntil = this.time + 70; this._recalculate(source); this._event('buff', `${source.name} 获得蓝色增益`, source.team); }
         if (target.variant === 'ember_golem') { source._burnUntil = this.time + 70; this._event('buff', `${source.name} 获得红色增益`, source.team); }
         if (target.variant === 'abyss_drake' || target.variant === 'star_colossus') {
@@ -3373,7 +3378,9 @@ export class World {
     const spawn = { top: { x: -52, y: 37 }, mid: { x: -41, y: 41 }, bot: { x: -37, y: 52 } };
     for (const team of TEAMS) for (const lane of ['top', 'mid', 'bot']) {
       const enemyHighGround = this.entities.some(e => e.type === 'tower' && e.team === OTHER[team] && e.lane === lane && e.tier === 3 && e.alive);
-      const lineup = [enemyHighGround ? 'melee' : 'super', 'melee', 'ranged'];
+      const lineup = ['melee', 'melee'];
+      if (!enemyHighGround) lineup.push('super');
+      lineup.push('ranged');
       if (this.wave % 3 === 0) lineup.push('siege');
       const base = spawn[lane], position = team === 'blue' ? base : { x: base.y, y: base.x };
       lineup.forEach((variant, i) => this._pending.push({ kind: 'spawn', at: this.time + i * .6, team, lane, variant, x: position.x, y: position.y }));
@@ -3451,7 +3458,14 @@ export class World {
     if (e._marks) for (const [id, mark] of e._marks) if (mark.until <= this.time) e._marks.delete(id);
   }
   _tickHero(h, dt) {
-    h.gold += 3.9 * dt; h.goldEarned += 3.9 * dt;
+    if (this.time >= 10) {
+      h._goldFraction += 3.9 * dt;
+      const payout = Math.floor(h._goldFraction);
+      if (payout > 0) {
+        h._goldFraction -= payout;
+        this._earnGold(h, payout);
+      }
+    }
     h.cooldowns = h.cooldowns.map(c => Math.max(0, c - dt)); h.flashCooldown = Math.max(0, h.flashCooldown - dt); h.healCooldown = Math.max(0, h.healCooldown - dt);
     h._buyTimer -= dt; if (h._buyTimer <= 0) { h._buyTimer = 1; this._autoPurchase(h); this._recalculate(h); }
     if (!h.alive) {
