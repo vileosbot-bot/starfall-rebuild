@@ -1214,7 +1214,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(init.s, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: false, muted: false, quality: 'high',
-        showFps: false, autoBuy: true, tutorial: true, objectiveHints: true
+        showFps: false, cameraShake: true, autoBuy: true, tutorial: true, objectiveHints: true
       }, 'fresh user matches default table');
       assert.equal(init.homeTut, true);
 
@@ -1319,7 +1319,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(afterReset.saved, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: false, muted: false, quality: 'low',
-        showFps: false, autoBuy: true, tutorial: false, objectiveHints: true
+        showFps: false, cameraShake: true, autoBuy: true, tutorial: false, objectiveHints: true
       }, 'reset defaults persists immediately');
 
       // Reload confirms persisted state survives refresh
@@ -1378,7 +1378,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         assert.ok(m.head.bottom <= m.body.top + 1, `${tag} ${mode}: header does not overlap body`);
         assert.ok(m.body.bottom <= m.foot.top + 1, `${tag} ${mode}: body does not overlap footer`);
         assert.ok(m.foot.bottom <= m.modal.bottom + 1, `${tag} ${mode}: footer stays inside modal`);
-        assert.equal(m.rowsTop.length, 10, `${tag} ${mode}: renders all 10 setting rows`);
+        assert.equal(m.rowsTop.length, 11, `${tag} ${mode}: renders all 11 setting rows`);
         for (const r of m.rowsTop) {
           assert.ok(r.h >= 30 && r.left >= m.body.left - 1 && r.right <= m.body.right + 1 && r.sw <= r.cw + 1, `${tag} ${mode}: row "${r.label}" fits cleanly (${JSON.stringify(r)} in ${JSON.stringify(m.body)})`);
         }

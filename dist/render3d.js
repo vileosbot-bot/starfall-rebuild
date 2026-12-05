@@ -9,6 +9,7 @@ import { drawMinimap } from './minimap.js';
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
 export const HERO_SCREEN_FRACTION = 1 / 10;   // a hero is ~1/10 of the viewport height
+export const SHAKE_DECAY = 1.5;               // trauma/s; 0.45..0.65 trauma decays to 0 in ~0.30..0.43 s
 const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, MINION_SCALE = .62, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
 const HERO_COLOR = Object.fromEntries(HEROES.map(h => [h.id, h.color]));
 const PURPLE_CASTERS = new Set(['mage', 'assassin']);
@@ -30,6 +31,27 @@ export function updateLocomotion(st, speed, dt, alive = true, teleported = false
   const moving = alive && !teleported && st.moveHold > 0;
   st.move += ((moving ? 1 : 0) - st.move) * (1 - Math.exp(-dt * 12));
   return moving;
+}
+
+export function stepCameraShake(state, dt, unit = 1) {
+  if (!state.enabled || !(state.trauma > 0)) {
+    state.trauma = 0;
+    state.offset = { x: 0, y: 0, roll: 0 };
+    return state.offset;
+  }
+  const step = Math.max(0, Number(dt) || 0);
+  state.trauma = Math.max(0, state.trauma - step * SHAKE_DECAY);
+  if (!(state.trauma > 0)) {
+    state.offset = { x: 0, y: 0, roll: 0 };
+    return state.offset;
+  }
+  state.time += step;
+  const t = state.time, d = state.trauma * state.trauma;
+  const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
+  const u = Math.sin(t * 53.7 + 2.1) * .6 + Math.sin(t * 29.9 + .4) * .4;
+  const m = Math.sin(t * 44.3 + 4.2);
+  state.offset = { x: h * d * .55 * unit, y: u * d * .45 * unit, roll: m * d * .012 };
+  return state.offset;
 }
 
 export function webgl2Available() {
@@ -190,6 +212,7 @@ export class Renderer3D extends GLBase {
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
+    this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.circles = []; this.seenFx = 0; this.fxWorld = null;
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
@@ -285,18 +308,52 @@ export class Renderer3D extends GLBase {
     // keep at least ~15 world units visible across narrow (portrait) screens
     this.proj = M.perspective(CAMERA_FOV, aspect, 1, 160);
     // solve the distance at which a hero (feet to crest) covers exactly the target fraction, perspective included
+    const savedOffset = this.cameraShake.offset;
+    this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
     let lo = 4, hi = 80;
     for (let i = 0; i < 28; i++) { this.distance = (lo + hi) / 2; this._updateCamera(); if (this.heroScreenFraction() > HERO_SCREEN_FRACTION) lo = this.distance; else hi = this.distance; }
     // keep at least ~11 world units visible across narrow (portrait) screens
     const minSpan = Math.max(span, 11 / aspect); this.distance = Math.max(this.distance, minSpan / (2 * Math.tan(CAMERA_FOV / 2)));
     this.viewSpan = this.distance * 2 * Math.tan(CAMERA_FOV / 2); this.scale = this.height / this.viewSpan;
+    this.cameraShake.offset = savedOffset;
     this._updateCamera();
   }
   _updateCamera() {
     const tx = this.camera.x, tz = this.camera.y, ty = 1.2, d = this.distance;
-    this.eye = [tx, ty + Math.sin(CAMERA_PITCH) * d, tz + Math.cos(CAMERA_PITCH) * d];
-    M.lookAt(this.eye, [tx, ty, tz], undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
+    const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
+    const dx = ox, dy = oy * Math.cos(CAMERA_PITCH), dz = -oy * Math.sin(CAMERA_PITCH);
+    this.eye = [tx + dx, ty + Math.sin(CAMERA_PITCH) * d + dy, tz + Math.cos(CAMERA_PITCH) * d + dz];
+    M.lookAt(this.eye, [tx + dx, ty + dy, tz + dz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
+  }
+  get cameraShakeEnabled() { return this.cameraShake.enabled; }
+  setCameraShake(enabled) {
+    this.cameraShake.enabled = !!enabled;
+    if (!this.cameraShake.enabled) this.clearShake();
+  }
+  getCameraShake() { return this.cameraShake.enabled; }
+  clearShake() {
+    this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
+    if (this.proj && this.distance) this._updateCamera();
+  }
+  getCameraShakeOffset() { const o = this.cameraShake.offset; return { x: o.x, y: o.y, roll: o.roll }; }
+  shake(amount, x = null, y = null) {
+    if (!this.cameraShake.enabled) return false;
+    const strength = Number(amount);
+    if (!Number.isFinite(strength) || strength <= 0) return false;
+    let scale = 1;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      const dist = Math.hypot(x - this.camera.x, y - this.camera.y);
+      scale = dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
+    }
+    if (scale <= 0) return false;
+    this.cameraShake.trauma = Math.min(1, this.cameraShake.trauma + strength * scale);
+    return true;
+  }
+  _stepShake(dt) {
+    const aspect = this.width / Math.max(1, this.height);
+    const unit = (this.distance || 26) * Math.tan(CAMERA_FOV / 2) * Math.min(1, aspect) / 10.4;
+    return stepCameraShake(this.cameraShake, dt, unit);
   }
   /** Fraction of the viewport height covered by a hero standing at the camera target. */
   heroScreenFraction() { const a = this.project(this.camera.x, 0, this.camera.y), b = this.project(this.camera.x, HERO_HEIGHT, this.camera.y); return Math.abs(a.y - b.y) / this.height; }
@@ -309,7 +366,7 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this._updateCamera(); }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
   follow() { this.manualTime = 0; }
   setClock(t) { this.clock = t; }
@@ -356,6 +413,7 @@ export class Renderer3D extends GLBase {
     if (!this.hasCamera && p) this.resetCamera(p);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
     else if (p) { const k = 1 - Math.exp(-dt * 8); this.camera.x += (p.x - this.camera.x) * k; this.camera.y += (p.y - this.camera.y) * k; }
+    this._stepShake(dt);
     this._updateCamera();
     // Test conservative world bounds against the four sides of the actual view.
     // Padding covers crowns, weapons, structure glows and head bars at the edge.
