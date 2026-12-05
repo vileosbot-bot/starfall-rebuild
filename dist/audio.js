@@ -134,6 +134,21 @@ export class GameAudio {
       case 'ann_tower_destroyed':
         tone(92,.65,'sine',.26,0,42); this._noise(.42,.13,720);
         tone(246.94,.24,'triangle',.13,.1); tone(369.99,.62,'triangle',.14,.32); break;
+      case 'ann_match_start':
+        [293.66,440,587.33,880].forEach((n,i)=>tone(n,i===3?.85:.24,'triangle',.14,i*.13));
+        tone(146.83,.95,'sine',.2,0); tone(1174.66,.55,'sine',.07,.4); this._noise(.18,.06,2400,.38); break;
+      case 'ann_minions_spawn':
+        [392,392,523.25].forEach((n,i)=>tone(n,i===2?.44:.12,'triangle',.125,i*.11));
+        tone(196,.42,'sine',.14,.22); break;
+      case 'ann_super_minions':
+        [220,261.63,329.63].forEach((n,i)=>tone(n,i===2?.62:.19,'triangle',.14,i*.14));
+        tone(110,.7,'sine',.22,0,98); this._noise(.16,.07,1100,.26); break;
+      case 'ann_epic_spawn':
+        tone(98,1.15,'sine',.24,0,130.81); tone(233.08,.75,'triangle',.12,.16,293.66);
+        tone(349.23,.85,'sine',.11,.36,392); this._noise(.42,.085,900,.08); break;
+      case 'ann_epic_slain':
+        [329.63,440,554.37,659.25].forEach((n,i)=>tone(n,i===3?.78:.17,'triangle',.15,i*.09));
+        tone(164.81,.85,'sine',.22,.24); tone(1318.5,.5,'sine',.08,.3); this._noise(.22,.075,2600,.26); break;
       default: tone(480,.1,'sine',.09); break;
     }
   }

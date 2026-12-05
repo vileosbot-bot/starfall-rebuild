@@ -151,7 +151,8 @@ test('GameAudio plays distinct announce cues per key and honors mute setting', (
   audio._noise = (...args) => noises.push(args);
   const annKeys = [
     'ann_first_blood', 'ann_double_kill', 'ann_triple_kill', 'ann_quadra_kill', 'ann_penta_kill',
-    'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace', 'ann_tower_destroyed'
+    'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace', 'ann_tower_destroyed',
+    'ann_match_start', 'ann_minions_spawn', 'ann_super_minions', 'ann_epic_spawn', 'ann_epic_slain'
   ];
   const signatures = new Set();
   for (const key of annKeys) {

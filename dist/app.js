@@ -299,12 +299,18 @@ const ANNOUNCE_BANNERS={
   legendary:{title:'星陨传说',tier:4,duration:2600,sound:'ann_legendary',streak:7},
   shutdown:{title:'终结',tier:2,duration:1400,sound:'ann_shutdown'},
   ace:{title:'团灭',tier:4,duration:3200,sound:'ann_ace'},
-  tower_destroyed:{title:'防御塔告破',tier:2,duration:2200,sound:'ann_tower_destroyed'}
+  tower_destroyed:{title:'防御塔告破',tier:2,duration:2200,sound:'ann_tower_destroyed'},
+  match_start:{title:'对战开始',tier:2,duration:2800,sound:'ann_match_start'},
+  minions_spawn:{title:'小兵出发',tier:2,duration:1500,sound:'ann_minions_spawn'},
+  super_minions:{title:'超级兵出击',tier:2,duration:1700,sound:'ann_super_minions'},
+  epic_spawn:{title:'史诗野怪已刷新',tier:2,duration:2200,sound:'ann_epic_spawn'},
+  epic_slain:{title:'史诗野怪已被击败',tier:3,duration:2200,sound:'ann_epic_slain'}
 };
 const DEFAULT_ANNOUNCE_DURATION_MS=2000;
 const ANNOUNCE_OUT_MS=220;
 const TOWER_LANE_NAMES={top:'上路',mid:'中路',bot:'下路'};
 const TOWER_TIER_NAMES={1:'一塔',2:'二塔',3:'高地塔'};
+const EPIC_MONSTER_NAMES={abyss_drake:'河道巨龙',star_colossus:'星陨巨灵'};
 function announceTone(team){
   const myTeam=world?.player?.team||'blue';
   if(!team||team==='neutral')return 'neutral';
@@ -326,6 +332,18 @@ function towerBannerLabel(e){
   const ln=TOWER_LANE_NAMES[e.lane],tr=TOWER_TIER_NAMES[e.tier];
   return ln&&tr?`${ln}${tr}`:'防御塔';
 }
+function epicVariantKey(e){
+  if(e.variant&&EPIC_MONSTER_NAMES[e.variant])return e.variant;
+  const name=String(e.monsterName||'').trim();
+  if(name==='河道巨龙')return 'abyss_drake';
+  if(name==='星陨巨灵')return 'star_colossus';
+  return '';
+}
+function epicBannerName(e){
+  const explicit=String(e.monsterName||'').trim();
+  if(explicit)return explicit;
+  return EPIC_MONSTER_NAMES[e.variant]||'史诗野怪';
+}
 function buildAnnounceBannerSpec(e,pairedKill=null){
   const spec=e?.key?ANNOUNCE_BANNERS[e.key]:null;
   if(!spec)return null;
@@ -337,6 +355,44 @@ function buildAnnounceBannerSpec(e,pairedKill=null){
   const teamCls=isAlly?'is-blue':isFoe?'is-red':'is-dim';
   let title=spec.title,subParts=[];
   switch(e.key){
+    case 'match_start':
+      title='对战开始';
+      subParts=['<span>摧毁敌方水晶就赢</span>'];
+      break;
+    case 'minions_spawn':
+      title='小兵出发';
+      subParts=['<span>跟着小兵去打架更安全</span>'];
+      break;
+    case 'super_minions':
+      title=isAlly?'我方超级兵出击':isFoe?'敌方超级兵出击':'超级兵出击';
+      subParts=[isAlly?'<span>敌方高地塔已破，这一路的兵更强了</span>':isFoe?'<span>我方高地塔被破，注意回防</span>':`<span class="is-dim">${escape(e.text||'超级兵已加入兵线')}</span>`];
+      break;
+    case 'epic_spawn':{
+      const monsterName=epicBannerName(e),variant=epicVariantKey(e);
+      title=`${monsterName}已刷新`;
+      if(variant==='abyss_drake'){
+        subParts=['<span>打掉它：全队每人 +90 金币、+160 经验</span>','<span class="is-dim">· 别一个人去</span>'];
+      }else if(variant==='star_colossus'){
+        subParts=['<span>打掉它：全队 80 秒内伤害 +15%、</span>','<span>持续回血、小兵更强</span>','<span class="is-dim">· 别一个人去</span>'];
+      }else{
+        subParts=['<span>打掉它，全队都有奖励</span>','<span class="is-dim">· 别一个人去</span>'];
+      }
+      break;
+    }
+    case 'epic_slain':{
+      const monsterName=epicBannerName(e),variant=epicVariantKey(e);
+      title=isAlly?`我方击败${monsterName}`:isFoe?`敌方夺得${monsterName}`:`${monsterName}已被击败`;
+      let rewardParts;
+      if(variant==='abyss_drake'){
+        rewardParts=[isAlly?'<span>全队 +90 金币 +160 经验</span>':isFoe?'<span>敌方全队 +90 金币 +160 经验</span>':'<span>全队 +90 金币 +160 经验</span>'];
+      }else if(variant==='star_colossus'){
+        rewardParts=isAlly?['<span>全队 80 秒内伤害 +15%、</span>','<span>持续回血、小兵更强</span>']:isFoe?['<span>敌方全队 80 秒内更强，先避一避</span>']:['<span>全队获得强力增益</span>'];
+      }else{
+        rewardParts=[isAlly?'<span>全队获得奖励</span>':isFoe?'<span>敌方获得奖励</span>':`<span class="is-dim">${escape(e.text||'史诗野怪已被击败')}</span>`];
+      }
+      subParts=isAlly&&killer?.type==='hero'?[announceHeroSpan(killer),'<span class="is-dim">拿下 ·</span>',...rewardParts]:rewardParts;
+      break;
+    }
     case 'ace':
       title='团灭';
       subParts=[isAlly?'<span>敌方全员阵亡，趁现在推塔！</span>':isFoe?'<span>我方全员阵亡，守住水晶！</span>':'<span class="is-dim">全员阵亡</span>'];
@@ -501,10 +557,9 @@ function updateHUD(){
         if(!pendingBanner||prio>=pendingBanner.prio)pendingBanner={event:e,pairedKill:paired,prio};
       }else if(e.text){announce(e.text);}
     }
-    if(e.type==='tower'){audio.play('tower');announce(e.text);advanceTutorial('push');}
+    if(e.type==='tower'){audio.play('tower');advanceTutorial('push');}
     if(e.type==='level'){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
-    if(e.type==='start')announce('全军出击');
   }
   if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
 }
