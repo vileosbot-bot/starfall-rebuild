@@ -3060,6 +3060,7 @@ export class World {
       if (!chosen) return { ok: false, message: '瞄准范围内没有敌方英雄' };
     }
     h.mp -= cost; h.cooldowns[slot] = def.cooldowns[rank - 1] * (1 - h.cdr); this._cancelRecall(h);
+    h._revealedUntil = this.time + 1.5;
     h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + (roll ? 0 : Math.min(.25, def.castTime));
     this._effect('cast', h, { life: .45, color: h.color, radius: Math.max(1.5, def.radius || 1.5), slot });
     const v = name => skillValue(def, name, rank);
