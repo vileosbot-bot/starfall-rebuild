@@ -130,8 +130,23 @@
 .ts-mate i{position:absolute;left:0;right:0;bottom:-5px;height:4px;background:rgba(5,7,12,.72);border-radius:2px;overflow:hidden}.ts-mate i b{display:block;height:100%;background:#4fdc5c}
 .ts-mate em{position:absolute;inset:0;display:grid;place-items:center;font-style:normal;font-weight:800;color:#fff;font-size:14px;text-shadow:0 1px 3px #000}
 .ts-mate.down img{filter:grayscale(1) brightness(.45)}
-.killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 58px);right:calc(max(10px,env(safe-area-inset-right)) + 54px)}
-.killfeed .feed-row{background:linear-gradient(90deg,rgba(8,17,35,.1),rgba(8,17,35,.54))}
+.killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 58px);right:calc(max(10px,env(safe-area-inset-right)) + 54px);align-items:flex-end;max-width:min(300px,24vw)}
+.killfeed .feed-row{--tone:129,154,200;position:relative;display:flex;align-items:center;gap:4px;max-width:100%;padding:4px 7px 4px 9px;border:0;border-radius:0 5px 5px 0;background:linear-gradient(90deg,rgba(var(--tone),0),rgba(var(--tone),.28) 26%,rgba(var(--tone),.12) 72%),linear-gradient(90deg,rgba(9,15,36,.12),rgba(9,15,36,.84) 16%,rgba(9,15,36,.9));box-shadow:inset -3px 0 0 rgba(var(--tone),.95);color:#eaf1ff;font-size:clamp(10.5px,calc(12 * var(--u)),12px);font-weight:700;line-height:1.2}
+.killfeed .feed-row.blue{--tone:77,163,255}
+.killfeed .feed-row.red{--tone:255,93,93}
+.killfeed .feed-row.is-me{box-shadow:inset -3px 0 0 #b7f36b,inset 0 1px 0 rgba(183,243,107,.42),inset 0 -1px 0 rgba(183,243,107,.42)}
+.killfeed .feed-face{--sz:clamp(19px,calc(26 * var(--u)),26px);position:relative;flex:none;width:var(--sz);height:var(--sz);border-radius:50%;overflow:hidden;background:rgba(11,17,39,.86);box-shadow:0 0 0 1.5px var(--ring,#d6bb74),0 1px 4px rgba(0,0,0,.55)}
+.killfeed .feed-face.ally{--ring:#4da3ff}
+.killfeed .feed-face.enemy{--ring:#ff5d5d}
+.killfeed .feed-face.me{--ring:#b7f36b}
+.killfeed .feed-face img{display:block;width:100%;height:140%;object-fit:cover;object-position:top}
+.killfeed .feed-face.dead img{filter:grayscale(1) brightness(.6)}
+.killfeed .feed-assists{display:inline-flex;align-items:center;flex:none}
+.killfeed .feed-assists .feed-face{--sz:clamp(13px,calc(17 * var(--u)),17px);margin-left:-4px}
+.killfeed .feed-assists .feed-face:first-child{margin-left:0}
+.killfeed .feed-ico{flex:none;display:inline-flex;align-items:center;justify-content:center;width:clamp(12px,calc(15 * var(--u)),15px);height:clamp(12px,calc(15 * var(--u)),15px);color:#fff4d2}
+.killfeed .feed-ico svg{display:block;width:100%;height:100%}
+.killfeed .feed-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* bottom-centre hero card */
 .hero-card-hud{position:absolute;left:50%;bottom:max(6px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:5px 10px 5px 7px;width:min(38vw,430px);min-width:250px;background:linear-gradient(rgba(16,26,48,.54),rgba(7,12,24,.64));border:1px solid rgba(226,182,78,.48);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.45)}
@@ -251,13 +266,20 @@
   .hud-top-right .icon-button{width:30px;height:30px;font-size:15px}
   .hud-top-right .icon-button svg{width:15px;height:15px}
   .hud-top-right .icon-button small{display:none}
-  .killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 36px);right:max(8px,env(safe-area-inset-right));gap:3px;max-width:min(220px,30vw)}
-  .killfeed .feed-row{padding:3px 8px}
+  .killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 36px);right:max(8px,env(safe-area-inset-right));gap:3px;max-width:min(220px,24.5vw)}
+  .killfeed .feed-row{padding:2px 6px 2px 8px;gap:3px;font-size:10px}
+  .killfeed .feed-face{--sz:16px}
+  .killfeed .feed-assists .feed-face{--sz:12px;margin-left:-3px}
+  .killfeed .feed-ico{width:11px;height:11px}
   .toast{top:auto;bottom:calc(max(8px,env(safe-area-inset-bottom)) + 84px)}
 }
 @media(orientation:landscape) and (min-height:531px) and (max-width:900px){
   .kill-banner{min-width:min(44vw,280px);gap:7px;padding:5px 12px;font-size:clamp(12px,2vmin,14px)}
-  .killfeed .feed-row{font-size:11px;padding:5px 8px}
+  .killfeed{max-width:min(200px,21.5vw)}
+  .killfeed .feed-row{font-size:11px;padding:3px 6px 3px 8px;gap:4px}
+  .killfeed .feed-face{--sz:17px}
+  .killfeed .feed-assists .feed-face{--sz:13px;margin-left:-3px}
+  .killfeed .feed-ico{width:12px;height:12px}
 }
 
 .start-options{display:grid;grid-template-columns:2.1fr 1fr;gap:10px;align-items:stretch}
@@ -317,7 +339,11 @@
   .tutorial-pill{order:2;display:grid;grid-template-columns:auto 1fr auto auto;gap:3px;padding:5px;border-radius:7px}
   .tutorial-pill span{grid-column:1/-1;grid-row:2;line-height:1.3}
   .tutorial-pill button{grid-row:1;font-size:10px;padding:3px 5px}
-  .killfeed{position:relative;top:auto;left:auto;right:auto;align-self:flex-end;max-width:min(190px,100%);flex:none;order:4;pointer-events:none}
+  .killfeed{position:relative;top:auto;left:auto;right:auto;align-self:flex-end;max-width:min(220px,100%);flex:none;order:4;pointer-events:none}
+  .killfeed .feed-row{padding:3px 6px 3px 8px;gap:3px}
+  .killfeed .feed-face{--sz:16px}
+  .killfeed .feed-assists .feed-face{--sz:12px;margin-left:-3px}
+  .killfeed .feed-ico{width:11px;height:11px}
   .killfeed:empty{display:none}
   .kill-banner{order:3;padding:5px 10px;gap:6px}
   .announcement{top:34%}
