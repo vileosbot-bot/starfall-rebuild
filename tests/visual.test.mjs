@@ -272,3 +272,75 @@ test('title layout: caption, bottom actions and footer stay separated without ov
     }
   } finally { await browser.close(); await server.close(); }
 });
+
+test('kill banner and killfeed layout: no overlap with each other, top-right bar or flash button across viewports', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  try {
+    for (const view of [
+      { width: 844, height: 390, touch: true },
+      { width: 667, height: 375, touch: true },
+      { width: 740, height: 360, touch: true },
+      { width: 800, height: 600, touch: false },
+      { width: 960, height: 540, touch: false },
+      { width: 1280, height: 720, touch: false }
+    ]) {
+      const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
+      const m = await page.evaluate(() => {
+        const s = window.__starfall, w = s.world, p = w.player;
+        const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
+        const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
+        const allyMage = allies.find(e => e.heroId === 'mage') || allies[0];
+        const enemyFighter = enemies.find(e => e.heroId === 'fighter') || enemies[0];
+        const enemyMage = enemies.find(e => e.heroId === 'mage') || enemies[1];
+        w._kill(enemyFighter, allyMage);
+        w._kill(enemies[2], allies[1]);
+        w._kill(enemies[3], allies[2]);
+        w._kill(enemyMage, p);
+        s.hud();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const rect = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
+        const bannerEl = document.querySelector('#kill-banner');
+        const feedEl = document.querySelector('#killfeed');
+        const banner = rect(bannerEl);
+        const feed = rect(feedEl);
+        const rows = [...document.querySelectorAll('#killfeed .feed-row')].map(el => ({ text: el.textContent, ...rect(el) }));
+        const kbFirst = document.querySelector('#kb-first'), kbText = document.querySelector('#kb-text');
+        const savedFirst = kbFirst.hidden, savedText = kbText.textContent;
+        kbFirst.hidden = false;
+        kbText.textContent = '我方王昭君 击杀了 敌方程咬金';
+        const bannerLongest = rect(bannerEl);
+        kbFirst.hidden = savedFirst;
+        kbText.textContent = savedText;
+        return {
+          vw: innerWidth, vh: innerHeight,
+          bannerHidden: bannerEl.hidden,
+          banner, bannerLongest, feed, rows,
+          topRight: rect(document.querySelector('.hud-top-right')),
+          objective: rect(document.querySelector('#objective')),
+          minimap: rect(document.querySelector('#mini-wrap')),
+          flash: rect(document.querySelector('#flash'))
+        };
+      });
+      const tag = `${view.width}x${view.height}`;
+      assert.equal(m.bannerHidden, false, `kill banner visible at ${tag}`);
+      assert.ok(m.banner.w > 0 && m.banner.h > 0 && m.banner.left >= 0 && m.banner.right <= m.vw, `kill banner inside viewport at ${tag}`);
+      assert.equal(m.rows.length, 4, `four killfeed rows rendered at ${tag}`);
+      assert.ok(m.feed.left >= 0 && m.feed.right <= m.vw && m.feed.top >= 0 && m.feed.bottom <= m.vh, `killfeed inside viewport at ${tag}`);
+      assert.ok(disjoint(m.banner, m.feed), `kill banner and killfeed do not overlap at ${tag}: banner=${JSON.stringify(m.banner)} feed=${JSON.stringify(m.feed)}`);
+      assert.ok(disjoint(m.bannerLongest, m.feed), `longest first-blood banner and killfeed do not overlap at ${tag}: banner=${JSON.stringify(m.bannerLongest)} feed=${JSON.stringify(m.feed)}`);
+      for (const [i, row] of m.rows.entries()) {
+        assert.ok(disjoint(m.banner, row), `kill banner does not overlap killfeed row ${i} at ${tag}`);
+        assert.ok(disjoint(m.bannerLongest, row), `longest banner does not overlap killfeed row ${i} at ${tag}`);
+      }
+      assert.ok(disjoint(m.feed, m.topRight), `killfeed clears top-right chrome at ${tag}`);
+      assert.ok(disjoint(m.feed, m.flash), `killfeed clears flash skill button at ${tag}: feed=${JSON.stringify(m.feed)} flash=${JSON.stringify(m.flash)}`);
+      assert.ok(disjoint(m.banner, m.objective), `kill banner clears objective pill at ${tag}`);
+      assert.ok(disjoint(m.banner, m.minimap), `kill banner clears minimap at ${tag}`);
+      assert.deepEqual(errors, [], `no page errors at ${tag}`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});

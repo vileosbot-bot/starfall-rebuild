@@ -218,7 +218,7 @@
   .hc-gold{padding:0 6px;gap:3px;font-size:10px;line-height:15px}
   .objective{top:calc(max(6px,env(safe-area-inset-top)) + 52px);padding:3px 12px 3px 5px;font-size:11.5px}.objective span{padding:1px 8px;font-size:10.5px}
   .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 84px)}.announcement{top:max(29%,calc(max(8px,env(safe-area-inset-top)) + 140px))}
-  .kill-banner{padding:4px 14px;font-size:clamp(12px,2.2vmin,16px)}
+  .kill-banner{min-width:min(46vw,240px);gap:7px;padding:4px 12px;font-size:clamp(12px,2.2vmin,16px)}
   .team-strip{display:none}.sb-team b{font-size:18px}.sb-clock b{font-size:16px}.sb-team{padding:3px 9px}
 }
 /* portrait phones: stack the hero card above the controls */
@@ -251,7 +251,13 @@
   .hud-top-right .icon-button{width:30px;height:30px;font-size:15px}
   .hud-top-right .icon-button svg{width:15px;height:15px}
   .hud-top-right .icon-button small{display:none}
+  .killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 36px);right:max(8px,env(safe-area-inset-right));gap:3px;max-width:min(220px,30vw)}
+  .killfeed .feed-row{padding:3px 8px}
   .toast{top:auto;bottom:calc(max(8px,env(safe-area-inset-bottom)) + 84px)}
+}
+@media(orientation:landscape) and (min-height:531px) and (max-width:900px){
+  .kill-banner{min-width:min(44vw,280px);gap:7px;padding:5px 12px;font-size:clamp(12px,2vmin,14px)}
+  .killfeed .feed-row{font-size:11px;padding:5px 8px}
 }
 
 .start-options{display:grid;grid-template-columns:2.1fr 1fr;gap:10px;align-items:stretch}
