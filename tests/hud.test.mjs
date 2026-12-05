@@ -181,3 +181,144 @@ test('settings contract includes objectiveHints toggle copy and tutorial auto-di
   assert.match(app, /id="setting-objective-hints"/, 'settings modal renders objectiveHints checkbox');
   assert.match(app, /function showResult\(\)\{[\s\S]*?if\(settings\.tutorial\)\{settings\.tutorial=false;saveSettings\(\);\}/, 'showResult disables and persists tutorial once on settlement');
 });
+
+test('GameAudio wires master, sfx and music channels independently with zero-channel isolation', async () => {
+  const created = { gains: [], oscillators: [], sources: [], compressors: [] };
+  const makeParam = (initial = 0) => ({
+    value: initial,
+    targets: [],
+    setValueAtTime(v) { this.value = v; },
+    setTargetAtTime(v, t, tc) { this.value = v; this.targets.push([v, t, tc]); },
+    exponentialRampToValueAtTime(v) { this.peak = Math.max(this.peak || 0, v); }
+  });
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 1;
+      this.sampleRate = 44100;
+      this.destination = { kind: 'destination' };
+    }
+    async resume() { this.state = 'running'; }
+    createGain() {
+      const node = { kind: 'gain', gain: makeParam(1), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {} };
+      created.gains.push(node);
+      return node;
+    }
+    createDynamicsCompressor() {
+      const node = { kind: 'compressor', threshold: makeParam(-24), knee: makeParam(30), ratio: makeParam(12), attack: makeParam(.003), release: makeParam(.25), connections: [], connect(dest) { this.connections.push(dest); } };
+      created.compressors.push(node);
+      return node;
+    }
+    createBiquadFilter() {
+      return { kind: 'filter', type: 'lowpass', frequency: makeParam(350), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {} };
+    }
+    createBuffer(channels, length) {
+      const data = new Float32Array(length);
+      return { channels, length, getChannelData() { return data; } };
+    }
+    createOscillator() {
+      const node = { kind: 'oscillator', type: 'sine', frequency: makeParam(440), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {}, start(t) { this.startedAt = t; }, stop(t) { this.stoppedAt = t; } };
+      created.oscillators.push(node);
+      return node;
+    }
+    createBufferSource() {
+      const node = { kind: 'bufferSource', buffer: null, connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {}, start(t) { this.startedAt = t; }, stop(t) { this.stoppedAt = t; } };
+      created.sources.push(node);
+      return node;
+    }
+  }
+
+  const prevAC = globalThis.AudioContext;
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const audio = new GameAudio();
+    assert.deepEqual([audio.masterVolume, audio.sfxVolume, audio.musicVolume, audio.volume], [.8, .9, .5, .8]);
+    audio.setVolumes({ master: .7, sfx: .6, music: .4 });
+    assert.equal(await audio.unlock(), true);
+
+    assert.ok(Math.abs(audio.master.gain.value - .7 * .38) < 1e-9, 'master gain scaled by masterVolume');
+    assert.ok(Math.abs(audio.sfxGain.gain.value - .6) < 1e-9, 'sfx bus gain equals sfxVolume');
+    assert.ok(Math.abs(audio.musicGain.gain.value - .4) < 1e-9, 'music bus gain equals musicVolume');
+    assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
+    assert.equal(audio.musicGain.connections[0], audio.master, 'music bus routes into master gain');
+    assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
+    assert.equal(created.compressors[0].connections[0], audio.ctx.destination, 'limiter routes to destination');
+
+    // SFX routes through sfxGain (both tone and noise)
+    audio.play('attack');
+    assert.equal(created.oscillators.length, 1, 'attack creates SFX oscillator');
+    assert.equal(created.sources.length, 1, 'attack creates SFX noise');
+    assert.equal(created.oscillators[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
+    assert.equal(created.sources[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
+
+    // Background music routes through musicGain
+    audio.setMusic(true);
+    audio.update();
+    assert.equal(created.oscillators.length, 9, 'music bar creates 8 oscillators');
+    for (let i = 1; i < 9; i++) {
+      assert.equal(created.oscillators[i].connections[0].connections[0], audio.musicGain, `music tone ${i} routes to musicGain`);
+    }
+
+    // sfxVolume = 0 silences SFX without killing music
+    audio.setVolumes({ sfx: 0 });
+    assert.equal(audio.sfxGain.gain.value, 0);
+    assert.ok(Math.abs(audio.musicGain.gain.value - .4) < 1e-9);
+    audio.ctx.currentTime += 5;
+    const oscBeforeSfxZero = created.oscillators.length, srcBeforeSfxZero = created.sources.length;
+    audio.play('hit');
+    assert.equal(created.oscillators.length, oscBeforeSfxZero, 'sfx=0 emits no SFX tone');
+    assert.equal(created.sources.length, srcBeforeSfxZero, 'sfx=0 emits no SFX noise');
+    audio.update();
+    assert.equal(created.oscillators.length, oscBeforeSfxZero + 8, 'sfx=0 still allows music to play');
+
+    // musicVolume = 0 silences music without killing SFX
+    audio.setVolumes({ sfx: .85, music: 0 });
+    assert.equal(audio.musicGain.gain.value, 0);
+    assert.ok(Math.abs(audio.sfxGain.gain.value - .85) < 1e-9);
+    audio.ctx.currentTime += 5;
+    const oscBeforeMusicZero = created.oscillators.length, srcBeforeMusicZero = created.sources.length;
+    audio.update();
+    assert.equal(created.oscillators.length, oscBeforeMusicZero, 'music=0 emits no music tones');
+    audio.play('hit');
+    assert.equal(created.oscillators.length, oscBeforeMusicZero + 1, 'music=0 still allows SFX tone');
+    assert.equal(created.sources.length, srcBeforeMusicZero + 1, 'music=0 still allows SFX noise');
+
+    // masterVolume = 0 silences both; legacy setVolume restores master channel
+    audio.setVolumes({ master: 0, music: .5 });
+    assert.equal(audio.master.gain.value, 0);
+    audio.ctx.currentTime += 5;
+    const oscBeforeMasterZero = created.oscillators.length, srcBeforeMasterZero = created.sources.length;
+    audio.play('cast');
+    audio.update();
+    assert.equal(created.oscillators.length, oscBeforeMasterZero, 'master=0 emits no tones');
+    assert.equal(created.sources.length, srcBeforeMasterZero, 'master=0 emits no noise');
+
+    audio.setVolume(.5);
+    assert.equal(audio.masterVolume, .5);
+    assert.equal(audio.volume, .5);
+    assert.ok(Math.abs(audio.master.gain.value - .5 * .38) < 1e-9);
+    audio.ctx.currentTime += 5;
+    audio.play('cast');
+    audio.update();
+    assert.ok(created.oscillators.length > oscBeforeMasterZero + 8, 'restoring master resumes both SFX and music');
+    assert.ok(created.sources.length > srcBeforeMasterZero, 'restoring master resumes SFX noise');
+
+    // Invalid and out-of-range values are clamped or ignored
+    audio.setVolumes({ master: 2.5, sfx: -0.4, music: Number.NaN });
+    assert.deepEqual([audio.masterVolume, audio.sfxVolume, audio.musicVolume], [1, 0, .5]);
+  } finally {
+    if (prevAC === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = prevAC;
+  }
+});
+
+test('settings contract includes 3-channel volumes, legacy migration, tutorial toggle and reset defaults', () => {
+  const app = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'dist', 'app.js'), 'utf8');
+  assert.match(app, /DEFAULT_SETTINGS\s*=\s*\{masterVolume:\.8,sfxVolume:\.9,musicVolume:\.5/, 'defines original 0.8/0.9/0.5 defaults');
+  assert.match(app, /saved\.masterVolume!==undefined\?validVolume\(saved\.masterVolume,DEFAULT_SETTINGS\.masterVolume\):validVolume\(saved\.volume,DEFAULT_SETTINGS\.masterVolume\)/, 'migrates legacy volume to masterVolume when masterVolume absent');
+  assert.match(app, /id="setting-sfx-volume"/, 'renders sfx slider');
+  assert.match(app, /id="setting-music-volume"/, 'renders music slider');
+  assert.match(app, /<strong>新手引导<\/strong><small>开局一步步教操作；打完一局后自动关闭。<\/small>/, 'renders tutorial toggle with original copy');
+  assert.match(app, /id="setting-tutorial"/, 'renders tutorial checkbox inside settings modal');
+  assert.match(app, /id="settings-reset"[^>]*>恢复默认<\/button>/, 'renders reset defaults button');
+});

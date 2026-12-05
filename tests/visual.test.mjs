@@ -1131,3 +1131,285 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
     await context.close();
   } finally { await browser.close(); await server.close(); }
 });
+
+test('settings r11: legacy volume migration, 3-channel persistence, tutorial sync, reset defaults and 3-viewport modal layout', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  try {
+    // ---- 1. Legacy volume migration, invalid clamping, 3-channel sliders, tutorial two-way sync, reset defaults ----
+    const openSeeded = async (seedObj) => {
+      const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
+      const page = await context.newPage(), errors = [];
+      page.on('pageerror', e => errors.push(String(e.message || e)));
+      page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+      await page.addInitScript(val => {
+        try {
+          if (!sessionStorage.getItem('sf-r11-seeded')) {
+            if (val === null) localStorage.removeItem('sf-rebuild-settings');
+            else localStorage.setItem('sf-rebuild-settings', JSON.stringify(val));
+            sessionStorage.setItem('sf-r11-seeded', '1');
+          }
+        } catch {}
+      }, seedObj);
+      await page.goto(server.url + '?renderer=2d');
+      await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
+      await page.evaluate(() => window.__starfall.freeze(true));
+      return { context, page, errors };
+    };
+
+    // 1a. Legacy save with old `volume` migrates to `masterVolume` without sudden jump
+    {
+      const { context, page, errors } = await openSeeded({ volume: .35, music: true });
+      const state = await page.evaluate(() => ({
+        settings: window.__starfall.settings,
+        audio: {
+          master: window.__starfall.audio.masterVolume,
+          sfx: window.__starfall.audio.sfxVolume,
+          music: window.__starfall.audio.musicVolume,
+          musicEnabled: window.__starfall.audio.musicEnabled
+        }
+      }));
+      assert.equal(state.settings.masterVolume, .35, 'legacy volume 0.35 migrates to masterVolume');
+      assert.equal(state.settings.sfxVolume, .9, 'missing sfxVolume defaults to 0.9');
+      assert.equal(state.settings.musicVolume, .5, 'missing musicVolume defaults to 0.5');
+      assert.equal(state.settings.music, true, 'legacy music boolean preserved');
+      assert.deepEqual(state.audio, { master: .35, sfx: .9, music: .5, musicEnabled: true });
+
+      await page.click('[data-action="settings"]');
+      const sliders = await page.evaluate(() => ({
+        master: [document.querySelector('#setting-volume').value, document.querySelector('#setting-volume-val').textContent],
+        sfx: [document.querySelector('#setting-sfx-volume').value, document.querySelector('#setting-sfx-volume-val').textContent],
+        music: [document.querySelector('#setting-music-volume').value, document.querySelector('#setting-music-volume-val').textContent]
+      }));
+      assert.deepEqual(sliders, { master: ['35', '35'], sfx: ['90', '90'], music: ['50', '50'] });
+      assert.deepEqual(errors, [], 'no errors on legacy migration');
+      await context.close();
+    }
+
+    // 1b. Legacy volume = 0 is preserved (not treated as falsy)
+    {
+      const { context, page, errors } = await openSeeded({ volume: 0 });
+      assert.equal(await page.evaluate(() => window.__starfall.settings.masterVolume), 0, 'legacy volume=0 migrates as 0');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 1c. Out-of-range and invalid volume values clamp / fall back to defaults; masterVolume takes precedence over volume
+    {
+      const { context, page, errors } = await openSeeded({ masterVolume: 2.2, sfxVolume: -0.4, musicVolume: 'bad', volume: .2 });
+      const s = await page.evaluate(() => window.__starfall.settings);
+      assert.deepEqual([s.masterVolume, s.sfxVolume, s.musicVolume], [1, 0, .5], 'invalid volumes clamp or fall back to defaults');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // 1d. Fresh user: defaults, 3-channel persistence, tutorial two-way sync, reset defaults (preserving quality & tutorial)
+    {
+      const { context, page, errors } = await openSeeded(null);
+      const init = await page.evaluate(() => ({
+        s: window.__starfall.settings,
+        homeTut: document.querySelector('#tutorial-toggle').checked
+      }));
+      assert.deepEqual(init.s, {
+        masterVolume: .8, sfxVolume: .9, musicVolume: .5,
+        music: false, muted: false, quality: 'high',
+        showFps: false, autoBuy: true, tutorial: true, objectiveHints: true
+      }, 'fresh user matches default table');
+      assert.equal(init.homeTut, true);
+
+      // Open settings, adjust all 3 sliders and verify persistence & audio wiring
+      await page.click('[data-action="settings"]');
+      await page.evaluate(() => {
+        const setSlider = (sel, val) => {
+          const el = document.querySelector(sel);
+          el.value = String(val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setSlider('#setting-volume', 45);
+        setSlider('#setting-sfx-volume', 30);
+        setSlider('#setting-music-volume', 75);
+      });
+      const afterSliders = await page.evaluate(() => ({
+        vals: [
+          document.querySelector('#setting-volume-val').textContent,
+          document.querySelector('#setting-sfx-volume-val').textContent,
+          document.querySelector('#setting-music-volume-val').textContent
+        ],
+        audio: [window.__starfall.audio.masterVolume, window.__starfall.audio.sfxVolume, window.__starfall.audio.musicVolume],
+        saved: JSON.parse(localStorage.getItem('sf-rebuild-settings') || '{}')
+      }));
+      assert.deepEqual(afterSliders.vals, ['45', '30', '75']);
+      assert.deepEqual(afterSliders.audio, [.45, .3, .75]);
+      assert.deepEqual([afterSliders.saved.masterVolume, afterSliders.saved.sfxVolume, afterSliders.saved.musicVolume], [.45, .3, .75]);
+
+      // Two-way tutorial sync: settings -> title page -> settings
+      assert.equal(await page.evaluate(() => document.querySelector('#setting-tutorial').checked), true);
+      await page.click('#setting-tutorial');
+      const afterTutOff = await page.evaluate(() => ({
+        modal: document.querySelector('#setting-tutorial').checked,
+        home: document.querySelector('#tutorial-toggle').checked,
+        saved: JSON.parse(localStorage.getItem('sf-rebuild-settings') || '{}').tutorial
+      }));
+      assert.deepEqual(afterTutOff, { modal: false, home: false, saved: false }, 'toggling tutorial in settings syncs modal, title toggle and storage');
+      await page.click('#settings-done');
+      assert.equal(await page.evaluate(() => document.querySelector('#tutorial-toggle').checked), false, 'title toggle reflects settings modal change');
+
+      // Flip title toggle back ON -> settings modal reflects true
+      await page.click('#tutorial-toggle');
+      await page.click('[data-action="settings"]');
+      assert.equal(await page.evaluate(() => document.querySelector('#setting-tutorial').checked), true, 'settings modal reflects title toggle change');
+
+      // Mutate every setting to non-default, then click 恢复默认
+      await page.selectOption('#setting-quality', 'low');
+      await page.click('#setting-tutorial'); // -> false
+      await page.click('#setting-music'); // -> true
+      await page.click('#setting-muted'); // -> true
+      await page.click('#setting-autobuy'); // -> false
+      await page.click('#setting-objective-hints'); // -> false
+      await page.click('#setting-fps'); // -> true
+      await page.evaluate(() => {
+        for (const [sel, val] of [['#setting-volume', 25], ['#setting-sfx-volume', 15], ['#setting-music-volume', 95]]) {
+          const el = document.querySelector(sel);
+          el.value = String(val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      });
+
+      await page.click('#settings-reset');
+      const afterReset = await page.evaluate(() => ({
+        dom: {
+          master: document.querySelector('#setting-volume').value,
+          masterVal: document.querySelector('#setting-volume-val').textContent,
+          sfx: document.querySelector('#setting-sfx-volume').value,
+          sfxVal: document.querySelector('#setting-sfx-volume-val').textContent,
+          music: document.querySelector('#setting-music-volume').value,
+          musicVal: document.querySelector('#setting-music-volume-val').textContent,
+          musicOn: document.querySelector('#setting-music').checked,
+          muted: document.querySelector('#setting-muted').checked,
+          quality: document.querySelector('#setting-quality').value,
+          autoBuy: document.querySelector('#setting-autobuy').checked,
+          objectiveHints: document.querySelector('#setting-objective-hints').checked,
+          tutorial: document.querySelector('#setting-tutorial').checked,
+          showFps: document.querySelector('#setting-fps').checked,
+          homeTut: document.querySelector('#tutorial-toggle').checked,
+          fpsHidden: document.querySelector('#fps').hidden,
+          objHidden: document.querySelector('#objective').hidden
+        },
+        audio: {
+          master: window.__starfall.audio.masterVolume,
+          sfx: window.__starfall.audio.sfxVolume,
+          music: window.__starfall.audio.musicVolume,
+          muted: window.__starfall.audio.muted,
+          musicEnabled: window.__starfall.audio.musicEnabled
+        },
+        saved: JSON.parse(localStorage.getItem('sf-rebuild-settings') || '{}')
+      }));
+
+      assert.deepEqual(afterReset.dom, {
+        master: '80', masterVal: '80',
+        sfx: '90', sfxVal: '90',
+        music: '50', musicVal: '50',
+        musicOn: false, muted: false,
+        quality: 'low', autoBuy: true, objectiveHints: true,
+        tutorial: false, showFps: false,
+        homeTut: false, fpsHidden: true, objHidden: false
+      }, 'reset defaults refreshes all controls immediately and preserves quality & tutorial');
+      assert.deepEqual(afterReset.audio, { master: .8, sfx: .9, music: .5, muted: false, musicEnabled: false });
+      assert.deepEqual(afterReset.saved, {
+        masterVolume: .8, sfxVolume: .9, musicVolume: .5,
+        music: false, muted: false, quality: 'low',
+        showFps: false, autoBuy: true, tutorial: false, objectiveHints: true
+      }, 'reset defaults persists immediately');
+
+      // Reload confirms persisted state survives refresh
+      await page.reload();
+      await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
+      assert.deepEqual(await page.evaluate(() => window.__starfall.settings), afterReset.saved, 'reset state survives page reload');
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // ---- 2. Settings modal layout across 960x540, 844x390, 390x844 (both menu & in-match pause) ----
+    for (const view of [
+      { width: 960, height: 540, touch: false },
+      { width: 844, height: 390, touch: true },
+      { width: 390, height: 844, touch: true }
+    ]) {
+      const tag = `${view.width}x${view.height}`;
+      const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await page.evaluate(() => window.__starfall.freeze(true));
+
+      const verifyModal = async (mode) => {
+        const m = await page.evaluate(() => {
+          const rect = el => {
+            const b = el.getBoundingClientRect();
+            return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height };
+          };
+          const modal = document.querySelector('#modal');
+          const head = modal.querySelector('.modal-header');
+          const body = modal.querySelector('.modal-body');
+          const foot = modal.querySelector('.modal-footer');
+          const buttons = [...foot.querySelectorAll('button')].map(b => ({
+            id: b.id, text: b.textContent, ...rect(b), sw: b.scrollWidth, cw: b.clientWidth
+          }));
+          body.scrollTop = 0;
+          const rowsTop = [...body.querySelectorAll('.setting-row')].map(r => ({
+            label: r.querySelector('strong').textContent, ...rect(r), sw: r.scrollWidth, cw: r.clientWidth
+          }));
+          const scrollable = body.scrollHeight > body.clientHeight + 1;
+          body.scrollTop = body.scrollHeight;
+          const maxScroll = body.scrollTop;
+          const lastRow = rect(body.querySelectorAll('.setting-row')[body.querySelectorAll('.setting-row').length - 1]);
+          const note = rect(body.querySelector('.setting-note'));
+          return {
+            vw: innerWidth, vh: innerHeight,
+            modal: { ...rect(modal), sw: modal.scrollWidth, cw: modal.clientWidth },
+            head: rect(head),
+            body: { ...rect(body), sw: body.scrollWidth, cw: body.clientWidth, sh: body.scrollHeight, ch: body.clientHeight, scrollable, maxScroll },
+            foot: rect(foot),
+            buttons, rowsTop, lastRow, note
+          };
+        });
+
+        assert.ok(m.modal.left >= -0.5 && m.modal.top >= -0.5 && m.modal.right <= m.vw + 1 && m.modal.bottom <= m.vh + 1, `${tag} ${mode}: modal fits within viewport (${JSON.stringify(m.modal)} vs ${m.vw}x${m.vh})`);
+        assert.ok(m.modal.sw <= m.modal.cw + 1, `${tag} ${mode}: modal has no horizontal overflow (${m.modal.sw} <= ${m.modal.cw})`);
+        assert.ok(m.body.sw <= m.body.cw + 1, `${tag} ${mode}: modal body has no horizontal overflow (${m.body.sw} <= ${m.body.cw})`);
+        assert.ok(m.head.bottom <= m.body.top + 1, `${tag} ${mode}: header does not overlap body`);
+        assert.ok(m.body.bottom <= m.foot.top + 1, `${tag} ${mode}: body does not overlap footer`);
+        assert.ok(m.foot.bottom <= m.modal.bottom + 1, `${tag} ${mode}: footer stays inside modal`);
+        assert.equal(m.rowsTop.length, 10, `${tag} ${mode}: renders all 10 setting rows`);
+        for (const r of m.rowsTop) {
+          assert.ok(r.h >= 30 && r.left >= m.body.left - 1 && r.right <= m.body.right + 1 && r.sw <= r.cw + 1, `${tag} ${mode}: row "${r.label}" fits cleanly (${JSON.stringify(r)} in ${JSON.stringify(m.body)})`);
+        }
+        assert.ok(m.lastRow.bottom <= m.body.bottom + 1 && m.note.bottom <= m.body.bottom + 1, `${tag} ${mode}: scrolling reaches last row and note cleanly (${m.lastRow.bottom}/${m.note.bottom} <= ${m.body.bottom})`);
+        assert.equal(m.buttons.length, mode === 'match' ? 3 : 2, `${tag} ${mode}: expected footer button count`);
+        for (let i = 0; i < m.buttons.length; i++) {
+          const b = m.buttons[i];
+          assert.ok(b.left >= m.foot.left - 1 && b.right <= m.foot.right + 1 && b.top >= m.foot.top - 1 && b.bottom <= m.foot.bottom + 1, `${tag} ${mode}: button ${b.id} inside footer`);
+          assert.ok(b.sw <= b.cw + 1 && b.h >= 30, `${tag} ${mode}: button ${b.id} not clipped (${b.sw} <= ${b.cw}, h=${b.h})`);
+          for (let j = i + 1; j < m.buttons.length; j++) {
+            assert.ok(disjoint(b, m.buttons[j]), `${tag} ${mode}: footer buttons ${b.id} and ${m.buttons[j].id} do not overlap`);
+          }
+        }
+        t.diagnostic(`settings-modal ${tag} [${mode}]: modal=${Math.round(m.modal.w)}x${Math.round(m.modal.h)}@${Math.round(m.modal.left)},${Math.round(m.modal.top)} bodyH=${Math.round(m.body.ch)}/${Math.round(m.body.sh)} maxScroll=${Math.round(m.body.maxScroll)} footH=${Math.round(m.foot.h)} btns=[${m.buttons.map(b => `${b.id}:${Math.round(b.w)}x${Math.round(b.h)}`).join(', ')}]`);
+      };
+
+      // Menu settings modal
+      await page.click('[data-action="settings"]');
+      await page.waitForSelector('#settings-reset');
+      await verifyModal('menu');
+      await page.click('#settings-done');
+
+      // In-match pause settings modal (includes pause-label + 3 footer buttons)
+      await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+      await page.click('#pause-button');
+      await page.waitForSelector('#quit-match');
+      await verifyModal('match');
+      await page.click('#settings-done');
+
+      assert.deepEqual(errors, [], `no page errors at ${tag}`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});
