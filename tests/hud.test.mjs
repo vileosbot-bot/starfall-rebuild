@@ -152,17 +152,21 @@ test('GameAudio plays distinct announce cues per key and honors mute setting', (
   const annKeys = [
     'ann_first_blood', 'ann_double_kill', 'ann_triple_kill', 'ann_quadra_kill', 'ann_penta_kill',
     'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace', 'ann_tower_destroyed',
-    'ann_match_start', 'ann_minions_spawn', 'ann_super_minions', 'ann_epic_spawn', 'ann_epic_slain'
+    'ann_match_start', 'ann_minions_spawn', 'ann_super_minions', 'ann_epic_spawn', 'ann_epic_slain',
+    'ann_victory', 'ann_defeat'
   ];
-  const signatures = new Set();
-  for (const key of annKeys) {
+  const signatures = new Map();
+  const sigOf = (key, team = 'blue') => {
     const t0 = tones.length, n0 = noises.length;
-    audio.play(key, 'blue');
+    audio.play(key, team);
     const slice = tones.slice(t0);
     assert.ok(slice.length >= 2, `${key} synthesizes multi-tone cue (${slice.length})`);
-    signatures.add(JSON.stringify({ t: slice.map(x => [Math.round(x[0]), x[1], x[2], x[4]]), n: noises.length - n0 }));
-  }
-  assert.equal(signatures.size, annKeys.length, 'each announce key produces a distinct audio signature');
+    return JSON.stringify({ t: slice.map(x => [Math.round(x[0]), x[1], x[2], x[4]]), n: noises.length - n0 });
+  };
+  for (const key of annKeys) signatures.set(key, sigOf(key, 'blue'));
+  assert.equal(new Set(signatures.values()).size, annKeys.length, 'each announce key produces a distinct audio signature');
+  assert.notEqual(signatures.get('ann_victory'), sigOf('victory', 'blue'), 'ann_victory cue differs from settlement victory audio');
+  assert.notEqual(signatures.get('ann_defeat'), sigOf('defeat', 'blue'), 'ann_defeat cue differs from settlement defeat audio');
   const beforeMuted = tones.length + noises.length;
   audio.setMuted(true);
   audio.ctx.currentTime = 20;

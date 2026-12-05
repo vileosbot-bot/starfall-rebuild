@@ -35,7 +35,7 @@ const query = new URLSearchParams(location.search);
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
 let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, flashAim=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
-let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, lastAutoBuy=0;
+let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, toastTimer, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
@@ -47,7 +47,8 @@ function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setV
 function notify(message){if(!message)return;$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2300);}
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
-function changeScreen(next){screen=next;for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
+function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
+function changeScreen(next){if(next!=='battle')clearResultTimer();screen=next;for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
   if(pauseForModal){world.paused=true;pressed.clear();world.input={x:0,y:0};}
@@ -141,7 +142,7 @@ async function startMatch(options={}){
     if(options.heroId)selectedHero=options.heroId;
     world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
     world.command({type:'autoBuy',enabled:settings.autoBuy});
-    renderer??=makeRenderer();changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;accumulator=0;hudTime=0;lastAutoBuy=0;
+    renderer??=makeRenderer();changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;tutorialStep=0;tutorialStart={x:world.player.x,y:world.player.y};
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
@@ -304,7 +305,9 @@ const ANNOUNCE_BANNERS={
   minions_spawn:{title:'小兵出发',tier:2,duration:1500,sound:'ann_minions_spawn'},
   super_minions:{title:'超级兵出击',tier:2,duration:1700,sound:'ann_super_minions'},
   epic_spawn:{title:'史诗野怪已刷新',tier:2,duration:2200,sound:'ann_epic_spawn'},
-  epic_slain:{title:'史诗野怪已被击败',tier:3,duration:2200,sound:'ann_epic_slain'}
+  epic_slain:{title:'史诗野怪已被击败',tier:3,duration:2200,sound:'ann_epic_slain'},
+  victory:{title:'敌方水晶已摧毁',tier:4,duration:2600,sound:'ann_victory'},
+  defeat:{title:'我方水晶被摧毁',tier:4,duration:2800,sound:'ann_defeat'}
 };
 const DEFAULT_ANNOUNCE_DURATION_MS=2000;
 const ANNOUNCE_OUT_MS=220;
@@ -396,6 +399,14 @@ function buildAnnounceBannerSpec(e,pairedKill=null){
     case 'ace':
       title='团灭';
       subParts=[isAlly?'<span>敌方全员阵亡，趁现在推塔！</span>':isFoe?'<span>我方全员阵亡，守住水晶！</span>':'<span class="is-dim">全员阵亡</span>'];
+      break;
+    case 'victory':
+      title='敌方水晶已摧毁';
+      subParts=['<span>我方获胜</span>'];
+      break;
+    case 'defeat':
+      title='我方水晶被摧毁';
+      subParts=['<span>敌方获胜</span>'];
       break;
     case 'tower_destroyed':{
       const label=towerBannerLabel(e);
@@ -495,7 +506,7 @@ function showAnnounceBanner(e,pairedKill=null){
   wrap.innerHTML=`<div id="announce-banner" class="announce-banner is-${b.tone} is-t${b.tier}" data-key="${escape(b.key)}" data-tone="${b.tone}" data-tier="${b.tier}" data-duration="${b.duration}" data-priority="${b.priority}">${rays}${sparks}<div class="ab-text"><div class="ab-title" id="ab-title">${escape(b.title)}</div>${b.subHTML?`<div class="ab-sub" id="ab-sub">${b.subHTML}</div>`:''}</div></div>`;
   wrap.hidden=false;
   $('#hud').classList.add('has-announce-banner');
-  activeAnnounce=b;
+  activeAnnounce={...b,endAt:performance.now()+b.duration+ANNOUNCE_OUT_MS};
   audio.play(b.sound,b.tone==='foe'?'red':'blue');
   announceBannerTimer=setTimeout(()=>{
     announceBannerTimer=null;
@@ -649,10 +660,20 @@ function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard',
 function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
 $('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard();});
 function showResult(){
-  if(resultShown||!world.winner)return;resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');
+  if(resultShown||!world.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');
   const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
   showModal('result',`<div class="result-hero ${won?'':'defeat'}"><div class="result-symbol">✦</div><h2>${won?'胜利':'失败'}</h2><p>${won?'VICTORY':'DEFEAT'}</p></div><div class="result-stats"><div><strong>${p.kills} / ${p.deaths} / ${p.assists}</strong><small>击杀 / 阵亡 / 助攻</small></div><div><strong>${fmt(world.time)}</strong><small>对战时长</small></div><div><strong>${Math.floor(p.goldEarned||p.gold).toLocaleString()}</strong><small>累计金币</small></div><div><strong>${p.cs||0}</strong><small>补刀</small></div></div><p class="result-info">${won?'敌方水晶已被摧毁，星陨高原记住了你们的胜利。':'我方水晶被摧毁。调整出装与推进节奏，再战星陨高原。'}</p><details style="padding:0 20px 12px"><summary style="color:#b7c7dc;font-size:13px;cursor:pointer">查看完整战况</summary>${boardHTML()}</details>`,{wide:'result-modal',footer:'<button class="secondary" id="result-home">返回标题</button><button class="primary" id="result-replay">再来一局</button>'});
   $('#result-home').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});$('#result-replay').addEventListener('click',()=>{closeModal();world=null;heroSelect();});
+}
+function scheduleResult(){
+  if(resultShown||resultTimer||!world?.winner)return;
+  if(modalType&&modalType!=='result')closeModal();
+  if(activeAnnounce&&(activeAnnounce.key==='victory'||activeAnnounce.key==='defeat')){
+    const delay=Math.max(0,Math.ceil(activeAnnounce.endAt-performance.now()));
+    resultTimer=setTimeout(()=>{resultTimer=null;if(world?.winner&&screen==='battle'){clearAnnounceBanner();showResult();}},delay);
+    return;
+  }
+  showResult();
 }
 
 window.addEventListener('keydown',e=>{
@@ -711,8 +732,8 @@ function frame(now){
     const h=getHero(world.player.heroId);const aim=aimSlot!==null?{slot:aimSlot,...pointer,range:h.skills[aimSlot].range,radius:h.skills[aimSlot].radius||1.4}:null;
     renderTime+=dt;
     if(!modalType||renderTime>.1){renderer.draw(world,{aim,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:frozen?0:renderTime,showRanges:aimSlot!==null});renderTime=0;}
-    hudTime+=dt;if(hudTime>.1){updateHUD();drawMinimap($('#minimap'),world,renderer);hudTime=0;}
-    if(world.winner&&!resultShown)showResult();
+    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap($('#minimap'),world,renderer);hudTime=0;}
+    if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.update();requestAnimationFrame(frame);
 }
