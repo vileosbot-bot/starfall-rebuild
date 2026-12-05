@@ -753,3 +753,18 @@ test('heal keeps earned ticks and only hero or structure damage stops future rec
     assert.ok(Math.abs(h.mp - (100 + fraction * h.maxMp)) < 1e-7, kind + ' mana');
   }
 });
+
+test('kill events carry the assisting entity IDs, including empty lists on unassisted deaths', () => {
+  const w = fixture(), [killer, ally, second, late] = w.entities.filter(e => e.type === 'hero' && e.team === 'blue');
+  const [victim, solo, uncredited] = w.entities.filter(e => e.type === 'hero' && e.team === 'red');
+  w._damage(late, victim, 1, 'true');
+  w.time = 11;
+  for (const hero of [ally, second, ally]) w._damage(hero, victim, 1, 'true');
+  w._damage(killer, victim, victim.maxHp * 2, 'true');
+  w._damage(killer, solo, solo.maxHp * 2, 'true');
+  w._damage(null, uncredited, uncredited.maxHp * 2, 'true');
+  const kills = w.events.filter(e => e.type === 'kill');
+  assert.deepEqual(kills.map(e => [e.victimId, e.assists]), [
+    [victim.id, [ally.id, second.id]], [solo.id, []], [uncredited.id, []],
+  ]);
+});
