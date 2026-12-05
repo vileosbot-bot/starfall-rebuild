@@ -2729,6 +2729,7 @@ export class World {
     this.time = 0; this.entities = []; this.effects = []; this.events = []; this.winner = null;
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
+    this._superAnnounced = new Set();
     this._id = 1; this._effectId = 1; this._eventId = 1; this._seed = (this.options.seed >>> 0) || 1;
     this._pending = []; this._zones = []; this._grid = new Map(); this._firstBlood = false;
     this._camps = MAP.camps.map(c => ({ ...c, spawnAt: c.firstSpawn, members: [] }));
@@ -2763,6 +2764,7 @@ export class World {
     }
     this._buildGrid(); this._updateVisibility();
     this._event('start', '星陨战场 · 战斗开始', 'blue');
+    this._event('announce', '对战开始', 'neutral', { key: 'match_start' });
   }
 
   random() { this._seed = (Math.imul(this._seed, 1664525) + 1013904223) >>> 0; return this._seed / 4294967296; }
@@ -3294,6 +3296,10 @@ export class World {
       const team = OTHER[target.team], rewards = [120, 140, 160][target.tier - 1];
       for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0));
       this._event('tower', `${team === 'blue' ? '我方' : '敌方'}摧毁${target.name}`, team, { lane: target.lane, tier: target.tier });
+      this._event('announce', '摧毁防御塔', team, {
+        key: 'tower_destroyed', killerId: source?.type === 'hero' ? source.id : null,
+        lane: target.lane, tier: target.tier, towerName: target.name
+      });
       for (const e of this.entities) if (e.type === 'tower' || e.type === 'core') e.protected = !this.isStructureVulnerable(e);
     } else if (target.type === 'core') {
       this.winner = OTHER[target.team]; this._event('victory', this.winner === 'blue' ? '胜利 · 敌方水晶已摧毁' : '失败 · 我方水晶已摧毁', this.winner);
@@ -3314,6 +3320,9 @@ export class World {
           for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
           if (target.variant === 'star_colossus') this._blessing[source.team] = this.time + 80;
           this._event('monster', `${source.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, source.team);
+          this._event('announce', `${source.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, source.team, {
+            key: 'epic_slain', killerId: source.id, monsterName: def.name, variant: target.variant
+          });
         }
       }
     }
@@ -3404,11 +3413,19 @@ export class World {
   }
   _spawnWave() {
     this.wave++; this.nextWave += 30; this._event('wave', `第 ${this.wave} 波小兵出击`, 'neutral');
+    if (this.wave === 1) this._event('announce', '小兵出发', 'neutral', { key: 'minions_spawn' });
     const spawn = { top: { x: -52, y: 37 }, mid: { x: -41, y: 41 }, bot: { x: -37, y: 52 } };
     for (const team of TEAMS) for (const lane of ['top', 'mid', 'bot']) {
       const enemyHighGround = this.entities.some(e => e.type === 'tower' && e.team === OTHER[team] && e.lane === lane && e.tier === 3 && e.alive);
       const lineup = ['melee', 'melee'];
-      if (!enemyHighGround) lineup.push('super');
+      if (!enemyHighGround) {
+        lineup.push('super');
+        const laneKey = `${team}:${lane}`;
+        if (!this._superAnnounced.has(laneKey)) {
+          this._superAnnounced.add(laneKey);
+          this._event('announce', '超级兵出击', team, { key: 'super_minions', lane });
+        }
+      }
       lineup.push('ranged');
       if (this.wave % 3 === 0) lineup.push('siege');
       const base = spawn[lane], position = team === 'blue' ? base : { x: base.y, y: base.x };
@@ -3435,7 +3452,12 @@ export class World {
         radius: def.radius, _home: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: this.time + 4, _returning: false });
       camp.members.push(e.id); this.entities.push(e);
     }
-    if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') this._event('spawn', `${def.name} 已出现在河道`, 'neutral');
+    if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') {
+      this._event('spawn', `${def.name} 已出现在河道`, 'neutral');
+      this._event('announce', `${def.name}已刷新`, 'neutral', {
+        key: 'epic_spawn', monsterName: def.name, variant: camp.variant
+      });
+    }
   }
   _processPending() {
     const remaining = [];
