@@ -149,6 +149,15 @@ export class GameAudio {
       case 'ann_epic_slain':
         [329.63,440,554.37,659.25].forEach((n,i)=>tone(n,i===3?.78:.17,'triangle',.15,i*.09));
         tone(164.81,.85,'sine',.22,.24); tone(1318.5,.5,'sine',.08,.3); this._noise(.22,.075,2600,.26); break;
+      case 'ann_victory':
+        tone(110,.38,'sine',.24,0,82.41);
+        [329.63,493.88,659.25,987.77].forEach((n,i)=>tone(n,.46,'triangle',.15,i*.035));
+        tone(1318.51,.42,'sine',.1,.12); this._noise(.18,.09,3800,0); break;
+      case 'ann_defeat':
+        tone(98,.52,'sine',.26,0,49);
+        tone(220,.38,'triangle',.15,0,185);
+        tone(164.81,.55,'triangle',.14,.14,130.81);
+        this._noise(.32,.11,760,0); break;
       default: tone(480,.1,'sine',.09); break;
     }
   }

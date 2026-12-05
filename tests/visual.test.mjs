@@ -451,7 +451,7 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
   } finally { await browser.close(); await server.close(); }
 });
 
-test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmapped fallback, durations, priority interrupt, audio spy and 4-viewport layout', async t => {
+test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmapped fallback, durations, priority interrupt, endgame modal timing, audio spy and 4-viewport layout', async t => {
   const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
   const server = await serveDist();
   const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
@@ -478,8 +478,11 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
           count: wrap ? wrap.querySelectorAll('.announce-banner').length : 0,
           key: el?.dataset.key || null,
           tone: el?.dataset.tone || null,
+          tier: el ? Number(el.dataset.tier) : null,
           duration: el ? Number(el.dataset.duration) : null,
           priority: el ? Number(el.dataset.priority) : null,
+          raysCount: el ? el.querySelectorAll('.ab-rays').length : 0,
+          sparksCount: el ? el.querySelectorAll('.ab-spark').length : 0,
           classes: el ? [...el.classList] : [],
           title: document.querySelector('#ab-title')?.textContent || '',
           sub: document.querySelector('#ab-sub')?.textContent || '',
@@ -530,6 +533,8 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
       cases.epic_slain_ally = await fireOne('我方击败河道巨龙', 'blue', { key: 'epic_slain', monsterName: '河道巨龙', variant: 'abyss_drake', killerId: p.id });
       cases.epic_slain_foe = await fireOne('敌方夺得星陨巨灵', 'red', { key: 'epic_slain', monsterName: '星陨巨灵', variant: 'star_colossus' });
       cases.epic_slain_fallback = await fireOne('', 'blue', { key: 'epic_slain' });
+      cases.victory = await fireOne('敌方水晶已摧毁', 'blue', { key: 'victory' });
+      cases.defeat = await fireOne('我方水晶被摧毁', 'red', { key: 'defeat' });
       cases.neutral_tone = await fireOne('中立首杀', 'neutral', { key: 'first_blood' });
       cases.unmapped_key = await fireOne('未映射小字提示', 'blue', { key: 'unmapped_custom' });
       cases.no_key = await fireOne('无键小字提示', 'blue', {});
@@ -566,6 +571,9 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
       cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
       s.hud();
       const afterLowerIgnored = readBanner();
+      cw._event('announce', '敌方水晶已摧毁', 'blue', { key: 'victory' });
+      s.hud();
+      const afterEndgameInterrupt = readBanner();
       const prioSounds = [...played];
 
       // Same-batch multiple announces: double_kill (70) + penta_kill (85) -> penta_kill wins, single sound played.
@@ -577,7 +585,7 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
       const sameBatch = readBanner();
       const sameBatchSounds = [...played];
 
-      // Auto-dismiss lifecycle using double_kill (1300ms + 220ms exit).
+      // Auto-dismiss check using double_kill (1300ms + 220ms exit).
       await resetMatch();
       cw = s.world;
       cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
@@ -586,17 +594,79 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
       await new Promise(r => setTimeout(r, 1750));
       const afterDismiss = readBanner();
 
-      return { cases, startDedup, towerDedup, afterLow, afterHigh, afterLowerIgnored, prioSounds, sameBatch, sameBatchSounds, beforeDismiss, afterDismiss };
+      // Endgame timing check: victory/defeat banner renders unobstructed before result modal opens, with zero audio double-trigger.
+      const waitUntil = async (fn, timeoutMs = 8000) => {
+        const deadline = performance.now() + timeoutMs;
+        while (!fn() && performance.now() < deadline) await new Promise(r => setTimeout(r, 50));
+        return fn();
+      };
+      const runEndgameFlow = async (winner, key, openShopFirst = false) => {
+        await resetMatch();
+        cw = s.world;
+        if (openShopFirst) document.querySelector('#shop-bag').click();
+        played.length = 0;
+        cw.winner = winner;
+        cw._event('announce', key === 'victory' ? '敌方水晶已摧毁' : '我方水晶被摧毁', winner, { key });
+        await waitUntil(() => !document.querySelector('#announce-banner-wrap')?.hidden, 6000);
+        const shownAt = performance.now();
+        const bannerEl = document.querySelector('#announce-banner');
+        const box = bannerEl?.getBoundingClientRect();
+        let hitEl = null;
+        if (bannerEl && box) {
+          const prevPE = bannerEl.style.pointerEvents;
+          bannerEl.style.pointerEvents = 'auto';
+          try { hitEl = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); }
+          finally { bannerEl.style.pointerEvents = prevPE; }
+        }
+        const during = {
+          banner: readBanner(),
+          overlayHidden: document.querySelector('#overlay').hidden,
+          hitInsideBanner: !!(hitEl && bannerEl && (hitEl === bannerEl || bannerEl.contains(hitEl))),
+          sounds: [...played]
+        };
+        await waitUntil(() => !document.querySelector('#overlay').hidden, (during.banner.duration || 2600) + 3000);
+        const modalDelayMs = Math.round(performance.now() - shownAt);
+        const after = {
+          banner: readBanner(),
+          overlayHidden: document.querySelector('#overlay').hidden,
+          modalHasResult: !!document.querySelector('#modal.result-modal'),
+          resultHeading: document.querySelector('#modal .result-hero h2')?.textContent || '',
+          modalDelayMs,
+          sounds: [...played]
+        };
+        return { during, after };
+      };
+      const endgameVictory = await runEndgameFlow('blue', 'victory', true);
+      const endgameDefeat = await runEndgameFlow('red', 'defeat', false);
+
+      // Compatibility check: world.winner without endgame announce still opens result modal promptly.
+      await resetMatch();
+      cw = s.world;
+      played.length = 0;
+      cw.winner = 'blue';
+      await waitUntil(() => !document.querySelector('#overlay').hidden, 6000);
+      const winnerNoAnnounce = {
+        overlayHidden: document.querySelector('#overlay').hidden,
+        modalHasResult: !!document.querySelector('#modal.result-modal'),
+        sounds: [...played]
+      };
+
+      return { cases, startDedup, towerDedup, afterLow, afterHigh, afterLowerIgnored, afterEndgameInterrupt, prioSounds, sameBatch, sameBatchSounds, beforeDismiss, afterDismiss, endgameVictory, endgameDefeat, winnerNoAnnounce };
     });
 
-    // Assert every mapped key's data-key, title, sub, tone, duration, and audio play name
-    const expectCase = (c, { key, title, tone, duration, sound, soundTeam = 'blue', subMatch }) => {
+    // Assert every mapped key's data-key, title, sub, tone, tier, priority, duration, and audio play name
+    const expectCase = (c, { key, title, tone, tier, priority, duration, sound, soundTeam = 'blue', subMatch }) => {
       assert.equal(c.banner.wrapHidden, false, `${sound}: banner visible`);
       assert.equal(c.banner.count, 1, `${sound}: single banner node`);
       if (key) assert.equal(c.banner.key, key, `${sound}: data-key`);
       assert.equal(c.banner.title, title, `${sound}: title`);
       assert.equal(c.banner.tone, tone, `${sound}: tone`);
       assert.ok(c.banner.classes.includes(`is-${tone}`), `${sound}: has class is-${tone}`);
+      if (tier !== undefined) {
+        assert.equal(c.banner.tier, tier, `${sound}: tier`);
+        assert.ok(c.banner.classes.includes(`is-t${tier}`), `${sound}: has class is-t${tier}`);
+      }
+      if (priority !== undefined) assert.equal(c.banner.priority, priority, `${sound}: priority`);
       assert.equal(c.banner.duration, duration, `${sound}: duration`);
       if (subMatch) assert.match(c.banner.sub, subMatch, `${sound}: sub`);
       assert.deepEqual(c.sounds.filter(x => x.name.startsWith('ann_')), [{ name: sound, team: soundTeam }], `${sound}: audio call`);
@@ -627,6 +697,12 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
     expectCase(func.cases.epic_slain_ally, { key: 'epic_slain', title: '我方击败河道巨龙', tone: 'ally', duration: 2200, sound: 'ann_epic_slain', subMatch: /你拿下 ·全队 \+90 金币 \+160 经验/ });
     expectCase(func.cases.epic_slain_foe, { key: 'epic_slain', title: '敌方夺得星陨巨灵', tone: 'foe', duration: 2200, sound: 'ann_epic_slain', soundTeam: 'red', subMatch: /敌方全队 80 秒内更强，先避一避/ });
     expectCase(func.cases.epic_slain_fallback, { key: 'epic_slain', title: '我方击败史诗野怪', tone: 'ally', duration: 2200, sound: 'ann_epic_slain', subMatch: /^全队获得奖励$/ });
+    expectCase(func.cases.victory, { key: 'victory', title: '敌方水晶已摧毁', tone: 'ally', tier: 4, priority: 100, duration: 2600, sound: 'ann_victory', soundTeam: 'blue', subMatch: /^我方获胜$/ });
+    assert.equal(func.cases.victory.banner.raysCount, 1, 'victory tier4 renders rays');
+    assert.equal(func.cases.victory.banner.sparksCount, 4, 'victory tier4 renders 4 sparks');
+    expectCase(func.cases.defeat, { key: 'defeat', title: '我方水晶被摧毁', tone: 'foe', tier: 4, priority: 100, duration: 2800, sound: 'ann_defeat', soundTeam: 'red', subMatch: /^敌方获胜$/ });
+    assert.equal(func.cases.defeat.banner.raysCount, 1, 'defeat tier4 renders rays');
+    assert.equal(func.cases.defeat.banner.sparksCount, 4, 'defeat tier4 renders 4 sparks');
     expectCase(func.cases.neutral_tone, { key: 'first_blood', title: '首杀', tone: 'neutral', duration: 1900, sound: 'ann_first_blood', soundTeam: 'blue' });
 
     // Start / tower dedup checks: big banner is sole broadcast, #announcement small text stays hidden
@@ -655,7 +731,9 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
     assert.equal(func.afterHigh.key, 'ace', 'higher-priority ace interrupts killing_spree');
     assert.equal(func.afterHigh.count, 1, 'no duplicate overlapping banners on interrupt');
     assert.equal(func.afterLowerIgnored.key, 'ace', 'lower-priority double_kill does not interrupt active ace');
-    assert.deepEqual(func.prioSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_killing_spree', 'ann_ace']);
+    assert.equal(func.afterEndgameInterrupt.key, 'victory', 'priority-100 victory interrupts active ace (90)');
+    assert.equal(func.afterEndgameInterrupt.priority, 100);
+    assert.deepEqual(func.prioSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_killing_spree', 'ann_ace', 'ann_victory']);
     assert.equal(func.sameBatch.key, 'penta_kill', 'same-batch higher priority penta_kill beats double_kill');
     assert.equal(func.sameBatch.count, 1);
     assert.deepEqual(func.sameBatchSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_penta_kill']);
@@ -663,6 +741,39 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
     // Auto-dismiss check
     assert.equal(func.beforeDismiss.wrapHidden, false);
     assert.equal(func.afterDismiss.wrapHidden, true, 'double_kill banner auto-dismisses after duration + exit animation');
+
+    // Endgame banner & result modal timing checks (victory with shop open first, defeat, and no-announce fallback)
+    assert.equal(func.endgameVictory.during.banner.wrapHidden, false, 'victory banner visible during endgame window');
+    assert.equal(func.endgameVictory.during.banner.key, 'victory');
+    assert.equal(func.endgameVictory.during.banner.tier, 4);
+    assert.equal(func.endgameVictory.during.banner.priority, 100);
+    assert.equal(func.endgameVictory.during.overlayHidden, true, 'result modal waits (and open shop closes) so victory banner is uncovered');
+    assert.equal(func.endgameVictory.during.hitInsideBanner, true, 'victory banner is top hit-test target while showing');
+    assert.deepEqual(func.endgameVictory.during.sounds.map(x => x.name), ['ann_victory'], 'only ann_victory plays during banner window');
+    assert.equal(func.endgameVictory.after.banner.wrapHidden, true, 'victory banner clears before result modal shows');
+    assert.equal(func.endgameVictory.after.overlayHidden, false, 'result modal opens after victory banner completes');
+    assert.equal(func.endgameVictory.after.modalHasResult, true);
+    assert.equal(func.endgameVictory.after.resultHeading, '胜利');
+    assert.deepEqual(func.endgameVictory.after.sounds.map(x => x.name), ['ann_victory', 'victory'], 'settlement victory sound plays after ann_victory without overlap');
+
+    assert.equal(func.endgameDefeat.during.banner.wrapHidden, false, 'defeat banner visible during endgame window');
+    assert.equal(func.endgameDefeat.during.banner.key, 'defeat');
+    assert.equal(func.endgameDefeat.during.banner.tone, 'foe');
+    assert.equal(func.endgameDefeat.during.banner.tier, 4);
+    assert.equal(func.endgameDefeat.during.banner.priority, 100);
+    assert.equal(func.endgameDefeat.during.overlayHidden, true, 'result modal waits so defeat banner is uncovered');
+    assert.equal(func.endgameDefeat.during.hitInsideBanner, true, 'defeat banner is top hit-test target while showing');
+    assert.deepEqual(func.endgameDefeat.during.sounds, [{ name: 'ann_defeat', team: 'red' }], 'only ann_defeat plays during banner window');
+    assert.equal(func.endgameDefeat.after.banner.wrapHidden, true, 'defeat banner clears before result modal shows');
+    assert.equal(func.endgameDefeat.after.overlayHidden, false, 'result modal opens after defeat banner completes');
+    assert.equal(func.endgameDefeat.after.modalHasResult, true);
+    assert.equal(func.endgameDefeat.after.resultHeading, '失败');
+    assert.deepEqual(func.endgameDefeat.after.sounds.map(x => x.name), ['ann_defeat', 'defeat'], 'settlement defeat sound plays after ann_defeat without overlap');
+
+    assert.equal(func.winnerNoAnnounce.overlayHidden, false, 'world.winner without endgame announce opens result modal immediately');
+    assert.equal(func.winnerNoAnnounce.modalHasResult, true);
+    assert.deepEqual(func.winnerNoAnnounce.sounds.map(x => x.name), ['victory']);
+
     assert.deepEqual(errors, [], 'no page errors during announce banner functional tests');
     await context.close();
 
@@ -701,9 +812,11 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
         const epicSlainRect = measureKey('我方击败星陨巨灵', 'blue', { key: 'epic_slain', monsterName: '星陨巨灵', variant: 'star_colossus', killerId: p.id });
         const pentaRect = measureKey('程咬金 · 五杀·星陨降临', 'blue', { key: 'penta_kill', killerId: p.id, victimId: enemies[0].id });
         const aceRect = measureKey('团灭', 'blue', { key: 'ace' });
+        const victoryRect = measureKey('敌方水晶已摧毁', 'blue', { key: 'victory' });
+        const defeatRect = measureKey('我方水晶被摧毁', 'red', { key: 'defeat' });
         return {
           vw: innerWidth, vh: innerHeight,
-          minionsSpawnRect, superMinionsRect, matchStartRect, epicSpawnRect, epicSlainRect, pentaRect, aceRect,
+          minionsSpawnRect, superMinionsRect, matchStartRect, epicSpawnRect, epicSlainRect, pentaRect, aceRect, victoryRect, defeatRect,
           killBanner: rect(document.querySelector('#kill-banner')),
           killBannerHidden: document.querySelector('#kill-banner').hidden,
           heroCard: rect(document.querySelector('#hero-card')),
@@ -724,7 +837,9 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
         ['epic_spawn', layout.epicSpawnRect],
         ['epic_slain', layout.epicSlainRect],
         ['penta_kill', layout.pentaRect],
-        ['ace', layout.aceRect]
+        ['ace', layout.aceRect],
+        ['victory', layout.victoryRect],
+        ['defeat', layout.defeatRect]
       ]) {
         assert.equal(b.key, label, `measured banner key matches ${label} at ${tag}`);
         assert.ok(b.w > 80 && b.h > 24, `${label} banner rendered with non-zero size at ${tag}`);
