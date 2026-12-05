@@ -3180,6 +3180,7 @@ export class World {
     if (this._zones.length > 64) this._zones.shift();
   }
   _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false) {
+    if (this.winner && target.type === 'core') return 0;
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source) {
@@ -3302,7 +3303,11 @@ export class World {
       });
       for (const e of this.entities) if (e.type === 'tower' || e.type === 'core') e.protected = !this.isStructureVulnerable(e);
     } else if (target.type === 'core') {
-      this.winner = OTHER[target.team]; this._event('victory', this.winner === 'blue' ? '胜利 · 敌方水晶已摧毁' : '失败 · 我方水晶已摧毁', this.winner);
+      this.winner = OTHER[target.team];
+      const key = this.winner === 'blue' ? 'victory' : 'defeat';
+      const text = key === 'victory' ? '胜利 · 敌方水晶已摧毁' : '失败 · 我方水晶已摧毁';
+      this._event('victory', text, this.winner);
+      this._event('announce', text, this.winner, { key });
       for (const e of this.entities) this._stop(e);
     } else if (target.type === 'monster') {
       const camp = this._camps.find(c => c.id === target.campId);

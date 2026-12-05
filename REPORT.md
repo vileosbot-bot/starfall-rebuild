@@ -1,25 +1,44 @@
-# 星陨打磨第 8 轮合并后修复报告
+# 第 9 轮打磨报告 · 水晶终局播报
 
-请求编号 `starfall-polish-r8-fix-20261205-01`。已读取简报，开始复现 announce banner 用例。
+## 差异表
 
-## 根因复核
+| 项目 | 原版值 | 本轮改前值 | 结论 |
+| --- | --- | --- | --- |
+| 水晶摧毁播报 | gameOver 后立即发 announce，team 0 胜为 victory，否则为 defeat；team 为胜方 | dist/sim.js 原第 3305 行只发 victory | 改后双方均按胜方发一次终局播报 |
 
-- `dist/sim.js:2767` 在建局时发出 `match_start`。建局和 `advance()` 都会更新 HUD。HUD 消费本批事件后显示横幅，跨批保留当前横幅的优先级。
-- `match_start` 的优先级为 35，展示 2800 ms 后再执行退场计时。原来的 `resetMatch()` 仅清空声音记录，优先级 20 的 `minions_spawn` 和 30 的 `super_minions` 会被仍在展示的开局横幅压住。
-- 四档视口各自建局，直接从 `minions_spawn` 开始测量，同样需要等待开局横幅退场。
+## 本轮修项
 
-## 修前复现
+只读核对 orig-ref/index.html:9451 的 XW 函数：胜方取被摧毁水晶的对方，设置终局状态后顺序发出两个事件。无需采用 fallback。
 
-`node --test --test-name-pattern='^announce banner:' tests/visual.test.mjs` 命中 1 项，1 项失败，0 跳过，退出码 1。原第 618 行触发 `ann_minions_spawn: data-key` 断言，期望 `minions_spawn`，实际 `match_start`。
+工作树缺少 node_modules 和锁文件，npm ci 因缺锁文件返回 EUSAGE。package.json 无依赖，测试使用 Node 内置运行器；已直接启动基线 npm test。
 
-## 修复
+### 终局事件契约
 
-仅在 `tests/visual.test.mjs` 新增四行。第 458 行等待横幅容器隐藏，第 463 行将等待函数提供给页面内的测试，第 495 行在 HUD 消费开局事件后、清空 `played` 前等待，第 678 行在每个视口首次注入事件前执行相同等待。容器在退场回调清空内容后隐藏，此时活动横幅及两个计时器均已清除，HUD 的批内候选状态也已结束。
+`dist/sim.js:3306` 以被摧毁水晶的敌方为胜方，按以下顺序调用事件队列。两个事件均由 `_event`（第 2782 行）附加各自的 id 和当前模拟时间 time。
 
-保留所有原断言及合成事件的顺序，包括 16 个键的文案、色调、时长和音效，以及去双报、跨批打断、同批选择、自动消失和四档视口布局。等待只发生在建局准备阶段。开始修后验证。
+| 胜方 | 第一个事件 | 第二个事件 |
+| --- | --- | --- |
+| 蓝方 | `{type:'victory',text:'胜利 · 敌方水晶已摧毁',team:'blue'}` | `{type:'announce',key:'victory',text:'胜利 · 敌方水晶已摧毁',team:'blue'}` |
+| 红方 | `{type:'victory',text:'失败 · 我方水晶已摧毁',team:'red'}` | `{type:'announce',key:'defeat',text:'失败 · 我方水晶已摧毁',team:'red'}` |
 
-## 修后验证
+`dist/sim.js:3183` 在已有胜方时拒绝对水晶的后续伤害，确保即使双方水晶都已解锁，胜方和终局事件也只结算一次。
 
-- `npm run check` 已通过，退出码 0。
-- 重跑原命令 `node --test --test-name-pattern='^announce banner:' tests/visual.test.mjs`，1 项通过，0 失败，0 跳过，退出码 0，用时 196.3 秒。开局去双报段读到 `match_start`，小字提示为空；四档视口断言全部通过。
-- 按简报采用单用例验证，未运行全量 `npm test`。仅修改测试与本报告，未执行 Git 操作。
+`tests/gameover-announce.test.mjs:5` 的两个用例逐级摧毁双方中路塔，然后击破水晶，断言完整事件载荷与先后顺序。重复攻击已毁水晶、攻击另一颗水晶并推进模拟后，再次核对胜方和事件队列。
+
+### 验证与续跑记录
+
+- 已核对原简报、现有回归和水晶死亡分支。沿用上次的原版核对结果和双向回归，重新运行改前全量测试。
+- 已只读复核原版 index.html:9451，确认 gameOver 在前、announce 在后，team 为胜方。修前 _damage 会拒绝已死亡目标，但可继续伤害另一颗已解锁的水晶。
+- 修前定向回归 0/2 通过。蓝胜与红胜均收到原 victory 事件，均缺少紧随其后的 announce。
+- 修前全量 npm test 已完成，退出码 1。输出过滤未保留汇总计数，以上两处缺失已由定向回归独立确认。
+- 已保存 dist/sim.js。水晶首次死亡先发原 victory 再发 announce，共用胜方和文案；已有胜方时，_damage 对水晶直接返回 0。
+- 修后定向回归 2/2 通过；npm run check 通过（退出码 0）。
+- 修后全量 npm test 通过：106/106，失败 0，跳过 0，取消 0，退出码 0。
+
+## 未修差异
+
+本轮逻辑差异已修复。终局横幅的 UI 映射由并行 UI 任务负责。
+
+## 待总管定清单
+
+无。
