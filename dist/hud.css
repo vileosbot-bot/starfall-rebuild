@@ -79,7 +79,8 @@
 #battlefield,.battle-overlay{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .battle-overlay{pointer-events:none}
 .battle.player-dead #battlefield,.battle.player-dead .battle-overlay{filter:grayscale(.92) brightness(.72)}
-.hud{--sk:clamp(44px,7.4vmin,68px);--pad:max(10px,env(safe-area-inset-left));font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+.hud{--sk:clamp(44px,7.4vmin,68px);--pad:max(10px,env(safe-area-inset-left));--obj-scale:1;font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}
+#hud.no-objective,#hud:has(#objective[hidden]){--obj-scale:0}
 .hud>*{pointer-events:auto}
 .hud button{touch-action:none}
 
@@ -103,13 +104,13 @@
 .objective{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 64px);left:50%;z-index:4;transform:translateX(-50%);max-width:min(62vw,520px);display:flex;align-items:center;gap:10px;padding:5px 16px 5px 6px;border-radius:20px;background:rgba(10,16,32,.56);border:1px solid rgba(226,182,78,.42);color:#eef3ff;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .objective span{flex:none;padding:2px 10px;border-radius:12px;background:linear-gradient(#f6dd9c,#d3a548);color:#2b1c05;font-weight:800;font-size:12px;text-shadow:none}
 .objective b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
-.tutorial-pill{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 100px);left:50%;z-index:5;transform:translateX(-50%);max-width:min(84vw,640px);display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:22px;background:rgba(11,18,36,.68);border:1px solid rgba(127,149,192,.48);color:#eef3ff;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,.45);transition:opacity .2s ease;text-shadow:0 1px 2px rgba(0,0,0,.8)}
+.tutorial-pill{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 68px + 32px * var(--obj-scale,1));left:50%;z-index:5;transform:translateX(-50%);max-width:min(84vw,640px,calc(100vw - 2 * (max(10px,env(safe-area-inset-right)) + 54px + min(300px,24vw)) - 16px));display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:22px;background:rgba(11,18,36,.68);border:1px solid rgba(127,149,192,.48);color:#eef3ff;font-size:13px;box-shadow:0 6px 18px rgba(0,0,0,.45);transition:opacity .2s ease;text-shadow:0 1px 2px rgba(0,0,0,.8)}
 .tutorial-pill>b{color:#8ed8ee}.tutorial-pill strong{color:#f1cf7a}.tutorial-pill span{white-space:normal;line-height:1.5}
 .tutorial-pill button{flex:none;padding:5px 10px;border-radius:14px;border:1px solid rgba(127,149,192,.48);background:rgba(22,35,63,.76);color:#c9d6ee;font-size:12px}
 .tutorial-pill #tutorial-next{background:linear-gradient(#f6dd9c,#d3a548);color:#2b1c05;border-color:#ffe9a8;font-weight:700;text-shadow:none}
 
 /* kill / first-blood banner */
-.kill-banner{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 100px);left:50%;transform:translateX(-50%);z-index:6;display:flex;align-items:center;gap:10px;min-width:min(70vw,360px);justify-content:center;padding:6px 18px;border-radius:6px;color:#ffe9a6;font-weight:800;font-size:clamp(14px,2.4vmin,19px);letter-spacing:.06em;text-shadow:0 1px 2px #000;background:linear-gradient(90deg,transparent,rgba(179,35,29,.74) 16%,rgba(216,53,44,.78) 50%,rgba(179,35,29,.74) 84%,transparent);border-top:1px solid #ffd76a;border-bottom:1px solid #ffd76a;pointer-events:none;animation:feedEnter .3s ease-out}
+.kill-banner{position:absolute;top:calc(max(8px,env(safe-area-inset-top)) + 68px + 32px * var(--obj-scale,1));left:50%;transform:translateX(-50%);z-index:6;display:flex;align-items:center;gap:10px;min-width:min(70vw,360px);justify-content:center;padding:6px 18px;border-radius:6px;color:#ffe9a6;font-weight:800;font-size:clamp(14px,2.4vmin,19px);letter-spacing:.06em;text-shadow:0 1px 2px #000;background:linear-gradient(90deg,transparent,rgba(179,35,29,.74) 16%,rgba(216,53,44,.78) 50%,rgba(179,35,29,.74) 84%,transparent);border-top:1px solid #ffd76a;border-bottom:1px solid #ffd76a;pointer-events:none;animation:feedEnter .3s ease-out}
 .kill-banner.ally{background:linear-gradient(90deg,transparent,rgba(28,79,168,.74) 16%,rgba(42,111,214,.78) 50%,rgba(28,79,168,.74) 84%,transparent)}
 .kill-banner em{flex:none;white-space:nowrap;font-style:normal;padding:1px 8px;border-radius:4px;background:#ffd76a;color:#7a1410;font-size:.8em;text-shadow:none}
 .kb-face{width:clamp(30px,5.4vmin,44px);aspect-ratio:1;border-radius:50%;overflow:hidden;border:2px solid #ffd76a;background:rgba(11,17,39,.78);flex:none}
@@ -118,9 +119,9 @@
 .announcement{top:27%;z-index:7;pointer-events:none}
 
 /* streak / shutdown / ace / tower announce banner */
-.announce-banner-wrap{position:absolute;left:0;right:0;top:calc(max(8px,env(safe-area-inset-top)) + 104px);z-index:6;display:flex;justify-content:center;pointer-events:none}
+.announce-banner-wrap{position:absolute;left:0;right:0;top:calc(max(8px,env(safe-area-inset-top)) + 72px + 32px * var(--obj-scale,1));z-index:6;display:flex;justify-content:center;pointer-events:none}
 .announce-banner-wrap[hidden]{display:none}
-#hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 164px)}
+#hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 132px + 32px * var(--obj-scale,1))}
 .announce-banner{--tone:92,214,247;--ab-fs:clamp(16px,2.8vmin,24px);position:relative;isolation:isolate;display:flex;align-items:center;justify-content:center;min-width:min(240px,52vw);max-width:min(460px,calc(100vw - 2 * (max(10px,env(safe-area-inset-right)) + 54px + min(300px,24vw)) - 16px));padding:6px 36px 7px;text-align:center;animation:abIn .36s cubic-bezier(.16,1,.3,1) both}
 .announce-banner.is-ally{--tone:77,163,255}
 .announce-banner.is-foe{--tone:255,93,93}
@@ -269,10 +270,11 @@
   .hc-side{gap:2px}.hc-side .inventory{display:none}
   .hc-gold{padding:0 6px;gap:3px;font-size:10px;line-height:15px}
   .objective{top:calc(max(6px,env(safe-area-inset-top)) + 52px);padding:3px 12px 3px 5px;font-size:11.5px}.objective span{padding:1px 8px;font-size:10.5px}
-  .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 84px)}.announcement{top:max(29%,calc(max(8px,env(safe-area-inset-top)) + 140px))}
+  .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 58px + 26px * var(--obj-scale,1))}.announcement{top:max(29%,calc(max(8px,env(safe-area-inset-top)) + 140px))}
+  .tutorial-pill{max-width:min(84vw,520px,calc(100vw - 2 * (max(8px,env(safe-area-inset-right)) + min(220px,24.5vw)) - 16px))}
   .kill-banner{min-width:min(46vw,240px);gap:7px;padding:4px 12px;font-size:clamp(12px,2.2vmin,16px)}
-  .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 84px)}
-  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 134px)}
+  .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 58px + 26px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 108px + 26px * var(--obj-scale,1))}
   .announce-banner{min-width:min(200px,46vw);max-width:min(340px,calc(100vw - 2 * (max(8px,env(safe-area-inset-right)) + min(220px,24.5vw)) - 16px));padding:4px 24px 5px}
   .announce-banner.is-t2{--ab-fs:14px;padding:3px 22px 4px}
   .announce-banner.is-t3{--ab-fs:16px;padding:3px 24px 4px}
@@ -320,6 +322,7 @@
   .toast{top:auto;bottom:calc(max(8px,env(safe-area-inset-bottom)) + 84px)}
 }
 @media(orientation:landscape) and (min-height:531px) and (max-width:900px){
+  .tutorial-pill{max-width:min(316px,calc(100vw - 2 * (max(10px,env(safe-area-inset-right)) + 54px + min(200px,21.5vw)) - 16px))}
   .kill-banner{min-width:min(44vw,280px);gap:7px;padding:5px 12px;font-size:clamp(12px,2vmin,14px)}
   .announce-banner{min-width:min(220px,44vw);max-width:min(316px,calc(100vw - 2 * (max(10px,env(safe-area-inset-right)) + 54px + min(200px,21.5vw)) - 16px));padding:5px 24px 6px}
   .announce-banner.is-t2{--ab-fs:15px}
@@ -435,12 +438,12 @@
   .hud-top-right .icon-button small{display:none}
   .objective{position:absolute;top:calc(var(--top) + 58px);left:50%;right:auto;transform:translateX(-50%);width:auto;max-width:min(46vw,380px);padding:4px 12px 4px 5px;border-radius:16px;gap:7px;font-size:12px;white-space:nowrap}
   .objective span{padding:1px 8px;font-size:11px}
-  .tutorial-pill{position:absolute;top:calc(var(--top) + 94px);left:50%;right:auto;transform:translateX(-50%);display:flex;width:auto;max-width:calc(100vw - 2 * var(--map) - 36px);padding:6px 8px 6px 12px;border-radius:18px;gap:8px;font-size:12px}
+  .tutorial-pill{position:absolute;top:calc(var(--top) + 62px + 32px * var(--obj-scale,1));left:50%;right:auto;transform:translateX(-50%);display:flex;width:auto;max-width:calc(100vw - 2 * var(--map) - 36px);padding:6px 8px 6px 12px;border-radius:18px;gap:8px;font-size:12px}
   .tutorial-pill>b,.tutorial-pill>strong,.tutorial-pill span,.tutorial-pill button{grid-area:auto}
   .tutorial-pill button{font-size:11px;padding:4px 8px}
-  .kill-banner{position:absolute;top:calc(var(--top) + 92px);left:50%;right:auto;transform:translateX(-50%);min-width:0;max-width:calc(100vw - 2 * var(--map) - 36px);padding:5px 14px;gap:8px}
-  .announce-banner-wrap{position:absolute;left:0;right:0;top:calc(var(--top) + 92px)}
-  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(var(--top) + 148px)}
+  .kill-banner{position:absolute;top:calc(var(--top) + 60px + 32px * var(--obj-scale,1));left:50%;right:auto;transform:translateX(-50%);min-width:0;max-width:calc(100vw - 2 * var(--map) - 36px);padding:5px 14px;gap:8px}
+  .announce-banner-wrap{position:absolute;left:0;right:0;top:calc(var(--top) + 60px + 32px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(var(--top) + 116px + 32px * var(--obj-scale,1))}
   .announce-banner{min-width:min(220px,46vw);max-width:calc(100vw - 2 * var(--map) - 36px);padding:5px 24px 6px}
   .team-strip{display:flex;right:var(--edge);top:calc(var(--top) + 74px);gap:5px}
   .killfeed{position:absolute;top:calc(var(--top) + 74px);right:calc(var(--edge) + 48px);left:auto;max-width:220px}

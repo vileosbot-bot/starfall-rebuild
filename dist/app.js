@@ -28,7 +28,7 @@ const skillDisplay = {
 const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
 const saved = storage.read('sf-rebuild-settings',{});
-const settings = {volume:clamp(Number(saved.volume ?? .35),0,1),music:!!saved.music,muted:!!saved.muted,quality:['high','medium','low'].includes(saved.quality)?saved.quality:'high',showFps:!!saved.showFps,autoBuy:saved.autoBuy!==false,tutorial:saved.tutorial!==false};
+const settings = {volume:clamp(Number(saved.volume ?? .35),0,1),music:!!saved.music,muted:!!saved.muted,quality:['high','medium','low'].includes(saved.quality)?saved.quality:'high',showFps:!!saved.showFps,autoBuy:saved.autoBuy!==false,tutorial:saved.tutorial!==false,objectiveHints:saved.objectiveHints!==false};
 const audio = new GameAudio();
 audio.setVolume(settings.volume);audio.setMuted(settings.muted);audio.setMusic(settings.music);
 const query = new URLSearchParams(location.search);
@@ -43,7 +43,8 @@ const portrait = (id,cls='') => `<img class="${cls}" src="${portraits[id]}" alt=
 const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
-function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolume(settings.volume);audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;$('#fps').hidden=!settings.showFps;}
+function syncObjectiveHints(){const hide=!settings.objectiveHints;$('#objective').hidden=hide;$('#hud').classList.toggle('no-objective',hide);}
+function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolume(settings.volume);audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;$('#fps').hidden=!settings.showFps;syncObjectiveHints();}
 function notify(message){if(!message)return;$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2300);}
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
@@ -125,7 +126,7 @@ $('#start').addEventListener('click', () => {
 $('#back-home').addEventListener('click',()=>{clickSound();changeScreen('home');});
 const difficultyNames={easy:'简单',normal:'普通',hard:'困难'};
 $$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficulty=btn.dataset.difficulty;clickSound();$$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b===btn)));$('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];}));
-$('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});
+$('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
 
 // WebGL2 first; the original Canvas2D renderer remains the fallback (or ?renderer=2d).
 function makeRenderer(){
@@ -172,7 +173,7 @@ function setupPlayerUI(){
   $$('#inventory button').forEach(btn=>btn.addEventListener('click',()=>{const id=world.player.items[Number(btn.dataset.inventory)];if(id)shopItemId=id;openShop();}));
   const mates=world.entities.filter(e=>e.type==='hero'&&e.team===world.player.team&&!e.isPlayer);
   $('#team-strip').innerHTML=mates.map(m=>`<div class="ts-mate" data-mate="${m.id}">${portrait(m.heroId)}<i><b></b></i><em></em></div>`).join('');
-  $('#fps').hidden=!settings.showFps;
+  $('#fps').hidden=!settings.showFps;syncObjectiveHints();
 }
 
 function command(cmd,{quiet=false}={}){
@@ -524,7 +525,7 @@ function showAnnounceBanner(e,pairedKill=null){
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
-  $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);
+  $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
@@ -589,10 +590,10 @@ $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();
 
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
-  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>技能、攻击与界面音效</small></div><input id="setting-volume" type="range" min="0" max="100" value="${Math.round(settings.volume*100)}" aria-label="主音量"></div><div class="setting-row"><div><strong>背景音乐</strong><small>轻量合成的星空氛围音乐</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',pause:!!inMatch,footer:`${inMatch?'<button class="quit-link" id="quit-match">返回标题</button>':''}<button class="primary" id="settings-done">${inMatch?'继续对战':'完成'}</button>`});
+  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>技能、攻击与界面音效</small></div><input id="setting-volume" type="range" min="0" max="100" value="${Math.round(settings.volume*100)}" aria-label="主音量"></div><div class="setting-row"><div><strong>背景音乐</strong><small>轻量合成的星空氛围音乐</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',pause:!!inMatch,footer:`${inMatch?'<button class="quit-link" id="quit-match">返回标题</button>':''}<button class="primary" id="settings-done">${inMatch?'继续对战':'完成'}</button>`});
   $('#setting-volume').addEventListener('input',e=>{settings.volume=Number(e.target.value)/100;saveSettings();});
   $('#setting-volume').addEventListener('change',()=>audio.play('purchase'));
-  for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['fps','showFps']])$('#setting-'+id).addEventListener('change',e=>{settings[prop]=e.target.checked;saveSettings();if(prop==='autoBuy'&&world)world.command({type:'autoBuy',enabled:settings.autoBuy});});
+  for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['fps','showFps']])$('#setting-'+id).addEventListener('change',e=>{settings[prop]=e.target.checked;saveSettings();if(prop==='autoBuy'&&world)world.command({type:'autoBuy',enabled:settings.autoBuy});});
   $('#setting-quality').addEventListener('change',e=>{settings.quality=e.target.value;saveSettings();resize();});$('#settings-done').addEventListener('click',closeModal);
   $('#quit-match')?.addEventListener('click',()=>showQuit());
 }
@@ -660,7 +661,9 @@ function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard',
 function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
 $('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard();});
 function showResult(){
-  if(resultShown||!world.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');
+  if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');
+  $('#tutorial').hidden=true;
+  if(settings.tutorial){settings.tutorial=false;saveSettings();}
   const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
   showModal('result',`<div class="result-hero ${won?'':'defeat'}"><div class="result-symbol">✦</div><h2>${won?'胜利':'失败'}</h2><p>${won?'VICTORY':'DEFEAT'}</p></div><div class="result-stats"><div><strong>${p.kills} / ${p.deaths} / ${p.assists}</strong><small>击杀 / 阵亡 / 助攻</small></div><div><strong>${fmt(world.time)}</strong><small>对战时长</small></div><div><strong>${Math.floor(p.goldEarned||p.gold).toLocaleString()}</strong><small>累计金币</small></div><div><strong>${p.cs||0}</strong><small>补刀</small></div></div><p class="result-info">${won?'敌方水晶已被摧毁，星陨高原记住了你们的胜利。':'我方水晶被摧毁。调整出装与推进节奏，再战星陨高原。'}</p><details style="padding:0 20px 12px"><summary style="color:#b7c7dc;font-size:13px;cursor:pointer">查看完整战况</summary>${boardHTML()}</details>`,{wide:'result-modal',footer:'<button class="secondary" id="result-home">返回标题</button><button class="primary" id="result-replay">再来一局</button>'});
   $('#result-home').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});$('#result-replay').addEventListener('click',()=>{closeModal();world=null;heroSelect();});
