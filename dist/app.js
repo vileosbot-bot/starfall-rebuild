@@ -256,6 +256,26 @@ function setKillBannerVisible(visible){
   $('#kill-banner').hidden=!visible;
   $('#hud').classList.toggle('has-kill-banner',!!visible);
 }
+function feedFace(hero,cls=''){
+  const tone=hero.isPlayer?'me':hero.team===world.player.team?'ally':'enemy';
+  return `<span class="feed-face ${tone}${cls?' '+cls:''}" title="${escape(hero.name)}">${portrait(hero.heroId)}</span>`;
+}
+function buildFeedRow(e){
+  const row=document.createElement('div');
+  const killer=e.type==='kill'&&e.killerId!=null?world.getEntity(e.killerId):null;
+  const victim=e.type==='kill'&&e.victimId!=null?world.getEntity(e.victimId):null;
+  const assists=e.type==='kill'&&Array.isArray(e.assists)?e.assists.map(id=>world.getEntity(id)).filter(h=>h?.type==='hero'&&h.heroId&&h.id!==killer?.id&&h.id!==victim?.id).slice(0,4):[];
+  const involvesMe=e.type==='kill'&&(victim?.id===world.player.id||killer?.id===world.player.id||assists.some(h=>h.id===world.player.id));
+  const tone=e.team==='blue'||e.team==='red'?e.team:'';
+  row.className=`feed-row${tone?' '+tone:''}${involvesMe?' is-me':''}${killer?.heroId&&victim?.heroId?' has-faces':''}`;
+  if(killer?.heroId&&victim?.heroId){
+    const assistHTML=assists.length?`<span class="feed-assists">${assists.map(h=>feedFace(h,'assist')).join('')}</span>`:'';
+    row.innerHTML=`${feedFace(killer,'killer')}${assistHTML}<span class="feed-ico" aria-hidden="true">${iconSVG('sword',{size:15,color:'currentColor'})}</span><span class="feed-text">${escape(e.text)}</span>${feedFace(victim,'victim dead')}`;
+  }else{
+    row.textContent=e.text;
+  }
+  return row;
+}
 function showKillBanner(e,sticky=false){
   const b=killBanner(world,e);if(!b)return;const el=$('#kill-banner');
   el.className=`kill-banner ${b.tone}${b.first?' first':''}`;$('#kb-text').textContent=b.text;$('#kb-first').hidden=!b.first;
@@ -297,9 +317,10 @@ function updateHUD(){
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
   for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<16){if(fx.kind==='hit')audio.play('hit');else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack');}}
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
-    if(['kill','tower','monster'].includes(e.type)){const row=document.createElement('div');row.className=`feed-row ${e.team}`;row.textContent=e.text;$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
+    if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
     if(e.type==='kill'){audio.play(e.victimId===p.id?'death':'kill');
       if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}else if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}
+    if(e.type==='announce'&&e.text)announce(e.text);
     if(e.type==='tower'){audio.play('tower');announce(e.text);advanceTutorial('push');}
     if(e.type==='level'){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}

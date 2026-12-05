@@ -344,3 +344,97 @@ test('kill banner and killfeed layout: no overlap with each other, top-right bar
     }
   } finally { await browser.close(); await server.close(); }
 });
+
+test('killfeed portraits, assists, sword icon, tower plain row and announce wiring across viewports', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  try {
+    for (const view of [
+      { width: 844, height: 390, touch: true },
+      { width: 960, height: 540, touch: false },
+      { width: 1280, height: 720, touch: false }
+    ]) {
+      const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await startFrozen(page, { heroId: 'assassin', seed: 1122, seconds: 12, clock: 1.5 });
+      const res = await page.evaluate(() => {
+        const s = window.__starfall, w = s.world, p = w.player;
+        const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
+        const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
+        const victim = enemies.find(e => e.heroId === 'marksman') || enemies[0];
+        const assistIds = [allies[0].id, allies[1].id];
+        // Synthetic tower row (no killer/victim -> plain text, no portraits)
+        w._event('tower', '蓝方摧毁红方中路一塔', 'blue');
+        // Synthetic kill row with killerId, victimId and assists
+        w._event('kill', `首杀 · ${p.name} 击败 ${victim.name}`, p.team, {
+          killerId: p.id,
+          victimId: victim.id,
+          assists: assistIds,
+          firstBlood: true
+        });
+        // Synthetic streak announce event
+        w._event('announce', '荆轲 三杀', 'blue', { key: 'triple_kill' });
+        s.hud();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const rect = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
+        const rows = [...document.querySelectorAll('#killfeed .feed-row')];
+        const killRow = rows[0], towerRow = rows[1];
+        const killerImg = killRow.querySelector('.feed-face.killer img');
+        const victimImg = killRow.querySelector('.feed-face.victim img');
+        const assistImgs = [...killRow.querySelectorAll('.feed-assists .feed-face.assist img')];
+        const assistBoxes = [...killRow.querySelectorAll('.feed-assists .feed-face.assist')].map(rect);
+        const swordSvg = killRow.querySelector('.feed-ico svg');
+        const announceEl = document.querySelector('#announcement');
+        return {
+          rowCount: rows.length,
+          killText: killRow.textContent,
+          killHasFaces: killRow.classList.contains('has-faces'),
+          killIsMe: killRow.classList.contains('is-me'),
+          killerAlt: killerImg?.getAttribute('alt'),
+          killerBox: killerImg ? rect(killerImg.parentElement) : null,
+          victimAlt: victimImg?.getAttribute('alt'),
+          victimBox: victimImg ? rect(victimImg.parentElement) : null,
+          assistCount: assistImgs.length,
+          assistAlts: assistImgs.map(img => img.getAttribute('alt')),
+          assistBoxes,
+          hasSword: !!swordSvg,
+          swordBox: swordSvg ? rect(swordSvg) : null,
+          towerText: towerRow.textContent,
+          towerFaceCount: towerRow.querySelectorAll('.feed-face, img, svg').length,
+          bannerHidden: document.querySelector('#kill-banner').hidden,
+          banner: rect(document.querySelector('#kill-banner')),
+          feed: rect(document.querySelector('#killfeed')),
+          topRight: rect(document.querySelector('.hud-top-right')),
+          flash: rect(document.querySelector('#flash')),
+          announceText: announceEl.textContent,
+          announceShown: announceEl.classList.contains('show'),
+          vw: innerWidth, vh: innerHeight
+        };
+      });
+      const tag = `${view.width}x${view.height}`;
+      assert.equal(res.rowCount, 2, `kill and tower rows both rendered at ${tag}`);
+      assert.equal(res.killText, '首杀 · 荆轲 击败 李广', `kill text preserved verbatim at ${tag}`);
+      assert.equal(res.killHasFaces, true, `kill row flagged with faces at ${tag}`);
+      assert.equal(res.killIsMe, true, `player kill row flagged is-me at ${tag}`);
+      assert.equal(res.killerAlt, '荆轲', `killer portrait renders 荆轲 at ${tag}`);
+      assert.equal(res.victimAlt, '李广', `victim portrait renders 李广 at ${tag}`);
+      assert.ok(res.killerBox.w >= 14 && res.killerBox.h >= 14, `killer portrait visible at ${tag}`);
+      assert.ok(res.victimBox.w >= 14 && res.victimBox.h >= 14, `victim portrait visible at ${tag}`);
+      assert.equal(res.assistCount, 2, `two assist portraits rendered at ${tag}`);
+      assert.ok(res.assistBoxes[1].left < res.assistBoxes[0].right, `assist portraits overlap with negative margin at ${tag}`);
+      assert.equal(res.hasSword, true, `sword SVG icon rendered at ${tag}`);
+      assert.ok(res.swordBox.w >= 10 && res.swordBox.h >= 10, `sword icon visible at ${tag}`);
+      assert.equal(res.towerText, '蓝方摧毁红方中路一塔', `tower row text preserved at ${tag}`);
+      assert.equal(res.towerFaceCount, 0, `tower row renders plain text without portraits or icons at ${tag}`);
+      assert.equal(res.bannerHidden, false, `first-blood kill banner visible at ${tag}`);
+      assert.ok(res.feed.left >= 0 && res.feed.right <= res.vw && res.feed.top >= 0 && res.feed.bottom <= res.vh, `killfeed inside viewport at ${tag}`);
+      assert.ok(disjoint(res.banner, res.feed), `kill banner and face-rich killfeed do not overlap at ${tag}: banner=${JSON.stringify(res.banner)} feed=${JSON.stringify(res.feed)}`);
+      assert.ok(disjoint(res.feed, res.topRight), `killfeed clears top-right bar at ${tag}`);
+      assert.ok(disjoint(res.feed, res.flash), `killfeed clears flash button at ${tag}`);
+      assert.equal(res.announceText, '荆轲 三杀', `announce event renders text into #announcement at ${tag}`);
+      assert.equal(res.announceShown, true, `#announcement displays .show class at ${tag}`);
+      assert.deepEqual(errors, [], `no page errors at ${tag}`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});
