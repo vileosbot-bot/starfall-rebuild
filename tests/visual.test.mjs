@@ -859,3 +859,275 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
     }
   } finally { await browser.close(); await server.close(); }
 });
+
+test('settings: objectiveHints toggle hides/restores #objective cleanly across 5 viewports and tutorial auto-disables after match settlement', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  try {
+    // ---- 1. objectiveHints toggle, persistence, per-frame stability, and layout across 4 required + portrait viewports ----
+    for (const view of [
+      { width: 960, height: 540, touch: false },
+      { width: 1280, height: 720, touch: false },
+      { width: 844, height: 390, touch: true },
+      { width: 800, height: 600, touch: false },
+      { width: 390, height: 844, touch: true }
+    ]) {
+      const tag = `${view.width}x${view.height}`;
+      const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+      await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden', timeout: 15000 });
+
+      const readLayout = () => page.evaluate(() => {
+        const rect = sel => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { hidden: el.hidden, left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height };
+        };
+        return {
+          vw: innerWidth, vh: innerHeight,
+          hudNoObj: document.querySelector('#hud').classList.contains('no-objective'),
+          objText: document.querySelector('#objective-text').textContent,
+          saved: JSON.parse(localStorage.getItem('sf-rebuild-settings') || '{}'),
+          scorebar: rect('#scorebar'),
+          wave: rect('#wave-time'),
+          objective: rect('#objective'),
+          tutorial: rect('#tutorial'),
+          killBanner: rect('#kill-banner'),
+          announce: rect('#announce-banner'),
+          killfeed: rect('#killfeed'),
+          minimap: rect('#mini-wrap'),
+          topRight: rect('.hud-top-right'),
+          heroCard: rect('#hero-card'),
+          skills: rect('#skill-controls')
+        };
+      });
+
+      const showBanners = () => page.evaluate(() => {
+        const s = window.__starfall, w = s.world, p = w.player;
+        const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
+        const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
+        w._event('kill', `首杀 · ${p.name} 击败 ${enemies[0].name}`, p.team, { killerId: p.id, victimId: enemies[0].id, assists: [allies[0].id], firstBlood: true });
+        w._event('announce', '团灭', 'blue', { key: 'ace' });
+        s.hud();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+      });
+
+      // Legacy save (no objectiveHints key) defaults to true -> #objective visible
+      await showBanners();
+      const onLayout = await readLayout();
+      assert.equal(onLayout.objective.hidden, false, `legacy save defaults objectiveHints=true (${tag})`);
+      assert.equal(onLayout.hudNoObj, false, `#hud has no no-objective class when enabled (${tag})`);
+      assert.ok(onLayout.objective.h > 15 && onLayout.objText.length > 0, `#objective visible with text (${tag})`);
+
+      // Open settings modal, verify row copy & toggle OFF
+      await page.click('#pause-button');
+      const modalInfo = await page.evaluate(() => {
+        const input = document.querySelector('#setting-objective-hints');
+        const row = input?.closest('.setting-row');
+        return {
+          exists: !!input,
+          checked: !!input?.checked,
+          title: row?.querySelector('strong')?.textContent || '',
+          hint: row?.querySelector('small')?.textContent || ''
+        };
+      });
+      assert.deepEqual(modalInfo, { exists: true, checked: true, title: '当前目标提示', hint: '在屏幕上方提示现在该做什么' }, `settings modal row matches spec (${tag})`);
+
+      await page.click('#setting-objective-hints');
+      await page.click('#settings-done');
+      // Advance & refresh HUD to confirm per-frame updateHUD does not re-show #objective
+      await page.evaluate(async () => {
+        window.__starfall.advance(0.4, 1.5);
+        window.__starfall.hud();
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      await showBanners();
+      const offLayout = await readLayout();
+      assert.equal(offLayout.saved.objectiveHints, false, `objectiveHints=false persisted (${tag})`);
+      assert.equal(offLayout.objective.hidden, true, `#objective stays hidden after updateHUD (${tag})`);
+      assert.equal(offLayout.objective.h, 0, `#objective occupies zero height when hidden (${tag})`);
+      assert.equal(offLayout.hudNoObj, true, `#hud carries no-objective class when hidden (${tag})`);
+      assert.ok(offLayout.killBanner.top < onLayout.killBanner.top - 10, `kill banner shifts up to close gap when #objective is hidden (${tag}: ${offLayout.killBanner.top} vs ${onLayout.killBanner.top})`);
+      assert.ok(offLayout.announce.top < onLayout.announce.top - 10, `announce banner shifts up to close gap when #objective is hidden (${tag}: ${offLayout.announce.top} vs ${onLayout.announce.top})`);
+
+      const assertNoOverlap = (m, label) => {
+        const check = (n1, b1, n2, b2) => {
+          if (!b1 || !b2 || b1.hidden || b2.hidden || b1.w <= 0 || b2.w <= 0) return;
+          assert.ok(disjoint(b1, b2), `${label} ${tag}: ${n1} overlaps ${n2} (${JSON.stringify(b1)} vs ${JSON.stringify(b2)})`);
+        };
+        check('scorebar', m.scorebar, 'killBanner', m.killBanner);
+        check('wave', m.wave, 'killBanner', m.killBanner);
+        check('wave', m.wave, 'announce', m.announce);
+        check('wave', m.wave, 'tutorial', m.tutorial);
+        check('killBanner', m.killBanner, 'announce', m.announce);
+        check('killBanner', m.killBanner, 'killfeed', m.killfeed);
+        check('announce', m.announce, 'killfeed', m.killfeed);
+        check('killBanner', m.killBanner, 'minimap', m.minimap);
+        check('announce', m.announce, 'minimap', m.minimap);
+        check('announce', m.announce, 'heroCard', m.heroCard);
+        check('announce', m.announce, 'skills', m.skills);
+        check('tutorial', m.tutorial, 'minimap', m.minimap);
+        check('tutorial', m.tutorial, 'killfeed', m.killfeed);
+        check('tutorial', m.tutorial, 'heroCard', m.heroCard);
+        check('objective', m.objective, 'killBanner', m.killBanner);
+        check('objective', m.objective, 'announce', m.announce);
+      };
+      assertNoOverlap(offLayout, 'objectiveHints OFF (banners)');
+
+      // Check tutorial pill layout when objectiveHints is OFF and banners are cleared
+      await page.evaluate(() => {
+        document.querySelector('#kill-banner').hidden = true;
+        document.querySelector('#hud').classList.remove('has-kill-banner');
+        const wrap = document.querySelector('#announce-banner-wrap');
+        if (wrap) { wrap.innerHTML = ''; wrap.hidden = true; }
+        document.querySelector('#hud').classList.remove('has-announce-banner');
+        const tut = document.querySelector('#tutorial');
+        tut.hidden = false;
+        document.querySelector('#tutorial-steps').textContent = '1/5';
+        document.querySelector('#tutorial-title').textContent = '移动';
+        document.querySelector('#tutorial-text').textContent = '按 W A S D 移动，或鼠标右键点地面。';
+      });
+      const offTutLayout = await readLayout();
+      assert.equal(offTutLayout.objective.hidden, true);
+      assert.ok(offTutLayout.tutorial.w > 80 && offTutLayout.tutorial.h > 20, `tutorial pill rendered with objectiveHints OFF (${tag})`);
+      assertNoOverlap(offTutLayout, 'objectiveHints OFF (tutorial)');
+
+      // Toggle objectiveHints back ON -> #objective restores cleanly without overlap
+      await page.click('#pause-button');
+      assert.equal(await page.evaluate(() => document.querySelector('#setting-objective-hints').checked), false, `checkbox reflects persisted false (${tag})`);
+      await page.click('#setting-objective-hints');
+      await page.click('#settings-done');
+      await page.evaluate(() => { document.querySelector('#tutorial').hidden = true; });
+      await showBanners();
+      const restored = await readLayout();
+      assert.equal(restored.saved.objectiveHints, true, `objectiveHints=true persisted after re-enable (${tag})`);
+      assert.equal(restored.objective.hidden, false, `#objective restored when toggled ON (${tag})`);
+      assert.equal(restored.hudNoObj, false, `no-objective class removed when toggled ON (${tag})`);
+      assert.ok(restored.objective.h > 15 && restored.objText.length > 0, `#objective size and text restored (${tag})`);
+      assertNoOverlap(restored, 'objectiveHints ON (restored)');
+      t.diagnostic(`objectiveHints ${tag}: ON(obj=${Math.round(onLayout.objective.top)}..${Math.round(onLayout.objective.bottom)} kb=${Math.round(onLayout.killBanner.top)}..${Math.round(onLayout.killBanner.bottom)} ab=${Math.round(onLayout.announce.top)}..${Math.round(onLayout.announce.bottom)}) OFF(objH=${Math.round(offLayout.objective.h)} kb=${Math.round(offLayout.killBanner.top)}..${Math.round(offLayout.killBanner.bottom)} ab=${Math.round(offLayout.announce.top)}..${Math.round(offLayout.announce.bottom)} tut=${Math.round(offTutLayout.tutorial.top)}..${Math.round(offTutLayout.tutorial.bottom)} waveB=${Math.round(offLayout.wave.bottom)})`);
+
+      assert.deepEqual(errors, [], `no page errors at ${tag}`);
+      await context.close();
+    }
+
+    // ---- 2. tutorial auto-disables on showResult settlement, survives mid-match quit, safe on repeat, re-enables manually ----
+    const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
+    const page = await context.newPage(), errors = [];
+    page.on('pageerror', e => errors.push(String(e.message || e)));
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.addInitScript(() => {
+      try {
+        if (!localStorage.getItem('sf-r10-seeded')) {
+          localStorage.removeItem('sf-rebuild-settings');
+          localStorage.removeItem('sf-rebuild-history');
+          localStorage.setItem('sf-r10-seeded', '1');
+        }
+      } catch {}
+    });
+    await page.goto(server.url + '?renderer=2d');
+    await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
+    await page.evaluate(() => window.__starfall.freeze(true));
+
+    // Fresh user: tutorial and objectiveHints both default to true
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-toggle').checked), true, 'fresh user has tutorial checked on title page');
+    await page.click('[data-action="settings"]');
+    assert.equal(await page.evaluate(() => document.querySelector('#setting-objective-hints').checked), true, 'fresh user has objectiveHints checked in settings');
+    await page.click('#settings-done');
+
+    const enterMatchFromHome = async () => {
+      await page.click('#start');
+      await page.waitForSelector('#enter-match');
+      await page.click('#enter-match');
+      await page.waitForFunction(() => window.__starfall.screen === 'battle' && !!window.__starfall.world, null, { timeout: 30000 });
+    };
+
+    // Start match via real UI flow: tutorial shows at step 1/5
+    await enterMatchFromHome();
+    const match1Tut = await page.evaluate(() => ({
+      hidden: document.querySelector('#tutorial').hidden,
+      steps: document.querySelector('#tutorial-steps').textContent,
+      title: document.querySelector('#tutorial-title').textContent,
+      objHidden: document.querySelector('#objective').hidden
+    }));
+    assert.deepEqual(match1Tut, { hidden: false, steps: '1/5', title: '移动', objHidden: false }, 'tutorial displays normally on first match start');
+
+    // Mid-match quit must NOT turn off tutorial
+    await page.click('#pause-button');
+    await page.click('#quit-match');
+    await page.click('#confirm-quit');
+    await page.waitForFunction(() => window.__starfall.screen === 'home', null, { timeout: 10000 });
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-toggle').checked), true, 'mid-match quit keeps tutorial enabled');
+
+    // Start match again, verify tutorial is still shown, then finish match via showResult
+    await enterMatchFromHome();
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial').hidden), false, 'tutorial still shown before normal settlement');
+
+    // Finish match normally (no endgame banner -> showResult fires on next frame)
+    await page.evaluate(() => { window.__starfall.world.winner = 'blue'; });
+    await page.waitForFunction(() => !document.querySelector('#overlay').hidden && !!document.querySelector('#modal.result-modal'), null, { timeout: 10000 });
+    // Let several frames run after settlement to verify repeated settlement checks do not corrupt/duplicate saves
+    await page.evaluate(async () => {
+      window.__starfall.hud();
+      await new Promise(r => setTimeout(r, 250));
+      window.__starfall.hud();
+    });
+
+    const settled = await page.evaluate(() => ({
+      tutorialHidden: document.querySelector('#tutorial').hidden,
+      homeChecked: document.querySelector('#tutorial-toggle').checked,
+      savedSettings: JSON.parse(localStorage.getItem('sf-rebuild-settings') || 'null'),
+      savedHistory: JSON.parse(localStorage.getItem('sf-rebuild-history') || 'null')
+    }));
+    assert.equal(settled.tutorialHidden, true, 'tutorial hides upon match settlement');
+    assert.equal(settled.homeChecked, false, 'title tutorial checkbox unchecks automatically after match settlement');
+    assert.equal(settled.savedSettings?.tutorial, false, 'tutorial=false persisted to sf-rebuild-settings');
+    assert.equal(settled.savedSettings?.objectiveHints, true, 'objectiveHints preserved in sf-rebuild-settings');
+    assert.equal(settled.savedHistory?.length, 1, 'settlement writes exactly one match history record without duplication');
+
+    // Return to title and start match 2 -> tutorial stays off
+    await page.click('#result-home');
+    await page.waitForFunction(() => window.__starfall.screen === 'home', null, { timeout: 10000 });
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-toggle').checked), false, 'title page shows tutorial unchecked after returning home');
+
+    await enterMatchFromHome();
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial').hidden), true, 'second match does not pop up tutorial');
+
+    // Quit to title, manually re-check tutorial -> match 3 shows tutorial again
+    await page.click('#pause-button');
+    await page.click('#quit-match');
+    await page.click('#confirm-quit');
+    await page.waitForFunction(() => window.__starfall.screen === 'home', null, { timeout: 10000 });
+    await page.click('#tutorial-toggle');
+    const rechecked = await page.evaluate(() => ({
+      checked: document.querySelector('#tutorial-toggle').checked,
+      saved: JSON.parse(localStorage.getItem('sf-rebuild-settings') || '{}').tutorial
+    }));
+    assert.equal(rechecked.checked, true, 'manual re-check sets checkbox checked=true');
+    assert.equal(rechecked.saved, true, 'manual re-check persists tutorial=true');
+
+    await enterMatchFromHome();
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial').hidden), false, 'manually re-enabled tutorial shows again in next match');
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-steps').textContent), '1/5');
+
+    // Persist objectiveHints=false across reload: verify #objective starts hidden on fresh boot
+    await page.click('#pause-button');
+    await page.click('#setting-objective-hints');
+    await page.click('#settings-done');
+    await page.reload();
+    await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
+    await page.evaluate(() => window.__starfall.freeze(true));
+    await enterMatchFromHome();
+    const afterReload = await page.evaluate(() => ({
+      objHidden: document.querySelector('#objective').hidden,
+      noObjClass: document.querySelector('#hud').classList.contains('no-objective')
+    }));
+    assert.equal(afterReload.objHidden, true, 'persisted objectiveHints=false keeps #objective hidden after reload');
+    assert.equal(afterReload.noObjClass, true, 'persisted objectiveHints=false restores no-objective class after reload');
+
+    assert.deepEqual(errors, [], 'no page errors during tutorial auto-disable and settings persistence flow');
+    await context.close();
+  } finally { await browser.close(); await server.close(); }
+});

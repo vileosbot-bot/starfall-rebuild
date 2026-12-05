@@ -173,3 +173,11 @@ test('GameAudio plays distinct announce cues per key and honors mute setting', (
   for (const key of annKeys) audio.play(key, 'blue');
   assert.equal(tones.length + noises.length, beforeMuted, 'muted setting blocks all announce audio cues');
 });
+
+test('settings contract includes objectiveHints toggle copy and tutorial auto-disable on settlement', () => {
+  const app = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'dist', 'app.js'), 'utf8');
+  assert.match(app, /objectiveHints:\s*saved\.objectiveHints\s*!==\s*false/, 'objectiveHints defaults to true for fresh and legacy saves');
+  assert.match(app, /<strong>当前目标提示<\/strong><small>在屏幕上方提示现在该做什么<\/small>/, 'settings modal includes objectiveHints label and description');
+  assert.match(app, /id="setting-objective-hints"/, 'settings modal renders objectiveHints checkbox');
+  assert.match(app, /function showResult\(\)\{[\s\S]*?if\(settings\.tutorial\)\{settings\.tutorial=false;saveSettings\(\);\}/, 'showResult disables and persists tutorial once on settlement');
+});
