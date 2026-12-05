@@ -1,9 +1,16 @@
 /** Small, original Web Audio score and game effects. Audio starts only after unlock(). */
+const clampVolume = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
     this.master=null;
-    this.volume=.35;
+    this.sfxGain=null;
+    this.musicGain=null;
+    this.masterVolume=.8;
+    this.sfxVolume=.9;
+    this.musicVolume=.5;
+    this.volume=this.masterVolume;
     this.muted=false;
     this.musicEnabled=false;
     this.active=new Set();
@@ -15,11 +22,17 @@ export class GameAudio {
   async unlock() {
     try {
       if(!this.ctx) {
-        const AC=window.AudioContext||window.webkitAudioContext;
+        const AC=(typeof window!=='undefined'&&(window.AudioContext||window.webkitAudioContext))||globalThis.AudioContext||globalThis.webkitAudioContext;
         if(!AC) return false;
         this.ctx=new AC();
         this.master=this.ctx.createGain();
-        this.master.gain.value=this.muted?0:this.volume*.38;
+        this.master.gain.value=this.muted?0:this.masterVolume*.38;
+        this.sfxGain=this.ctx.createGain();
+        this.sfxGain.gain.value=this.sfxVolume;
+        this.musicGain=this.ctx.createGain();
+        this.musicGain.gain.value=this.musicVolume;
+        this.sfxGain.connect(this.master);
+        this.musicGain.connect(this.master);
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-18; limiter.knee.value=18; limiter.ratio.value=5;
         limiter.attack.value=.003; limiter.release.value=.15;
@@ -35,16 +48,40 @@ export class GameAudio {
     } catch { return false; }
   }
   setVolume(value) {
-    this.volume=Math.max(0,Math.min(1,Number(value)||0));
+    const num=Number(value);
+    this.masterVolume=Number.isFinite(num)?Math.max(0,Math.min(1,num)):0;
+    this.volume=this.masterVolume;
+    this._gain();
+  }
+  setVolumes({ master, sfx, music } = {}) {
+    if(master!==undefined) {
+      this.masterVolume=clampVolume(master,this.masterVolume);
+      this.volume=this.masterVolume;
+    }
+    if(sfx!==undefined) this.sfxVolume=clampVolume(sfx,this.sfxVolume);
+    if(music!==undefined) {
+      const prev=this.musicVolume;
+      this.musicVolume=clampVolume(music,this.musicVolume);
+      if(prev<=0&&this.musicVolume>0&&this.musicEnabled) this.nextMusic=0;
+    }
     this._gain();
   }
   setMuted(value) { this.muted=!!value; this._gain(); }
   _gain() {
-    if(this.master&&this.ctx) this.master.gain.setTargetAtTime(this.muted?0:this.volume*.38,this.ctx.currentTime,.04);
+    if(!this.ctx) return;
+    const now=this.ctx.currentTime;
+    if(this.master) this.master.gain.setTargetAtTime(this.muted?0:this.masterVolume*.38,now,.04);
+    if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.04);
+    if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.04);
   }
   setMusic(value) { this.musicEnabled=!!value; if(value) this.nextMusic=0; }
-  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null) {
+  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx') {
     if(!this.ctx||this.ctx.state!=='running') return;
+    const busGain=bus==='music'?this.musicGain:this.sfxGain;
+    const target=busGain||this.master;
+    if(!target) return;
+    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
+    if(scaled<=0) return;
     const t=this.ctx.currentTime+delay;
     const oscillator=this.ctx.createOscillator(), envelope=this.ctx.createGain();
     oscillator.type=type;
@@ -52,26 +89,30 @@ export class GameAudio {
     if(endFreq) oscillator.frequency.exponentialRampToValueAtTime(Math.max(20,endFreq),t+duration);
     const attack=Math.min(.025,duration*.15);
     envelope.gain.setValueAtTime(.0001,t);
-    envelope.gain.exponentialRampToValueAtTime(Math.max(.0002,level),t+attack);
+    envelope.gain.exponentialRampToValueAtTime(Math.max(.0002,scaled),t+attack);
     envelope.gain.exponentialRampToValueAtTime(.0001,t+duration);
-    oscillator.connect(envelope); envelope.connect(this.master);
+    oscillator.connect(envelope); envelope.connect(target);
     this.active.add(oscillator);
     oscillator.onended=()=>{ this.active.delete(oscillator); oscillator.disconnect(); envelope.disconnect(); };
     oscillator.start(t); oscillator.stop(t+duration+.02);
   }
   _noise(duration=.12,level=.1,cutoff=1400,delay=0) {
     if(!this.ctx||!this.noiseBuffer||this.ctx.state!=='running') return;
+    const target=this.sfxGain||this.master;
+    if(!target) return;
+    const scaled=this.sfxGain?level:level*this.sfxVolume;
+    if(scaled<=0) return;
     const t=this.ctx.currentTime+delay, source=this.ctx.createBufferSource(), filter=this.ctx.createBiquadFilter(), gain=this.ctx.createGain();
     source.buffer=this.noiseBuffer; filter.type='lowpass'; filter.frequency.value=cutoff;
-    gain.gain.setValueAtTime(Math.max(.0002,level),t); gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
-    source.connect(filter); filter.connect(gain); gain.connect(this.master);
+    gain.gain.setValueAtTime(Math.max(.0002,scaled),t); gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    source.connect(filter); filter.connect(gain); gain.connect(target);
     this.active.add(source);
     source.onended=()=>{ this.active.delete(source); source.disconnect(); filter.disconnect(); gain.disconnect(); };
     source.start(t); source.stop(t+duration+.015);
   }
   /** Effect names: ui/start/attack/cast/hit/kill/death/tower/victory/defeat/recall/purchase and ann_* announce cues. */
   play(name,team='blue') {
-    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.volume<=0) return;
+    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
     const now=this.ctx.currentTime;
     const limits={attack:.10,hit:.10,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18};
     if(now-(this.last.get(name)??-999)<(limits[name]??.08)) return;
@@ -163,15 +204,15 @@ export class GameAudio {
   }
   /** Called from the render loop. Uses AudioContext time; no timers are needed. */
   update() {
-    if(!this.musicEnabled||!this.ctx||this.ctx.state!=='running'||this.muted||this.volume<=0) return;
+    if(!this.musicEnabled||!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
     const now=this.ctx.currentTime;
     if(now<this.nextMusic) return;
     this.nextMusic=now+4;
     const chord=[[130.81,196,261.63],[116.54,174.61,233.08],[103.83,155.56,207.65],[98,146.83,196]][this.musicBar++%4];
-    chord.forEach((n,i)=>{ this._tone(n,3.8,'sine',.035,i*.03); this._tone(n*2,2.3,'triangle',.008,.35+i*.25); });
+    chord.forEach((n,i)=>{ this._tone(n,3.8,'sine',.035,i*.03,null,'music'); this._tone(n*2,2.3,'triangle',.008,.35+i*.25,null,'music'); });
     const melody=[523.25,587.33,783.99,659.25,523.25,392,466.16,392];
-    this._tone(melody[(this.musicBar*2)%melody.length],1.1,'sine',.025,.75);
-    this._tone(melody[(this.musicBar*2+1)%melody.length],1.5,'sine',.025,2.6);
+    this._tone(melody[(this.musicBar*2)%melody.length],1.1,'sine',.025,.75,null,'music');
+    this._tone(melody[(this.musicBar*2+1)%melody.length],1.5,'sine',.025,2.6,null,'music');
   }
   /** Stops scheduled effects without closing the reusable audio context. */
   stop() {
