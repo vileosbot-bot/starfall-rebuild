@@ -38,6 +38,10 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const titleFont = await page.evaluate(() => getComputedStyle(document.querySelector('.game-title')).fontFamily);
     assert.match(titleFont, /Serif|Song|SimSun/i, 'title uses a Songti/serif face');
     assert.equal(await page.evaluate(() => document.querySelectorAll('.obelisk').length), 2);
+    const titleLogo = await box('.home-logo'), titleActions = await box('.home-actions'), titleCaption = await box('.home-caption'), titleFooter = await box('.home-footer');
+    assert.ok(titleLogo.y >= 10, `title logo sits cleanly inside viewport (${titleLogo.y})`);
+    assert.ok(titleCaption.y >= titleActions.y + titleActions.h + 8, `title caption sits cleanly below actions without overlap (${titleCaption.y} vs ${titleActions.y + titleActions.h})`);
+    assert.ok(titleFooter.y >= titleCaption.y + titleCaption.h + 8 && titleFooter.y + titleFooter.h <= VIEW.height, `title footer sits cleanly below caption inside viewport (${titleFooter.y} vs ${titleCaption.y + titleCaption.h})`);
 
     // ---- hero select: five cards left, 3D hero on the pedestal, skill/stat panel right ---------
     await page.evaluate(() => { window.__starfall.select(); });
@@ -215,6 +219,53 @@ test('selection layout: 960x540, portrait and short-landscape cards and difficul
       }
       for (const b of m.diffs) {
         assert.ok(b.w > b.h && b.h <= 42 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line (${b.w}x${b.h} at ${view.width}x${view.height})`);
+      }
+      if (view.width === 960 && view.height === 540) {
+        await page.click('[data-detail-skill="2"]');
+        assert.match(await page.evaluate(() => document.querySelector('#hero-detail .skill-meta').textContent), /半径 4\.2 米/, 'self-cast fighter R labels range as 半径');
+        await page.click('.hero-card[data-hero="tank"]');
+        await page.click('[data-detail-skill="1"]');
+        assert.match(await page.evaluate(() => document.querySelector('#hero-detail .skill-meta').textContent), /半径 4\.5 米/, 'self-cast tank E labels range as 半径');
+        await page.click('[data-detail-skill="0"]');
+        assert.match(await page.evaluate(() => document.querySelector('#hero-detail .skill-meta').textContent), /距离 7\.5 米/, 'directional tank Q keeps 距离');
+      }
+      assert.deepEqual(errors, [], `no page errors at ${view.width}x${view.height}`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('title layout: caption, bottom actions and footer stay separated without overlap or clipping across viewports', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  try {
+    for (const view of [
+      { width: 960, height: 540, touch: false, expectCaption: true },
+      { width: 1280, height: 720, touch: false, expectCaption: true },
+      { width: 800, height: 600, touch: false, expectCaption: true },
+      { width: 1024, height: 600, touch: false, expectCaption: true },
+      { width: 390, height: 844, touch: true, expectCaption: true },
+      { width: 844, height: 390, touch: true, expectCaption: false }
+    ]) {
+      const { context, page, errors } = await openGame(browser, server.url, { width: view.width, height: view.height, touch: view.touch, query: '?renderer=2d' });
+      await page.evaluate(() => window.__starfall.freeze(true));
+      const m = await page.evaluate(() => {
+        const rect = sel => {
+          const el = document.querySelector(sel);
+          const b = el.getBoundingClientRect();
+          return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, w: b.width, h: b.height, display: getComputedStyle(el).display };
+        };
+        return { logo: rect('.home-logo'), actions: rect('.home-actions'), caption: rect('.home-caption'), footer: rect('.home-footer'), vw: innerWidth, vh: innerHeight };
+      });
+      assert.ok(m.logo.top >= 8, `logo does not clip top at ${view.width}x${view.height} (${m.logo.top})`);
+      assert.ok(m.footer.bottom <= m.vh + 1, `footer does not clip bottom at ${view.width}x${view.height} (${m.footer.bottom} <= ${m.vh})`);
+      if (view.expectCaption) {
+        assert.notEqual(m.caption.display, 'none', `caption visible at ${view.width}x${view.height}`);
+        assert.ok(m.caption.top >= m.actions.bottom + 8, `caption below actions without overlap at ${view.width}x${view.height} (${m.caption.top} >= ${m.actions.bottom} + 8)`);
+        assert.ok(m.footer.top >= m.caption.bottom + 8, `footer below caption without overlap at ${view.width}x${view.height} (${m.footer.top} >= ${m.caption.bottom} + 8)`);
+      } else {
+        assert.equal(m.caption.display, 'none', `caption hidden on ultra-short landscape ${view.width}x${view.height}`);
+        assert.ok(m.footer.top >= m.actions.bottom + 8, `footer below actions at ${view.width}x${view.height}`);
       }
       assert.deepEqual(errors, [], `no page errors at ${view.width}x${view.height}`);
       await context.close();
