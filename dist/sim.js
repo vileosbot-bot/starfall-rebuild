@@ -3280,6 +3280,9 @@ export class World {
           this._event('announce', text, killer.team, { key });
         }
       } else this._event('kill', `${target.name} 阵亡`, OTHER[target.team], { victimId: target.id, assists: [] });
+      if (!this.entities.some(unit => unit.type === 'hero' && unit.team === target.team && unit.alive)) {
+        this._event('announce', '团灭', OTHER[target.team], { key: 'ace' });
+      }
       target._streak = 0; target._deathStreak++; target._damagers.clear();
     } else if (target.type === 'minion') {
       const def = MINIONS[target.variant], killer = source?.type === 'hero' ? source : null;

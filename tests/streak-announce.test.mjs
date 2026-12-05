@@ -9,7 +9,10 @@ function kill(world, killer, victim, expectedKey, label) {
   const start = world.events.length;
   world._damage(killer, victim, victim.maxHp * 2, 'true', 'test');
   const events = world.events.slice(start).filter(e => e.type === 'kill' || e.type === 'announce');
-  assert.deepEqual(events.map(e => e.type), expectedKey ? ['kill', 'announce'] : ['kill']);
+  assert.deepEqual(
+    events.map(e => e.type === 'announce' ? e.key : e.type),
+    expectedKey === 'penta_kill' ? ['kill', 'penta_kill', 'ace'] : expectedKey ? ['kill', expectedKey] : ['kill']
+  );
   assert.equal(events[0].victimId, victim.id);
   if (expectedKey) {
     const event = events[1];
