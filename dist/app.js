@@ -27,7 +27,7 @@ const skillDisplay = {
 };
 const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
-const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:false,muted:false,quality:'high',showFps:false,autoBuy:true,tutorial:true,objectiveHints:true};
+const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:false,muted:false,quality:'high',showFps:false,cameraShake:true,autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
 const rawSaved = storage.read('sf-rebuild-settings',{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
@@ -39,6 +39,7 @@ const settings = {
   muted:typeof saved.muted==='boolean'?saved.muted:DEFAULT_SETTINGS.muted,
   quality:['high','medium','low'].includes(saved.quality)?saved.quality:DEFAULT_SETTINGS.quality,
   showFps:typeof saved.showFps==='boolean'?saved.showFps:DEFAULT_SETTINGS.showFps,
+  cameraShake:typeof saved.cameraShake==='boolean'?saved.cameraShake:DEFAULT_SETTINGS.cameraShake,
   autoBuy:saved.autoBuy!==false,
   tutorial:saved.tutorial!==false,
   objectiveHints:saved.objectiveHints!==false
@@ -58,7 +59,7 @@ const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
 function syncObjectiveHints(){const hide=!settings.objectiveHints;$('#objective').hidden=hide;$('#hud').classList.toggle('no-objective',hide);}
-function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;syncObjectiveHints();}
+function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 function notify(message){if(!message)return;$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2300);}
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
@@ -145,10 +146,10 @@ $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventLi
 // WebGL2 first; the original Canvas2D renderer remains the fallback (or ?renderer=2d).
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
-    try{const r=new Renderer3D(canvas,overlayCanvas,{antialias:settings.quality!=='low'&&query.get('aa')!=='0'});overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;}
+    try{const r=new Renderer3D(canvas,overlayCanvas,{antialias:settings.quality!=='low'&&query.get('aa')!=='0'});r.setCameraShake?.(settings.cameraShake);overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;}
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
   }
-  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';return new Renderer(canvas);
+  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new Renderer(canvas);r.setCameraShake?.(settings.cameraShake);return r;
 }
 async function startMatch(options={}){
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
@@ -157,7 +158,7 @@ async function startMatch(options={}){
     if(options.heroId)selectedHero=options.heroId;
     world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
     world.command({type:'autoBuy',enabled:settings.autoBuy});
-    renderer??=makeRenderer();changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    renderer??=makeRenderer();renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;tutorialStep=0;tutorialStart={x:world.player.x,y:world.player.y};
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
@@ -536,6 +537,12 @@ function showAnnounceBanner(e,pairedKill=null){
   },b.duration);
   return true;
 }
+function shakeStrengthForPos(pos,nearAmount,farFloor=0){
+  if(!pos||!renderer?.camera)return nearAmount;
+  const dist=Math.hypot(pos.x-renderer.camera.x,pos.y-renderer.camera.y);
+  const atten=dist<=12?1:dist>=32?0:1-(dist-12)/20;
+  return farFloor+(nearAmount-farFloor)*atten;
+}
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
@@ -574,8 +581,13 @@ function updateHUD(){
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
     if(e.type==='kill'){recentKill=e;audio.play(e.victimId===p.id?'death':'kill');
-      if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}else if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}
+      if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';renderer?.shake?.(.48);}
+      else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);const victim=world.getEntity(e.victimId);if(victim)renderer?.shake?.(.25,victim.x,victim.y);}}
     if(e.type==='announce'){
+      if(e.key==='epic_slain'){
+        const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
+        renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.55:.48,.24));
+      }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
         const prio=ANNOUNCE_PRIORITY[e.key]??0;
         const actor=extractActorName(e.text);
@@ -583,7 +595,12 @@ function updateHUD(){
         if(!pendingBanner||prio>=pendingBanner.prio)pendingBanner={event:e,pairedKill:paired,prio};
       }else if(e.text){announce(e.text);}
     }
-    if(e.type==='tower'){audio.play('tower');advanceTutorial('push');}
+    if(e.type==='tower'){
+      audio.play('tower');advanceTutorial('push');
+      const fallen=world.entities.find(u=>u.type==='tower'&&u.lane===e.lane&&u.tier===e.tier&&u.team!==e.team);
+      renderer?.shake?.(shakeStrengthForPos(fallen,.52,.26));
+    }
+    if(e.type==='victory'){renderer?.shake?.(.65);}
     if(e.type==='level'){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
   }
@@ -605,12 +622,12 @@ $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
-  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>轻量合成的星空氛围音乐</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div><input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
+  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>轻量合成的星空氛围音乐</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div><input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡或史诗野怪倒下时轻微震动镜头</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const syncControls=()=>{
     for(const [id,prop] of [['volume','masterVolume'],['sfx-volume','sfxVolume'],['music-volume','musicVolume']]){
       const val=pct(settings[prop]);$('#setting-'+id).value=val;$('#setting-'+id+'-val').textContent=val;
     }
-    for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps']])$('#setting-'+id).checked=settings[prop];
+    for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).checked=settings[prop];
     $('#setting-quality').value=settings.quality;
   };
   for(const [id,prop,preview] of [['volume','masterVolume',true],['sfx-volume','sfxVolume',true],['music-volume','musicVolume',false]]){
@@ -618,7 +635,7 @@ function openSettings(){
     input.addEventListener('input',e=>{const n=clamp(Number(e.target.value)/100,0,1);settings[prop]=n;valEl.textContent=pct(n);saveSettings();});
     if(preview)input.addEventListener('change',()=>{audio.unlock();audio.play('purchase');});
   }
-  for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps']])$('#setting-'+id).addEventListener('change',e=>{
+  for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).addEventListener('change',e=>{
     settings[prop]=e.target.checked;saveSettings();
     if(prop==='autoBuy'&&world)world.command({type:'autoBuy',enabled:settings.autoBuy});
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
@@ -784,6 +801,6 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++)world.step(1/30);if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();drawMinimap($('#minimap'),world,renderer);},
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++)world.step(1/30);if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
   hud:()=>updateHUD()
 };

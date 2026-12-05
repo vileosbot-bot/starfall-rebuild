@@ -4,6 +4,7 @@ import { MAP, HEROES } from './sim.js';
 const DEPTH = Math.sin(46 * Math.PI / 180);
 const HEIGHT = Math.cos(46 * Math.PI / 180);
 const TAU = Math.PI * 2;
+const SHAKE_DECAY = 1.5;
 const PALETTE = {
   blue: { light: '#bcf6ff', main: '#43bded', dark: '#185d90', glow: '#7fe7ff', stone: '#ced6d8', trim: '#e5c577' },
   red: { light: '#ffcfaf', main: '#f17261', dark: '#9b3943', glow: '#ff9b73', stone: '#70636b', trim: '#deb07d' },
@@ -75,6 +76,7 @@ export class Renderer {
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 28;
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false;
+    this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.time = 0; this.frame = 0; this.decorations = []; this.previous = new Map();
     this.paths = lanePaths(); this.bound = Number(MAP.bound || 57.5); this.worldExtent = 68;
     // One fixed cache (about 19 MB desktop, 14.5 MB narrow screens), not per-frame textures.
@@ -90,9 +92,45 @@ export class Renderer {
     this.originX = this.width * .5; this.originY = this.height * .51;
   }
 
-  screenToWorld(px, py) { return { x: (px - this.originX) / this.scale + this.camera.x, y: (py - this.originY) / (this.scale * DEPTH) + this.camera.y }; }
-  worldToScreen(x, y) { return { x: (x - this.camera.x) * this.scale + this.originX, y: (y - this.camera.y) * this.scale * DEPTH + this.originY }; }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y - 1.5; } this.hasCamera = true; this.manualTime = 0; }
+  get cameraShakeEnabled() { return this.cameraShake.enabled; }
+  setCameraShake(enabled) {
+    this.cameraShake.enabled = !!enabled;
+    if (!this.cameraShake.enabled) this.clearShake();
+  }
+  getCameraShake() { return this.cameraShake.enabled; }
+  clearShake() { this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; }
+  getCameraShakeOffset() { const o = this.cameraShake.offset; return { x: o.x, y: o.y, roll: o.roll }; }
+  shake(amount, x = null, y = null) {
+    if (!this.cameraShake.enabled) return false;
+    const strength = Number(amount);
+    if (!Number.isFinite(strength) || strength <= 0) return false;
+    let scale = 1;
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      const dist = Math.hypot(x - this.camera.x, y - this.camera.y);
+      scale = dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
+    }
+    if (scale <= 0) return false;
+    this.cameraShake.trauma = Math.min(1, this.cameraShake.trauma + strength * scale);
+    return true;
+  }
+  _stepShake(dt) {
+    const s = this.cameraShake;
+    if (!s.enabled || !(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
+    const step = Math.max(0, Number(dt) || 0);
+    s.trauma = Math.max(0, s.trauma - step * SHAKE_DECAY);
+    if (!(s.trauma > 0)) { s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
+    s.time += step;
+    const t = s.time, d = s.trauma * s.trauma, unit = .945 * Math.min(1, this.width / Math.max(1, this.height));
+    const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
+    const u = Math.sin(t * 53.7 + 2.1) * .6 + Math.sin(t * 29.9 + .4) * .4;
+    const m = Math.sin(t * 44.3 + 4.2);
+    s.offset = { x: h * d * .55 * unit, y: u * d * .45 * unit, roll: m * d * .012 };
+    return s.offset;
+  }
+
+  screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
+  worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y - 1.5; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; }
   follow() { this.manualTime = 0; }
 
@@ -199,6 +237,7 @@ export class Renderer {
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
     else if(p){const smooth=1-Math.exp(-dt*7);this.camera.x+=(p.x-this.camera.x)*smooth;this.camera.y+=(p.y-1.65-this.camera.y)*smooth;}
+    this._stepShake(dt);
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
