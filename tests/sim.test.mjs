@@ -21,6 +21,36 @@ test('complete initial roster and exact map structure', () => {
   assert.equal(w.player.name, '王昭君'); assert.equal(w.player.gold, 50);
 });
 
+test('all five passive descriptions and mechanic values match the original roster', () => {
+  const expected = {
+    tank: {
+      desc: '每第三次普攻改用大盾砸地，对目标额外造成自身 4% 最大生命的法术伤害并减速 30%，持续 1 秒。',
+      values: { hits: 3, hpRatio: 0.04, slow: 0.3, slowDur: 1 },
+    },
+    fighter: {
+      desc: '施放技能后，4 秒内的下一次普攻变为重斧：额外造成 80(+50%物攻) 点物理伤害，并回复自身 5% 最大生命。',
+      values: { damage: 80, adRatio: 0.5, healHpRatio: 0.05, window: 4 },
+    },
+    mage: {
+      desc: '技能命中敌人会留下一层余音(持续 5 秒)。叠满 3 层时弦音共振：造成目标 6% 最大生命的法术伤害(对非英雄上限 300)并眩晕 0.75 秒。',
+      values: { stacks: 3, duration: 5, hpRatio: 0.06, cap: 300, stun: 0.75 },
+    },
+    marksman: {
+      desc: '普攻命中获得一层连射(最多 5 层，持续 3 秒)，每层提高 6% 攻速。满层时移速提高 10%，且普攻额外造成 20(+每级 4) 点物理伤害。',
+      values: { maxStacks: 5, duration: 3, asPerStack: 0.06, haste: 0.1, bonus: 20, bonusPerLevel: 4 },
+    },
+    assassin: {
+      desc: '抱定死志：对生命值低于 40% 的敌人造成的伤害提高 18%。参与击杀英雄后，立即刷新一、二技能冷却并回复 8% 最大生命。对野怪造成的伤害提高 25%。',
+      values: { threshold: 0.4, bonus: 0.18, healHpRatio: 0.08, monsterBonus: 0.25 },
+    },
+  };
+  for (const [id, passive] of Object.entries(expected)) {
+    const hero = HEROES.find(h => h.id === id);
+    assert.equal(hero.passive.desc, passive.desc, id);
+    assert.deepEqual(hero.passive.values, passive.values, id);
+  }
+});
+
 test('each lane unlocks its own tower chain; other lanes remain protected', () => {
   const w = fixture(), h = w.player;
   assert.equal(w.command({ type: 'attack', targetId: tower(w, 'red', 'top', 2).id }).ok, false);
