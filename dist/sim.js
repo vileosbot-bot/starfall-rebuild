@@ -2730,7 +2730,7 @@ export class World {
       const hero = this._unit('hero', team, base.x + (team === 'blue' ? o[0] : o[1]), base.y + (team === 'blue' ? o[1] : o[0]), def.name);
       Object.assign(hero, { heroId: def.id, role: def.role, color: def.color, lane: def.lane, radius: def.radius,
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
-        items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallTimer: 0,
+        items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
         _think: i * .04, _buyTimer: .7, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
@@ -2899,12 +2899,7 @@ export class World {
         if (!aim) return { ok: false, message: '移动方向上没有敌方英雄' };
         return this._cast(h, slot, aim.x, aim.y);
       }
-      case 'recall': {
-        if (h.recallTimer > 0) return { ok: false, message: '正在回城' };
-        this._stop(h); h._attackOrder = false; h.targetId = null; h.recallTimer = 5;
-        this._effect('ring', h, { radius: 2.1, life: 5, color: '#81d7ff', followId: h.id });
-        return { ok: true, message: '保持原地 5 秒以回城' };
-      }
+      case 'recall': return this._recall(h, 2.1, '#81d7ff');
       case 'heal': return this._healAbility(h);
       case 'flash': {
         const aim = movementAim(this, 'flash', command.x, command.y, 5);
@@ -2926,6 +2921,14 @@ export class World {
       if (score < bestScore) { best = e; bestScore = score; }
     }
     return best;
+  }
+  _recall(h, radius, color) {
+    if (h.recallCooldown > 0) return { ok: false, message: `回城还有 ${Math.ceil(h.recallCooldown)} 秒` };
+    if (h.recallTimer > 0) return { ok: false, message: '正在回城' };
+    this._stop(h); h._attackOrder = false; h.targetId = null;
+    h.recallCooldown = 1; h.recallTimer = 5;
+    this._effect('ring', h, { radius, life: 5, color, followId: h.id });
+    return { ok: true, message: '保持原地 5 秒以回城' };
   }
   _cancelRecall(h) { if (h.recallTimer > 0) { h.recallTimer = 0; for (const fx of this.effects) if (fx.followId === h.id && fx.kind === 'ring') fx.life = Math.min(fx.life, .1); } }
   _healAbility(h) {
@@ -3473,6 +3476,7 @@ export class World {
       }
     }
     h.cooldowns = h.cooldowns.map(c => Math.max(0, c - dt)); h.flashCooldown = Math.max(0, h.flashCooldown - dt); h.healCooldown = Math.max(0, h.healCooldown - dt);
+    h.recallCooldown = h.recallCooldown <= dt + 1e-8 ? 0 : h.recallCooldown - dt;
     h._buyTimer -= dt; if (h._buyTimer <= 0) { h._buyTimer = 1; this._autoPurchase(h); this._recalculate(h); }
     if (!h.alive) {
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
@@ -3559,7 +3563,7 @@ export class World {
       if (distance(h, base) <= 4) {
         this._stop(h); if (fraction >= .92 && h.mp / h.maxMp >= .75) h._retreating = false;
       } else if (!enemies.some(e => distance(h, e) < 12) && this.time - h._lastCombat > 3 && distance(h, base) > 18) {
-        this._stop(h); h.recallTimer = 5; this._effect('ring', h, { radius: 2, life: 5, color: '#89cfff', followId: h.id });
+        this._recall(h, 2, '#89cfff');
       } else {
         this._setGoal(h, base.x, base.y);
         if (enemies.some(e => distance(h, e) < 4) && h.flashCooldown <= 0 && difficulty !== 'easy') this._flash(h, base.x, base.y);

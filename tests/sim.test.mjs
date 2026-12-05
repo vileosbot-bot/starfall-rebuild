@@ -105,13 +105,51 @@ test('recall completes after five seconds and movement cancels its channel', () 
   const w = fixture(), h = w.player; h.x = 0; h.y = 0;
   assert.equal(w.command({ type: 'recall' }).ok, true); advance(w, 4.9); assert.ok(h.recallTimer > 0);
   advance(w, .1); assert.ok(Math.hypot(h.x - MAP.fountains.blue.x, h.y - MAP.fountains.blue.y) < .01);
-  h.x = 0; h.y = 0; w.command({ type: 'recall' }); w.input.x = 1; advance(w, .1); assert.equal(h.recallTimer, 0); assert.ok(h.x > 0);
+  h.x = 0; h.y = 0; assert.ok(w.command({ type: 'recall' }).ok); w.input.x = 1; advance(w, .1); assert.equal(h.recallTimer, 0); assert.ok(h.x > 0);
 });
 
 test('damage and attack orders cancel recall', () => {
   const w = fixture(), h = w.player, target = enemy(w); colocate(w, h, target);
-  w.command({ type: 'recall' }); w._damage(target, h, 10, 'true'); assert.equal(h.recallTimer, 0);
-  w.command({ type: 'recall' }); assert.equal(w.command({ type: 'attack', targetId: target.id }).ok, true); assert.equal(h.recallTimer, 0);
+  assert.ok(w.command({ type: 'recall' }).ok);
+  advance(w, 1.2);
+  w._damage(target, h, 10, 'true');
+  assert.equal(h.recallTimer, 0);
+  assert.ok(w.command({ type: 'recall' }).ok);
+  assert.ok(w.command({ type: 'attack', targetId: target.id }).ok);
+  assert.equal(h.recallTimer, 0);
+});
+
+test('interrupted recall becomes available one second after the original cast', () => {
+  const w = fixture(), h = w.player;
+  h.x = h.y = 0;
+  const recall = () => w.command({ type: 'recall' });
+  assert.ok(recall().ok);
+  advance(w, .4);
+  assert.ok(w.command({ type: 'move', x: 2, y: 0 }).ok);
+  assert.deepEqual(recall(), { ok: false, message: '回城还有 1 秒' });
+  advance(w, 17 / 30);
+  assert.ok(h.x > 0);
+  assert.equal(recall().ok, false);
+  advance(w, 1 / 30);
+  assert.ok(recall().ok);
+  advance(w, 5);
+  assert.deepEqual([h.x, h.y], [MAP.fountains.blue.x, MAP.fountains.blue.y]);
+});
+
+test('retreating bot observes the same recall cooldown after interruption', () => {
+  const w = fixture(), bot = enemy(w);
+  bot.x = bot.y = 0;
+  bot._retreating = true;
+  w._buildGrid();
+  w._thinkHero(bot, 'normal');
+  assert.equal(bot.recallTimer, 5);
+  w._cancelRecall(bot);
+  w._thinkHero(bot, 'normal');
+  assert.equal(bot.recallTimer, 0);
+  advance(w, 1);
+  w._thinkHero(bot, 'normal');
+  advance(w, 5);
+  assert.deepEqual([bot.x, bot.y], [MAP.fountains.red.x, MAP.fountains.red.y]);
 });
 
 test('dead hero cannot cast, move, heal or flash, but can buy and respawns', () => {
