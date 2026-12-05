@@ -5,6 +5,7 @@ import path from 'node:path';
 import { World, HEROES, ITEMS, MAP } from '../dist/sim.js';
 import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner } from '../dist/hud.js';
 import { mapToMini, miniToMap } from '../dist/minimap.js';
+import { GameAudio } from '../dist/audio.js';
 import { run } from './tools-fullsim.mjs';
 
 const quiet = (options = {}) => new World({ heroId: 'fighter', noBots: true, noSpawns: true, autoBuy: false, ...options });
@@ -138,4 +139,32 @@ test('bottom HUD offense stat switches to 法强 (p.ap) for mage and stays 物�
     const w = quiet({ heroId });
     assert.deepEqual(primaryOffenseStat(w.player), { label: '物攻', value: Math.round(w.player.ad) }, heroId);
   }
+});
+
+test('GameAudio plays distinct announce cues per key and honors mute setting', () => {
+  const audio = new GameAudio();
+  const tones = [], noises = [];
+  audio.ctx = { state: 'running', currentTime: 10 };
+  audio.master = { gain: { setTargetAtTime() {} } };
+  audio.noiseBuffer = {};
+  audio._tone = (...args) => tones.push(args);
+  audio._noise = (...args) => noises.push(args);
+  const annKeys = [
+    'ann_first_blood', 'ann_double_kill', 'ann_triple_kill', 'ann_quadra_kill', 'ann_penta_kill',
+    'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace', 'ann_tower_destroyed'
+  ];
+  const signatures = new Set();
+  for (const key of annKeys) {
+    const t0 = tones.length, n0 = noises.length;
+    audio.play(key, 'blue');
+    const slice = tones.slice(t0);
+    assert.ok(slice.length >= 2, `${key} synthesizes multi-tone cue (${slice.length})`);
+    signatures.add(JSON.stringify({ t: slice.map(x => [Math.round(x[0]), x[1], x[2], x[4]]), n: noises.length - n0 }));
+  }
+  assert.equal(signatures.size, annKeys.length, 'each announce key produces a distinct audio signature');
+  const beforeMuted = tones.length + noises.length;
+  audio.setMuted(true);
+  audio.ctx.currentTime = 20;
+  for (const key of annKeys) audio.play(key, 'blue');
+  assert.equal(tones.length + noises.length, beforeMuted, 'muted setting blocks all announce audio cues');
 });

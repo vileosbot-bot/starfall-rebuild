@@ -69,7 +69,7 @@ export class GameAudio {
     source.onended=()=>{ this.active.delete(source); source.disconnect(); filter.disconnect(); gain.disconnect(); };
     source.start(t); source.stop(t+duration+.015);
   }
-  /** Effect names: ui/start/attack/cast/hit/kill/death/tower/victory/defeat/recall/purchase. */
+  /** Effect names: ui/start/attack/cast/hit/kill/death/tower/victory/defeat/recall/purchase and ann_* announce cues. */
   play(name,team='blue') {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.volume<=0) return;
     const now=this.ctx.currentTime;
@@ -98,6 +98,42 @@ export class GameAudio {
         [130.81,196,261.63].forEach((n,i)=>tone(n,1.8,'sine',.15,.5+i*.13)); break;
       case 'defeat':
         [392,349.23,311.13,261.63,196].forEach((n,i)=>tone(n,.9,'triangle',.12,i*.2)); tone(65.41,1.6,'sine',.2,.2); break;
+      case 'ann_first_blood':
+        tone(440,.14,'triangle',.16,0,659.25); tone(880,.36,'triangle',.15,.08);
+        tone(1318.5,.32,'sine',.09,.1); tone(146.83,.34,'sine',.2); this._noise(.09,.08,3600); break;
+      case 'ann_double_kill':
+        tone(523.25,.16,'triangle',.14,0); tone(659.25,.38,'triangle',.16,.11);
+        tone(1046.5,.3,'sine',.08,.12); break;
+      case 'ann_triple_kill':
+        [523.25,659.25,783.99].forEach((n,i)=>tone(n,i===2?.46:.17,'triangle',.15,i*.105));
+        tone(1567.98,.34,'sine',.07,.22); this._noise(.11,.05,3200,.2); break;
+      case 'ann_quadra_kill':
+        [440,554.37,659.25,880].forEach((n,i)=>tone(n,i===3?.62:.18,'triangle',.15,i*.1));
+        tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); this._noise(.16,.065,2800,.29); break;
+      case 'ann_penta_kill':
+        [440,554.37,659.25,880,1108.73].forEach((n,i)=>tone(n,i===4?.95:.2,'triangle',.16,i*.1));
+        [220,329.63,440,659.25].forEach((n,i)=>tone(n,1.15,'sine',.11,.4+i*.03));
+        tone(1760,.65,'sine',.075,.46); tone(110,.9,'sine',.23,.4); this._noise(.26,.08,3400,.4); break;
+      case 'ann_killing_spree':
+        [587.33,587.33,739.99].forEach((n,i)=>tone(n,i===2?.4:.13,'triangle',.13,i*.11));
+        tone(293.66,.35,'sine',.14,.22); break;
+      case 'ann_unstoppable':
+        [587.33,659.25,739.99,880].forEach((n,i)=>tone(n,i===3?.55:.15,'triangle',.145,i*.095));
+        tone(220,.5,'sine',.18,.28); tone(1318.5,.35,'sine',.07,.3); break;
+      case 'ann_legendary':
+        [523.25,659.25,783.99,987.77,1046.5].forEach((n,i)=>tone(n,i===4?.85:.18,'triangle',.15,i*.095));
+        [1567.98,2093].forEach((n,i)=>tone(n,.52,'sine',.07,.38+i*.07));
+        tone(130.81,.85,'sine',.21,.36); this._noise(.2,.06,3000,.36); break;
+      case 'ann_shutdown':
+        tone(783.99,.18,'triangle',.15,0,659.25); tone(523.25,.45,'triangle',.15,.12,392);
+        tone(130.81,.42,'sine',.2,.12,98); this._noise(.14,.09,1800,.06); break;
+      case 'ann_ace':
+        [146.83,146.83,220].forEach((n,i)=>tone(n,i===2?1.25:.26,'triangle',.15,i*.22));
+        [110,164.81,220,329.63].forEach((n,i)=>tone(n,1.45,'sine',.13,.42+i*.04));
+        tone(73.42,1.5,'sine',.25,0,65.41); this._noise(.45,.12,620,.38); break;
+      case 'ann_tower_destroyed':
+        tone(92,.65,'sine',.26,0,42); this._noise(.42,.13,720);
+        tone(246.94,.24,'triangle',.13,.1); tone(369.99,.62,'triangle',.14,.32); break;
       default: tone(480,.1,'sine',.09); break;
     }
   }

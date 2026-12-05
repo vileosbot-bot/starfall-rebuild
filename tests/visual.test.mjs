@@ -385,6 +385,8 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
         const assistBoxes = [...killRow.querySelectorAll('.feed-assists .feed-face.assist')].map(rect);
         const swordSvg = killRow.querySelector('.feed-ico svg');
         const announceEl = document.querySelector('#announcement');
+        const abWrap = document.querySelector('#announce-banner-wrap');
+        const abEl = document.querySelector('#announce-banner');
         return {
           rowCount: rows.length,
           killText: killRow.textContent,
@@ -408,6 +410,11 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
           flash: rect(document.querySelector('#flash')),
           announceText: announceEl.textContent,
           announceShown: announceEl.classList.contains('show'),
+          abWrapHidden: abWrap ? abWrap.hidden : true,
+          abKey: abEl?.dataset.key || null,
+          abTone: abEl?.dataset.tone || null,
+          abTitle: document.querySelector('#ab-title')?.textContent || '',
+          abBox: abEl ? rect(abEl) : null,
           vw: innerWidth, vh: innerHeight
         };
       });
@@ -431,10 +438,235 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
       assert.ok(disjoint(res.banner, res.feed), `kill banner and face-rich killfeed do not overlap at ${tag}: banner=${JSON.stringify(res.banner)} feed=${JSON.stringify(res.feed)}`);
       assert.ok(disjoint(res.feed, res.topRight), `killfeed clears top-right bar at ${tag}`);
       assert.ok(disjoint(res.feed, res.flash), `killfeed clears flash button at ${tag}`);
-      assert.equal(res.announceText, '荆轲 三杀', `announce event renders text into #announcement at ${tag}`);
+      assert.equal(res.announceText, '蓝方摧毁红方中路一塔', `tower event stays on #announcement small text at ${tag}`);
       assert.equal(res.announceShown, true, `#announcement displays .show class at ${tag}`);
+      assert.equal(res.abWrapHidden, false, `mapped triple_kill announce renders into #announce-banner at ${tag}`);
+      assert.equal(res.abKey, 'triple_kill', `announce banner records key triple_kill at ${tag}`);
+      assert.equal(res.abTone, 'ally', `blue triple_kill uses ally tone at ${tag}`);
+      assert.equal(res.abTitle, '三杀', `triple_kill banner renders title 三杀 at ${tag}`);
+      assert.ok(disjoint(res.abBox, res.banner), `announce banner clears kill banner at ${tag}`);
       assert.deepEqual(errors, [], `no page errors at ${tag}`);
       await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('announce banner: 11 mapped keys title/sub/tone, ace team copy, unmapped fallback, durations, priority interrupt, audio spy and 4-viewport layout', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  try {
+    // ---- Functional verification: all 11 keys, ace team copy, neutral tone, unmapped fallback, durations, priority, audio ----
+    const { context, page, errors } = await openGame(browser, server.url, { width: 960, height: 540, query: '?renderer=2d' });
+    await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
+    const func = await page.evaluate(async () => {
+      const s = window.__starfall, w = s.world, p = w.player;
+      const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.heroId === 'mage');
+      const ally = w.entities.find(e => e.type === 'hero' && e.team === 'blue' && e.id !== p.id);
+      const played = [];
+      const origPlay = s.audio.play.bind(s.audio);
+      s.audio.play = (name, team = 'blue') => { played.push({ name, team }); return origPlay(name, team); };
+
+      const readBanner = () => {
+        const wrap = document.querySelector('#announce-banner-wrap');
+        const el = document.querySelector('#announce-banner');
+        const ann = document.querySelector('#announcement');
+        return {
+          wrapHidden: wrap ? wrap.hidden : true,
+          count: wrap ? wrap.querySelectorAll('.announce-banner').length : 0,
+          key: el?.dataset.key || null,
+          tone: el?.dataset.tone || null,
+          duration: el ? Number(el.dataset.duration) : null,
+          priority: el ? Number(el.dataset.priority) : null,
+          classes: el ? [...el.classList] : [],
+          title: document.querySelector('#ab-title')?.textContent || '',
+          sub: document.querySelector('#ab-sub')?.textContent || '',
+          annText: ann.textContent,
+          annShown: ann.classList.contains('show')
+        };
+      };
+
+      const resetMatch = async () => {
+        await s.start({ heroId: 'fighter', seed: 1122 });
+        s.freeze(true);
+        s.advance(1, 1.5);
+        played.length = 0;
+      };
+
+      const fireOne = async (text, team, extra) => {
+        await resetMatch();
+        const cw = s.world;
+        cw._event('announce', text, team, extra);
+        s.hud();
+        return { banner: readBanner(), sounds: [...played] };
+      };
+
+      const cases = {};
+      cases.first_blood = await fireOne('程咬金 · 首杀', 'blue', { key: 'first_blood', killerId: p.id, victimId: enemy.id });
+      cases.double_kill = await fireOne('程咬金 · 双杀', 'blue', { key: 'double_kill' });
+      cases.triple_kill = await fireOne('程咬金 · 三杀', 'blue', { key: 'triple_kill' });
+      cases.quadra_kill = await fireOne('程咬金 · 四杀', 'blue', { key: 'quadra_kill' });
+      cases.penta_kill = await fireOne('程咬金 · 五杀·星陨降临', 'blue', { key: 'penta_kill' });
+      cases.killing_spree = await fireOne('程咬金 · 星芒乍现', 'blue', { key: 'killing_spree' });
+      cases.unstoppable_foe = await fireOne('王昭君 · 星火燎原', 'red', { key: 'unstoppable' });
+      cases.legendary = await fireOne('程咬金 · 星陨传说', 'blue', { key: 'legendary', streak: 7 });
+      cases.legendary8 = await fireOne('程咬金 · 星陨传说', 'blue', { key: 'legendary', streak: 8 });
+      cases.shutdown_foe = await fireOne('王昭君 终结了 程咬金 的连杀', 'red', { key: 'shutdown' });
+      cases.ace_ally = await fireOne('团灭', 'blue', { key: 'ace' });
+      cases.ace_foe = await fireOne('团灭', 'red', { key: 'ace' });
+      cases.tower_ally = await fireOne('', 'blue', { key: 'tower_destroyed', lane: 'mid', tier: 1 });
+      cases.tower_ally_hero = await fireOne('', 'blue', { key: 'tower_destroyed', lane: 'top', tier: 2, killerId: ally.id });
+      cases.tower_foe = await fireOne('', 'red', { key: 'tower_destroyed', lane: 'bot', tier: 3 });
+      cases.neutral_tone = await fireOne('中立首杀', 'neutral', { key: 'first_blood' });
+      cases.unmapped_key = await fireOne('未映射小字提示', 'blue', { key: 'unmapped_custom' });
+      cases.no_key = await fireOne('无键小字提示', 'blue', {});
+
+      // Cross-tick priority interruption: low (killing_spree 58) -> high (ace 90) interrupts; then lower (double_kill 70) is ignored.
+      await resetMatch();
+      let cw = s.world;
+      cw._event('announce', '程咬金 · 星芒乍现', 'blue', { key: 'killing_spree' });
+      s.hud();
+      const afterLow = readBanner();
+      cw._event('announce', '团灭', 'blue', { key: 'ace' });
+      s.hud();
+      const afterHigh = readBanner();
+      cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
+      s.hud();
+      const afterLowerIgnored = readBanner();
+      const prioSounds = [...played];
+
+      // Same-batch multiple announces: double_kill (70) + penta_kill (85) -> penta_kill wins, single sound played.
+      await resetMatch();
+      cw = s.world;
+      cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
+      cw._event('announce', '程咬金 · 五杀·星陨降临', 'blue', { key: 'penta_kill' });
+      s.hud();
+      const sameBatch = readBanner();
+      const sameBatchSounds = [...played];
+
+      // Auto-dismiss lifecycle using double_kill (1300ms + 220ms exit).
+      await resetMatch();
+      cw = s.world;
+      cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
+      s.hud();
+      const beforeDismiss = readBanner();
+      await new Promise(r => setTimeout(r, 1750));
+      const afterDismiss = readBanner();
+
+      return { cases, afterLow, afterHigh, afterLowerIgnored, prioSounds, sameBatch, sameBatchSounds, beforeDismiss, afterDismiss };
+    });
+
+    // Assert every mapped key's title, sub, tone, duration, and audio play name
+    const expectCase = (c, { title, tone, duration, sound, soundTeam = 'blue', subMatch }) => {
+      assert.equal(c.banner.wrapHidden, false, `${sound}: banner visible`);
+      assert.equal(c.banner.count, 1, `${sound}: single banner node`);
+      assert.equal(c.banner.title, title, `${sound}: title`);
+      assert.equal(c.banner.tone, tone, `${sound}: tone`);
+      assert.ok(c.banner.classes.includes(`is-${tone}`), `${sound}: has class is-${tone}`);
+      assert.equal(c.banner.duration, duration, `${sound}: duration`);
+      if (subMatch) assert.match(c.banner.sub, subMatch, `${sound}: sub`);
+      assert.deepEqual(c.sounds.filter(x => x.name.startsWith('ann_')), [{ name: sound, team: soundTeam }], `${sound}: audio call`);
+    };
+
+    expectCase(func.cases.first_blood, { title: '首杀', tone: 'ally', duration: 1900, sound: 'ann_first_blood', subMatch: /击杀了/ });
+    expectCase(func.cases.double_kill, { title: '双杀', tone: 'ally', duration: 1300, sound: 'ann_double_kill', subMatch: /程咬金/ });
+    expectCase(func.cases.triple_kill, { title: '三杀', tone: 'ally', duration: 1500, sound: 'ann_triple_kill', subMatch: /程咬金/ });
+    expectCase(func.cases.quadra_kill, { title: '四杀', tone: 'ally', duration: 2000, sound: 'ann_quadra_kill', subMatch: /程咬金/ });
+    expectCase(func.cases.penta_kill, { title: '五杀·星陨降临', tone: 'ally', duration: 3000, sound: 'ann_penta_kill', subMatch: /程咬金/ });
+    expectCase(func.cases.killing_spree, { title: '星芒乍现', tone: 'ally', duration: 1300, sound: 'ann_killing_spree', subMatch: /程咬金已连续击杀 3 人/ });
+    expectCase(func.cases.unstoppable_foe, { title: '星火燎原', tone: 'foe', duration: 1600, sound: 'ann_unstoppable', soundTeam: 'red', subMatch: /王昭君已连续击杀 5 人/ });
+    expectCase(func.cases.legendary, { title: '星陨传说', tone: 'ally', duration: 2600, sound: 'ann_legendary', subMatch: /已连续击杀 7 人/ });
+    expectCase(func.cases.legendary8, { title: '星陨传说·8连杀', tone: 'ally', duration: 2600, sound: 'ann_legendary', subMatch: /已连续击杀 8 人/ });
+    expectCase(func.cases.shutdown_foe, { title: '终结', tone: 'foe', duration: 1400, sound: 'ann_shutdown', soundTeam: 'red', subMatch: /终结了.*连杀/ });
+    expectCase(func.cases.ace_ally, { title: '团灭', tone: 'ally', duration: 3200, sound: 'ann_ace', subMatch: /^敌方全员阵亡，趁现在推塔！$/ });
+    expectCase(func.cases.ace_foe, { title: '团灭', tone: 'foe', duration: 3200, sound: 'ann_ace', soundTeam: 'red', subMatch: /^我方全员阵亡，守住水晶！$/ });
+    expectCase(func.cases.tower_ally, { title: '敌方中路一塔告破', tone: 'ally', duration: 2200, sound: 'ann_tower_destroyed', subMatch: /^我方小兵拆掉了这座塔$/ });
+    expectCase(func.cases.tower_ally_hero, { title: '敌方上路二塔告破', tone: 'ally', duration: 2200, sound: 'ann_tower_destroyed', subMatch: /拆掉了这座塔$/ });
+    expectCase(func.cases.tower_foe, { title: '我方下路高地塔失守', tone: 'foe', duration: 2200, sound: 'ann_tower_destroyed', soundTeam: 'red', subMatch: /^被敌方拆掉了，注意防守$/ });
+    expectCase(func.cases.neutral_tone, { title: '首杀', tone: 'neutral', duration: 1900, sound: 'ann_first_blood', soundTeam: 'blue' });
+
+    // Unmapped & keyless announce events fall back to #announcement small text and never open #announce-banner
+    assert.equal(func.cases.unmapped_key.banner.wrapHidden, true, 'unmapped key does not open big banner');
+    assert.equal(func.cases.unmapped_key.banner.annText, '未映射小字提示');
+    assert.equal(func.cases.unmapped_key.banner.annShown, true);
+    assert.deepEqual(func.cases.unmapped_key.sounds.filter(x => x.name.startsWith('ann_')), []);
+    assert.equal(func.cases.no_key.banner.wrapHidden, true, 'keyless announce does not open big banner');
+    assert.equal(func.cases.no_key.banner.annText, '无键小字提示');
+    assert.equal(func.cases.no_key.banner.annShown, true);
+
+    // Priority interruption checks
+    assert.equal(func.afterLow.key, 'killing_spree');
+    assert.equal(func.afterHigh.key, 'ace', 'higher-priority ace interrupts killing_spree');
+    assert.equal(func.afterHigh.count, 1, 'no duplicate overlapping banners on interrupt');
+    assert.equal(func.afterLowerIgnored.key, 'ace', 'lower-priority double_kill does not interrupt active ace');
+    assert.deepEqual(func.prioSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_killing_spree', 'ann_ace']);
+    assert.equal(func.sameBatch.key, 'penta_kill', 'same-batch higher priority penta_kill beats double_kill');
+    assert.equal(func.sameBatch.count, 1);
+    assert.deepEqual(func.sameBatchSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_penta_kill']);
+
+    // Auto-dismiss check
+    assert.equal(func.beforeDismiss.wrapHidden, false);
+    assert.equal(func.afterDismiss.wrapHidden, true, 'double_kill banner auto-dismisses after duration + exit animation');
+    assert.deepEqual(errors, [], 'no page errors during announce banner functional tests');
+    await context.close();
+
+    // ---- 4-viewport layout clearance check: 960x540, 1280x720, 844x390, 800x600 ----
+    for (const view of [
+      { width: 960, height: 540, touch: false },
+      { width: 1280, height: 720, touch: false },
+      { width: 844, height: 390, touch: true },
+      { width: 800, height: 600, touch: false }
+    ]) {
+      const v = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
+      await startFrozen(v.page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
+      const layout = await v.page.evaluate(() => {
+        const s = window.__starfall, w = s.world, p = w.player;
+        const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
+        const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
+        w._kill(enemies[0], p);
+        w._kill(enemies[1], allies[0]);
+        w._kill(enemies[2], allies[1]);
+        w._kill(enemies[3], allies[2]);
+        w._event('announce', '程咬金 · 五杀·星陨降临', 'blue', { key: 'penta_kill', killerId: p.id, victimId: enemies[0].id });
+        s.hud();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const rect = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height, cx: b.left + b.width / 2 }; };
+        const pentaRect = rect(document.querySelector('#announce-banner'));
+        w._event('announce', '团灭', 'blue', { key: 'ace' });
+        s.hud();
+        for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
+        const aceRect = rect(document.querySelector('#announce-banner'));
+        return {
+          vw: innerWidth, vh: innerHeight,
+          pentaRect, aceRect,
+          killBanner: rect(document.querySelector('#kill-banner')),
+          killBannerHidden: document.querySelector('#kill-banner').hidden,
+          heroCard: rect(document.querySelector('#hero-card')),
+          minimap: rect(document.querySelector('#mini-wrap')),
+          skills: rect(document.querySelector('#skill-controls')),
+          killfeed: rect(document.querySelector('#killfeed')),
+          objective: rect(document.querySelector('#objective')),
+          scorebar: rect(document.querySelector('#scorebar')),
+          topRight: rect(document.querySelector('.hud-top-right'))
+        };
+      });
+      const tag = `${view.width}x${view.height}`;
+      assert.equal(layout.killBannerHidden, false, `kill banner simultaneously visible at ${tag}`);
+      for (const [label, b] of [['penta_kill', layout.pentaRect], ['ace', layout.aceRect]]) {
+        assert.ok(b.w > 80 && b.h > 24, `${label} banner rendered with non-zero size at ${tag}`);
+        assert.ok(b.left >= 0 && b.right <= layout.vw && b.top >= 0 && b.bottom <= layout.vh, `${label} banner inside viewport at ${tag}: ${JSON.stringify(b)}`);
+        assert.ok(Math.abs(b.cx - layout.vw / 2) <= 2, `${label} banner horizontally centered at ${tag}`);
+        assert.ok(disjoint(b, layout.killBanner), `${label} banner clears kill banner at ${tag}: ab=${JSON.stringify(b)} kb=${JSON.stringify(layout.killBanner)}`);
+        assert.ok(disjoint(b, layout.heroCard), `${label} banner clears bottom hero card / HP bar at ${tag}`);
+        assert.ok(disjoint(b, layout.minimap), `${label} banner clears minimap at ${tag}: ab=${JSON.stringify(b)} mini=${JSON.stringify(layout.minimap)}`);
+        assert.ok(disjoint(b, layout.skills), `${label} banner clears skill cluster at ${tag}: ab=${JSON.stringify(b)} skills=${JSON.stringify(layout.skills)}`);
+        assert.ok(disjoint(b, layout.killfeed), `${label} banner clears killfeed at ${tag}: ab=${JSON.stringify(b)} feed=${JSON.stringify(layout.killfeed)}`);
+        assert.ok(disjoint(b, layout.objective), `${label} banner clears objective pill at ${tag}`);
+        assert.ok(disjoint(b, layout.scorebar), `${label} banner clears scorebar at ${tag}`);
+        assert.ok(disjoint(b, layout.topRight), `${label} banner clears top-right chrome at ${tag}`);
+      }
+      assert.deepEqual(v.errors, [], `no page errors at ${tag}`);
+      await v.context.close();
     }
   } finally { await browser.close(); await server.close(); }
 });
