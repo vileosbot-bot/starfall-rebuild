@@ -3263,7 +3263,7 @@ export class World {
         killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty);
         killer._multiKill = this.time - killer._lastKill <= 10 ? killer._multiKill + 1 : 1; killer._lastKill = this.time;
         for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length); }
-        const xpHeroes = [...new Set([killer, ...assists, ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.team === killer.team)])];
+        const xpHeroes = [...new Set([killer, ...assists, ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === killer.team)])];
         for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
         for (const h of [killer, ...assists]) if (h.heroId === 'assassin') {
           h.cooldowns[0] = h.cooldowns[1] = 0;
@@ -3290,7 +3290,7 @@ export class World {
     } else if (target.type === 'minion') {
       const def = MINIONS[target.variant], killer = source?.type === 'hero' ? source : null;
       if (killer) { killer.cs++; this._earnGold(killer, def.gold); }
-      const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.team !== target.team && h.team !== 'neutral');
+      const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team !== target.team && h.team !== 'neutral');
       if (killer && !recipients.includes(killer)) recipients.push(killer);
       for (const h of recipients) { if (h !== killer) this._earnGold(h, def.gold * .35); this._gainXp(h, def.xp * XP_SHARES[Math.min(5, recipients.length) - 1]); }
     } else if (target.type === 'tower') {
@@ -3315,7 +3315,7 @@ export class World {
       if (source?.type === 'hero') {
         const def = MONSTERS[target.variant];
         this._earnGold(source, def.gold);
-        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.team === source.team && h !== source);
+        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === source.team && h !== source);
         recipients.push(source);
         const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
         for (const h of recipients) this._gainXp(h, xp);
