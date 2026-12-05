@@ -2570,10 +2570,10 @@ const PACING = {
     core: { mult: .9, holdUntil: 660, fadeEnd: 780 }
   },
   unaccompaniedMult: .4,        // structure damage multiplier with no attacking minion within 10 units (unchanged)
-  structureRampStart: 900,      // s: defer the structure damage ramp until 15 minutes
+  structureRampStart: 660,      // s: structures take increasing damage after 11 minutes
   structureRampPerMin: .2,      // +x structure damage per minute after structureRampStart
   minionOvertimeStart: 660,     // s: minion growth begins after 11 minutes
-  minionOvertimePerMin: .235,   // small increase over the previous .22 coefficient
+  minionOvertimePerMin: .22,    // +22% minion hp and ad per overtime minute
   groupPushAt: 660,             // s: align AI grouping with the 11-minute minion growth phase
   coreRegenPerSec: 40,          // core hp regen when not hit for coreRegenDelay seconds (unchanged)
   coreRegenDelay: 8,            // (unchanged)
@@ -3440,7 +3440,7 @@ export class World {
   }
   _spawnMinion(job) {
     if (this.entities.filter(e => e.type === 'minion' && e.alive).length >= 420) return;
-    const def = MINIONS[job.variant], minutes = Math.floor(this.time / 60), overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
+    const def = MINIONS[job.variant], minutes = this.time / 60, overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
     const boost = this._blessing[job.team] > this.time ? 1.4 : 1;
     const e = this._unit('minion', job.team, job.x, job.y, def.name);
     Object.assign(e, { lane: job.lane, variant: job.variant, hp: (def.hp + minutes * def.hpGrowth) * overtime * boost,
@@ -3450,7 +3450,7 @@ export class World {
     this.entities.push(e);
   }
   _spawnCamp(camp) {
-    const def = MONSTERS[camp.variant], minutes = Math.floor(this.time / 60);
+    const def = MONSTERS[camp.variant], minutes = this.time / 60;
     for (let i = 0; i < camp.count; i++) {
       const e = this._unit('monster', 'neutral', camp.x + (camp.count > 1 ? (i ? 1 : -1) : 0), camp.y, def.name);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
