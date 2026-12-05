@@ -37,7 +37,7 @@ let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, fla
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
-let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, toastTimer, announceTimer, bannerTimer, panPointer=null, panStart=0, frozen=false;
+let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, toastTimer, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 const portrait = (id,cls='') => `<img class="${cls}" src="${portraits[id]}" alt="${escape(getHero(id).name)}" draggable="false">`;
 const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
@@ -143,7 +143,7 @@ async function startMatch(options={}){
     world.command({type:'autoBuy',enabled:settings.autoBuy});
     renderer??=makeRenderer();changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;tutorialStep=0;tutorialStart={x:world.player.x,y:world.player.y};
-    setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);
+    setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
     audio.play('start');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
   }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。');changeScreen('selection');}
@@ -282,6 +282,178 @@ function showKillBanner(e,sticky=false){
   $('#kb-killer').innerHTML=b.killerHeroId?portrait(b.killerHeroId):'';$('#kb-victim').innerHTML=b.victimHeroId?portrait(b.victimHeroId):'';
   setKillBannerVisible(true);clearTimeout(bannerTimer);if(!sticky)bannerTimer=setTimeout(()=>{setKillBannerVisible(false);},3800);
 }
+const ANNOUNCE_PRIORITY={
+  victory:100,defeat:100,ace:90,penta_kill:85,quadra_kill:80,legendary:78,
+  triple_kill:75,unstoppable:72,double_kill:70,first_blood:68,shutdown:60,
+  killing_spree:58,epic_slain:50,tower_destroyed:45,epic_spawn:40,match_start:35,
+  super_minions:30,minions_spawn:20
+};
+const ANNOUNCE_BANNERS={
+  first_blood:{title:'首杀',tier:3,duration:1900,sound:'ann_first_blood'},
+  double_kill:{title:'双杀',tier:3,duration:1300,sound:'ann_double_kill'},
+  triple_kill:{title:'三杀',tier:3,duration:1500,sound:'ann_triple_kill'},
+  quadra_kill:{title:'四杀',tier:4,duration:2000,sound:'ann_quadra_kill'},
+  penta_kill:{title:'五杀·星陨降临',tier:4,duration:3000,sound:'ann_penta_kill'},
+  killing_spree:{title:'星芒乍现',tier:2,duration:1300,sound:'ann_killing_spree',streak:3},
+  unstoppable:{title:'星火燎原',tier:3,duration:1600,sound:'ann_unstoppable',streak:5},
+  legendary:{title:'星陨传说',tier:4,duration:2600,sound:'ann_legendary',streak:7},
+  shutdown:{title:'终结',tier:2,duration:1400,sound:'ann_shutdown'},
+  ace:{title:'团灭',tier:4,duration:3200,sound:'ann_ace'},
+  tower_destroyed:{title:'防御塔告破',tier:2,duration:2200,sound:'ann_tower_destroyed'}
+};
+const DEFAULT_ANNOUNCE_DURATION_MS=2000;
+const ANNOUNCE_OUT_MS=220;
+const TOWER_LANE_NAMES={top:'上路',mid:'中路',bot:'下路'};
+const TOWER_TIER_NAMES={1:'一塔',2:'二塔',3:'高地塔'};
+function announceTone(team){
+  const myTeam=world?.player?.team||'blue';
+  if(!team||team==='neutral')return 'neutral';
+  return team===myTeam?'ally':'foe';
+}
+function announceHeroSpan(hero){
+  const myTeam=world?.player?.team||'blue';
+  if(hero.isPlayer)return '<span class="is-me">你</span>';
+  const ally=hero.team===myTeam;
+  return `<span class="${ally?'is-blue':'is-red'}">${ally?'我方':'敌方'}${escape(hero.name)}</span>`;
+}
+function extractActorName(text){
+  const s=String(text||'').trim();if(!s)return '';
+  const found=HEROES.find(h=>s.startsWith(h.name));
+  return found?found.name:'';
+}
+function towerBannerLabel(e){
+  if(e.towerName)return String(e.towerName);
+  const ln=TOWER_LANE_NAMES[e.lane],tr=TOWER_TIER_NAMES[e.tier];
+  return ln&&tr?`${ln}${tr}`:'防御塔';
+}
+function buildAnnounceBannerSpec(e,pairedKill=null){
+  const spec=e?.key?ANNOUNCE_BANNERS[e.key]:null;
+  if(!spec)return null;
+  const tone=announceTone(e.team),isAlly=tone==='ally',isFoe=tone==='foe';
+  const killerId=e.killerId??e.unitId??pairedKill?.killerId;
+  const victimId=e.victimId??pairedKill?.victimId;
+  const killer=killerId!=null?world?.getEntity(killerId):null;
+  const victim=victimId!=null?world?.getEntity(victimId):null;
+  const teamCls=isAlly?'is-blue':isFoe?'is-red':'is-dim';
+  let title=spec.title,subParts=[];
+  switch(e.key){
+    case 'ace':
+      title='团灭';
+      subParts=[isAlly?'<span>敌方全员阵亡，趁现在推塔！</span>':isFoe?'<span>我方全员阵亡，守住水晶！</span>':'<span class="is-dim">全员阵亡</span>'];
+      break;
+    case 'tower_destroyed':{
+      const label=towerBannerLabel(e);
+      title=isAlly?`敌方${label}告破`:isFoe?`我方${label}失守`:`${label}已摧毁`;
+      if(isAlly){
+        subParts=killer?.type==='hero'?[announceHeroSpan(killer),'<span class="is-dim">拆掉了这座塔</span>']:['<span class="is-dim">我方小兵拆掉了这座塔</span>'];
+      }else if(isFoe){
+        subParts=['<span class="is-dim">被敌方拆掉了，注意防守</span>'];
+      }else{
+        subParts=[`<span class="is-dim">${escape(e.text||'防御塔已被摧毁')}</span>`];
+      }
+      break;
+    }
+    case 'shutdown':
+      title='终结';
+      if(killer?.type==='hero'&&victim?.type==='hero'){
+        subParts=[announceHeroSpan(killer),'<span class="is-dim">终结了</span>',announceHeroSpan(victim),'<span class="is-dim">的连杀</span>'];
+      }else if(e.text){
+        const actor=extractActorName(e.text);
+        if(actor&&e.text.length>actor.length){
+          subParts=[`<span class="${teamCls}">${escape(actor)}</span>`,`<span class="is-dim">${escape(e.text.slice(actor.length).trim())}</span>`];
+        }else{
+          subParts=[`<span class="${teamCls}">${escape(e.text)}</span>`];
+        }
+      }else{
+        subParts=['<span class="is-dim">连杀被终结</span>'];
+      }
+      break;
+    case 'killing_spree':
+    case 'unstoppable':
+    case 'legendary':{
+      const streak=Number(e.streak)||(killer?.type==='hero'&&killer._streak>=spec.streak?killer._streak:spec.streak);
+      if(e.key==='legendary'&&streak>7)title=`${spec.title}·${streak}连杀`;
+      if(killer?.type==='hero'){
+        subParts=[announceHeroSpan(killer),`<span class="is-dim">已连续击杀 ${streak} 人</span>`];
+      }else{
+        const actor=extractActorName(e.text);
+        if(actor){
+          subParts=[`<span class="${teamCls}">${escape(actor)}</span>`,`<span class="is-dim">已连续击杀 ${streak} 人</span>`];
+        }else if(e.text){
+          subParts=[`<span class="is-dim">${escape(e.text)}</span>`];
+        }else{
+          subParts=[`<span class="is-dim">已连续击杀 ${streak} 人</span>`];
+        }
+      }
+      break;
+    }
+    default:
+      if(killer?.type==='hero'&&victim?.type==='hero'){
+        subParts=[announceHeroSpan(killer),'<span class="is-dim">击杀了</span>',announceHeroSpan(victim)];
+      }else if(e.text){
+        const actor=extractActorName(e.text);
+        if(actor&&e.text.length>actor.length){
+          const rest=e.text.slice(actor.length).replace(/^\s*·?\s*/,'');
+          subParts=[`<span class="${teamCls}">${escape(actor)}</span>`,...(rest?[`<span class="is-dim">${escape(rest)}</span>`]:[])];
+        }else{
+          subParts=[`<span class="${teamCls}">${escape(e.text)}</span>`];
+        }
+      }
+      break;
+  }
+  return {
+    key:e.key,title,subHTML:subParts.join(''),tone,tier:spec.tier,
+    duration:spec.duration??DEFAULT_ANNOUNCE_DURATION_MS,
+    priority:ANNOUNCE_PRIORITY[e.key]??0,sound:spec.sound
+  };
+}
+function ensureAnnounceBannerWrap(){
+  let wrap=$('#announce-banner-wrap');
+  if(!wrap){
+    wrap=document.createElement('div');
+    wrap.id='announce-banner-wrap';
+    wrap.className='announce-banner-wrap';
+    wrap.setAttribute('aria-live','polite');
+    wrap.hidden=true;
+    $('#hud').appendChild(wrap);
+  }
+  return wrap;
+}
+function clearAnnounceBanner(){
+  clearTimeout(announceBannerTimer);announceBannerTimer=null;
+  clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
+  activeAnnounce=null;
+  const wrap=$('#announce-banner-wrap');
+  if(wrap){wrap.innerHTML='';wrap.hidden=true;}
+  $('#hud')?.classList.remove('has-announce-banner');
+}
+function showAnnounceBanner(e,pairedKill=null){
+  const b=buildAnnounceBannerSpec(e,pairedKill);
+  if(!b)return false;
+  if(activeAnnounce&&b.priority<activeAnnounce.priority)return false;
+  clearTimeout(announceBannerTimer);announceBannerTimer=null;
+  clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
+  const wrap=ensureAnnounceBannerWrap();
+  const rays=b.tier>=3?'<i class="ab-rays" aria-hidden="true"></i>':'';
+  const sparks=b.tier>=4?'<i class="ab-spark" aria-hidden="true"></i>'.repeat(4):'';
+  wrap.innerHTML=`<div id="announce-banner" class="announce-banner is-${b.tone} is-t${b.tier}" data-key="${escape(b.key)}" data-tone="${b.tone}" data-tier="${b.tier}" data-duration="${b.duration}" data-priority="${b.priority}">${rays}${sparks}<div class="ab-text"><div class="ab-title" id="ab-title">${escape(b.title)}</div>${b.subHTML?`<div class="ab-sub" id="ab-sub">${b.subHTML}</div>`:''}</div></div>`;
+  wrap.hidden=false;
+  $('#hud').classList.add('has-announce-banner');
+  activeAnnounce=b;
+  audio.play(b.sound,b.tone==='foe'?'red':'blue');
+  announceBannerTimer=setTimeout(()=>{
+    announceBannerTimer=null;
+    activeAnnounce=null;
+    const el=wrap.querySelector('#announce-banner');
+    if(el)el.classList.add('is-out');
+    announceBannerOutTimer=setTimeout(()=>{
+      announceBannerOutTimer=null;
+      wrap.innerHTML='';wrap.hidden=true;
+      $('#hud')?.classList.remove('has-announce-banner');
+    },ANNOUNCE_OUT_MS);
+  },b.duration);
+  return true;
+}
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
@@ -316,16 +488,25 @@ function updateHUD(){
   if(modalType==='scoreboard'&&world.time-lastBoard>.5){updateScoreboard();lastBoard=world.time;}
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
   for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<16){if(fx.kind==='hit')audio.play('hit');else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack');}}
+  let pendingBanner=null,recentKill=null;
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
-    if(e.type==='kill'){audio.play(e.victimId===p.id?'death':'kill');
+    if(e.type==='kill'){recentKill=e;audio.play(e.victimId===p.id?'death':'kill');
       if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}else if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}
-    if(e.type==='announce'&&e.text)announce(e.text);
+    if(e.type==='announce'){
+      if(e.key&&ANNOUNCE_BANNERS[e.key]){
+        const prio=ANNOUNCE_PRIORITY[e.key]??0;
+        const actor=extractActorName(e.text);
+        const paired=recentKill&&recentKill.team===e.team&&recentKill.time===e.time&&(!actor||world.getEntity(recentKill.killerId)?.name===actor)?recentKill:null;
+        if(!pendingBanner||prio>=pendingBanner.prio)pendingBanner={event:e,pairedKill:paired,prio};
+      }else if(e.text){announce(e.text);}
+    }
     if(e.type==='tower'){audio.play('tower');announce(e.text);advanceTutorial('push');}
     if(e.type==='level'){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
     if(e.type==='start')announce('全军出击');
   }
+  if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
 }
 
 const tutorialSteps=[
@@ -484,7 +665,7 @@ requestAnimationFrame(frame);
 window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.message))console.error('Game error:',e.message);});
 // Read-mostly handle for automated tests and debugging (tests/*.test.mjs drive the game through it).
 window.__starfall={
-  get world(){return world;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},
+  get world(){return world;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
