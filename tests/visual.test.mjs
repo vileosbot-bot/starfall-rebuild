@@ -455,10 +455,12 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
   const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
   const server = await serveDist();
   const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  const waitForOpeningBanner = page => page.locator('#announce-banner-wrap').waitFor({ state: 'hidden', timeout: 15000 });
   try {
     // ---- Functional verification: all 11 keys, ace team copy, neutral tone, unmapped fallback, durations, priority, audio ----
     const { context, page, errors } = await openGame(browser, server.url, { width: 960, height: 540, query: '?renderer=2d' });
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
+    await page.exposeFunction('waitForOpeningBanner', () => waitForOpeningBanner(page));
     const func = await page.evaluate(async () => {
       const s = window.__starfall, w = s.world, p = w.player;
       const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.heroId === 'mage');
@@ -490,6 +492,7 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
         await s.start({ heroId: 'fighter', seed: 1122 });
         s.freeze(true);
         s.advance(1, 1.5);
+        await window.waitForOpeningBanner();
         played.length = 0;
       };
 
@@ -672,6 +675,7 @@ test('announce banner: 16 mapped keys title/sub/tone, start/tower dedup, unmappe
     ]) {
       const v = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
       await startFrozen(v.page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
+      await waitForOpeningBanner(v.page);
       const layout = await v.page.evaluate(() => {
         const s = window.__starfall, w = s.world, p = w.player;
         const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
