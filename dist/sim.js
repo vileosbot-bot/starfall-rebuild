@@ -2528,6 +2528,12 @@ const ITEM_BY_ID = new Map(ITEMS.map(i => [i.id, i]));
 const TEAMS = ['blue', 'red'];
 const OTHER = { blue: 'red', red: 'blue' };
 const SKILL_SLOTS = ['s1', 's2', 'ult'];
+const MULTI_KILL_KEYS = [null, null, 'double_kill', 'triple_kill', 'quadra_kill', 'penta_kill'];
+const STREAK_KEYS = { 3: 'killing_spree', 5: 'unstoppable', 7: 'legendary' };
+const ANNOUNCE_LABELS = {
+  first_blood: '首杀', double_kill: '双杀', triple_kill: '三杀', quadra_kill: '四杀',
+  penta_kill: '五杀·星陨降临', killing_spree: '星芒乍现', unstoppable: '星火燎原', legendary: '星陨传说',
+};
 const XP_SHARES = [1, .7, .52, .42, .36];
 const START_GOLD = 50; // original value; the Pro baseline started every hero at 300
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -3266,8 +3272,14 @@ export class World {
           }
         }
         const prefix = first ? '首杀 · ' : killer._multiKill >= 2 ? `${['', '', '双杀', '三杀', '四杀', '五杀'][Math.min(5, killer._multiKill)]} · ` : '';
-        this._event('kill', `${prefix}${killer.name} 击败 ${target.name}`, killer.team, { killerId: killer.id, victimId: target.id, bounty, firstBlood: first });
-      } else this._event('kill', `${target.name} 阵亡`, OTHER[target.team], { victimId: target.id });
+        this._event('kill', `${prefix}${killer.name} 击败 ${target.name}`, killer.team, { killerId: killer.id, victimId: target.id, bounty, firstBlood: first, assists: assists.map(h => h.id) });
+        const key = first ? 'first_blood' : MULTI_KILL_KEYS[Math.min(5, killer._multiKill)]
+          ?? (target._streak >= 3 ? 'shutdown' : STREAK_KEYS[killer._streak]);
+        if (key) {
+          const text = key === 'shutdown' ? `${killer.name} 终结了 ${target.name} 的连杀` : `${killer.name} · ${ANNOUNCE_LABELS[key]}`;
+          this._event('announce', text, killer.team, { key });
+        }
+      } else this._event('kill', `${target.name} 阵亡`, OTHER[target.team], { victimId: target.id, assists: [] });
       target._streak = 0; target._deathStreak++; target._damagers.clear();
     } else if (target.type === 'minion') {
       const def = MINIONS[target.variant], killer = source?.type === 'hero' ? source : null;
