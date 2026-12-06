@@ -1214,7 +1214,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       }));
       assert.deepEqual(init.s, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
-        music: false, muted: false, quality: 'high',
+        music: true, muted: false, quality: 'high',
         showFps: false, cameraShake: true, autoBuy: true, tutorial: true, objectiveHints: true
       }, 'fresh user matches default table');
       assert.equal(init.homeTut, true);
@@ -1264,7 +1264,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       // Mutate every setting to non-default, then click 恢复默认
       await page.selectOption('#setting-quality', 'low');
       await page.click('#setting-tutorial'); // -> false
-      await page.click('#setting-music'); // -> true
+      await page.click('#setting-music'); // -> false
       await page.click('#setting-muted'); // -> true
       await page.click('#setting-autobuy'); // -> false
       await page.click('#setting-objective-hints'); // -> false
@@ -1311,15 +1311,15 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         master: '80', masterVal: '80',
         sfx: '90', sfxVal: '90',
         music: '50', musicVal: '50',
-        musicOn: false, muted: false,
+        musicOn: true, muted: false,
         quality: 'low', autoBuy: true, objectiveHints: true,
         tutorial: false, showFps: false,
         homeTut: false, fpsHidden: true, objHidden: false
       }, 'reset defaults refreshes all controls immediately and preserves quality & tutorial');
-      assert.deepEqual(afterReset.audio, { master: .8, sfx: .9, music: .5, muted: false, musicEnabled: false });
+      assert.deepEqual(afterReset.audio, { master: .8, sfx: .9, music: .5, muted: false, musicEnabled: true });
       assert.deepEqual(afterReset.saved, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
-        music: false, muted: false, quality: 'low',
+        music: true, muted: false, quality: 'low',
         showFps: false, cameraShake: true, autoBuy: true, tutorial: false, objectiveHints: true
       }, 'reset defaults persists immediately');
 
