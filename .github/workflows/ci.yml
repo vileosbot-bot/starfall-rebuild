@@ -1,0 +1,165 @@
+name: Full test suite
+
+'on':
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate dist JavaScript
+        id: syntax
+        run: npm run check
+      - name: Summarize syntax check
+        if: always()
+        env:
+          TEST_OUTCOME: ${{ steps.syntax.outcome }}
+        run: |
+          echo "## Check: ${TEST_OUTCOME}" >> "$GITHUB_STEP_SUMMARY"
+
+  logic:
+    name: logic
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run Node-only tests (default file concurrency)
+        id: tests
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=()
+          for test_file in tests/*.test.mjs; do
+            case "$test_file" in
+              tests/camera-shake.test.mjs|tests/passive-detail.test.mjs|tests/sim.test.mjs|tests/touch.test.mjs|tests/visual.test.mjs)
+                ;;
+              *)
+                files+=("$test_file")
+                ;;
+            esac
+          done
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No logic test files were found"
+            exit 1
+          fi
+          printf 'Running %d logic test files\n' "${#files[@]}"
+          node --test --test-reporter=tap "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/logic-tests.tap"
+      - name: Summarize logic tests
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          {
+            echo "## Logic tests: ${TEST_OUTCOME}"
+            if [[ -f "$RUNNER_TEMP/logic-tests.tap" ]]; then
+              echo '```text'
+              grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped))' "$RUNNER_TEMP/logic-tests.tap" | head -n 10 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logic-test-log
+          path: ${{ runner.temp }}/logic-tests.tap
+          if-no-files-found: ignore
+
+  browser:
+    name: browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Playwright Core and Chromium with system libraries
+        run: |
+          npm install --no-save --package-lock=false playwright-core
+          npx --no-install playwright-core install chromium --with-deps
+      - name: Verify headless Chromium and software WebGL2
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { chromium } from 'playwright-core';
+          const browser = await chromium.launch({
+            headless: true,
+            args: [
+              '--no-sandbox',
+              '--use-gl=angle',
+              '--use-angle=swiftshader',
+              '--enable-unsafe-swiftshader',
+              '--ignore-gpu-blocklist',
+              '--disable-dev-shm-usage',
+              '--force-color-profile=srgb',
+              '--font-render-hinting=none'
+            ]
+          });
+          try {
+            const page = await browser.newPage();
+            const hasWebGL2 = await page.evaluate(() =>
+              Boolean(document.createElement('canvas').getContext('webgl2'))
+            );
+            if (!hasWebGL2) throw new Error('Chromium started, but WebGL2 is unavailable');
+          } finally {
+            await browser.close();
+          }
+          NODE
+      - name: Install and verify Chinese fonts
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-core
+          sudo fc-cache -f
+          echo 'Chinese-capable fonts (fc-list :lang=zh):'
+          fc-list :lang=zh | tee "$RUNNER_TEMP/chinese-fonts.txt"
+          test -s "$RUNNER_TEMP/chinese-fonts.txt"
+      - name: Run five browser tests sequentially
+        id: tests
+        shell: bash
+        run: |
+          node --test --test-concurrency=1 --test-reporter=tap \
+            tests/camera-shake.test.mjs \
+            tests/passive-detail.test.mjs \
+            tests/sim.test.mjs \
+            tests/touch.test.mjs \
+            tests/visual.test.mjs 2>&1 | tee "$RUNNER_TEMP/browser-tests.tap"
+      - name: Summarize browser tests
+        if: always()
+        shell: bash
+        env:
+          TEST_OUTCOME: ${{ steps.tests.outcome }}
+        run: |
+          {
+            echo "## Browser tests: ${TEST_OUTCOME}"
+            if [[ -f "$RUNNER_TEMP/browser-tests.tap" ]]; then
+              echo '```text'
+              grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped))' "$RUNNER_TEMP/browser-tests.tap" | head -n 10 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-test-log
+          path: ${{ runner.temp }}/browser-tests.tap
+          if-no-files-found: ignore
