@@ -9,7 +9,7 @@ import { drawMinimap } from './minimap.js';
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
 export const HERO_SCREEN_FRACTION = 1 / 10;   // a hero is ~1/10 of the viewport height
-export const SHAKE_DECAY = 1.5;               // trauma/s; 0.45..0.65 trauma decays to 0 in ~0.30..0.43 s
+export const SHAKE_DECAY = 2.4;               // trauma/s; aligned with original WL.update (2.4/s)
 const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, MINION_SCALE = .62, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
 const HERO_COLOR = Object.fromEntries(HEROES.map(h => [h.id, h.color]));
 const PURPLE_CASTERS = new Set(['mage', 'assassin']);
@@ -210,10 +210,10 @@ export class Renderer3D extends GLBase {
   constructor(canvas, overlay, { antialias = true } = {}) {
     super(canvas, { antialias });
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
-    this.width = 1; this.height = 1; this.dpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
+    this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.circles = []; this.seenFx = 0; this.fxWorld = null;
+    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.circles = []; this.seenFx = 0; this.fxWorld = null;
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -299,11 +299,15 @@ export class Renderer3D extends GLBase {
     return trees;
   }
   // ---- camera ---------------------------------------------------------------
-  resize(width, height, dpr = 1) {
+  resize(width, height, dpr = 1, overlayDpr = null) {
     this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, .5, 2);
+    const nativeDpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1));
+    this.overlayDpr = clamp(overlayDpr ?? Math.max(this.dpr, nativeDpr), 1, 2);
     const w = Math.round(this.width * this.dpr), h = Math.round(this.height * this.dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    if (this.overlay && (this.overlay.width !== w || this.overlay.height !== h)) { this.overlay.width = w; this.overlay.height = h; }
+    const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
+    if (this.overlay && (this.overlay.width !== ow || this.overlay.height !== oh)) { this.overlay.width = ow; this.overlay.height = oh; }
+    if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
     const aspect = this.width / this.height, span = HERO_HEIGHT * Math.cos(CAMERA_PITCH) / HERO_SCREEN_FRACTION; // view height at the hero, perpendicular to the view axis
     // keep at least ~15 world units visible across narrow (portrait) screens
     this.proj = M.perspective(CAMERA_FOV, aspect, 1, 160);
@@ -366,7 +370,27 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  snapshot(world) {
+    if (!world?.entities) return;
+    if (this.fxWorld !== world) this.prevPos.clear();
+    const live = new Set();
+    for (const e of world.entities) {
+      live.add(e.id);
+      const p = this.prevPos.get(e.id);
+      if (p) { p.x = e.x; p.y = e.y; p.alive = !!e.alive; }
+      else this.prevPos.set(e.id, { x: e.x, y: e.y, alive: !!e.alive });
+    }
+    for (const id of this.prevPos.keys()) if (!live.has(id)) this.prevPos.delete(id);
+  }
+  _renderPos(e, alpha) {
+    if (alpha >= 1 - 1e-4) return { x: e.x, y: e.y };
+    const prev = this.prevPos?.get(e.id);
+    if (!prev || prev.alive !== !!e.alive) return { x: e.x, y: e.y };
+    const dx = e.x - prev.x, dy = e.y - prev.y;
+    if (dx * dx + dy * dy > 9) return { x: e.x, y: e.y };
+    return { x: prev.x + dx * alpha, y: prev.y + dy * alpha };
+  }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
   follow() { this.manualTime = 0; }
   setClock(t) { this.clock = t; }
@@ -406,13 +430,19 @@ export class Renderer3D extends GLBase {
   // ---- frame ----------------------------------------------------------------
   draw(world, options = {}) {
     if (!world || this.lost) return;
-    const t0 = performance.now(), { aim = null, showRanges = false, quality = 'high', dt = 1 / 60 } = options, gl = this.gl, p = world.player, team = p?.team || 'blue';
+    const t0 = performance.now(), { aim = null, showRanges = false, quality = 'high', dt = 1 / 60, alpha = 1 } = options, gl = this.gl, p = world.player, team = p?.team || 'blue';
+    const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.circles = []; this.seenFx = 0; this._maxFx = 0; }
-    if (!this.hasCamera && p) this.resetCamera(p);
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.circles = []; this.seenFx = 0; this._maxFx = 0; }
+    const pPos = p ? this._renderPos(p, interp) : null;
+    if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
-    else if (p) { const k = 1 - Math.exp(-dt * 8); this.camera.x += (p.x - this.camera.x) * k; this.camera.y += (p.y - this.camera.y) * k; }
+    else if (pPos) {
+      const dx = pPos.x - this.camera.x, dy = pPos.y - this.camera.y;
+      if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = pPos.y; }
+      else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }
+    }
     this._stepShake(dt);
     this._updateCamera();
     // Test conservative world bounds against the four sides of the actual view.
@@ -456,18 +486,19 @@ export class Renderer3D extends GLBase {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
     const fg = this.fx.ground, fa = this.fx.glow;
     for (const e of units) {
-      const st = this._state(e, dt), structure = e.type === 'tower' || e.type === 'core';
+      const pos = this._renderPos(e, interp);
+      const st = this._state(e, dt, pos.x, pos.y), structure = e.type === 'tower' || e.type === 'core';
       if (st.hidden) continue;
       const r = structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5;
-      this._flat(fg, e.x+.17*r, e.y-.17*r, r, BLOB, [0, 0, 0, .45 * st.fade], -Math.PI/4, groundY(e.x,e.y), 1.35);
+      this._flat(fg, st.x+.17*r, st.y-.17*r, r, BLOB, [0, 0, 0, .45 * st.fade], -Math.PI/4, groundY(st.x,st.y), 1.35);
       if (e.type === 'hero' && e.alive) {
-        if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, e.x, e.y, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, e.x, e.y, 1.05, BLOB, [.3, 1, .4, .22]); }
-        else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, e.x, e.y, 1.05, RING, c); }
+        if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, st.x, st.y, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, st.x, st.y, 1.05, BLOB, [.3, 1, .4, .22]); }
+        else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, st.x, st.y, 1.05, RING, c); }
       }
     }
-    if (p && p.alive) {
-      if (showRanges || aim) this._flat(fg, p.x, p.y, (aim?.range || p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
-      if (aim) { const ax = aim.x ?? p.x, az = aim.y ?? p.y, rr = aim.radius || 1.6; this._flat(fg, ax, az, rr, BLOB, [.45, .9, 1, .3]); this._flat(fg, ax, az, rr * 1.11, RING, [.8, 1, 1, .95]); this._ribbon(fg, p.x, p.y, ax, az, groundY(p.x, p.y) + .06, .12, [.7, 1, 1, .7]); }
+    if (p && p.alive && pPos) {
+      if (showRanges || aim) this._flat(fg, pPos.x, pPos.y, (aim?.range || p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
+      if (aim) { const ax = aim.x ?? pPos.x, az = aim.y ?? pPos.y, rr = aim.radius || 1.6; this._flat(fg, ax, az, rr, BLOB, [.45, .9, 1, .3]); this._flat(fg, ax, az, rr * 1.11, RING, [.8, 1, 1, .95]); this._ribbon(fg, pPos.x, pPos.y, ax, az, groundY(pPos.x, pPos.y) + .06, .12, [.7, 1, 1, .7]); }
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
     this._effects(world, dt, fg, fa, p);
@@ -488,11 +519,11 @@ export class Renderer3D extends GLBase {
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;
   }
-  _state(e, dt) {
+  _state(e, dt, rx = e.x, ry = e.y) {
     let st = this.state.get(e.id);
-    if (!st) { st = { yaw: e.facing || 0, walk: (e.id * 1.7) % TAU, move: 0, x: e.x, y: e.y, atk: -1, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(e.x, e.y) }; this.state.set(e.id, st); }
+    if (!st) { st = { yaw: e.facing || 0, walk: (e.id * 1.7) % TAU, move: 0, x: rx, y: ry, atk: -1, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry) }; this.state.set(e.id, st); }
     if (dt > 0) {
-      const d = Math.hypot(e.x - st.x, e.y - st.y), speed = d / dt, teleported = d > 3; st.x = e.x; st.y = e.y;
+      const d = Math.hypot(rx - st.x, ry - st.y), speed = d / dt, teleported = d > 3; st.x = rx; st.y = ry;
       const isPlayer = e.id === this.playerId;
       const moving = isPlayer ? updateLocomotion(st, speed, dt, e.alive, teleported) : e.alive && !teleported && speed > .6;
       if (!isPlayer) st.move += ((moving ? 1 : 0) - st.move) * (1 - Math.exp(-dt * 12));
@@ -500,9 +531,11 @@ export class Renderer3D extends GLBase {
       st.yaw += angDiff(e.facing || 0, st.yaw) * (1 - Math.exp(-dt * 14));
       if ((e.attackFlash || 0) > st.flash + .05) st.atk = 0; st.flash = e.attackFlash || 0;
       if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
-      st.gy += (groundY(e.x, e.y) - st.gy) * (1 - Math.exp(-dt * 16));
+      st.gy += (groundY(rx, ry) - st.gy) * (1 - Math.exp(-dt * 16));
       if (!e.alive && e.type !== 'tower' && e.type !== 'core') { st.dead += dt; st.fade = 1 - smooth(e.type === 'hero' ? 1.3 : .35, e.type === 'hero' ? 2.1 : .6, st.dead); st.hidden = st.fade <= .01; }
       else { st.dead = 0; st.fade = 1; st.hidden = false; }
+    } else {
+      st.x = rx; st.y = ry; st.gy = groundY(rx, ry);
     }
     return st;
   }
@@ -524,7 +557,7 @@ export class Renderer3D extends GLBase {
     else if (e.type === 'minion') { scale = e.variant === 'super' ? .82 : e.variant === 'siege' ? .95 : MINION_SCALE; model = this._model(`minion:${e.variant}:${e.team}`, () => e.variant === 'siege' ? siegeCart(e.team) : minion(e.variant, e.team)); }
     else { scale = MONSTER_SCALE[e.variant] || 1; model = this._model('monster:' + e.variant, MONSTER_BUILDERS[e.variant] || MONSTER_BUILDERS.mossback); }
     const fall = e.alive ? 0 : smooth(0, e.type === 'hero' ? .5 : .3, st.dead), sink = e.alive ? 0 : (1 - st.fade) * .9;
-    const root = M.translate(e.x, st.gy - sink, e.y, this.rootMatrix), part = this.partMatrix;
+    const root = M.translate(st.x, st.gy - sink, st.y, this.rootMatrix), part = this.partMatrix;
     M.mul(root, M.rotY(Math.PI / 2 - st.yaw, part), root);
     if (fall > 0) {
       M.mul(root, M.rotX(-fall * 1.5, part), root);
@@ -534,7 +567,7 @@ export class Renderer3D extends GLBase {
     M.mul(root, M.scale(scale, scale, scale, part), root);
     const stealth = e.invisibleTimer > 0, tint = stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
-    if (e.type === 'hero' && e.alive && e.shield > 0) this._bill(fa, e.x, st.gy + 1.2, e.y, 1.7, BLOB, [1, .9, .55, .22]);
+    if (e.type === 'hero' && e.alive && e.shield > 0) this._bill(fa, st.x, st.gy + 1.2, st.y, 1.7, BLOB, [1, .9, .55, .22]);
     return model.drawCalls;
   }
   _effects(world, dt, fg, fa, p) {
@@ -578,34 +611,71 @@ export class Renderer3D extends GLBase {
     }
   }
   // ---- 2D overlay: health bars, names, floating numbers ------------------------
+  _nameSprite(text, size, fill) {
+    const dpr = this.overlayDpr || this.dpr || 1;
+    const key = `${text}|${size}|${fill}|${dpr}`;
+    let hit = this.nameCache.get(key);
+    if (hit) return hit;
+    if (this.nameCache.size > 160) this.nameCache.clear();
+    const font = `700 ${size}px "Microsoft YaHei","PingFang SC",system-ui,sans-serif`;
+    const mc = this._measureCtx || (this._measureCtx = document.createElement('canvas').getContext('2d'));
+    mc.font = font;
+    const tw = Math.ceil(mc.measureText(text).width);
+    const pad = Math.ceil(size * .24) + 3;
+    const w = tw + pad * 2, h = Math.ceil(size * 1.35) + pad;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    const g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+    g.lineWidth = Math.max(2.5, size * .24); g.strokeStyle = 'rgba(6,10,20,.92)'; g.strokeText(text, w / 2, h / 2 + .5);
+    g.fillStyle = fill; g.fillText(text, w / 2, h / 2 + .5);
+    hit = { canvas, w, h };
+    this.nameCache.set(key, hit);
+    return hit;
+  }
   _overlay(world, units, p, team) {
     const c = this.octx; if (!c) return;
-    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.clearRect(0, 0, this.width, this.height); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
+    const dpr = this.overlayDpr || this.dpr || 1;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     const bar = (x, y, w, h, frac, color, shield = 0) => {
-      c.fillStyle = 'rgba(8,12,22,.82)'; c.fillRect(x - w / 2 - 1, y - 1, w + 2, h + 2); c.fillStyle = color; c.fillRect(x - w / 2, y, w * clamp(frac, 0, 1), h);
-      if (shield > 0) { c.fillStyle = '#f4f1dc'; c.fillRect(x - w / 2 + w * clamp(frac, 0, 1) - w * Math.min(shield, frac), y, w * Math.min(shield, frac), h * .45); }
+      const bw = Math.max(2, Math.round(w)), bh = Math.max(2, Math.round(h));
+      const bx = Math.round(x - bw / 2), by = Math.round(y);
+      const fillW = Math.round(bw * clamp(frac, 0, 1));
+      c.fillStyle = 'rgba(8,12,22,.82)'; c.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+      c.fillStyle = color; c.fillRect(bx, by, fillW, bh);
+      if (shield > 0) { const sw = Math.round(bw * Math.min(shield, frac)); c.fillStyle = '#f4f1dc'; c.fillRect(bx + fillW - sw, by, sw, Math.max(1, Math.round(bh * .45))); }
     };
     const k = clamp(this.scale / 44, .7, 1.5);
     for (const e of units) {
       const st = this.state.get(e.id); if (!e.alive || !st || st.hidden) continue;
       const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? HERO_HEIGHT + .35 : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : 2.3 * (MONSTER_SCALE[e.variant] || 1) + .3;
-      const s = this.project(e.x, st.gy + top, e.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
+      const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
+      const sx = Math.round(s.x), sy = Math.round(s.y);
       const frac = e.hp / (e.maxHp || 1), ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';
       if (e.type === 'hero') {
-        const w = 66 * k, h = 7 * k; bar(s.x, s.y, w, h, frac, color, e.shield / (e.maxHp || 1));
-        c.strokeStyle = 'rgba(8,12,22,.5)'; c.lineWidth = 1; for (let v = 1000; v < e.maxHp; v += 1000) { const x = s.x - w / 2 + w * v / e.maxHp; c.beginPath(); c.moveTo(x, s.y); c.lineTo(x, s.y + h * .6); c.stroke(); }
-        if (e.maxMp > 0) bar(s.x, s.y + h + 2, w, 2.5 * k, e.mp / e.maxMp, '#4aa3ff');
-        c.fillStyle = 'rgba(8,12,22,.9)'; c.beginPath(); c.arc(s.x - w / 2 - 9 * k, s.y + h * .6, 8.5 * k, 0, TAU); c.fill(); c.strokeStyle = color; c.lineWidth = 1.5; c.stroke();
-        c.font = `700 ${Math.round(10.5 * k)}px system-ui,sans-serif`; c.fillStyle = '#fff'; c.fillText(String(e.level || 1), s.x - w / 2 - 9 * k, s.y + h * .6 + .5);
-        c.font = `700 ${Math.round(12.5 * k)}px "Microsoft YaHei","PingFang SC",system-ui,sans-serif`; c.lineWidth = 3; c.strokeStyle = 'rgba(6,10,20,.85)'; c.strokeText(e.name, s.x, s.y - 10 * k); c.fillStyle = e === p ? '#ffe9a6' : ally ? '#cfe6ff' : '#ffd0cb'; c.fillText(e.name, s.x, s.y - 10 * k);
-      } else if (structure) { if (frac < 1 || !e.protected) bar(s.x, s.y, 84 * k, 7 * k, frac, color); }
-      else if (e.type === 'minion') bar(s.x, s.y, 30 * k, 4 * k, frac, color);
-      else if (frac < 1 || e.radius > 1.5) bar(s.x, s.y, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color);
+        const w = Math.round(66 * k), h = Math.max(4, Math.round(7 * k)), left = Math.round(sx - w / 2);
+        bar(sx, sy, w, h, frac, color, e.shield / (e.maxHp || 1));
+        c.strokeStyle = 'rgba(8,12,22,.5)'; c.lineWidth = 1;
+        for (let v = 1000; v < e.maxHp; v += 1000) { const x = Math.round(left + w * v / e.maxHp) + .5; c.beginPath(); c.moveTo(x, sy); c.lineTo(x, sy + Math.round(h * .6)); c.stroke(); }
+        if (e.maxMp > 0) bar(sx, sy + h + 2, w, Math.max(2, Math.round(2.5 * k)), e.mp / e.maxMp, '#4aa3ff');
+        const badgeX = Math.round(left - 9 * k), badgeY = Math.round(sy + h * .6);
+        c.fillStyle = 'rgba(8,12,22,.9)'; c.beginPath(); c.arc(badgeX, badgeY, 8.5 * k, 0, TAU); c.fill(); c.strokeStyle = color; c.lineWidth = 1.5; c.stroke();
+        c.font = `700 ${Math.round(10.5 * k)}px system-ui,sans-serif`; c.fillStyle = '#fff'; c.fillText(String(e.level || 1), badgeX, badgeY + .5);
+        const fontSize = Math.round(12.5 * k), fill = e === p ? '#ffe9a6' : ally ? '#cfe6ff' : '#ffd0cb';
+        const sprite = this._nameSprite(e.name, fontSize, fill);
+        c.imageSmoothingEnabled = false;
+        c.drawImage(sprite.canvas, Math.round(sx - sprite.w / 2), Math.round(sy - 10 * k - sprite.h / 2), sprite.w, sprite.h);
+        c.imageSmoothingEnabled = true;
+      } else if (structure) { if (frac < 1 || !e.protected) bar(sx, sy, 84 * k, 7 * k, frac, color); }
+      else if (e.type === 'minion') bar(sx, sy, 30 * k, 4 * k, frac, color);
+      else if (frac < 1 || e.radius > 1.5) bar(sx, sy, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color);
     }
     for (const fx of world.effects || []) if (fx.kind === 'text') { // damage numbers rise from above the target's head
       const t = 1 - clamp(fx.life / (fx.maxLife || .75), 0, 1), s = this.project(fx.x + Math.sin(fx.id * 2.4) * .35, groundY(fx.x, fx.y) + 2.3 + t * 1.7, fx.y); if (s.w <= 0) continue;
+      const tx = Math.round(s.x), ty = Math.round(s.y);
       const size = Math.round((15 + Math.min(9, String(fx.text).length * 1.5)) * k * (1 + .35 * (1 - smooth(0, .18, t))));
-      c.globalAlpha = 1 - smooth(.6, 1, t); c.font = `800 ${size}px system-ui,sans-serif`; c.lineWidth = 3.5; c.strokeStyle = 'rgba(20,10,6,.9)'; c.strokeText(fx.text, s.x, s.y); c.fillStyle = fx.color || '#ffe3a5'; c.fillText(fx.text, s.x, s.y); c.globalAlpha = 1;
+      c.globalAlpha = 1 - smooth(.6, 1, t); c.font = `800 ${size}px system-ui,sans-serif`; c.lineWidth = 3.5; c.strokeStyle = 'rgba(20,10,6,.9)'; c.strokeText(fx.text, tx, ty); c.fillStyle = fx.color || '#ffe3a5'; c.fillText(fx.text, tx, ty); c.globalAlpha = 1;
     }
   }
 }

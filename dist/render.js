@@ -4,7 +4,7 @@ import { MAP, HEROES } from './sim.js';
 const DEPTH = Math.sin(46 * Math.PI / 180);
 const HEIGHT = Math.cos(46 * Math.PI / 180);
 const TAU = Math.PI * 2;
-const SHAKE_DECAY = 1.5;
+const SHAKE_DECAY = 2.4;
 const PALETTE = {
   blue: { light: '#bcf6ff', main: '#43bded', dark: '#185d90', glow: '#7fe7ff', stone: '#ced6d8', trim: '#e5c577' },
   red: { light: '#ffcfaf', main: '#f17261', dark: '#9b3943', glow: '#ff9b73', stone: '#70636b', trim: '#deb07d' },
@@ -236,7 +236,7 @@ export class Renderer {
     const ctx=this.ctx, p=world.player; this.time=world.time||0;this.frame++;
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){const smooth=1-Math.exp(-dt*7);this.camera.x+=(p.x-this.camera.x)*smooth;this.camera.y+=(p.y-1.65-this.camera.y)*smooth;}
+    else if(p){const dx=p.x-this.camera.x,dy=p.y-1.65-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=p.y-1.65;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
     this._stepShake(dt);
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
@@ -478,13 +478,13 @@ export class Renderer {
     const s=this.worldToScreen(e.x,e.y),p=PALETTE[e.team]||PALETTE.neutral;
     const hero=e.type==='hero',structure=e.type==='tower'||e.type==='core',big=/龙|主宰|暴君|dragon|boss/i.test(e.name||'');
     const raise=e.type==='core'?5.4:e.type==='tower'?4.25:hero?2.7:big?5.5:2.2;
-    const w=hero?clamp(this.scale*1.75,48,78):structure?clamp(this.scale*2,60,92):clamp(this.scale*1.2,27,50),h=hero?6:4,x=s.x-w/2,y=s.y-this.scale*raise;
-    c.fillStyle='#172b30df';c.fillRect(x-1,y-1,w+2,h+2);c.fillStyle=isPlayer?'#b5dc6c':p.main;c.fillRect(x,y,w*clamp(e.hp/e.maxHp,0,1),h);
-    c.fillStyle='#ffffff25';c.fillRect(x,y,w*clamp(e.hp/e.maxHp,0,1),Math.max(1,h/3));
+    const w=Math.round(hero?clamp(this.scale*1.75,48,78):structure?clamp(this.scale*2,60,92):clamp(this.scale*1.2,27,50)),h=hero?6:4,sx=Math.round(s.x),x=Math.round(sx-w/2),y=Math.round(s.y-this.scale*raise);
+    c.fillStyle='#172b30df';c.fillRect(x-1,y-1,w+2,h+2);c.fillStyle=isPlayer?'#b5dc6c':p.main;c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),h);
+    c.fillStyle='#ffffff25';c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),Math.max(1,Math.round(h/3)));
     if(hero){
-      const mp=clamp((e.mp||0)/(e.maxMp||1),0,1);c.fillStyle='#203449';c.fillRect(x,y+h+2,w,2);c.fillStyle='#76bce7';c.fillRect(x,y+h+2,w*mp,2);
-      c.font=`600 ${clamp(this.scale*.3,11,14)}px "Microsoft YaHei","PingFang SC",sans-serif`;c.textAlign='center';c.textBaseline='bottom';c.lineWidth=2.5;c.strokeStyle='#243b38';c.strokeText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',s.x,y-5);c.fillStyle=isPlayer?'#fff4bb':'#f0f4dc';c.fillText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',s.x,y-5);
-      const r=8;c.fillStyle='#182f36';c.fillRect(x-r*1.8,y-2,r*1.5,12);c.fillStyle='#e8dfa7';c.font='bold 10px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(String(e.level||1),x-r*1.05,y+4);
+      const mp=clamp((e.mp||0)/(e.maxMp||1),0,1);c.fillStyle='#203449';c.fillRect(x,y+h+2,w,2);c.fillStyle='#76bce7';c.fillRect(x,y+h+2,Math.round(w*mp),2);
+      c.font=`600 ${Math.round(clamp(this.scale*.3,11,14))}px "Microsoft YaHei","PingFang SC",sans-serif`;c.textAlign='center';c.textBaseline='bottom';c.lineWidth=2.5;c.strokeStyle='#243b38';c.strokeText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);c.fillStyle=isPlayer?'#fff4bb':'#f0f4dc';c.fillText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);
+      const r=8;c.fillStyle='#182f36';c.fillRect(x-Math.round(r*1.8),y-2,Math.round(r*1.5),12);c.fillStyle='#e8dfa7';c.font='bold 10px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(String(e.level||1),x-Math.round(r*1.05),y+4);
     }
     if(structure&&e.protected){c.font='12px sans-serif';c.fillStyle='#e6f0dd';c.textAlign='center';c.fillText('◆',s.x,y-6);}
   }

@@ -20,7 +20,7 @@ test('camera shake math: restrained non-zero offset when enabled, decays to zero
     elapsed += 1 / 60;
     if (state.trauma === 0 && zeroAt === null) zeroAt = elapsed;
   }
-  assert.ok(zeroAt !== null && zeroAt >= .3 && zeroAt <= .5, `tower shake decays to zero within 0.3-0.5s (${zeroAt?.toFixed(3)}s, decay=${SHAKE_DECAY})`);
+  assert.ok(zeroAt !== null && zeroAt >= .15 && zeroAt <= .30, `tower shake decays to zero within 0.15-0.30s (${zeroAt?.toFixed(3)}s, decay=${SHAKE_DECAY})`);
   assert.deepEqual(state.offset, { x: 0, y: 0, roll: 0 }, 'offset returns strictly to zero after decay');
 
   // Disabled state immediately clears trauma and yields zero offset
@@ -127,9 +127,11 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
         };
 
         return {
-          skill: runCase([{ x: cx + 4, y: cy, kind: 'skill', critical: false, sourceId: enemy.id, targetId: enemy.id }]),
+          skillPlayer: runCase([{ x: cx + 4, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }]),
+          skillOther: runCase([{ x: cx + 4, y: cy, kind: 'skill', critical: false, sourceId: enemy.id, targetId: enemy.id }]),
           critPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: enemy.id, targetId: p.id }]),
-          critOther: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: p.id, targetId: enemy.id }]),
+          critByPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: p.id, targetId: enemy.id }]),
+          critNonPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: enemy.id, targetId: tower.id }]),
           basicPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: false, sourceId: enemy.id, targetId: p.id }]),
           towerPlayer: runCase([{ x: cx + 4, y: cy, kind: 'tower', critical: false, sourceId: tower.id, targetId: p.id }]),
           emptyChannel: runCase([]),
@@ -153,15 +155,15 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
       });
 
       const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-9, `${mode.name}/${label}: expected trauma ${expected}, got ${actual}`);
-      // Exact tier checks + splice drain + non-zero offset & clean decay to zero
-      for (const [k, exp] of [['skill', .12], ['critPlayer', .08], ['critOther', .06], ['basicPlayer', .08], ['towerPlayer', .1]]) {
+      // Exact tier checks aligned with original (skill player 0.12 / other 0.06, crit involving player 0.12, tower player 0.10)
+      for (const [k, exp] of [['skillPlayer', .12], ['skillOther', .06], ['critPlayer', .12], ['critByPlayer', .12], ['towerPlayer', .1]]) {
         assert.equal(res[k].remaining, 0, `${mode.name}/${k}: hitShakes drained via splice(0)`);
         near(res[k].trauma, exp, k);
         assert.ok(res[k].firstMag > 0, `${mode.name}/${k}: non-zero camera offset when enabled (${res[k].firstMag})`);
         assert.deepEqual(res[k].finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/${k}: decays cleanly back to zero`);
       }
-      // Non-triggering / empty channel cases
-      for (const k of ['emptyChannel', 'minionNonPlayer', 'towerNonPlayer']) {
+      // Non-triggering / empty channel cases (non-crit basic & non-player crit produce zero shake, matching original)
+      for (const k of ['emptyChannel', 'basicPlayer', 'critNonPlayer', 'minionNonPlayer', 'towerNonPlayer']) {
         assert.equal(res[k].remaining, 0, `${mode.name}/${k}: drained`);
         near(res[k].trauma, 0, k);
         assert.equal(res[k].firstMag, 0, `${mode.name}/${k}: zero offset`);
@@ -231,7 +233,7 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
       assert.ok(reOn.freshMag > 0, `${mode.name}/re-enable: fresh hitShake triggers non-zero offset`);
       assert.deepEqual(reOn.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/re-enable: decays back to zero`);
 
-      t.diagnostic(`${mode.name}: hitShakes tiers verified (skill=0.12 critP=0.08 critO=0.06 basicP=0.08 towerP=0.10, mid22=0.06, far32=0, max=0.12)`);
+      t.diagnostic(`${mode.name}: hitShakes tiers verified (skillP=0.12 skillO=0.06 critP=0.12 basicP=0 critNonP=0 towerP=0.10, mid22=0.06, far32=0, max=0.12)`);
       assert.deepEqual(errors, [], `${mode.name}: no page errors`);
       await context.close();
     }
@@ -369,6 +371,7 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
         p.x = tower.x - 3; p.y = tower.y; w._buildGrid();
         const towerRes = measureEvent(() => w._kill(tower, p));
 
+        p.x = 20; p.y = 24; w._buildGrid();
         const epicRes = measureEvent(() => w._event('announce', '我方击败星陨巨灵', 'blue', { key: 'epic_slain', variant: 'star_colossus', monsterName: '星陨巨灵' }));
 
         const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.alive);
@@ -380,9 +383,9 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
       });
 
       for (const [evName, res] of Object.entries(onRun)) {
-        assert.ok(res.firstMag > 0.01, `${mode.name}/${evName}: non-zero camera shake offset (${res.firstMag})`);
-        assert.ok(res.projShiftPx > 0.5 && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
-        assert.ok(res.decaySec >= .15 && res.decaySec <= .55, `${mode.name}/${evName}: decays cleanly within ~0.3-0.5s (${res.decaySec.toFixed(3)}s)`);
+        assert.ok(res.firstMag > 0.005, `${mode.name}/${evName}: non-zero camera shake offset (${res.firstMag})`);
+        assert.ok(res.projShiftPx > 0.25 && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
+        assert.ok(res.decaySec >= .10 && res.decaySec <= .35, `${mode.name}/${evName}: decays cleanly within ~0.10-0.35s (${res.decaySec.toFixed(3)}s)`);
         assert.deepEqual(res.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/${evName}: decays back to exact zero`);
         assert.ok(res.camDrift < 1e-6, `${mode.name}/${evName}: logical camera focus is untouched (${res.camDrift})`);
         assert.ok(res.projReturnErr < 1e-4, `${mode.name}/${evName}: projection returns cleanly to baseline (${res.projReturnErr})`);
