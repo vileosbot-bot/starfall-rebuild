@@ -4,7 +4,7 @@ import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available } from './render3d.js';
 import { drawMinimap, miniToMap } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
-import { GameAudio } from './audio.js';
+import { GameAudio, skillSoundName } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner } from './hud.js';
@@ -53,7 +53,7 @@ window.addEventListener('pointerdown',unlockAudio,{passive:true});
 window.addEventListener('keydown',unlockAudio,{passive:true});
 const query = new URLSearchParams(location.search);
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
-let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, flashAim=false;
+let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aimCancel=false, flashAim=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
@@ -200,7 +200,16 @@ function command(cmd,{quiet=false}={}){
   if(!world||world.winner||world.paused)return {ok:false};
   const r=world.command(cmd)||{ok:true};
   if(!r.ok&&!quiet)notify(r.message||'暂时无法执行此操作');
-  if(r.ok){if(cmd.type==='cast'){audio.play('cast');advanceTutorial('skill');}else if(cmd.type==='recall')audio.play('recall');else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}else if(cmd.type==='attack')audio.play('attack');}
+  if(r.ok){
+    if(cmd.type==='cast'){
+      const heroId=world.player.heroId;
+      audio.play(skillSoundName(heroId,cmd.slot),world.player.team);
+      if(heroId==='tank'&&cmd.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',world.player.team);},650);
+      advanceTutorial('skill');
+    }else if(cmd.type==='recall')audio.play('recall');
+    else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}
+    else if(cmd.type==='attack')audio.play('attack');
+  }
   return r;
 }
 function aimAt(auto=false){
@@ -216,8 +225,8 @@ function useSkill(slot,{instant=false}={}){
   if(!rank){notify(slot===2?'大招将在 4 级解锁':'二技能将在 2 级解锁');return;}
   if(world.player.cooldowns[slot]>.05){notify('技能尚未冷却');return;}
   if(world.player.mp<(s.manaCosts?.[rank-1]??s.mana)){notify('法力不足');return;}
-  if(s.castType==='self'||instant||aimSlot===slot){const target=aimAt(instant);command({type:'cast',slot,...target});aimSlot=null;flashAim=false;}
-  else{aimSlot=slot;flashAim=false;notify(`${s.name}：点击目标位置释放，右键取消`);}
+  if(s.castType==='self'||instant||aimSlot===slot){const target=aimAt(instant);command({type:'cast',slot,...target});aimSlot=null;aimCancel=false;flashAim=false;}
+  else{aimSlot=slot;aimCancel=false;flashAim=false;notify(`${s.name}：点击目标位置释放，右键取消`);}
 }
 function basicAttack(){if(!world)return;aimSlot=null;flashAim=false;const r=command({type:'attack'},{quiet:true});if(r.ok)advanceTutorial('attack');}
 function issueAt(x,y,button='left',touch=false){
@@ -254,9 +263,9 @@ $$('.sk-skill[data-skill]').forEach(btn=>{
   const slot=Number(btn.dataset.skill);
   bindPress(btn,{
     down:()=>{audio.unlock();},
-    drag:(dx,dy)=>{if(!world||!world.player.alive)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
-    up:({dragged,event})=>{if(!world||modalType)return;if(dragged&&aimSlot===slot){command({type:'cast',slot,...pointer});aimSlot=null;}else useSkill(slot,{instant:event.pointerType!=='mouse'});},
-    cancel:()=>{if(aimSlot===slot)aimSlot=null;},
+    drag:(dx,dy)=>{if(!world||!world.player.alive)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=dy<-95&&dx>45;pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
+    up:({dragged,event})=>{if(!world||modalType)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});},
+    cancel:()=>{if(aimSlot===slot){aimSlot=null;aimCancel=false;}},
     key:()=>useSkill(slot)
   });
 });
@@ -551,6 +560,7 @@ function shakeStrengthForPos(pos,nearAmount,farFloor=0){
 function hitShakeAmount(hit,playerId){
   if(!hit)return 0;
   const involvesPlayer=hit.sourceId===playerId||hit.targetId===playerId;
+  if(hit.kind==='ult'&&hit.heroId==='tank')return involvesPlayer?.45:.3;
   if(hit.kind==='skill')return involvesPlayer?.12:.06;
   if(hit.kind==='tower')return hit.targetId===playerId?.1:0;
   if(hit.kind==='basic')return hit.critical&&involvesPlayer?.12:0;
@@ -609,7 +619,16 @@ function updateHUD(){
   if(modalType==='shop'&&Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
   if(modalType==='scoreboard'&&world.time-lastBoard>.5){updateScoreboard();lastBoard=world.time;}
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
-  for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<16){if(fx.kind==='hit')audio.play('hit');else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack');}}
+  for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<18){
+    if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team);}
+    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){audio.play(skillSoundName(fx.heroId,fx.slot),fx.team);if(fx.heroId==='tank'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',fx.team);},650);}
+    else if(fx.vfx==='tank_s1_impact')audio.play('fx_tank_s1_impact',fx.team);
+    else if(fx.vfx==='tank_shield_break')audio.play('fx_tank_shield_break',fx.team);
+    else if(fx.vfx==='mage_passive_burst')audio.play('fx_mage_passive_burst',fx.team);
+    else if(fx.vfx==='mage_s2_burst')audio.play('fx_mage_s2_burst',fx.team);
+    else if(fx.vfx==='mage_ult_wave')audio.play('fx_mage_ult_meteor',fx.team);
+    else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team);
+  }}
   let pendingBanner=null,recentKill=null;
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
@@ -824,7 +843,22 @@ function frame(now){
     if(!frozen)frameHitShake=Math.max(frameHitShake,drainHitShakes());
     if(frameHitShake>0)renderer?.shake?.(frameHitShake);
     const alpha=activeSim?clamp(accumulator*30,0,1):1;
-    const h=getHero(world.player.heroId);const aim=aimSlot!==null?{slot:aimSlot,...pointer,range:h.skills[aimSlot].range,radius:h.skills[aimSlot].radius||1.4}:null;
+    const h=getHero(world.player.heroId);
+    let aim=null;
+    if(aimSlot!==null){
+      const sk=h.skills[aimSlot];
+      let targetId=null;
+      if(sk.castType==='target'){
+        let best=1.75;
+        for(const e of world.entities){
+          if(e.type!=='hero'||!e.alive||e.team===world.player.team||e.invisibleTimer>0||e.visibleTo?.[world.player.team]===false)continue;
+          if(Math.hypot(e.x-world.player.x,e.y-world.player.y)>sk.range+(e.radius||.7))continue;
+          const d=Math.hypot(e.x-pointer.x,e.y-pointer.y);
+          if(d<best){best=d;targetId=e.id;}
+        }
+      }
+      aim={slot:aimSlot,...pointer,range:sk.range,radius:sk.radius||1.4,width:sk.width||0,angle:sk.angle||0,castType:sk.castType||'position',targetId,cancel:aimCancel};
+    }
     renderTime+=dt;
     if(!modalType||renderTime>.1){renderer.draw(world,{aim,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:frozen?0:renderTime,alpha,showRanges:aimSlot!==null});renderTime=0;}
     hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap($('#minimap'),world,renderer);hudTime=0;}
