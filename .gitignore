@@ -7,3 +7,10 @@ node_modules/
 secrets/
 *.pem
 *.key
+
+# Secrets and credentials - never commit
+.env
+.env.*
+secrets/
+*.pem
+*.key
