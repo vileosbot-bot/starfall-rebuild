@@ -185,3 +185,105 @@ test('respect persists after danger clears and blocks fighting until expiry', ()
   w.time = 1.6;
   assert.equal(w._combat(h, safe, { aggression: 1, dive: true }), enemy);
 });
+
+test('lane positions settle at quiet anchors and heroes alternate harassment, trading and farming in a live match', t => {
+  const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
+  const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
+  const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
+  let settled = 0, quiet = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
+  const pokers = new Set();
+  for (let frame = 1; frame <= 4800; frame++) {
+    w.step(.05);
+    if (frame % 4) continue;
+    for (const h of heroes) {
+      const r = records.get(h), target = w.getEntity(h.targetId);
+      if (!h.alive || w.time < 25) { r.quiet = 0; r.poking = false; r.approaching = null; r.inside = null; r.fleeStart = null; continue; }
+      if (h._fleeUntil > w.time && h.hp/h.maxHp < .3 && !r.fleeStart && h.moveTarget) {
+        r.fleeStart = { x: h.x, y: h.y }; r.safe = { ...h.moveTarget };
+      }
+      if (r.fleeStart && dist(h,r.safe)+1 < dist(r.fleeStart,r.safe)) {
+        retreats++; r.fleeStart = null;
+      }
+      if (!(h._fleeUntil > w.time)) r.fleeStart = null;
+      // Heroes update before minions. Check the stop on the next sample, after
+      // the bot has had a decision tick to react to crossing the range boundary.
+      if (h.range >= 4 && target?.type === 'minion' && h._anchor && h._attackOrder) {
+        const gap = dist(h,target)-target.radius;
+        if (r.inside === target.id && gap <= h.range) {
+          rangedApproaches++;
+          if (gap >= h.range-2 && !h.moving) rangedStops++;
+          r.inside = null; r.approaching = null;
+        } else if (gap > h.range && h.moving) {
+          r.approaching = target.id; r.inside = null;
+        } else if (gap <= h.range && r.approaching === target.id) r.inside = target.id;
+      } else { r.inside = null; r.approaching = null; }
+      if (target?.type === 'hero' && h._anchor && h._attackOrder) {
+        r.poking = true; pokers.add(h.id); r.actions.add('harass');
+      } else if (r.poking && h._anchor && target?.type !== 'hero') {
+        releases++; r.poking = false;
+      }
+      if (target?.type === 'minion') r.actions.add('farm');
+      if (target?.type === 'hero' && h._trading && !h._anchor) r.actions.add('trade');
+      if (h._kite && h.moveTarget && h.moving) { r.actions.add('kite'); kites++; }
+      // Allow travel from spawn and after a lane reassignment. Measure the hero's actual
+      // position after a quiet anchor has stayed within a two-unit area for three seconds.
+      if (!h._anchor || h.targetId || w.time-h._lastCombat < 3 || dist(h, MAP.fountains[h.team]) < 15) {
+        r.quiet = 0; continue;
+      }
+      if (!r.quiet || dist(h._anchor,r.center)>2) { r.center = h._anchor; r.quiet = 1; }
+      else r.quiet++;
+      if (r.quiet >= 15) {
+        quiet++;
+        if (dist(h,h._anchor)<=3) settled++;
+      }
+    }
+  }
+  const styles = heroes.map(h => [h.team,h.heroId,[...records.get(h).actions].sort().join('/')]);
+  t.diagnostic(JSON.stringify({ seconds: w.time, quiet, settled, rangedApproaches, rangedStops, retreats, pokers: pokers.size, releases, kites, styles }));
+  assert.ok(w.time >= 180);
+  assert.ok(quiet >= 50 && settled / quiet > .7, 'heroes return to settled anchors between fights');
+  assert.ok(rangedApproaches >= 5 && rangedStops/rangedApproaches > .75, 'ranged farmers stop at attack range');
+  assert.ok(retreats > 0, 'low-health heroes move toward safety');
+  assert.ok(pokers.size >= 2 && releases >= 2, 'multiple heroes harass and then release their targets');
+  assert.ok(kites > 0 && new Set(styles.map(s => s[2])).size >= 3, 'ranged kiting and distinct action sequences occur');
+});
+
+test('same-lane anchor follows 35% of a small wave change and yields space to a ranged harasser', () => {
+  const w = new World({ demo: true, seed: 25 });
+  w._teamTick();
+  const h = w.player, state = { ...w._teams.blue.lanes.mid }, base = state.total/2;
+  const foe = w.entities.find(e => e.team === 'red' && e.heroId === 'marksman');
+  const sense = { close: [], foes: [], adv: 1.1 };
+  const profile = { harass: .55 };
+  w.wave = 2; Object.assign(h,{ x: 0, y: 0, _laneSide: 0 });
+  Object.assign(state,{ allyFront: base, enemyFront: base+2 });
+  w._laneAnchor(h,state,'lane',sense,profile);
+  const first = h._anchorP;
+  state.allyFront += 2; state.enemyFront += 2;
+  w._laneAnchor(h,state,'lane',sense,profile);
+  assert.ok(Math.abs(h._anchorP-first-.7)<1e-8);
+  Object.assign(foe,{ x: 0, y: 0 });
+  Object.assign(h,{ _poker: foe.id, _pokedUntil: 1 });
+  sense.foes = [foe];
+  for (let i=0; i<15; i++) w._laneAnchor(h,state,'lane',sense,profile);
+  assert.ok(h._anchorP < first-4);
+});
+
+test('teams remember a two-hero tower threat, expire it and advance phases on tower losses', () => {
+  const w = new World({ demo: true });
+  w._teamTick();
+  const brain = w._teams.blue, tower = brain.lanes.mid.own;
+  const foes = w.entities.filter(e => e.team === 'red' && e.type === 'hero').slice(0,2);
+  for (const foe of foes) { Object.assign(foe,{ x: tower.x+2, y: tower.y }); foe.visibleTo.blue = true; }
+  w.time = 100; w._teamTick();
+  assert.equal(brain.lanes.mid.attackingHeroes,2);
+  for (const foe of foes) foe.visibleTo.blue = false;
+  w.time = 117.99; w._teamTick(); assert.equal(brain.lanes.mid.threat,4);
+  w.time = 118; w._teamTick(); assert.equal(brain.lanes.mid.threat,0);
+  const towers = w.entities.filter(e => e.type === 'tower');
+  towers[0].alive = false;
+  w.time = 188; w._teamTick(); assert.equal(brain.phase,'lane');
+  w.time = 189; w._teamTick(); assert.equal(brain.phase,'mid');
+  towers.slice(1,5).forEach(e => { e.alive = false; });
+  w.time = 456; w._teamTick(); assert.equal(brain.phase,'late');
+});
