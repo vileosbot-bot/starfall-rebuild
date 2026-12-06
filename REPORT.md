@@ -1,76 +1,40 @@
-# 星陨打磨第 12 轮（UI 路）报告
+# 星陨打磨第 13 轮 · 逻辑路
 
-> 基线 `main ebdebcf`（第 11 轮 PR #27/#28 已合并，全量测试 116 项）。未触碰 Git，未提交、未推送，未修改 `dist/sim.js`。
+已完整读取本轮简报。本轮交付 sim 命中微震瞬时通道及回归测试。原版触发条件、实现定位与验收结果按完成顺序记录。
 
-## 一、原版依据与定位结果
+## 原版触发条件复核
 
-原版只读文件：`/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`（通过 Python 正则检索 `cameraShake`、`setCameraShake`、`镜头震动`、`shake` 定位内联脚本全文）。
+依据为 `~/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html` 的完整内联脚本。第 5773 行包含通用命中分发和 bo，第 5796 行包含投射物条件及距离衰减，第 56 行可查 lm。定位方法为先搜事件分发表，再跟进处理函数及其震动调用，投射物另查 `projectileHit` 传给 `hit` 的条件。
 
-| 项目 | 定位位置（字符偏移） | 原版机制总结 |
-| --- | --- | --- |
-| 默认设置与持久化 | `@1487265`、`@1487775` | 默认表 `dk` 含 `cameraShake: true`，存于 `starfall.settings.v1`；读回按 `typeof e.cameraShake === "boolean"` 校验 |
-| 设置面板位置与文案 | `@1490657`、`@1492436` | 画面分组内「镜头震动」行紧接在「显示帧率」行之后（`画质` → `显示帧率` → `镜头震动`），控件状态随设置同步刷新 |
-| 渲染器开关接线 | `@718369`、`@1952137`、`@1955221`、`@1955434` | 渲染器暴露 `setCameraShake(enabled)` 写入 `rig.shakeEnabled`；创建渲染器、设置变更（`cameraShake !== undefined`）、重建渲染器时均调用 |
-| 镜头震动算法（trauma 模型） | `@670998`、`@673160`、`@675070` | `class WL` 维护 `shakeEnabled`、`trauma (0..1)`、`shakeTime`：`shake(amount)` 在开启时累加并 clamp 至 `1`；`update(dt)` 以二次强度 `d = trauma²` 叠加多频正弦波（X 轴 `61.3/37.1`、Y 轴 `53.7/29.9`、Z 轴滚转 `44.3`），幅度按 `distance * tan(fov/2) * min(1, aspect) / 10.4` 缩放（X×`0.55`、Y×`0.45`、roll×`0.012`），随后线性衰减 |
-| 距离衰减 | `@879816` | VFX 层 `shake(amount, x, y)` 计算事件点与相机焦点的平面距离：`dist <= 12` 为满幅 `1`，`dist >= 32` 衰减为 `0`，中间线性过渡 |
-| 原版关键事件触发分档 | `@856084`、`@857148`/`@857696`、`@860637`、`@832850`/`@833559`/`@835823`/`@836675` | 防御塔摧毁 `0.45`、水晶摧毁 `0.25 -> 0.5` + 余震 `0.15`、玩家阵亡 `0.3`（他方英雄阵亡 `0.15`）、史诗野怪（河道巨龙 `0.2–0.3` / 星陨巨灵 `0.3–0.4`） |
+| 定位锚点 | 实际触发条件 |
+| --- | --- |
+| `const le=`、`function bo(` | 技能基准为 .12，史诗基准为 .4。事件的施放者或目标 ID 等于玩家 ID 时，bo 为真。 |
+| `hit_crit:iD`、`hit_tower:aD` | 通用暴击在 bo 为真时于命中点震 .12。塔命中仅在目标是玩家时震 .1。简报提到的 fx_hit_crit 可定位音效，视觉分发键是 hit_crit。 |
+| `hit_physical:nD`、`hit_magic:sD`、`chijin_s2_dash:jP`、`yeque_s1_dash:FD`、`flash:hD` | 通用物理、法术命中特效本身没有震动。按 unitId 判玩家的 .08 出现在玩家释放位移、闪现时，不能据此认定通用普攻打中玩家或玩家暴击固定震 .08。 |
+| `chijin_s1_slash:WP`、`chijin_ult_start:qP`、`panyue_ult_land:TD` | 赤烬一技能按 bo 取 .12/.06，大招起手取 .3/.15。磐岳大招落地取 .45/.3。非玩家相关技能也可能震 .06。字面值 .2 出现在 monster_slain:DP 的 abyss_drake 分支，深渊龙阵亡后延迟 1.7 秒触发。 |
+| 投射物表 `xingli_s1`、`fengling_s1`、`yeque_s2` | 目标为玩家，或同队投射物命中英雄时，三种技能弹体分别震 .08、.12、.06。此处 .06 同样与暴击无关。 |
+| `focusDist`、`shake(t,e,s)` | 按事件点到相机焦点的平面距离衰减。12 以内满幅，32 及以上归零，中段系数为 (32−距离)/20。 |
 
-## 二、本轮实现与改动文件/行号
+本轮依简报约定输出命中分类与坐标，原版幅度仅供 UI 对照。
 
-本轮修改文件：白名单内 `dist/app.js`、`dist/render3d.js`、`dist/render.js`、`tests/camera-shake.test.mjs`（新建）、`REPORT.md`，以及已提前说明理由的最小同步文件 `tests/visual.test.mjs`。
+## 实现
 
-1. **`dist/app.js`**
-   - `L30-L46`：`DEFAULT_SETTINGS` 新增 `cameraShake: true`；读取 `sf-rebuild-settings` 时按 `typeof saved.cameraShake === 'boolean'` 校验回默认。
-   - `L62`：`saveSettings()` 新增 `renderer?.setCameraShake?.(settings.cameraShake)`，保证开关切换与「恢复默认」实时同步至当前渲染器。
-   - `L147-L161`：`makeRenderer()` 在 WebGL2 (`Renderer3D`) 与 Canvas2D 回退 (`Renderer`) 创建时均调用 `r.setCameraShake?.(settings.cameraShake)`；`startMatch()` 复用渲染器时再次同步 `settings.cameraShake`。
-   - `L540-L545`、`L581-L604`：新增 `shakeStrengthForPos(pos, nearAmount, farFloor)`，在 `updateHUD()` 事件处理中按原版事件口径分档触发克制震动（衰减速率 `1.5/s`，0.33–0.43s 归零）：
-     - 水晶摧毁（`victory`）：`0.65`（全图可感，实测约 `0.43s` 归零、首帧位移 3D `5.26px` / 2D `4.51px`）
-     - 防御塔摧毁（`tower`）：近处 `0.52`、远处轻震 `0.26`（`12..32` 距离衰减，实测约 `0.35s` 归零、首帧位移 3D `3.30px` / 2D `2.83px`）
-     - 史诗野怪击杀（`announce/epic_slain`）：星陨巨灵近处 `0.55` / 河道巨龙近处 `0.48`、远处轻震 `0.24`（约 `0.32–0.37s` 归零）
-     - 玩家阵亡（`kill` 且 `victimId === player.id`）：`0.48`（实测约 `0.33s` 归零、首帧位移 3D `2.79px` / 2D `2.39px`）
-     - 附近他方英雄阵亡（`kill`）：近处 `0.25`（按 `12..32` 距离衰减至 `0`）
-   - `L625-L648`：`openSettings()` 在「显示帧率」行之后紧接新增「镜头震动」开关（`#setting-camera-shake`，默认开）；`syncControls()` 与复选框变更监听接入 `cameraShake`；「恢复默认」通过解构 `DEFAULT_SETTINGS` 自动将 `cameraShake` 复位为 `true` 并刷新控件、渲染器与本地存储。
-   - `L804`：`window.__starfall.advance()` 在确定性截图路径末尾调用 `renderer.clearShake?.()`，确保冻结基线快照不受历史事件残留震动干扰。
-2. **`dist/render3d.js`**
-   - `L12`、`L36-L54`：导出 `SHAKE_DECAY = 1.5` 与纯函数 `stepCameraShake(state, dt, unit)`（二次强度 `trauma²` + 多频正弦波 + 线性衰减至零）。
-   - `L215`：构造函数初始化 `this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } }`。
-   - `L309-L360`：`resize()` 二分求焦距时屏蔽临时震动偏移；`_updateCamera()` 仅将 `shakeOffset` 叠加到视图相机 `eye`/目标点与轻微 `roll`（不改动 `this.camera` 逻辑坐标，零震动时与原矩阵完全一致）；实现 `cameraShakeEnabled`、`setCameraShake(enabled)`、`getCameraShake()`、`clearShake()`、`getCameraShakeOffset()`、`shake(amount, x, y)`（支持 `12..32` 距离衰减）及 `_stepShake(dt)`；关闭开关立即清空残留震动。
-   - `L369`、`L416`：`resetCamera()` 重置震动状态；`draw()` 每帧在 `_updateCamera()` 前推进 `_stepShake(dt)`。
-3. **`dist/render.js`（2D 回退路径同步覆盖）**
-   - `L7`、`L79`、`L95-L133`、`L240`：同步实现与 3D 渲染器同名同语义的 `setCameraShake(enabled)`、`getCameraShake()`、`cameraShakeEnabled`、`shake(amount, x, y)`、`clearShake()`、`getCameraShakeOffset()` 与 `_stepShake(dt)`；仅在 `worldToScreen` / `screenToWorld` 中叠加/反算屏幕偏移，不改动 `this.camera` 逻辑坐标。
-4. **`tests/camera-shake.test.mjs`（新建）**
-   - 共 4 项回归测试：纯数学衰减与关闭归零单测、`Renderer3D`/`Renderer` 双渲染器接口与距离衰减单测、`dist/app.js` 契约单测，以及 WebGL2 + Canvas2D 端到端浏览器实测（默认开、实时开关、恢复默认、关闭零偏移、开启非零偏移并衰减归零、四档视口布局与真点击校验）。
-5. **`tests/visual.test.mjs`（最小同步 3 处）**
-   - **改动理由**：第 11 轮新增的 `settings r11` 用例在 `L1217`（新用户默认设置 `deepEqual`）、`L1322`（恢复默认落盘 `deepEqual`）与 `L1381`（断言设置行总数等于 `10`）固定断言第 11 轮尚未加入 `cameraShake` 时的 10 项设置。本轮按任务补齐 `cameraShake: true` 后，仅对上述 3 处做最小同步（加入 `cameraShake: true`，设置行数从 `10` 更新为 `11`）。
+已保存 `dist/sim.js`。World 构造时提供空数组，每次 step 在提前返回条件之前换成新数组。伤害通过有效性检查并结算护盾、生命后，按目标当时的坐标写入六字段记录。全额护盾也算命中，无敌、隐身等拒绝结算的攻击不产生记录。技能、普攻和塔击共用一次写入，避免技能或暴击打中玩家时重复。被动附伤、反伤和灼烧不会额外推送。
 
-## 三、四档视口实测（设置面板「镜头震动」行）
+普通英雄沿用出手时的暴击结果，射手保留弹体命中时的原判定，把同一布尔值传给伤害结算。通道独立于播报，UI 可用 `splice(0)` 消费。
 
-在 `960×540`、`1280×720`、`844×390`、`800×600` 四档视口下，分别对**主菜单「设置」**与**局内「暂停与设置」**实测弹窗边界、横向溢出、行顺序（紧随「显示帧率」之后）、中心点命中（`elementFromPoint` 无遮挡）以及真实点击翻转开关：
+## 回归
 
-| 视口 | 形态 | 弹窗外框（`w×h`） | `.modal-body` 可视高 / 内容高 | 「镜头震动」行（`w×h @ x,y`） | 命中与实点结果 |
-| --- | --- | --- | --- | --- | --- |
-| `960×540` | 主菜单设置 | `720×497` | `326 / 839` | `666×68 @ 147,291` | `hit=true`，无遮挡无错位，点击翻转正常 |
-| `960×540` | 局内暂停设置 | `720×497` | `326 / 871` | `666×68 @ 147,291` | `hit=true`，点击实时同步渲染器状态 |
-| `1280×720` | 主菜单设置 | `720×662` | `491 / 839` | `666×68 @ 307,464` | `hit=true`，无遮挡无错位，点击翻转正常 |
-| `1280×720` | 局内暂停设置 | `720×662` | `491 / 871` | `666×68 @ 307,464` | `hit=true`，点击实时同步渲染器状态 |
-| `844×390` | 主菜单设置 | `720×370` | `255 / 727` | `686×61 @ 79,211` | `hit=true`，矮横屏滚动可达、零横向溢出 |
-| `844×390` | 局内暂停设置 | `720×370` | `255 / 759` | `686×61 @ 79,211` | `hit=true`，点击实时同步渲染器状态 |
-| `800×600` | 主菜单设置 | `720×552` | `381 / 839` | `666×68 @ 67,349` | `hit=true`，无遮挡无错位，点击翻转正常 |
-| `800×600` | 局内暂停设置 | `720×552` | `381 / 871` | `666×68 @ 67,349` | `hit=true`，点击实时同步渲染器状态 |
+已新增 `tests/hit-shake.test.mjs` 六项用例，覆盖施法命中与逐步清空、普通与必暴普攻、射手弹体暴击取样次数与落点、玩家受击与播报隔离、塔击护盾与无敌、小兵普攻过滤。
 
-## 四、验证记录
+专项测试已通过，6 项通过，0 失败、0 跳过。
 
-- `npm run check`：通过（退出码 0，全部 12 个 `dist/*.js` 模块语法校验通过；续跑复验通过）。
-- `node --test tests/camera-shake.test.mjs`：**4 / 4 通过**（WebGL2 首帧位移：防御塔 `3.30px/0.35s`、玩家阵亡 `2.79px/0.33s`、水晶 `5.26px/0.43s`；Canvas2D 首帧位移：防御塔 `2.83px/0.35s`、玩家阵亡 `2.39px/0.33s`、水晶 `4.51px/0.43s`）。
-- 全量 `npm test`：**120 / 120 通过**（总计 `120` 项，通过 `120`，失败 `0`，跳过 `0`，取消 `0`，退出码 0，耗时 `1691434ms` / 约 `28m12s`；原基线 116 项 + 本轮新增 `tests/camera-shake.test.mjs` 4 项，含 `tests/visual.test.mjs` 全部用例与 `settings r11` 3 档视口校验均通过）。
-  - 视觉回归基线数值：
-    - `title`：`mean diff 0.08`，`changed pixels 0.00%`
-    - `select`：`mean diff 0`，`changed pixels 0.00%`
-    - `spawn`：`mean diff 0.452`，`changed pixels 0.46%`
-    - `river`：`mean diff 1.255`，`changed pixels 1.13%`
-    - `dead`：`mean diff 0.588`，`changed pixels 0.32%`
+`npm run check` 已通过，12 个 dist 模块语法检查成功。
 
-## 五、未修差异
+## 文件定位与联调边界
 
-- 原版部分英雄单技能/暴击微震（`0.06–0.12`）未在本轮一并接入，本轮聚焦核心宏观战斗事件（防御塔/水晶摧毁、玩家阵亡、史诗野怪击杀与附近英雄击杀），避免高频普攻/小技能造成画面晃动疲劳。
-- 原版设置弹窗采用分组标题（对战辅助 / 画面 / 声音），本地沿用既有单列设置面板样式；「镜头震动」已严格置于「显示帧率」行之后。
+- `dist/sim.js:2729` 初始化通道，`:3806` 在 step 入口重置。`:3183` 接收现成的暴击结果，`:3209–3213` 筛选并记录命中，`:3391–3392` 和 `:3403` 保留并传递射手落点判定。
+- `tests/hit-shake.test.mjs:20、29、39、54、66、79` 为六个回归入口。`REPORT.md:1` 起为本轮全新报告。
+- `skillRanks` 与原版 `lm()` 在 1–15 级的曲线一致，大招在 4/8/12 级升级。暴击基础值为 0 概率、2 倍伤害，暴击装提供 +15%/+30% 概率。上述数值和技能冷却沿用现状。
+- 第 12 轮的 victory（.65）、tower、epic_slain、kill 宏观震动继续由 UI 处理。本轮仅交付 sim 数据。逐命中幅度、相机距离衰减及实际画面由 UI 路消费时验证。
+- 消费时序要覆盖同步施法和补步。当前 `dist/app.js:196` 可在两步之间同步执行施法，`:784` 每个画面最多运行五步。UI 若仅在补步循环结束后读取一次，下一步的重置可能覆盖尚未消费的命中。

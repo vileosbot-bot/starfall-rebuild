@@ -2726,7 +2726,7 @@ function skillValue(def, name, rank) {
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
-    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.winner = null;
+    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.hitShakes = []; this.winner = null;
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
     this._superAnnounced = new Set();
@@ -3180,7 +3180,7 @@ export class World {
     this._effect('ring', center, { team: h.team, radius, life: duration, color: h.color, zone: style, followId: follow ? h.id : undefined });
     if (this._zones.length > 64) this._zones.shift();
   }
-  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false) {
+  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false) {
     if (this.winner && target.type === 'core') return 0;
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
     const structure = target.type === 'tower' || target.type === 'core';
@@ -3206,6 +3206,11 @@ export class World {
     }
     const shield = Math.min(target.shield, amount); target.shield -= shield;
     const hpDamage = Math.min(target.hp, Math.max(0, amount - shield)); target.hp = Math.max(0, target.hp - (amount - shield));
+    const skillHit = reason === 'skill' && source?.type === 'hero';
+    if (skillHit || (reason === 'attack' && source && (critical || target.isPlayer))) {
+      const kind = skillHit ? 'skill' : source.type === 'tower' ? 'tower' : 'basic';
+      this.hitShakes.push({ x: target.x, y: target.y, kind, critical: kind === 'basic' && critical, sourceId: source.id, targetId: target.id });
+    }
     target.lastHitTime = this.time; target._lastAttackerId = source?.id;
     if (target.type === 'hero') {
       this._cancelRecall(target); target._lastCombat = this.time;
@@ -3383,7 +3388,8 @@ export class World {
       if (target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target)) return;
       raw = source.ad;
       if (!structure) {
-        if (source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance)) raw *= source.critDamage;
+        critical = source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance);
+        if (critical) raw *= source.critDamage;
         if (source._passiveStacks >= 5 && source._passiveUntil > this.time) raw += 20 + source.level * 4;
         source._critUntil = 0;
       }
@@ -3394,7 +3400,7 @@ export class World {
     // Capture the third hit's damage before a last hit can level the attacker or thorns can kill it.
     const shieldDamage = shield && source._passiveHits === shield.hits - 1 ? source.maxHp * shield.hpRatio : 0;
     if (heavyAxe) raw += heavyAxe.damage + source.ad * heavyAxe.adRatio;
-    this._damage(source, target, raw, dtype, 'attack');
+    this._damage(source, target, raw, dtype, 'attack', false, critical);
     if (shieldDamage) this._damage(source, target, shieldDamage, 'magic', 'passive');
     if (heavyAxe && source.alive) {
       source._empoweredUntil = 0;
@@ -3797,6 +3803,7 @@ export class World {
     }
   }
   step(delta) {
+    this.hitShakes = [];
     if (!Number.isFinite(delta) || delta <= 0 || this.paused) return;
     const dt = Math.min(delta, .05); this._advanceEffects(dt);
     if (this.winner) return;
