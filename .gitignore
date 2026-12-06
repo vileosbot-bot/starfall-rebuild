@@ -1,2 +1,9 @@
 node_modules/
 *.log
+
+# Secrets and credentials - never commit
+.env
+.env.*
+secrets/
+*.pem
+*.key
