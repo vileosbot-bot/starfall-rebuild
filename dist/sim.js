@@ -3702,7 +3702,8 @@ export class World {
     const destroyed = this._buildings.filter(b => b.type === 'tower' && !b.alive).length;
     for (const team of TEAMS) {
       const brain = this._teams[team], enemy = OTHER[team];
-      const heroes = live.filter(e => e.type === 'hero' && e.team === team);
+      const roster = this.entities.filter(e => e.type === 'hero' && e.team === team);
+      const heroes = roster.filter(h => h.alive);
       const foes = live.filter(e => e.type === 'hero' && e.team === enemy);
       const visible = foes.filter(e => e.visibleTo[team]);
       const advantage = heroes.length - foes.length;
@@ -3780,7 +3781,8 @@ export class World {
           h._defendLane = l.lane; h._defendUntil = this.time + 6; assigned.add(h);
         }
       }
-      for (const h of heroes) {
+      // Base assignments cover the roster so a respawn between team ticks has a lane.
+      for (const h of roster) {
         if (h._defendUntil > this.time && !brain.lanes[h._defendLane].threat) h._defendUntil = 0;
         const home = h.lane === 'jungle' ? 'mid' : h.lane;
         const squad = brain.squad && (h.lane === 'jungle' || h.lane === 'mid');
