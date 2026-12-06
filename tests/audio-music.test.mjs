@@ -1,0 +1,358 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  GameAudio,
+  CHORD_PROGRESSION,
+  MELODY_NOTES,
+  ARP_PATTERNS,
+  midiToFreq
+} from '../dist/audio.js';
+
+function makeParam(initial = 0) {
+  return {
+    value: initial,
+    targets: [],
+    cancelledAt: [],
+    setValueAtTime(v) { this.value = v; },
+    cancelScheduledValues(t) { this.cancelledAt.push(t); },
+    setTargetAtTime(v, t, tc) { this.value = v; this.targets.push([v, t, tc]); },
+    exponentialRampToValueAtTime(v) { this.peak = Math.max(this.peak || 0, v); }
+  };
+}
+
+function createFakeAudioEnv() {
+  const created = { gains: [], oscillators: [], sources: [], filters: [], delays: [], compressors: [] };
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 1;
+      this.sampleRate = 44100;
+      this.destination = { kind: 'destination' };
+    }
+    async resume() { this.state = 'running'; }
+    createGain() {
+      const node = { kind: 'gain', gain: makeParam(1), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {} };
+      created.gains.push(node);
+      return node;
+    }
+    createDelay(maxDelayTime = 1) {
+      const node = { kind: 'delay', maxDelayTime, delayTime: makeParam(0), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {} };
+      created.delays.push(node);
+      return node;
+    }
+    createDynamicsCompressor() {
+      const node = { kind: 'compressor', threshold: makeParam(-24), knee: makeParam(30), ratio: makeParam(12), attack: makeParam(.003), release: makeParam(.25), connections: [], connect(dest) { this.connections.push(dest); } };
+      created.compressors.push(node);
+      return node;
+    }
+    createBiquadFilter() {
+      const node = { kind: 'filter', type: 'lowpass', frequency: makeParam(350), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {} };
+      created.filters.push(node);
+      return node;
+    }
+    createBuffer(channels, length) {
+      const data = new Float32Array(length);
+      return { channels, length, getChannelData() { return data; } };
+    }
+    createOscillator() {
+      const node = { kind: 'oscillator', type: 'sine', frequency: makeParam(440), connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {}, start(t) { this.startedAt = t; }, stop(t) { this.stoppedAt = t; } };
+      created.oscillators.push(node);
+      return node;
+    }
+    createBufferSource() {
+      const node = { kind: 'bufferSource', buffer: null, connections: [], connect(dest) { this.connections.push(dest); }, disconnect() {}, start(t) { this.startedAt = t; }, stop(t) { this.stoppedAt = t; } };
+      created.sources.push(node);
+      return node;
+    }
+  }
+  return { FakeAudioContext, created };
+}
+
+function makeSpiedAudio() {
+  const audio = new GameAudio();
+  const tones = [];
+  const noises = [];
+  audio.ctx = { state: 'running', currentTime: 10 };
+  audio.master = { gain: makeParam(.8 * .38) };
+  audio.sfxGain = { gain: makeParam(.9) };
+  audio.musicGain = { gain: makeParam(.5) };
+  audio.noiseBuffer = {};
+  audio._tone = (...args) => tones.push(args);
+  audio._noise = (...args) => noises.push(args);
+  return { audio, tones, noises };
+}
+
+test('aT 16-bar chord progression, oT melody, I1 arp patterns, and midiToFreq match reference data', () => {
+  const expectedAT = [
+    { bass: 41, pad: [57, 60, 64, 67] },
+    { bass: 41, pad: [55, 59, 62, 67] },
+    { bass: 40, pad: [55, 59, 62, 64] },
+    { bass: 45, pad: [55, 59, 60, 64] },
+    { bass: 41, pad: [57, 60, 64, 67] },
+    { bass: 43, pad: [55, 59, 62, 64] },
+    { bass: 45, pad: [55, 59, 60, 64] },
+    { bass: 40, pad: [55, 60, 62, 64] },
+    { bass: 38, pad: [53, 57, 60, 64] },
+    { bass: 40, pad: [55, 59, 62, 64] },
+    { bass: 41, pad: [57, 59, 60, 64] },
+    { bass: 43, pad: [59, 62, 64, 67] },
+    { bass: 38, pad: [53, 57, 60, 64] },
+    { bass: 40, pad: [55, 59, 62, 64] },
+    { bass: 41, pad: [57, 60, 64, 67] },
+    { bass: 43, pad: [55, 60, 62, 67] }
+  ];
+  assert.equal(CHORD_PROGRESSION.length, 16);
+  for (let i = 0; i < 16; i++) {
+    assert.deepEqual(CHORD_PROGRESSION[i], expectedAT[i], `bar ${i} bass/pad matches original aT`);
+  }
+  assert.equal(MELODY_NOTES.length, 48);
+  assert.deepEqual(MELODY_NOTES[0], [0, 74, 2, .8]);
+  assert.deepEqual(MELODY_NOTES[47], [126, 72, 2, .55]);
+  assert.deepEqual(ARP_PATTERNS, [
+    [0, 1, 2, 3, 2, 1, 2, 3],
+    [0, 2, 1, 3, 0, 2, 3, 1],
+    [3, 2, 1, 0, 1, 2, 3, 2]
+  ]);
+  assert.equal(midiToFreq(69), 440);
+  assert.ok(Math.abs(midiToFreq(57) - 220) < 1e-9);
+  assert.ok(Math.abs(midiToFreq(60) - 261.6255653) < 1e-5);
+});
+
+test('step duration matches 66 BPM eighth-note for menu and 108 BPM sixteenth-note for battle', () => {
+  const audio = new GameAudio();
+  assert.equal(audio.track, 'menu');
+  assert.ok(Math.abs(audio.stepDur() - 60 / 66 / 2) < 1e-12, 'menu stepDur = 60/66/2');
+  assert.ok(Math.abs(audio.stepDur('battle') - 60 / 108 / 4) < 1e-12, 'battle stepDur = 60/108/4');
+  audio.setTrack('battle');
+  assert.equal(audio.track, 'battle');
+  assert.ok(Math.abs(audio.stepDur() - 60 / 108 / 4) < 1e-12);
+  audio.setTrack('menu');
+  assert.equal(audio.track, 'menu');
+  assert.ok(Math.abs(audio.stepDur() - 60 / 66 / 2) < 1e-12);
+});
+
+test('menu track schedules pad, bass, fifth bass, arp (from bar 5), and bell/flute melody across 16 bars with zero drums', () => {
+  const { audio, tones, noises } = makeSpiedAudio();
+  const s = audio.stepDur('menu');
+  const perStep = [];
+  for (let step = 0; step < 128; step++) {
+    const before = tones.length;
+    audio.update();
+    perStep.push(tones.slice(before));
+    audio.ctx.currentTime += s;
+  }
+
+  assert.equal(noises.length, 0, 'menu track emits zero drum noise');
+  assert.equal(tones.filter(t => t[5] === 50 && t[0] === 150).length, 0, 'menu track emits zero kick drums');
+  assert.ok(tones.every(t => t[6] === 'music'), 'all scheduled menu notes target music bus');
+
+  // Pad & root bass at bar starts (steps 0, 8, 16, ..., 120)
+  for (let bar = 0; bar < 16; bar++) {
+    const stepTones = perStep[bar * 8];
+    const chord = CHORD_PROGRESSION[bar];
+    const rootBass = stepTones.find(t => Math.abs(t[0] - midiToFreq(chord.bass)) < 1e-3 && Math.abs(t[1] - s * 7) < 1e-6);
+    assert.ok(rootBass, `bar ${bar} triggers root bass (MIDI ${chord.bass}) lasting 7 steps`);
+    for (const midi of chord.pad) {
+      const padTone = stepTones.find(t => Math.abs(t[0] - midiToFreq(midi)) < 1e-3 && t[1] > s * 3.5);
+      assert.ok(padTone, `bar ${bar} triggers pad note MIDI ${midi}`);
+    }
+  }
+
+  // Fifth bass on odd bars (1,3,5,7,9,11,13) at step 4, half velocity of root bass
+  for (let bar = 1; bar < 15; bar += 2) {
+    const stepTones = perStep[bar * 8 + 4];
+    const fifth = stepTones.find(t => Math.abs(t[0] - midiToFreq(CHORD_PROGRESSION[bar].bass + 7)) < 1e-3 && Math.abs(t[1] - s * 3) < 1e-6);
+    assert.ok(fifth, `odd bar ${bar} beat 5 triggers fifth bass (bass+7)`);
+    assert.ok(Math.abs(fifth[3] - .08) < 1e-6, 'fifth bass has half level of root bass');
+  }
+
+  // Arp starts at bar 4 (5th bar), not before
+  for (let step = 0; step < 32; step++) {
+    const arpInEarly = perStep[step].filter(t => Math.abs(t[1] - .42) < 1e-6);
+    assert.equal(arpInEarly.length, 0, `no arp in early step ${step} of cycle 0`);
+  }
+  let arpCount = 0;
+  for (let bar = 4; bar < 16; bar++) {
+    const pat = ARP_PATTERNS[(bar >> 2) % ARP_PATTERNS.length];
+    for (let r = 0; r < 8; r++) {
+      const expectedFreq = midiToFreq(CHORD_PROGRESSION[bar].pad[pat[r]] + 12);
+      const expectedLevel = (r % 2 === 0 ? .55 : .38) * .11;
+      const hit = perStep[bar * 8 + r].find(t => Math.abs(t[0] - expectedFreq) < 1e-3 && Math.abs(t[1] - .42) < 1e-6);
+      assert.ok(hit, `bar ${bar} step ${r} triggers expected arp pitch`);
+      assert.ok(Math.abs(hit[3] - expectedLevel) < 1e-6, `bar ${bar} step ${r} has alternating accent`);
+      arpCount++;
+    }
+  }
+  assert.equal(arpCount, 96, 'bars 4..15 trigger 96 arpeggio notes');
+
+  // Cycle 0 melody plays all 48 notes as bell (triangle at original MIDI)
+  for (const [step, midi] of MELODY_NOTES) {
+    const bell = perStep[step].find(t => Math.abs(t[0] - midiToFreq(midi)) < 1e-3 && t[2] === 'triangle' && t[1] >= .85 - 1e-6);
+    assert.ok(bell, `cycle 0 step ${step} plays bell melody MIDI ${midi}`);
+  }
+
+  // Cycle 1 melody switches to flute (sine one octave lower: midi - 12)
+  const cycle1Start = tones.length;
+  for (let step = 0; step < 8; step++) {
+    audio.update();
+    audio.ctx.currentTime += s;
+  }
+  const cycle1Bar0 = tones.slice(cycle1Start);
+  const fluteFirst = cycle1Bar0.find(t => Math.abs(t[0] - midiToFreq(MELODY_NOTES[0][1] - 12)) < 1e-3 && t[2] === 'sine');
+  assert.ok(fluteFirst, 'cycle 1 alternates melody to low-octave sine flute');
+});
+
+test('battle track schedules all melodic layers plus kick, snare, and highpass hi-hat across 16 bars', () => {
+  const { audio, tones, noises } = makeSpiedAudio();
+  audio.setTrack('battle');
+  // Bypass initial crossfade attenuation to inspect steady-state amplitudes cleanly
+  audio.trackFadeDur = 0;
+  const s = audio.stepDur('battle');
+  const stepTones = [];
+  const stepNoises = [];
+  for (let step = 0; step < 256; step++) {
+    const t0 = tones.length, n0 = noises.length;
+    audio.update();
+    stepTones.push(tones.slice(t0));
+    stepNoises.push(noises.slice(n0));
+    audio.ctx.currentTime += s;
+  }
+
+  assert.ok(tones.every(t => t[6] === 'music'), 'all battle tones target music bus');
+  assert.ok(noises.every(n => n[4] === 'music'), 'all battle drum noises target music bus');
+
+  // Kicks: every beat (r % 4 === 0) => 64 kicks in 16 bars, 150 -> 50Hz sine 0.18s
+  let kicks = 0, snares = 0, hats = 0;
+  for (let step = 0; step < 256; step++) {
+    const r = step & 15;
+    const stepKicks = stepTones[step].filter(t => t[0] === 150 && t[5] === 50 && t[2] === 'sine' && Math.abs(t[1] - .18) < 1e-6);
+    assert.equal(stepKicks.length, r % 4 === 0 ? 1 : 0, `kick at battle step ${step}`);
+    kicks += stepKicks.length;
+
+    const stepSnares = stepNoises[step].filter(n => Math.abs(n[0] - .12) < 1e-6 && n[5] === 'bandpass');
+    assert.equal(stepSnares.length, (r === 4 || r === 12) ? 1 : 0, `snare at battle step ${step}`);
+    snares += stepSnares.length;
+
+    const stepHats = stepNoises[step].filter(n => n[0] >= .03 && n[0] <= .05 && n[5] === 'highpass');
+    const expectHat = (r % 2 === 0 || r === 7 || r === 15) ? 1 : 0;
+    assert.equal(stepHats.length, expectHat, `hi-hat at battle step ${step}`);
+    hats += stepHats.length;
+  }
+  assert.equal(kicks, 64, '64 beat kicks across 16 bars');
+  assert.equal(snares, 32, '32 backbeat snares across 16 bars');
+  assert.equal(hats, 160, '160 highpass hi-hats across 16 bars');
+
+  // Pad, bass, arp, melody all active in battle cycle
+  const battleArps = tones.filter(t => Math.abs(t[1] - .28) < 1e-6 && t[2] === 'triangle');
+  assert.equal(battleArps.length, 96, 'battle track triggers 96 arpeggio notes in bars 4..15');
+  for (const [step8, midi] of MELODY_NOTES) {
+    const hit = stepTones[step8 * 2].find(t => Math.abs(t[0] - midiToFreq(midi)) < 1e-3 && t[2] === 'triangle' && t[1] >= .55 - 1e-6);
+    assert.ok(hit, `battle eighth-grid step ${step8 * 2} plays melody MIDI ${midi}`);
+  }
+});
+
+test('musicEnabled defaults to true, setMusic toggles scheduling, and musicVolume=0 suppresses scheduling', () => {
+  const { audio, tones, noises } = makeSpiedAudio();
+  assert.equal(audio.musicEnabled, true, 'GameAudio defaults musicEnabled to true');
+
+  const s = audio.stepDur();
+  audio.update();
+  assert.ok(tones.length > 0, 'schedules music immediately by default when unlocked');
+
+  // Disable music -> no scheduling
+  audio.setMusic(false);
+  const countAfterDisable = tones.length + noises.length;
+  audio.ctx.currentTime += s * 4;
+  audio.update();
+  assert.equal(tones.length + noises.length, countAfterDisable, 'setMusic(false) stops update() from scheduling');
+
+  // Re-enable -> resumes immediately
+  audio.setMusic(true);
+  audio.ctx.currentTime += s;
+  audio.update();
+  assert.ok(tones.length > countAfterDisable, 'setMusic(true) resumes scheduling');
+
+  // Zero music volume -> no scheduling; restoring volume resumes
+  audio.setVolumes({ music: 0 });
+  const countAtZero = tones.length + noises.length;
+  audio.ctx.currentTime += s * 4;
+  audio.update();
+  assert.equal(tones.length + noises.length, countAtZero, 'musicVolume=0 suppresses scheduling');
+
+  audio.setVolumes({ music: .5 });
+  audio.ctx.currentTime += s;
+  audio.update();
+  assert.ok(tones.length > countAtZero, 'restoring musicVolume resumes scheduling');
+});
+
+test('major SFX duck musicGain and recover; spatial delay and track crossfade wire cleanly', async () => {
+  const { FakeAudioContext, created } = createFakeAudioEnv();
+  const prevAC = globalThis.AudioContext;
+  globalThis.AudioContext = FakeAudioContext;
+  try {
+    const audio = new GameAudio();
+    audio.setVolumes({ master: .8, sfx: .9, music: .6 });
+    assert.equal(await audio.unlock(), true);
+
+    // Spatial feedback delay chain wired off musicGain while preserving musicGain -> master at [0]
+    assert.equal(audio.musicGain.connections[0], audio.master, 'dry music routes directly to master');
+    assert.equal(created.delays.length, 1, 'creates feedback delay node');
+    assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 66) * .75) < 1e-6, 'menu delayTime = dotted eighth at 66 BPM');
+    assert.equal(audio.musicDelayLp.type, 'lowpass');
+    assert.equal(audio.musicDelayLp.frequency.value, 2600);
+    assert.ok(audio.musicGain.connections.includes(audio.musicDelay), 'musicGain feeds spatial delay');
+    assert.ok(audio.musicDelayWet.connections.includes(audio.master), 'delay wet send routes to master');
+
+    // Start menu music so active music voices exist
+    audio.update();
+    assert.ok(audio.musicActive.size > 0, 'tracks active music voices for crossfade');
+
+    // Small SFX does NOT duck musicGain
+    audio.musicGain.gain.targets.length = 0;
+    audio.play('ui');
+    assert.equal(audio.musicGain.gain.targets.length, 0, 'ui click does not duck music');
+
+    // Major SFX ('kill', 'tower', 'ann_first_blood', 'victory', 'defeat') duck and recover musicGain
+    for (const [key, expectedRatio] of [['kill', .65], ['tower', .65], ['ann_first_blood', .65], ['victory', .6], ['defeat', .6]]) {
+      audio.ctx.currentTime += 2;
+      audio.musicGain.gain.targets.length = 0;
+      const tNow = audio.ctx.currentTime;
+      audio.play(key);
+      const targets = audio.musicGain.gain.targets;
+      assert.equal(targets.length, 2, `${key} schedules duck-down and recovery targets on musicGain`);
+      const [downVal, downT, downTc] = targets[0];
+      const [upVal, upT, upTc] = targets[1];
+      assert.ok(Math.abs(downVal - .6 * expectedRatio) < 1e-6, `${key} lowers musicGain by 35-40%`);
+      assert.equal(downT, tNow, `${key} ducks immediately`);
+      assert.ok(downTc <= .05, `${key} fast duck attack`);
+      assert.ok(Math.abs(upVal - .6) < 1e-6, `${key} restores musicGain to full musicVolume`);
+      assert.ok(upT > downT && upT <= downT + .6, `${key} schedules recovery after brief hold`);
+      assert.ok(upTc <= .35, `${key} recovers smoothly within 0.35s time constant`);
+    }
+
+    // Switching track crossfades out active menu voices and updates delay time for battle
+    const activeBeforeSwitch = [...audio.musicActive];
+    assert.ok(activeBeforeSwitch.length > 0);
+    audio.setTrack('battle');
+    assert.equal(audio.track, 'battle');
+    assert.equal(audio.musicActive.size, 0, 'previous track voices cleared after fade-out scheduling');
+    assert.ok(activeBeforeSwitch.every(e => e.gain.gain.targets.length > 0), 'previous track voices fade out via setTargetAtTime');
+    assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 108) * .75) < 1e-6, 'battle delayTime updates to dotted eighth at 108 BPM');
+  } finally {
+    if (prevAC === undefined) delete globalThis.AudioContext;
+    else globalThis.AudioContext = prevAC;
+  }
+});
+
+test('app.js defaults music to true while preserving explicit saved false and wiring track switches', () => {
+  const app = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'dist', 'app.js'), 'utf8');
+  assert.match(app, /DEFAULT_SETTINGS\s*=\s*\{[^}]*music:true/, 'DEFAULT_SETTINGS sets music:true');
+  assert.match(app, /music:typeof saved\.music==='boolean'\?saved\.music:DEFAULT_SETTINGS\.music/, 'preserves explicit saved music=false without overwriting');
+  assert.match(app, /<strong>背景音乐<\/strong><small>默认开启[^<]*关闭<\/small>/, 'settings modal copy explains default-on and toggleable');
+  assert.match(app, /audio\.setTrack\('battle'\)/, 'startMatch switches to battle track');
+  assert.match(app, /audio\.setTrack\('menu'\)/, 'return/settlement switches back to menu track');
+  assert.match(app, /addEventListener\('pointerdown',unlockAudio/, 'first pointer gesture unlocks audio on title screen');
+  assert.match(app, /addEventListener\('keydown',unlockAudio/, 'first key gesture unlocks audio on title screen');
+});

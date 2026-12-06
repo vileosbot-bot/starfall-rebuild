@@ -27,7 +27,7 @@ const skillDisplay = {
 };
 const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
-const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:false,muted:false,quality:'high',showFps:false,cameraShake:true,autoBuy:true,tutorial:true,objectiveHints:true};
+const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true,muted:false,quality:'high',showFps:false,cameraShake:true,autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
 const rawSaved = storage.read('sf-rebuild-settings',{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
@@ -46,6 +46,11 @@ const settings = {
 };
 const audio = new GameAudio();
 audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);
+let musicReturnTimer=null;
+function clearMusicReturnTimer(){clearTimeout(musicReturnTimer);musicReturnTimer=null;}
+const unlockAudio=()=>{audio.unlock().then(ok=>{if(ok){window.removeEventListener('pointerdown',unlockAudio);window.removeEventListener('keydown',unlockAudio);}});};
+window.addEventListener('pointerdown',unlockAudio,{passive:true});
+window.addEventListener('keydown',unlockAudio,{passive:true});
 const query = new URLSearchParams(location.search);
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
 let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, flashAim=false;
@@ -64,7 +69,7 @@ function notify(message){if(!message)return;$('#toast').textContent=message;$('#
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
 function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
-function changeScreen(next){if(next!=='battle')clearResultTimer();screen=next;for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
   if(pauseForModal){world.paused=true;pressed.clear();world.input={x:0,y:0};}
@@ -162,7 +167,7 @@ async function startMatch(options={}){
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;tutorialStep=0;tutorialStart={x:world.player.x,y:world.player.y};
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
-    audio.play('start');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
+    audio.play('start');audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
   }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。');changeScreen('selection');}
   finally{$('#loading').hidden=true;}
 }
@@ -653,7 +658,7 @@ $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
-  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>轻量合成的星空氛围音乐</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div><input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
+  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small>金币足够时自动购买当前英雄的推荐装备</small></div><input id="setting-autobuy" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div><input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const syncControls=()=>{
     for(const [id,prop] of [['volume','masterVolume'],['sfx-volume','sfxVolume'],['music-volume','musicVolume']]){
       const val=pct(settings[prop]);$('#setting-'+id).value=val;$('#setting-'+id+'-val').textContent=val;
@@ -663,11 +668,11 @@ function openSettings(){
   };
   for(const [id,prop,preview] of [['volume','masterVolume',true],['sfx-volume','sfxVolume',true],['music-volume','musicVolume',false]]){
     const input=$('#setting-'+id),valEl=$('#setting-'+id+'-val');
-    input.addEventListener('input',e=>{const n=clamp(Number(e.target.value)/100,0,1);settings[prop]=n;valEl.textContent=pct(n);saveSettings();});
+    input.addEventListener('input',e=>{const n=clamp(Number(e.target.value)/100,0,1);settings[prop]=n;valEl.textContent=pct(n);if(prop==='musicVolume'&&n>0&&settings.music)audio.unlock();saveSettings();});
     if(preview)input.addEventListener('change',()=>{audio.unlock();audio.play('purchase');});
   }
   for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).addEventListener('change',e=>{
-    settings[prop]=e.target.checked;saveSettings();
+    settings[prop]=e.target.checked;if(prop==='music'&&settings.music)audio.unlock();saveSettings();
     if(prop==='autoBuy'&&world)world.command({type:'autoBuy',enabled:settings.autoBuy});
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
   });
@@ -681,7 +686,7 @@ function openSettings(){
   $('#settings-done').addEventListener('click',closeModal);
   $('#quit-match')?.addEventListener('click',()=>showQuit());
 }
-function showQuit(){showModal('quit','<p style="color:#afc1d9;line-height:1.9">当前对局尚未结束。返回标题后可以重新选择英雄并开始新的一局。</p>',{title:'离开本局？',pause:true,footer:'<button class="secondary" id="stay-match">继续对战</button><button class="primary" id="confirm-quit">返回标题</button>'});$('#stay-match').addEventListener('click',closeModal);$('#confirm-quit').addEventListener('click',()=>{closeModal();world=null;audio.stop();changeScreen('home');});}
+function showQuit(){showModal('quit','<p style="color:#afc1d9;line-height:1.9">当前对局尚未结束。返回标题后可以重新选择英雄并开始新的一局。</p>',{title:'离开本局？',pause:true,footer:'<button class="secondary" id="stay-match">继续对战</button><button class="primary" id="confirm-quit">返回标题</button>'});$('#stay-match').addEventListener('click',closeModal);$('#confirm-quit').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});}
 
 function openHelp(tab='keys'){
   clickSound();showModal('help',`<div class="help-tabs"><button data-help="keys" class="${tab==='keys'?'active':''}">键盘鼠标</button><button data-help="touch" class="${tab==='touch'?'active':''}">触屏操作</button><button data-help="win" class="${tab==='win'?'active':''}">怎么赢</button></div><div id="help-content"></div>`,{title:'操作说明',pause:screen==='battle'});
@@ -745,7 +750,7 @@ function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard',
 function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
 $('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard();});
 function showResult(){
-  if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');
+  if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
   if(settings.tutorial){settings.tutorial=false;saveSettings();}
   const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));

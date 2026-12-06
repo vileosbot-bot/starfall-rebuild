@@ -1,23 +1,102 @@
 /** Small, original Web Audio score and game effects. Audio starts only after unlock(). */
 const clampVolume = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
 
+/** MIDI note number to frequency in Hz (ref: orig-ref/game-only.js It @8163). */
+export const midiToFreq = n => 440 * Math.pow(2, (n - 69) / 12);
+
+/** 16-bar chord progression shared by title and battle tracks (ref: orig-ref/game-only.js aT @95806). */
+export const CHORD_PROGRESSION = [
+  { bass: 41, pad: [57, 60, 64, 67] },
+  { bass: 41, pad: [55, 59, 62, 67] },
+  { bass: 40, pad: [55, 59, 62, 64] },
+  { bass: 45, pad: [55, 59, 60, 64] },
+  { bass: 41, pad: [57, 60, 64, 67] },
+  { bass: 43, pad: [55, 59, 62, 64] },
+  { bass: 45, pad: [55, 59, 60, 64] },
+  { bass: 40, pad: [55, 60, 62, 64] },
+  { bass: 38, pad: [53, 57, 60, 64] },
+  { bass: 40, pad: [55, 59, 62, 64] },
+  { bass: 41, pad: [57, 59, 60, 64] },
+  { bass: 43, pad: [59, 62, 64, 67] },
+  { bass: 38, pad: [53, 57, 60, 64] },
+  { bass: 40, pad: [55, 59, 62, 64] },
+  { bass: 41, pad: [57, 60, 64, 67] },
+  { bass: 43, pad: [55, 60, 62, 67] }
+];
+
+/** 48-note melody table [step, midi, durationSteps, velocity] (ref: orig-ref/game-only.js oT @96265). */
+export const MELODY_NOTES = [
+  [0, 74, 2, .8], [2, 81, 3, .9], [5, 79, 1, .6], [6, 77, 2, .7],
+  [8, 76, 2, .7], [10, 72, 2, .6], [12, 74, 4, .8], [16, 76, 2, .75],
+  [18, 83, 3, .85], [21, 81, 1, .6], [22, 79, 2, .7], [24, 76, 2, .65],
+  [26, 74, 2, .55], [28, 76, 4, .7], [32, 81, 2, .8], [34, 84, 3, .9],
+  [37, 83, 1, .65], [38, 81, 2, .7], [40, 79, 3, .75], [43, 76, 1, .55],
+  [44, 79, 4, .7], [48, 81, 6, .8], [54, 79, 2, .6], [56, 76, 8, .7],
+  [64, 77, 3, .7], [67, 76, 1, .5], [68, 74, 4, .65], [72, 79, 3, .72],
+  [75, 77, 1, .5], [76, 76, 4, .65], [80, 81, 3, .78], [83, 79, 1, .55],
+  [84, 83, 4, .75], [88, 86, 4, .85], [92, 83, 2, .65], [94, 79, 2, .6],
+  [96, 77, 3, .7], [99, 76, 1, .5], [100, 74, 2, .6], [102, 81, 2, .7],
+  [104, 79, 6, .72], [110, 76, 2, .55], [112, 76, 2, .7], [114, 72, 2, .6],
+  [116, 74, 4, .75], [120, 79, 4, .65], [124, 71, 2, .5], [126, 72, 2, .55]
+];
+
+/** Three rotating 8-step arpeggio index patterns (ref: orig-ref/game-only.js I1 @96933). */
+export const ARP_PATTERNS = [
+  [0, 1, 2, 3, 2, 1, 2, 3],
+  [0, 2, 1, 3, 0, 2, 3, 1],
+  [3, 2, 1, 0, 1, 2, 3, 2]
+];
+
+const TURNAROUND_PAD = [55, 59, 62, 67];
+
+const MELODY_BY_STEP = (() => {
+  const buckets = Array.from({ length: 128 }, () => []);
+  for (const note of MELODY_NOTES) buckets[note[0]].push(note);
+  return buckets;
+})();
+
+export const TRACK_CONFIG = {
+  menu: { bpm: 66, stepsPerBeat: 2, stepsPerBar: 8, delayBeats: .75 },
+  battle: { bpm: 108, stepsPerBeat: 4, stepsPerBar: 16, delayBeats: .75 }
+};
+
+const LOOKAHEAD_SEC = .1;
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
     this.master=null;
     this.sfxGain=null;
     this.musicGain=null;
+    this.musicDelay=null;
+    this.musicDelayLp=null;
+    this.musicDelayFb=null;
+    this.musicDelayWet=null;
     this.masterVolume=.8;
     this.sfxVolume=.9;
     this.musicVolume=.5;
     this.volume=this.masterVolume;
     this.muted=false;
-    this.musicEnabled=false;
+    this.musicEnabled=true;
+    this.track='menu';
     this.active=new Set();
+    this.musicActive=new Set();
     this.last=new Map();
     this.nextMusic=0;
+    this.musicStep=0;
     this.musicBar=0;
+    this.trackFadeStart=0;
+    this.trackFadeDur=0;
+    this.rngState=20261206;
     this.noiseBuffer=null;
+  }
+  _rand() {
+    this.rngState=(Math.imul(this.rngState,1664525)+1013904223)>>>0;
+    return this.rngState/4294967296;
+  }
+  stepDur(track=this.track) {
+    const cfg=TRACK_CONFIG[track]||TRACK_CONFIG.menu;
+    return 60/cfg.bpm/cfg.stepsPerBeat;
   }
   async unlock() {
     try {
@@ -33,6 +112,24 @@ export class GameAudio {
         this.musicGain.gain.value=this.musicVolume;
         this.sfxGain.connect(this.master);
         this.musicGain.connect(this.master);
+        if(typeof this.ctx.createDelay==='function') {
+          const cfg=TRACK_CONFIG[this.track]||TRACK_CONFIG.menu;
+          this.musicDelay=this.ctx.createDelay(1.5);
+          this.musicDelay.delayTime.value=Math.min(1.4,(60/cfg.bpm)*cfg.delayBeats);
+          this.musicDelayLp=this.ctx.createBiquadFilter();
+          this.musicDelayLp.type='lowpass';
+          this.musicDelayLp.frequency.value=2600;
+          this.musicDelayFb=this.ctx.createGain();
+          this.musicDelayFb.gain.value=.3;
+          this.musicDelayWet=this.ctx.createGain();
+          this.musicDelayWet.gain.value=.22;
+          this.musicGain.connect(this.musicDelay);
+          this.musicDelay.connect(this.musicDelayLp);
+          this.musicDelayLp.connect(this.musicDelayFb);
+          this.musicDelayFb.connect(this.musicDelay);
+          this.musicDelayLp.connect(this.musicDelayWet);
+          this.musicDelayWet.connect(this.master);
+        }
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-18; limiter.knee.value=18; limiter.ratio.value=5;
         limiter.attack.value=.003; limiter.release.value=.15;
@@ -62,7 +159,12 @@ export class GameAudio {
     if(music!==undefined) {
       const prev=this.musicVolume;
       this.musicVolume=clampVolume(music,this.musicVolume);
-      if(prev<=0&&this.musicVolume>0&&this.musicEnabled) this.nextMusic=0;
+      if(this.musicVolume<=0) this._fadeOutMusic(.08);
+      if(prev<=0&&this.musicVolume>0&&this.musicEnabled) {
+        const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
+        this.musicStep-=this.musicStep%spb;
+        this.nextMusic=0;
+      }
     }
     this._gain();
   }
@@ -74,7 +176,72 @@ export class GameAudio {
     if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.04);
     if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.04);
   }
-  setMusic(value) { this.musicEnabled=!!value; if(value) this.nextMusic=0; }
+  setMusic(value) {
+    const next=!!value;
+    const prev=this.musicEnabled;
+    this.musicEnabled=next;
+    if(!next) {
+      this._fadeOutMusic(.12);
+      this.nextMusic=0;
+    } else if(!prev) {
+      const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
+      this.musicStep-=this.musicStep%spb;
+      this.nextMusic=0;
+      if(this.ctx) {
+        this.trackFadeStart=this.ctx.currentTime;
+        this.trackFadeDur=.2;
+      }
+    }
+  }
+  /** Switch between 'menu' (66 BPM) and 'battle' (108 BPM) with a ~0.3s crossfade. */
+  setTrack(track) {
+    const next=track==='battle'?'battle':'menu';
+    if(next===this.track) return;
+    this.track=next;
+    this._fadeOutMusic(.3);
+    this.musicStep=0;
+    this.musicBar=0;
+    this.nextMusic=0;
+    if(this.ctx) {
+      const now=this.ctx.currentTime;
+      this.trackFadeStart=now;
+      this.trackFadeDur=.3;
+      if(this.musicDelay?.delayTime) {
+        const cfg=TRACK_CONFIG[next];
+        const delaySec=Math.min(1.4,(60/cfg.bpm)*cfg.delayBeats);
+        if(typeof this.musicDelay.delayTime.setTargetAtTime==='function') {
+          this.musicDelay.delayTime.setTargetAtTime(delaySec,now,.15);
+        } else {
+          this.musicDelay.delayTime.value=delaySec;
+        }
+      }
+    }
+  }
+  /** Temporarily duck musicGain during major announcements/events (ref: Ny.duck @92606). */
+  duck(ratio=.65,hold=.22) {
+    if(!this.ctx||this.ctx.state!=='running'||!this.musicEnabled||this.muted||this.musicVolume<=0) return;
+    const param=this.musicGain?.gain;
+    if(!param||typeof param.setTargetAtTime!=='function') return;
+    const now=this.ctx.currentTime;
+    const base=this.musicVolume;
+    const target=Math.max(0,Math.min(base,base*ratio));
+    param.cancelScheduledValues?.(now);
+    param.setTargetAtTime(target,now,.04);
+    param.setTargetAtTime(base,now+hold,.12);
+  }
+  _fadeOutMusic(duration=.3) {
+    if(!this.ctx||!this.musicActive.size) return;
+    const now=this.ctx.currentTime;
+    const tc=Math.max(.02,duration/3.5);
+    for(const entry of this.musicActive) {
+      try {
+        entry.gain?.gain?.cancelScheduledValues?.(now);
+        entry.gain?.gain?.setTargetAtTime?.(.0001,now,tc);
+        entry.source.stop(now+duration+.04);
+      } catch {}
+    }
+    this.musicActive.clear();
+  }
   _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx') {
     if(!this.ctx||this.ctx.state!=='running') return;
     const busGain=bus==='music'?this.musicGain:this.sfxGain;
@@ -93,21 +260,34 @@ export class GameAudio {
     envelope.gain.exponentialRampToValueAtTime(.0001,t+duration);
     oscillator.connect(envelope); envelope.connect(target);
     this.active.add(oscillator);
-    oscillator.onended=()=>{ this.active.delete(oscillator); oscillator.disconnect(); envelope.disconnect(); };
+    const musicEntry=bus==='music'?{source:oscillator,gain:envelope}:null;
+    if(musicEntry) this.musicActive.add(musicEntry);
+    oscillator.onended=()=>{
+      this.active.delete(oscillator);
+      if(musicEntry) this.musicActive.delete(musicEntry);
+      oscillator.disconnect(); envelope.disconnect();
+    };
     oscillator.start(t); oscillator.stop(t+duration+.02);
   }
-  _noise(duration=.12,level=.1,cutoff=1400,delay=0) {
+  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass') {
     if(!this.ctx||!this.noiseBuffer||this.ctx.state!=='running') return;
-    const target=this.sfxGain||this.master;
+    const busGain=bus==='music'?this.musicGain:this.sfxGain;
+    const target=busGain||this.master;
     if(!target) return;
-    const scaled=this.sfxGain?level:level*this.sfxVolume;
+    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay, source=this.ctx.createBufferSource(), filter=this.ctx.createBiquadFilter(), gain=this.ctx.createGain();
-    source.buffer=this.noiseBuffer; filter.type='lowpass'; filter.frequency.value=cutoff;
+    source.buffer=this.noiseBuffer; filter.type=filterType; filter.frequency.value=cutoff;
     gain.gain.setValueAtTime(Math.max(.0002,scaled),t); gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
     source.connect(filter); filter.connect(gain); gain.connect(target);
     this.active.add(source);
-    source.onended=()=>{ this.active.delete(source); source.disconnect(); filter.disconnect(); gain.disconnect(); };
+    const musicEntry=bus==='music'?{source,gain}:null;
+    if(musicEntry) this.musicActive.add(musicEntry);
+    source.onended=()=>{
+      this.active.delete(source);
+      if(musicEntry) this.musicActive.delete(musicEntry);
+      source.disconnect(); filter.disconnect(); gain.disconnect();
+    };
     source.start(t); source.stop(t+duration+.015);
   }
   /** Effect names: ui/start/attack/cast/hit/kill/death/tower/victory/defeat/recall/purchase and ann_* announce cues. */
@@ -117,6 +297,10 @@ export class GameAudio {
     const limits={attack:.10,hit:.10,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18};
     if(now-(this.last.get(name)??-999)<(limits[name]??.08)) return;
     this.last.set(name,now);
+    const isSettlement=name==='victory'||name==='defeat';
+    if(name==='kill'||name==='tower'||isSettlement||(typeof name==='string'&&name.startsWith('ann_'))) {
+      this.duck(isSettlement?.6:.65,isSettlement?.55:.22);
+    }
     const pitch=team==='red'?.84:1;
     const tone=(f,d,t,v,delay=0,end=null)=>this._tone(f*pitch,d,t,v,delay,end?end*pitch:null);
     switch(name) {
@@ -202,21 +386,115 @@ export class GameAudio {
       default: tone(480,.1,'sine',.09); break;
     }
   }
+  _stepMusic(step,stepTime,s,now) {
+    let fade=1;
+    if(this.trackFadeDur>0) {
+      const elapsed=stepTime-this.trackFadeStart;
+      if(elapsed>=this.trackFadeDur) this.trackFadeDur=0;
+      else fade=Math.max(.15,Math.min(1,elapsed/this.trackFadeDur));
+    }
+    const delay=Math.max(0,stepTime-now);
+    const isBattle=this.track==='battle';
+    if(!isBattle) {
+      const cycle=Math.floor(step/128), pos=step%128, bar=pos>>3, r=pos&7;
+      const chord=CHORD_PROGRESSION[bar], isLast=bar===15;
+      this.musicBar=bar;
+      if(r===0) {
+        const padDur=(isLast?s*4:s*8)*.95;
+        chord.pad.forEach((n,i)=>this._tone(midiToFreq(n),padDur,'triangle',.052*fade,delay+i*.015,null,'music'));
+        this._tone(midiToFreq(chord.bass),s*7,'triangle',.16*fade,delay,null,'music');
+      }
+      if(isLast&&r===4) {
+        TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*4*.95,'triangle',.052*fade,delay+i*.015,null,'music'));
+      }
+      if(r===4&&bar%2===1&&!isLast) {
+        this._tone(midiToFreq(chord.bass+7),s*3,'triangle',.08*fade,delay,null,'music');
+      }
+      if(!(cycle%4===2&&bar<4)) {
+        for(const note of MELODY_BY_STEP[pos]) {
+          const dur=note[2]*s;
+          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(.85,dur*1.25),'triangle',note[3]*.08*fade,delay,null,'music');
+          else this._tone(midiToFreq(note[1]-12),dur*.95,'sine',note[3]*.095*fade,delay,null,'music');
+        }
+      }
+      if(cycle>0||bar>=4) {
+        const pat=ARP_PATTERNS[(cycle+(bar>>2))%ARP_PATTERNS.length];
+        const arpMidi=chord.pad[pat[r]]+12;
+        const vel=r%2===0?.55:.38;
+        this._tone(midiToFreq(arpMidi),.42,'triangle',vel*.11*fade,delay,null,'music');
+      }
+      if(this._rand()<.17) {
+        const base=chord.pad[Math.floor(this._rand()*chord.pad.length)];
+        const starMidi=base+24+(this._rand()<.3?12:0);
+        const offset=this._rand()*s*.55;
+        const vel=.024+this._rand()*.02;
+        this._tone(midiToFreq(starMidi),.9,'sine',vel*fade,delay+offset,null,'music');
+      }
+      return;
+    }
+    // Battle track: 108 BPM sixteenth-note grid (16 steps/bar, 256 steps/cycle)
+    const cycle=Math.floor(step/256), pos=step%256, bar=pos>>4, r=pos&15;
+    const chord=CHORD_PROGRESSION[bar], isLast=bar===15, s8=s*2;
+    this.musicBar=bar;
+    if(r===0) {
+      const padDur=(isLast?s*8:s*16)*.92;
+      chord.pad.forEach((n,i)=>this._tone(midiToFreq(n),padDur,'triangle',.048*fade,delay+i*.01,null,'music'));
+      this._tone(midiToFreq(chord.bass),s*14,'triangle',.17*fade,delay,null,'music');
+    }
+    if(isLast&&r===8) {
+      TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*8*.92,'triangle',.048*fade,delay+i*.01,null,'music'));
+    }
+    if(r===8&&bar%2===1&&!isLast) {
+      this._tone(midiToFreq(chord.bass+7),s*6,'triangle',.085*fade,delay,null,'music');
+    }
+    if((r&1)===0) {
+      const pos8=pos>>1, r8=r>>1;
+      if(!(cycle%4===2&&bar<4)) {
+        for(const note of MELODY_BY_STEP[pos8]) {
+          const dur=note[2]*s8;
+          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(.55,dur*1.15),'triangle',note[3]*.075*fade,delay,null,'music');
+          else this._tone(midiToFreq(note[1]-12),dur*.92,'sine',note[3]*.09*fade,delay,null,'music');
+        }
+      }
+      if(cycle>0||bar>=4) {
+        const pat=ARP_PATTERNS[(cycle+(bar>>2))%ARP_PATTERNS.length];
+        const arpMidi=chord.pad[pat[r8]]+12;
+        const vel=r8%2===0?.55:.38;
+        this._tone(midiToFreq(arpMidi),.28,'triangle',vel*.105*fade,delay,null,'music');
+      }
+    }
+    // Battle percussion: kick on every beat, snare on beats 2 & 4, eighth-biased highpass hi-hat
+    if(r%4===0) {
+      this._tone(150,.18,'sine',.22*fade,delay,50,'music');
+    }
+    if(r===4||r===12) {
+      this._noise(.12,.11*fade,1600,delay,'music','bandpass');
+      this._tone(195,.075,'triangle',.075*fade,delay,125,'music');
+    }
+    if(r%4===2) {
+      this._noise(.045,.052*fade,7000,delay,'music','highpass');
+    } else if(r%4===0) {
+      this._noise(.032,.034*fade,7000,delay,'music','highpass');
+    } else if(r===7||r===15) {
+      this._noise(.03,.022*fade,7500,delay,'music','highpass');
+    }
+  }
   /** Called from the render loop. Uses AudioContext time; no timers are needed. */
   update() {
     if(!this.musicEnabled||!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
     const now=this.ctx.currentTime;
-    if(now<this.nextMusic) return;
-    this.nextMusic=now+4;
-    const chord=[[130.81,196,261.63],[116.54,174.61,233.08],[103.83,155.56,207.65],[98,146.83,196]][this.musicBar++%4];
-    chord.forEach((n,i)=>{ this._tone(n,3.8,'sine',.035,i*.03,null,'music'); this._tone(n*2,2.3,'triangle',.008,.35+i*.25,null,'music'); });
-    const melody=[523.25,587.33,783.99,659.25,523.25,392,466.16,392];
-    this._tone(melody[(this.musicBar*2)%melody.length],1.1,'sine',.025,.75,null,'music');
-    this._tone(melody[(this.musicBar*2+1)%melody.length],1.5,'sine',.025,2.6,null,'music');
+    const s=this.stepDur();
+    if(this.nextMusic<=0||this.nextMusic<now-.5) this.nextMusic=now;
+    let guard=0;
+    while(this.nextMusic<now+LOOKAHEAD_SEC&&guard++<8) {
+      this._stepMusic(this.musicStep,this.nextMusic,s,now);
+      this.nextMusic+=s;
+      this.musicStep++;
+    }
   }
   /** Stops scheduled effects without closing the reusable audio context. */
   stop() {
     for(const source of this.active) { try { source.stop(); } catch {} }
-    this.active.clear(); this.nextMusic=0; this.musicBar=0; this.last.clear();
+    this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
   }
 }

@@ -254,8 +254,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     // Background music routes through musicGain
     audio.setMusic(true);
     audio.update();
-    assert.equal(created.oscillators.length, 9, 'music bar creates 8 oscillators');
-    for (let i = 1; i < 9; i++) {
+    assert.ok(created.oscillators.length > 1, 'music step creates oscillators');
+    for (let i = 1; i < created.oscillators.length; i++) {
       assert.equal(created.oscillators[i].connections[0].connections[0], audio.musicGain, `music tone ${i} routes to musicGain`);
     }
 
@@ -268,8 +268,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.play('hit');
     assert.equal(created.oscillators.length, oscBeforeSfxZero, 'sfx=0 emits no SFX tone');
     assert.equal(created.sources.length, srcBeforeSfxZero, 'sfx=0 emits no SFX noise');
-    audio.update();
-    assert.equal(created.oscillators.length, oscBeforeSfxZero + 8, 'sfx=0 still allows music to play');
+    for (let k = 0; k < 2; k++) { audio.update(); audio.ctx.currentTime += audio.stepDur(); }
+    assert.ok(created.oscillators.length > oscBeforeSfxZero, 'sfx=0 still allows music to play');
 
     // musicVolume = 0 silences music without killing SFX
     audio.setVolumes({ sfx: .85, music: 0 });
@@ -300,7 +300,7 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.ctx.currentTime += 5;
     audio.play('cast');
     audio.update();
-    assert.ok(created.oscillators.length > oscBeforeMasterZero + 8, 'restoring master resumes both SFX and music');
+    assert.ok(created.oscillators.length > oscBeforeMasterZero + 2, 'restoring master resumes both SFX and music');
     assert.ok(created.sources.length > srcBeforeMasterZero, 'restoring master resumes SFX noise');
 
     // Invalid and out-of-range values are clamped or ignored
