@@ -133,92 +133,10 @@ jobs:
           echo 'Chinese-capable fonts (fc-list :lang=zh):'
           fc-list :lang=zh | tee "$RUNNER_TEMP/chinese-fonts.txt"
           test -s "$RUNNER_TEMP/chinese-fonts.txt"
-      - name: Run five browser tests sequentially with touch diagnostics
+      - name: Run five browser tests sequentially
         id: tests
         shell: bash
         run: |
-          cat > "$RUNNER_TEMP/ci-touch-diagnostic.mjs" <<'NODE'
-          import path from 'node:path';
-          import { createRequire } from 'node:module';
-          const require = createRequire(path.join(process.env.PLAYWRIGHT_MODULE, 'noop.js'));
-          const pw = require('playwright-core');
-          const launch = pw.chromium.launch.bind(pw.chromium);
-
-          async function snap(page, phase, tap, initial = null) {
-            try {
-              const state = await page.evaluate(({ phase, tap, initial }) => {
-                const info = el => {
-                  if (!el) return null;
-                  const s = getComputedStyle(el), r = el.getBoundingClientRect();
-                  return {
-                    tag: el.tagName, id: el.id, className: String(el.className || ''),
-                    rect: [r.x, r.y, r.width, r.height].map(n => +n.toFixed(1)),
-                    display: s.display, visibility: s.visibility, opacity: s.opacity,
-                    pointerEvents: s.pointerEvents, zIndex: s.zIndex, position: s.position,
-                    hidden: el.hidden, ariaHidden: el.getAttribute('aria-hidden'), connected: el.isConnected
-                  };
-                };
-                const gold = document.querySelector('#card-gold');
-                const point = tap || (gold ? (() => {
-                  const r = gold.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-                })() : null);
-                return {
-                  phase, initialIsHidden: initial, viewport: [innerWidth, innerHeight], tap: point,
-                  overlay: info(document.querySelector('#overlay')), gold: info(gold),
-                  hitStack: point ? document.elementsFromPoint(point.x, point.y).slice(0, 6).map(info) : []
-                };
-              }, { phase, tap, initial });
-              console.log('[CI_TOUCH_DIAG] ' + JSON.stringify(state));
-            } catch (e) { console.log('[CI_TOUCH_DIAG] ' + JSON.stringify({ phase, error: String(e) })); }
-          }
-
-          pw.chromium.launch = async (...args) => {
-            const browser = await launch(...args), newContext = browser.newContext.bind(browser);
-            browser.newContext = async (...args) => {
-              const context = await newContext(...args), newPage = context.newPage.bind(context);
-              context.newPage = async (...args) => {
-                const page = await newPage(...args);
-                let tap = null;
-                const touchTap = page.touchscreen.tap.bind(page.touchscreen);
-                page.touchscreen.tap = async (x, y, ...args) => {
-                  tap = { x, y };
-                  if (page.url().includes('renderer=2d')) await snap(page, 'before-tap', tap);
-                  const result = await touchTap(x, y, ...args);
-                  if (page.url().includes('renderer=2d')) await snap(page, 'after-tap', tap);
-                  return result;
-                };
-                const pageLocator = page.locator.bind(page);
-                page.locator = (selector, ...args) => {
-                  const locator = pageLocator(selector, ...args);
-                  if (selector === '#overlay') {
-                    const isHidden = locator.isHidden.bind(locator);
-                    locator.isHidden = async (...args) => {
-                      const initial = await isHidden(...args);
-                      if (page.url().includes('renderer=2d')) {
-                        await snap(page, 'isHidden-immediate', tap, initial);
-                        if (!initial) {
-                          let elapsed = 0;
-                          for (const ms of [100, 500, 1500, 5000]) {
-                            await page.waitForTimeout(ms - elapsed);
-                            elapsed = ms;
-                            await snap(page, 'isHidden+' + ms + 'ms', tap, initial);
-                          }
-                        }
-                      }
-                      return initial;
-                    };
-                  }
-                  return locator;
-                };
-                return page;
-              };
-              return context;
-            };
-            return browser;
-          };
-          console.log('[CI_TOUCH_DIAG] Playwright touch diagnostics installed');
-          NODE
-          export NODE_OPTIONS="--import=$RUNNER_TEMP/ci-touch-diagnostic.mjs"
           node --test --test-concurrency=1 --test-reporter=tap \
             tests/camera-shake.test.mjs \
             tests/passive-detail.test.mjs \
@@ -235,7 +153,7 @@ jobs:
             echo "## Browser tests: ${TEST_OUTCOME}"
             if [[ -f "$RUNNER_TEMP/browser-tests.tap" ]]; then
               echo '```text'
-              grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped)|\\[CI_TOUCH_DIAG\\])' "$RUNNER_TEMP/browser-tests.tap" | head -n 40 || true
+              grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped))' "$RUNNER_TEMP/browser-tests.tap" | head -n 10 || true
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
