@@ -75,7 +75,167 @@ test('app.js settings contract includes cameraShake default, ordering after show
   const shakeIdx = app.indexOf('id="setting-camera-shake"');
   assert.ok(fpsIdx > 0 && shakeIdx > fpsIdx, 'camera shake row appears immediately after showFps row');
   assert.match(app, /<strong>镜头震动<\/strong>/, 'uses original 镜头震动 label');
+  assert.match(app, /<strong>镜头震动<\/strong><small>[^<]*技能命中[^<]*暴击[^<]*<\/small>/, 'camera shake description covers skill hits and crits');
   assert.match(app, /renderer\?\.setCameraShake\?\.\(settings\.cameraShake\)/, 'syncs cameraShake to renderer on settings update');
+  assert.match(app, /world\?\.hitShakes/, 'consumes world.hitShakes channel');
+  assert.match(app, /list\.splice\(0\)/, 'drains world.hitShakes via splice(0)');
+});
+
+test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, and cameraShake gating (3D + 2D)', async t => {
+  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
+  const server = await serveDist();
+  try {
+    for (const mode of [{ name: 'webgl2', query: '' }, { name: 'canvas2d', query: '?renderer=2d' }]) {
+      const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
+      const page = await context.newPage(), errors = [];
+      page.on('pageerror', e => errors.push(String(e.message || e)));
+      page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+      await page.addInitScript(() => {
+        try { localStorage.removeItem('sf-rebuild-settings'); } catch {}
+      });
+      await page.goto(server.url + mode.query);
+      await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
+      await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+
+      const res = await page.evaluate(() => {
+        const s = window.__starfall, w = s.world, r = s.renderer, p = w.player;
+        const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.alive);
+        const tower = w.entities.find(e => e.type === 'tower' && e.team === 'red' && e.alive);
+        r.resetCamera(p);
+        r.panTo(p.x, p.y);
+        const cx = r.camera.x, cy = r.camera.y;
+
+        const runCase = (entries) => {
+          r.clearShake();
+          w.hitShakes = entries.slice();
+          s.hud();
+          const remaining = w.hitShakes.length;
+          const trauma = r.cameraShake.trauma;
+          r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+          const firstOff = r.getCameraShakeOffset();
+          let framesToZero = 0;
+          if (trauma > 0) {
+            for (let i = 0; i < 30; i++) {
+              r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+              framesToZero++;
+              const o = r.getCameraShakeOffset();
+              if (o.x === 0 && o.y === 0 && o.roll === 0) break;
+            }
+          }
+          const finalOff = r.getCameraShakeOffset();
+          return { remaining, trauma, firstMag: Math.hypot(firstOff.x, firstOff.y), framesToZero, finalOff };
+        };
+
+        return {
+          skill: runCase([{ x: cx + 4, y: cy, kind: 'skill', critical: false, sourceId: enemy.id, targetId: enemy.id }]),
+          critPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: enemy.id, targetId: p.id }]),
+          critOther: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: true, sourceId: p.id, targetId: enemy.id }]),
+          basicPlayer: runCase([{ x: cx + 4, y: cy, kind: 'basic', critical: false, sourceId: enemy.id, targetId: p.id }]),
+          towerPlayer: runCase([{ x: cx + 4, y: cy, kind: 'tower', critical: false, sourceId: tower.id, targetId: p.id }]),
+          emptyChannel: runCase([]),
+          minionNonPlayer: runCase([{ x: cx + 2, y: cy, kind: 'basic', critical: false, sourceId: enemy.id, targetId: tower.id }]),
+          towerNonPlayer: runCase([{ x: cx + 2, y: cy, kind: 'tower', critical: false, sourceId: tower.id, targetId: enemy.id }]),
+          distNear12: runCase([{ x: cx + 12, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }]),
+          distMid22: runCase([{ x: cx + 22, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }]),
+          distFar32: runCase([{ x: cx + 32, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }]),
+          distFar40: runCase([{ x: cx + 40, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }]),
+          maxPerFrame: runCase([
+            { x: cx + 2, y: cy, kind: 'basic', critical: true, sourceId: p.id, targetId: enemy.id },
+            { x: cx + 2, y: cy, kind: 'basic', critical: false, sourceId: enemy.id, targetId: p.id },
+            { x: cx + 2, y: cy, kind: 'tower', critical: false, sourceId: tower.id, targetId: p.id },
+            { x: cx + 2, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id }
+          ]),
+          maxAfterAtten: runCase([
+            { x: cx + 22, y: cy, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id },
+            { x: cx + 2, y: cy, kind: 'tower', critical: false, sourceId: tower.id, targetId: p.id }
+          ])
+        };
+      });
+
+      const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) < 1e-9, `${mode.name}/${label}: expected trauma ${expected}, got ${actual}`);
+      // Exact tier checks + splice drain + non-zero offset & clean decay to zero
+      for (const [k, exp] of [['skill', .12], ['critPlayer', .08], ['critOther', .06], ['basicPlayer', .08], ['towerPlayer', .1]]) {
+        assert.equal(res[k].remaining, 0, `${mode.name}/${k}: hitShakes drained via splice(0)`);
+        near(res[k].trauma, exp, k);
+        assert.ok(res[k].firstMag > 0, `${mode.name}/${k}: non-zero camera offset when enabled (${res[k].firstMag})`);
+        assert.deepEqual(res[k].finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/${k}: decays cleanly back to zero`);
+      }
+      // Non-triggering / empty channel cases
+      for (const k of ['emptyChannel', 'minionNonPlayer', 'towerNonPlayer']) {
+        assert.equal(res[k].remaining, 0, `${mode.name}/${k}: drained`);
+        near(res[k].trauma, 0, k);
+        assert.equal(res[k].firstMag, 0, `${mode.name}/${k}: zero offset`);
+      }
+      // Distance attenuation 12..32
+      near(res.distNear12.trauma, .12, 'dist=12 full strength');
+      near(res.distMid22.trauma, .06, 'dist=22 half strength');
+      near(res.distFar32.trauma, 0, 'dist=32 zero');
+      near(res.distFar40.trauma, 0, 'dist=40 zero');
+      assert.equal(res.distFar32.firstMag, 0, `${mode.name}: dist=32 produces zero offset`);
+      assert.equal(res.distFar40.firstMag, 0, `${mode.name}: dist=40 produces zero offset`);
+      // Max-per-frame (never stacked)
+      near(res.maxPerFrame.trauma, .12, 'same-frame max takes 0.12 without stacking');
+      assert.equal(res.maxPerFrame.remaining, 0, `${mode.name}/maxPerFrame: drained`);
+      near(res.maxAfterAtten.trauma, .1, 'max computed after distance attenuation (0.10 > 0.06)');
+
+      // Toggle cameraShake OFF via UI -> hitShakes must drain yet produce strictly zero offset & no delayed shake on re-enable
+      await page.click('#pause-button');
+      await page.waitForSelector('#setting-camera-shake');
+      await page.locator('#setting-camera-shake').scrollIntoViewIfNeeded();
+      await page.click('#setting-camera-shake');
+      await page.click('#settings-done');
+
+      const offRes = await page.evaluate(() => {
+        const s = window.__starfall, w = s.world, r = s.renderer, p = w.player;
+        const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.alive);
+        r.resetCamera(p);
+        r.panTo(p.x, p.y);
+        const baseProj = r.worldToScreen(p.x, p.y);
+        w.hitShakes = [
+          { x: r.camera.x, y: r.camera.y, kind: 'skill', critical: false, sourceId: p.id, targetId: enemy.id },
+          { x: r.camera.x, y: r.camera.y, kind: 'tower', critical: false, sourceId: enemy.id, targetId: p.id }
+        ];
+        s.hud();
+        const remaining = w.hitShakes.length;
+        const trauma = r.cameraShake.trauma;
+        r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+        const off = r.getCameraShakeOffset();
+        const afterProj = r.worldToScreen(p.x, p.y);
+        return { remaining, trauma, off, projDrift: Math.hypot(afterProj.x - baseProj.x, afterProj.y - baseProj.y) };
+      });
+      assert.equal(offRes.remaining, 0, `${mode.name}/off: hitShakes still drained while disabled`);
+      assert.equal(offRes.trauma, 0, `${mode.name}/off: zero trauma while disabled`);
+      assert.deepEqual(offRes.off, { x: 0, y: 0, roll: 0 }, `${mode.name}/off: zero offset while disabled`);
+      assert.ok(offRes.projDrift < 1e-6, `${mode.name}/off: projection untouched while disabled`);
+
+      // Re-enable cameraShake -> no stale shake fires, and fresh skill hit shakes & decays cleanly
+      await page.click('#pause-button');
+      await page.waitForSelector('#setting-camera-shake');
+      await page.locator('#setting-camera-shake').scrollIntoViewIfNeeded();
+      await page.click('#setting-camera-shake');
+      await page.click('#settings-done');
+
+      const reOn = await page.evaluate(() => {
+        const s = window.__starfall, w = s.world, r = s.renderer, p = w.player;
+        s.hud();
+        r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+        const staleOff = r.getCameraShakeOffset();
+        w.hitShakes = [{ x: r.camera.x, y: r.camera.y, kind: 'skill', critical: false, sourceId: p.id, targetId: p.id }];
+        s.hud();
+        r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+        const freshOff = r.getCameraShakeOffset();
+        for (let i = 0; i < 20; i++) r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+        return { staleOff, freshMag: Math.hypot(freshOff.x, freshOff.y), finalOff: r.getCameraShakeOffset() };
+      });
+      assert.deepEqual(reOn.staleOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/re-enable: no stale hitShake fires`);
+      assert.ok(reOn.freshMag > 0, `${mode.name}/re-enable: fresh hitShake triggers non-zero offset`);
+      assert.deepEqual(reOn.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/re-enable: decays back to zero`);
+
+      t.diagnostic(`${mode.name}: hitShakes tiers verified (skill=0.12 critP=0.08 critO=0.06 basicP=0.08 towerP=0.10, mid22=0.06, far32=0, max=0.12)`);
+      assert.deepEqual(errors, [], `${mode.name}: no page errors`);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
 });
 
 test('camera shake e2e: default on, live toggle, reset defaults, event offsets & decay (3D + 2D) and 4 viewports layout', async t => {
@@ -278,11 +438,14 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
             shakeInputRect: sr,
             shakeRowSw: shakeRow.scrollWidth,
             shakeRowCw: shakeRow.clientWidth,
+            shakeDesc: shakeRow.querySelector('small')?.textContent || '',
             hitMatches: hitEl === shakeInput || shakeRow.contains(hitEl)
           };
         });
 
         assert.equal(layout.shakeIdx, layout.fpsIdx + 1, `${tag} ${mode}: 镜头震动 row sits right after 显示帧率`);
+        assert.match(layout.shakeDesc, /技能命中.*暴击/, `${tag} ${mode}: camera shake description includes skill hit & crit`);
+        assert.ok(layout.shakeRowRect.h <= 76, `${tag} ${mode}: camera shake row height stays compact (${layout.shakeRowRect.h})`);
         assert.ok(layout.modal.left >= -0.5 && layout.modal.top >= -0.5 && layout.modal.right <= layout.vw + 1 && layout.modal.bottom <= layout.vh + 1, `${tag} ${mode}: modal fits within viewport`);
         assert.ok(layout.modal.sw <= layout.modal.cw + 1 && layout.body.sw <= layout.body.cw + 1, `${tag} ${mode}: zero horizontal overflow`);
         assert.ok(layout.shakeRowSw <= layout.shakeRowCw + 1, `${tag} ${mode}: camera shake row has no horizontal overflow`);
