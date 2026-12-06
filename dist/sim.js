@@ -2574,7 +2574,6 @@ const PACING = {
   structureRampPerMin: .2,      // +x structure damage per minute after structureRampStart
   minionOvertimeStart: 660,     // s: minion growth begins after 11 minutes
   minionOvertimePerMin: .22,    // +22% minion hp and ad per overtime minute
-  groupPushAt: 660,             // s: align AI grouping with the 11-minute minion growth phase
   coreRegenPerSec: 40,          // core hp regen when not hit for coreRegenDelay seconds (unchanged)
   coreRegenDelay: 8,            // (unchanged)
   // hero respawn = min(respawnMax, respawnBase + level * respawnPerLevel + max(0, t - respawnLateStart) / respawnLateDivisor) (all unchanged)
@@ -2609,7 +2608,18 @@ function terrainFree(x, y, r = .58) {
   }
   return true;
 }
-function clearLine(a, b, r = .58) {
+function structuresClear(a, b, radius, buildings) {
+  for (const tower of buildings) {
+    if (!tower.alive) continue;
+    const r = radius + tower.radius;
+    if (tower.x + r < Math.min(a.x, b.x) || tower.x - r > Math.max(a.x, b.x) ||
+        tower.y + r < Math.min(a.y, b.y) || tower.y - r > Math.max(a.y, b.y)) continue;
+    if (segmentDistance(tower, a, b) < r) return false;
+  }
+  return true;
+}
+function clearLine(a, b, r, buildings, bodyRadius) {
+  if (!structuresClear(a, b, bodyRadius, buildings)) return false;
   const count = Math.ceil(distance(a, b) / 1.1);
   for (let i = 1; i <= count; i++) if (!terrainFree(a.x + (b.x - a.x) * i / count, a.y + (b.y - a.y) * i / count, r)) return false;
   return true;
@@ -2624,10 +2634,10 @@ function getNavigation() {
   navigation = { cell, origin, n, walkable };
   return navigation;
 }
-function findPath(start, finish, radius = .58) {
+function findPath(start, finish, radius, buildings, walkable) {
   const safeFinish = { x: clamp(finish.x, -56.5, 56.5), y: clamp(finish.y, -56.5, 56.5) };
-  if (clearLine(start, safeFinish, Math.min(radius, .72))) return [safeFinish];
-  const g = getNavigation(), { n, origin, cell, walkable } = g;
+  if (clearLine(start, safeFinish, Math.min(radius, .72), buildings, radius)) return [safeFinish];
+  const g = getNavigation(), { n, origin, cell } = g;
   const index = p => clamp(Math.round((p.y - origin) / cell), 0, n - 1) * n + clamp(Math.round((p.x - origin) / cell), 0, n - 1);
   const pos = i => ({ x: origin + (i % n) * cell, y: origin + Math.floor(i / n) * cell });
   const nearest = p => {
@@ -2680,12 +2690,12 @@ function findPath(start, finish, radius = .58) {
   const path = [];
   for (let at = found; at !== first && at >= 0; at = parents[at]) path.push(pos(at));
   path.reverse();
-  if (found === last && terrainFree(safeFinish.x, safeFinish.y, Math.min(radius, .72))) path.push(safeFinish);
+  if (found === last && structuresClear(safeFinish, safeFinish, radius, buildings) && terrainFree(safeFinish.x, safeFinish.y, Math.min(radius, .72))) path.push(safeFinish);
   if (!path.length) return [];
   const smooth = []; let anchor = start;
   for (let i = 0; i < path.length;) {
     let end = Math.min(path.length - 1, i + 12);
-    while (end > i && !clearLine(anchor, path[end], Math.min(radius, .72))) end--;
+    while (end > i && !clearLine(anchor, path[end], Math.min(radius, .72), buildings, radius)) end--;
     smooth.push(path[end]); anchor = path[end]; i = end + 1;
   }
   return smooth;
@@ -2723,6 +2733,39 @@ function skillValue(def, name, rank) {
   return Array.isArray(value) ? value[clamp(rank - 1, 0, value.length - 1)] : (value ?? 0);
 }
 
+const BOT = {
+  novice: { think: .4, reaction: .9, aggression: .72, harass: .1, dive: false, escapeSense: .75, teamwork: .25, gankCooldown: 100, aimError: .3, dodge: .05, awareness: 0, comboGap: .9 },
+  easy: { think: .3, reaction: .6, aggression: .8, harass: .2, dive: false, escapeSense: .75, teamwork: .4, gankCooldown: 70, aimError: .2, dodge: .15, awareness: 0, comboGap: .6 },
+  normal: { think: .16, reaction: .28, aggression: 1, harass: .55, dive: true, escapeSense: 1, teamwork: .7, gankCooldown: 34, aimError: .09, dodge: .6, awareness: .4, comboGap: .22 },
+  hard: { think: .1, reaction: .12, aggression: 1.06, harass: .75, dive: true, escapeSense: 1.1, teamwork: 1, gankCooldown: 30, aimError: .03, dodge: .85, awareness: .7, comboGap: .08 }
+};
+const STYLE = {
+  tank: { flee: .22, recall: .33, engage: .9, backline: .2, initiator: true },
+  fighter: { flee: .23, recall: .34, engage: .82, backline: .5, initiator: true },
+  assassin: { flee: .28, recall: .38, engage: .94, backline: 1.2 },
+  mage: { flee: .30, recall: .38, engage: 1.05, backline: 0 },
+  marksman: { flee: .30, recall: .38, engage: 1.05, backline: 0 }
+};
+function laneProgress(unit, lane, team) {
+  const p = laneProjection(unit, lane);
+  return team === 'blue' ? p.progress : p.total - p.progress;
+}
+function botOutput(h, seconds, target) {
+  const resist = target ? 600 / (600 + target.armor) : 1;
+  let damage = seconds * h.ad * h.attackSpeed * resist;
+  let mana = h.mp;
+  const skills = HERO_BY_ID.get(h.heroId).skills;
+  for (const [slot, skill] of skills.entries()) {
+    const rank = h.skillLevels[slot];
+    if (!rank || h.cooldowns[slot] > 0 || mana < skill.manaCosts[rank - 1] || !skill.values.damage) continue;
+    mana -= skill.manaCosts[rank - 1];
+    const raw = skillValue(skill, 'damage', rank) + skillValue(skill, 'adRatio', rank) * h.ad +
+      skillValue(skill, 'apRatio', rank) * h.ap + skillValue(skill, 'hpRatio', rank) * h.maxHp;
+    damage += raw * (target && h.heroId === 'mage' ? 600 / (600 + target.mr) : resist);
+  }
+  return damage;
+}
+
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
@@ -2730,6 +2773,7 @@ export class World {
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
     this._superAnnounced = new Set();
+    this._teams = { blue: {}, red: {} }; this._teamAt = 0;
     this._id = 1; this._effectId = 1; this._eventId = 1; this._seed = (this.options.seed >>> 0) || 1;
     this._pending = []; this._zones = []; this._grid = new Map(); this._firstBlood = false;
     this._camps = MAP.camps.map(c => ({ ...c, spawnAt: c.firstSpawn, members: [] }));
@@ -2747,7 +2791,7 @@ export class World {
         _think: i * .04, _buyTimer: .7, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
-        _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: 100 + i * 8 });
+        _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: 55 + i * 5 });
       this._recalculate(hero, true); this.entities.push(hero);
       if (hero.isPlayer) this.player = hero;
     });
@@ -2762,6 +2806,7 @@ export class World {
       Object.assign(core, { hp: 19000, maxHp: 19000, ad: 560, armor: 150, mr: 150, range: 9, attackSpeed: 1, radius: 2.6, protected: true });
       this.entities.push(core);
     }
+    this._buildings = this.entities.filter(e => e.type === 'tower' || e.type === 'core');
     this._buildGrid(); this._updateVisibility();
     this._event('start', '星陨战场 · 战斗开始', 'blue');
     this._event('announce', '对战开始', 'neutral', { key: 'match_start' });
@@ -2828,12 +2873,34 @@ export class World {
     if (e.type === 'tower') return !this.entities.some(t => t.type === 'tower' && t.alive && t.team === e.team && t.lane === e.lane && t.tier < e.tier);
     return ['top', 'mid', 'bot'].some(lane => !this.entities.some(t => t.type === 'tower' && t.alive && t.team === e.team && t.lane === lane && t.tier === 3));
   }
+  _buildingGrid(radius) {
+    const mask = this._buildings.reduce((bits, b) => bits * 2 + Number(b.alive), 0);
+    if (mask !== this._buildingMask) {
+      this._buildingMask = mask;
+      this._navGrids = new Map();
+    }
+    if (this._navGrids.has(radius)) return this._navGrids.get(radius);
+    const { n, cell, origin, walkable } = getNavigation();
+    const grid = walkable.slice();
+    for (const b of this._buildings) {
+      if (!b.alive) continue;
+      // Extra half-diagonal keeps edges between neighboring open nodes clear.
+      const r = radius + b.radius + cell / Math.SQRT2;
+      for (let y = Math.max(0, Math.ceil((b.y - r - origin) / cell)); y < n && origin + y * cell <= b.y + r; y++) {
+        for (let x = Math.max(0, Math.ceil((b.x - r - origin) / cell)); x < n && origin + x * cell <= b.x + r; x++) {
+          if (Math.hypot(origin + x * cell - b.x, origin + y * cell - b.y) < r) grid[y * n + x] = 0;
+        }
+      }
+    }
+    this._navGrids.set(radius, grid);
+    return grid;
+  }
   _setGoal(e, x, y, force = false) {
     x = clamp(x, -56.6, 56.6); y = clamp(y, -56.6, 56.6);
     if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
-    e.moveTarget = { x, y };
     if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
-    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius); e._pathIndex = 0;
+    e.moveTarget = { x, y };
+    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius)); e._pathIndex = 0;
   }
   _stop(e) { e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
   _moveSpeed(e) {
@@ -2850,6 +2917,8 @@ export class World {
     const dx = goal.x - e.x, dy = goal.y - e.y, dist = Math.hypot(dx, dy);
     const speed = this._moveSpeed(e);
     const step = speed * dt;
+    const next = dist <= step + .08 ? goal : { x: e.x + dx / dist * step, y: e.y + dy / dist * step };
+    if (!structuresClear(e, next, e.radius, this._buildings)) { this._stop(e); return; }
     if (dist <= step + .08) { e.x = goal.x; e.y = goal.y; e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e); }
     else { e.x += dx / dist * step; e.y += dy / dist * step; e.facing = Math.atan2(dy, dx); e.moving = true; }
   }
@@ -2857,9 +2926,9 @@ export class World {
     const len = Math.hypot(x, y); if (!len) return;
     const speed = this._moveSpeed(e);
     const dx = x / Math.max(1, len) * speed * dt, dy = y / Math.max(1, len) * speed * dt, r = Math.min(.72, e.radius);
-    if (terrainFree(e.x + dx, e.y + dy, r)) { e.x += dx; e.y += dy; }
-    else if (terrainFree(e.x + dx, e.y, r)) e.x += dx;
-    else if (terrainFree(e.x, e.y + dy, r)) e.y += dy;
+    if (terrainFree(e.x + dx, e.y + dy, r) && structuresClear(e, { x: e.x + dx, y: e.y + dy }, e.radius, this._buildings)) { e.x += dx; e.y += dy; }
+    else if (terrainFree(e.x + dx, e.y, r) && structuresClear(e, { x: e.x + dx, y: e.y }, e.radius, this._buildings)) e.x += dx;
+    else if (terrainFree(e.x, e.y + dy, r) && structuresClear(e, { x: e.x, y: e.y + dy }, e.radius, this._buildings)) e.y += dy;
     e.facing = Math.atan2(y, x); e.moving = true;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
@@ -2869,7 +2938,7 @@ export class World {
     const end = { ...start }, steps = Math.ceil(travel / .25);
     for (let i = 1; i <= steps; i++) {
       const p = { x: start.x + dx / length * travel * i / steps, y: start.y + dy / length * travel * i / steps };
-      if (terrainFree(p.x, p.y, Math.min(e.radius, .7))) { end.x = p.x; end.y = p.y; } else if (!passWalls) break;
+      if (terrainFree(p.x, p.y, Math.min(e.radius, .7)) && structuresClear(passWalls ? p : end, p, e.radius, this._buildings)) { end.x = p.x; end.y = p.y; } else if (!passWalls) break;
     }
     return end;
   }
@@ -2960,7 +3029,7 @@ export class World {
   }
   _flashEnd(h, x, y, angle) {
     const desired = { x, y }, radius = Math.min(h.radius, .7);
-    if (terrainFree(x, y, radius)) return desired;
+    if (terrainFree(x, y, radius) && structuresClear(desired, desired, h.radius, this._buildings)) return desired;
 
     // Include the straight-line landing, then look for a closer walkable node
     // beside the obstructed endpoint. Never exceed range or move backwards.
@@ -2974,7 +3043,7 @@ export class World {
       for (let py = firstY; py <= h.y + 5; py += grid.cell) {
         const dx = px - h.x, dy = py - h.y, error = Math.hypot(px - x, py - y);
         if (error >= bestError || dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
-        if (terrainFree(px, py, radius)) { best = { x: px, y: py }; bestError = error; }
+        if (terrainFree(px, py, radius) && structuresClear({ x: px, y: py }, { x: px, y: py }, h.radius, this._buildings)) { best = { x: px, y: py }; bestError = error; }
       }
     }
     return best;
@@ -3104,7 +3173,7 @@ export class World {
         this._lineDamage(h, h, end, def.width, damage, 'magic'); this._effect('beam', h, { toX: end.x, toY: end.y, radius: def.width, color: '#c1d7ff', life: .4 });
       } else if (slot === 1) {
         this._effect('ring', aim, { team: h.team, radius: def.radius, color: '#b6b5ff', life: v('delay') + .4 });
-        this._pending.push({ at: this.time + v('delay'), kind: 'circle', sourceId: h.id, x: aim.x, y: aim.y, radius: def.radius, damage, dtype: 'magic', status: { slow: v('slow'), slowDur: v('slowDur'), pull: v('pull') } });
+        this._pending.push({ at: this.time + v('delay'), kind: 'circle', started: this.time, team: h.team, sourceId: h.id, x: aim.x, y: aim.y, radius: def.radius, damage, dtype: 'magic', status: { slow: v('slow'), slowDur: v('slowDur'), pull: v('pull') } });
       } else this._addZone(h, aim, def.radius, v('duration') + v('delay'), v('duration') / v('waves'), damage, 'magic', { slow: v('slow'), slowDur: v('slowDur') }, 'mage', false, v('delay'));
     } else if (h.heroId === 'marksman') {
       if (slot === 0) {
@@ -3150,7 +3219,7 @@ export class World {
       if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive) {
-        const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d * .5); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5)) { e.x = x; e.y = y; } }
+        const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d * .5); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
       }
     }
   }
@@ -3176,7 +3245,7 @@ export class World {
     this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
   }
   _addZone(h, center, radius, duration, interval, amount, dtype, status, style, follow = false, delay = 0) {
-    this._zones.push({ sourceId: h.id, x: center.x, y: center.y, radius, until: this.time + duration, next: this.time + delay, interval, amount, dtype, status, style, follow, remaining: Math.max(1, Math.round((duration - delay) / interval)), team: h.team });
+    this._zones.push({ started: this.time, sourceId: h.id, x: center.x, y: center.y, radius, until: this.time + duration, next: this.time + delay, interval, amount, dtype, status, style, follow, remaining: Math.max(1, Math.round((duration - delay) / interval)), team: h.team });
     this._effect('ring', center, { team: h.team, radius, life: duration, color: h.color, zone: style, followId: follow ? h.id : undefined });
     if (this._zones.length > 64) this._zones.shift();
   }
@@ -3589,8 +3658,8 @@ export class World {
     if (!human && !this.options.noBots) {
       h._think -= dt;
       if (h._think <= 0) {
-        const difficulty = h.team === 'red' ? this.options.difficulty : this.options.difficulty === 'easy' ? 'easy' : 'normal';
-        h._think = difficulty === 'hard' ? .16 : difficulty === 'easy' ? .4 : .24;
+        const difficulty = this._botDifficulty(h.team);
+        h._think += BOT[difficulty].think;
         this._thinkHero(h, difficulty);
       }
     }
@@ -3601,94 +3670,328 @@ export class World {
     } else if (h._attackOrder) { h.targetId = null; h._attackOrder = false; }
     this._move(h, dt);
   }
-  _enemyTowerDanger(h) {
-    return this._near(h.x, h.y, 16).filter(e => (e.type === 'tower' || e.type === 'core') && e.team === OTHER[h.team] && e.alive).sort((a, b) => distance(h, a) - distance(h, b))[0] || null;
+  _botDifficulty(team) {
+    const selected = this.options.difficulty;
+    if (selected === 'easy') return team === 'blue' ? 'novice' : 'easy';
+    return team === 'blue' && selected === 'hard' ? 'hard' : 'normal';
+  }
+  _teamTick() {
+    this._teamAt = this.time + .8;
+    const live = this.entities.filter(e => e.alive);
+    for (const team of TEAMS) {
+      const brain = this._teams[team], enemy = OTHER[team];
+      const heroes = live.filter(e => e.type === 'hero' && e.team === team);
+      const foes = live.filter(e => e.type === 'hero' && e.team === enemy);
+      brain.phase = this.time >= 570 ? 'late' : this.time >= 270 ? 'mid' : 'lane';
+      if (heroes.length <= foes.length - 2) brain.turtle = true;
+      else if (heroes.length >= foes.length) brain.turtle = false;
+      brain.lanes = {};
+      for (const lane of ['top', 'mid', 'bot']) {
+        const frontBuilding = side => this._buildings.find(e => e.alive && e.team === side && e.lane === lane) ||
+          this._buildings.find(e => e.team === side && e.type === 'core');
+        const own = frontBuilding(team), foe = frontBuilding(enemy);
+        const wave = live.filter(e => e.type === 'minion' && e.lane === lane);
+        const allies = wave.filter(e => e.team === team), enemies = wave.filter(e => e.team === enemy);
+        const allyFront = Math.max(-Infinity, ...allies.map(e => laneProgress(e, lane, team)));
+        const enemyFront = Math.min(Infinity, ...enemies.map(e => laneProgress(e, lane, team)));
+        const attackingHeroes = foes.filter(e => e.visibleTo[team] && distance(own, e) <= 20).length;
+        const threat = attackingHeroes * 2 +
+          Math.min(6, enemies.filter(e => distance(e, own) <= 10).length) * .35 + Number(this.time - own.lastHitTime <= 3);
+        brain.lanes[lane] = { lane, own, foe, ownP: laneProgress(own, lane, team), foeP: laneProgress(foe, lane, team),
+          allyFront, enemyFront, enemies: enemies.length, threat, attackingHeroes };
+      }
+      const lanes = Object.values(brain.lanes);
+      const profile = BOT[this._botDifficulty(team)];
+      if (brain.phase !== 'mid' || brain.turtle) brain.squad = null;
+      else if (brain.squad && this.time >= brain.squadUntil) {
+        brain.squad = null; brain.squadAt = this.time + 35 * (1.3 - .5 * profile.teamwork);
+      } else if (!brain.squad && this.time >= (brain.squadAt || 0)) {
+        const sides = lanes.filter(l => l.lane !== 'mid' && l.foe.tier === 1 && Number.isFinite(l.allyFront));
+        sides.sort((a, b) => b.allyFront - a.allyFront);
+        if (sides.length) { brain.squad = sides[0].lane; brain.squadUntil = this.time + 50; }
+      }
+      brain.push = lanes.reduce((best, l) => l.foeP / laneProjection(l.foe, l.lane).total + (l.lane === 'mid' ? .05 : 0) >
+        best.foeP / laneProjection(best.foe, best.lane).total + (best.lane === 'mid' ? .05 : 0) ? l : best, brain.lanes.mid).lane;
+      const threats = lanes.sort((a, b) => b.threat - a.threat);
+      brain.defend = threats[0].threat ? threats[0].lane : 'mid';
+      for (const l of threats.filter(l => l.threat >= 1.2)) {
+        const bots = heroes.filter(h => (!h.isPlayer || this.options.demo) && (!(h._defendUntil > this.time) || h._defendLane === l.lane));
+        const breached = l.own.type === 'core' || l.own.tier > 1;
+        const count = breached && l.attackingHeroes >= 2 ? 5 : Math.max(1, l.attackingHeroes);
+        bots.sort((a, b) => distance(a, l.own) - distance(b, l.own));
+        for (const defender of bots.slice(0, count)) {
+          defender._defendLane = l.lane; defender._defendUntil = this.time + 6;
+        }
+      }
+    }
+  }
+  _laneAnchor(h, state, defend) {
+    const { lane, ownP, foeP, allyFront, enemyFront, foe } = state;
+    const spacing = h.range > 4 ? Math.max(2.5, h.range - 2.2) : h.heroId === 'tank' ? 1.6 : 1;
+    let anchor = ownP - 1.5;
+    if (!defend) {
+      if (Number.isFinite(allyFront)) {
+        anchor = Math.abs(enemyFront - allyFront) < 12 ? (allyFront + enemyFront) / 2 - spacing : allyFront + .5 - spacing;
+      } else {
+        anchor = Math.min(ownP - 1.5, enemyFront - spacing - 1.5);
+        if (state.enemies >= 3) anchor = Math.min(anchor, enemyFront - 9.5, ownP - 3);
+      }
+    }
+    if (defend && enemyFront < ownP + 9) anchor = Math.min(enemyFront - spacing, ownP + 3);
+    anchor = Math.max(ownP - 4, anchor);
+    if (!defend && Number.isFinite(allyFront)) anchor = Math.min(allyFront, anchor);
+    if (this._towerCover(h, foe).unsafe) anchor = Math.min(anchor, foeP - foe.range - 2);
+    const total = laneProjection(h, lane).total;
+    return lanePoint(lane, h.team === 'blue' ? anchor : total - anchor);
+  }
+  _towerCover(h, tower) {
+    const minions = this._near(tower.x, tower.y, tower.range + 2).filter(e =>
+      e.team === h.team && e.type === 'minion' && distance(tower, e) <= tower.range + e.radius);
+    const tankHp = minions.reduce((sum, e) => sum + e.hp, 0);
+    return { tankers: minions.length, tankHp, unsafe: tankHp < 450 || tower.targetId === h.id };
+  }
+  _covering(h, point, margin = 0) {
+    // Cores come last in the roster and take precedence in overlapping ranges.
+    return this._buildings.findLast(b => b.alive && b.team !== h.team && distance(b, point) <= b.range + margin);
+  }
+  _sense(h, profile) {
+    const near = this._near(h.x, h.y, 15);
+    const foesAll = near.filter(e => e.type === 'hero' && this._validTarget(h, e));
+    const friends = near.filter(e => e.type === 'hero' && e.team === h.team && e !== h);
+    const seen = new Map(foesAll.map(e => [e.id, h._seen?.get(e.id) ?? this.time]));
+    h._seen = seen;
+    const foes = foesAll.filter(e => this.time - seen.get(e.id) + 1e-8 >= profile.reaction);
+    let adv = 9, danger = 0;
+    if (foesAll.length) {
+      const strength = (heroes, side) => {
+        let hp = 0, output = 0;
+        for (const unit of heroes) {
+          const weight = Math.min(1, (18 - distance(h, unit)) / (side === h.team ? 8 : 7));
+          hp += weight * (unit.hp + unit.shield) * (1 + (unit.armor + unit.mr) / 1200);
+          output += weight * botOutput(unit, 5);
+          if (side !== h.team) danger += weight * botOutput(unit, 5, h) / Math.max(1, h.hp + h.shield);
+        }
+        const tower = near.find(e => e.team === side && (e.type === 'core' || e.type === 'tower') && distance(h, e) <= e.range);
+        if (tower) output += 7 * tower.ad * tower.attackSpeed;
+        for (const e of near) if (e.team === side && e.type === 'minion' && distance(e, h) <= 8)
+          output += e.ad * e.attackSpeed * 5 * (side === h.team ? .35 : .6);
+        return hp * output;
+      };
+      adv = Math.min(9, Math.sqrt(strength([h, ...friends], h.team) / Math.max(1, strength(foesAll, OTHER[h.team]))));
+      if ((danger >= .8 && adv < 1.2) || adv < .7) h._respectUntil = this.time + 1.6;
+    }
+    return { near, foes, foesAll, friends, adv, danger };
+  }
+  _diveOk(h, target, tower, adv, profile) {
+    if (!profile.dive || tower.type === 'core') return false;
+    const threeShots = 3 * tower.ad * 1.5 * 600 / (600 + h.armor);
+    return (botOutput(h, 2, target) >= (target.hp + target.shield) * 1.15 && h.hp - threeShots > h.maxHp * .3 && adv >= .9) ||
+      (this._towerCover(h, tower).tankers >= 2 && adv >= 1.8 && h.hp > h.maxHp * .5);
+  }
+  _combat(h, sense, profile) {
+    const { friends, adv } = sense, style = STYLE[h.heroId];
+    if (h._respectUntil > this.time) return;
+    let best, bestScore = -Infinity;
+    const close = friends.filter(e => distance(e, h) <= 10);
+    for (const target of sense.foes) {
+      const d = distance(h, target), inRange = d <= h.range + target.radius;
+      const cover = this._covering(h, target, .3);
+      if (cover && !this._diveOk(h, target, cover, adv, profile) && !(inRange && !this._covering(h, h, h.radius))) continue;
+      const focus = friends.some(e => e._attackOrder && e.targetId === target.id);
+      const kill = botOutput(h, 2, target) >= target.hp + target.shield;
+      const shaken = h._shakenUntil > this.time ? 1.25 : 1;
+      let threshold = 1.18 * style.engage / profile.aggression * shaken;
+      if (focus) threshold *= .85;
+      else if (!style.initiator && close.length >= 2) threshold *= 1.12;
+      const pressed = target.targetId === h.id || this.time - h.lastHitTime < 1.2;
+      const fight = h.targetId === target.id && h._fightUntil > this.time;
+      const reach = Math.max(h.range, ...HERO_BY_ID.get(h.heroId).skills.map((s, i) =>
+        h.skillLevels[i] && h.cooldowns[i] <= 0 ? s.range : 0));
+      const window = (target.hp + target.shield) / Math.max(1, [h, ...close].reduce((sum, a) =>
+        sum + botOutput(a, 5, target) / 5, 0)) <= 2.2 + Math.min(...this._buildings.filter(b =>
+          b.team !== h.team && b.alive).map(b => Math.max(0, distance(target, b) - b.range))) / Math.max(1, target.speed);
+      const pursue = window && (adv >= threshold || fight && adv >= Math.max(1, threshold * .85)) &&
+        (d <= reach + target.radius || d <= 14 && adv >= threshold * 1.2 && (target.hp < target.maxHp * .5 || close.length));
+      if (!pursue && !(inRange && (adv >= 1.08 * shaken || pressed && adv >= .95 || kill && adv >= .75))) continue;
+      let score = 2 - d / 6 + (1 - target.hp / target.maxHp) * 2.2 + (focus ? 1.5 : 0) +
+        (kill ? 2 : 0) - (cover ? 1.5 : 0) + (target.id === h.targetId ? .8 : 0) + (target.targetId === h.id ? .4 : 0);
+      if (['mage', 'marksman'].includes(target.heroId)) score += style.backline;
+      if (h.range > 4 && inRange) score++;
+      if (h.heroId === 'tank') score += 1.2 * friends.filter(a => ['mage','marksman'].includes(a.heroId) && distance(a, target) <= 4.5).length;
+      if (score > bestScore) { bestScore = score; best = target; }
+    }
+    return best;
   }
   _thinkHero(h, difficulty) {
-    const def = HERO_BY_ID.get(h.heroId), base = MAP.fountains[h.team], fraction = h.hp / h.maxHp;
-    const nearby = this._near(h.x, h.y, 15), enemies = nearby.filter(e => e.type === 'hero' && e.team === OTHER[h.team] && this._validTarget(h, e));
-    const allies = nearby.filter(e => e.type === 'hero' && e.team === h.team && e.alive);
+    const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
+    const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
+    const sense = this._sense(h, profile), { near, foesAll, adv, danger } = sense;
+    const tower = this._covering(h, h, h.radius);
+    const threatened = foesAll.some(e => distance(e, h) < 12);
+    const underAttack = foesAll.some(e => e.targetId === h.id && distance(e, h) < 9);
+    const target = this._combat(h, sense, profile);
+    const dive = target && tower && distance(tower, target) <= tower.range + target.radius && this._diveOk(h, target, tower, adv, profile);
+    const disengage = () => { h.targetId = null; h._attackOrder = false; };
     h._kite = false;
-    if (fraction < .5 && h.healCooldown <= 0 && (!enemies.length || fraction < .32)) this._healAbility(h);
-    const fleeAt = { tank: .22, fighter: .23, mage: .3, marksman: .3, assassin: .28 }[h.heroId];
-    if (fraction < fleeAt || (enemies.length > allies.length + 1 && fraction < .65)) h._retreating = true;
-    if (h._retreating) {
-      h.targetId = null; h._attackOrder = false;
-      if (distance(h, base) <= 4) {
-        this._stop(h); if (fraction >= .92 && h.mp / h.maxMp >= .75) h._retreating = false;
-      } else if (!enemies.some(e => distance(h, e) < 12) && this.time - h._lastCombat > 3 && distance(h, base) > 18) {
-        this._recall(h, 2, '#89cfff');
-      } else {
-        this._setGoal(h, base.x, base.y);
-        if (enemies.some(e => distance(h, e) < 4) && h.flashCooldown <= 0 && difficulty !== 'easy') this._flash(h, base.x, base.y);
-      }
+    if (hp < style.flee && (threatened || tower || this.time - h.lastHitTime < 1) ||
+        threatened && (adv < .62 || underAttack && adv < .85 || profile.awareness && danger >= 1 && adv < 1.1)) {
+      h._fleeUntil = this.time + 1.4;
+    }
+    if (h._fleeUntil > this.time) {
+      disengage(); h._shakenUntil = this.time + 4;
+      this._setGoal(h, base.x, base.y);
+      if (hp < .5 * profile.escapeSense && foesAll.some(e => distance(h, e) < 4) && h.flashCooldown <= 0) this._flash(h, base.x, base.y);
       return;
     }
-    const tower = this._enemyTowerDanger(h);
-    const minionCover = tower && this._near(tower.x, tower.y, 10).some(e => e.type === 'minion' && e.team === h.team);
-    const unsafeTower = tower && !minionCover && distance(h, tower) < tower.range + h.radius + 3;
-    let target = enemies.filter(e => distance(h, e) < 11 && (!unsafeTower || distance(e, tower) > tower.range + 1)).sort((a, b) => (a.hp / a.maxHp + distance(a, h) * .045) - (b.hp / b.maxHp + distance(b, h) * .045))[0];
-    if (target && !unsafeTower && (enemies.length <= allies.length + 1 || target.hp / target.maxHp < .28)) {
+    if (tower && !dive && this._towerCover(h, tower).unsafe) h._leaveTower = tower;
+    const leave = h._leaveTower;
+    if (leave?.alive && !dive && this._towerCover(h, leave).unsafe && distance(h, leave) <= leave.range + 3) {
+      disengage();
+      const away = distance(h, leave) || 1, home = distance(h, base) || 1;
+      const dx = (h.x - leave.x) / away + .9 * (base.x - h.x) / home;
+      const dy = (h.y - leave.y) / away + .9 * (base.y - h.y) / home;
+      const scale = (leave.range + 3.5) / (Math.hypot(dx, dy) || 1);
+      this._setGoal(h, leave.x + dx * scale, leave.y + dy * scale);
+      return;
+    }
+    h._leaveTower = null;
+    if (distance(h, base) <= MAP.fountainRadius && (hp < .92 || mp < .8)) {
+      disengage(); this._stop(h); return;
+    }
+    if (hp >= .92 && mp >= .8 && distance(h, base) <= MAP.fountainRadius) h._retreating = false;
+    if (!threatened && !tower && hp < .5 && this.time - h._lastCombat > 3 && h.healCooldown <= 0) this._healAbility(h);
+    if (!h._restore && (hp < style.recall || mp < .12 && hp < .75 || hp < .55 && mp < .2)) h._retreating = true;
+    if (h._retreating) {
+      disengage();
+      if (!threatened && !tower && this.time - h._lastCombat > 3 && distance(h, base) > 26) this._recall(h, 2, '#89cfff');
+      else this._setGoal(h, base.x, base.y);
+      return;
+    }
+    if (this._dodgeArea(h, profile)) { disengage(); return; }
+    if (target) {
       h.targetId = target.id; h._attackOrder = true;
-      const d = distance(h, target);
-      if (difficulty !== 'easy' || this.random() < .55) this._aiSkills(h, target, true, difficulty);
-      if (d > h.range + target.radius - .2) this._setGoal(h, target.x, target.y);
-      else if (h.range > 5 && d < h.range * .58 && h.attackTimer > .15) {
-        const dx = h.x - target.x, dy = h.y - target.y, len = Math.hypot(dx, dy) || 1;
-        this._setGoal(h, h.x + dx / len * 3, h.y + dy / len * 3); h._kite = true;
+      h._fightUntil = this.time + 1.5;
+      if (adv >= 1.18 * style.engage / profile.aggression || this.random() < profile.harass) this._aiSkills(h, target, true, difficulty, adv);
+      if (distance(h, target) > h.range + target.radius) this._setGoal(h, target.x, target.y);
+      else if (h.range > 5 && distance(h, target) < h.range * .58 && h.attackTimer > .15 && profile.dive) {
+        const scale = 3 / (distance(h, target) || 1);
+        this._setGoal(h, h.x + (h.x - target.x) * scale, h.y + (h.y - target.y) * scale); h._kite = true;
       } else this._stop(h);
       return;
     }
-    if (unsafeTower) {
-      h.targetId = null; h._attackOrder = false;
-      const p = laneProjection(h, h.lane === 'jungle' ? 'mid' : h.lane);
-      const retreat = lanePoint(h.lane === 'jungle' ? 'mid' : h.lane, p.progress - sign(h.team) * 5);
-      this._setGoal(h, retreat.x, retreat.y);
-      return;
+    disengage();
+    if (!this._teams[h.team].lanes) this._teamTick();
+    const brain = this._teams[h.team], defend = brain.turtle || h._defendUntil > this.time;
+    const homeLane = h.lane === 'jungle' ? 'mid' : h.lane;
+    const squad = brain.squad && (h.lane === 'mid' || h.lane === 'jungle');
+    let lane = homeLane;
+    if (brain.turtle) lane = brain.defend;
+    else if (defend) lane = h._defendLane;
+    else if (squad) lane = brain.squad;
+    else if (brain.phase === 'late' || brain.phase === 'mid' && brain.lanes[brain.push].foe.tier !== 1) lane = brain.push;
+    const state = brain.lanes[lane];
+    if (!defend && this._supportFight(h, sense, brain, profile)) return;
+    if (!defend && !squad && h.lane === 'jungle' && brain.phase !== 'late' && this._jungleDecision(h, difficulty)) return;
+    if (!defend && !this.wave && !Number.isFinite(state.allyFront)) { this._stop(h); return; }
+    const anchor = this._laneAnchor(h, state, defend);
+    if (defend && distance(h, state.own) > 20) {
+      this._setGoal(h, anchor.x, anchor.y); return;
     }
-    const soldiers = nearby.filter(e => e.type === 'minion' && e.team === OTHER[h.team] && this._validTarget(h, e));
-    if (soldiers.length) {
-      soldiers.sort((a, b) => ((a.hp < h.ad * 1.25 ? -8 : 0) + distance(h, a)) - ((b.hp < h.ad * 1.25 ? -8 : 0) + distance(h, b)));
-      target = soldiers[0]; h.targetId = target.id; h._attackOrder = true;
-      if (h.mp / h.maxMp > .4 && soldiers.length >= 2) this._aiSkills(h, target, false, difficulty);
-      if (distance(h, target) > h.range + target.radius - .15) this._setGoal(h, target.x, target.y); else this._stop(h);
-      return;
-    }
-    const targetTower = nearby.filter(e => (e.type === 'tower' || e.type === 'core') && e.team === OTHER[h.team] && this._validTarget(h, e) && distance(h, e) < 14).sort((a, b) => distance(h, a) - distance(h, b))[0];
-    if (targetTower && this._near(targetTower.x, targetTower.y, 10).some(e => e.type === 'minion' && e.team === h.team)) {
-      h.targetId = targetTower.id; h._attackOrder = true;
-      if (distance(h, targetTower) > h.range + targetTower.radius - .3) this._setGoal(h, targetTower.x, targetTower.y); else this._stop(h);
-      return;
-    }
-    if (h.lane === 'jungle' && this.time < PACING.groupPushAt) {
-      if (this._jungleDecision(h, difficulty)) return;
-    }
-    h.targetId = null; h._attackOrder = false;
-    let lane = h.lane === 'jungle' ? 'mid' : h.lane;
-    if (this.time > PACING.groupPushAt) {
-      const counts = ['top', 'mid', 'bot'].map(l => ({ lane: l, count: this.entities.filter(e => e.type === 'tower' && e.team === OTHER[h.team] && e.lane === l && e.alive).length }));
-      const lowest = Math.min(...counts.map(c => c.count));
-      lane = counts.find(c => c.lane === 'mid' && c.count === lowest)?.lane || counts.find(c => c.count === lowest).lane;
-      h._pushLane = lane;
-    }
-    this._advanceLane(h, lane, 8);
+    const soldiers = near.filter(e => e.type === 'minion' && e.lane === lane && this._validTarget(h, e) &&
+      (distance(h, e) <= h.range + e.radius || distance(e, anchor) <= h.range + e.radius || defend && distance(e, state.own) <= 10) &&
+      !this._unsafeApproach(h, e));
+    soldiers.sort((a, b) => distance(h, a) - distance(h, b) - 8 * (Number(a.hp < h.ad * 1.25) - Number(b.hp < h.ad * 1.25)));
+    const building = state.foe;
+    const push = !defend && distance(h, building) < 14 && this._validTarget(h, building) && !this._towerCover(h, building).unsafe;
+    const objective = soldiers[0] || (push && building);
+    if (objective) {
+      h.targetId = objective.id; h._attackOrder = true;
+      if (soldiers.length >= 2 && mp > .4) this._aiSkills(h, objective, false, difficulty);
+      if (distance(h, objective) <= h.range + objective.radius) this._stop(h);
+      else if (objective === building || defend) this._setGoal(h, objective.x, objective.y);
+      else this._setGoal(h, anchor.x, anchor.y);
+    } else if (distance(h, anchor) > .35) this._setGoal(h, anchor.x, anchor.y);
+    else this._stop(h);
   }
-  _aiSkills(h, target, heroFight, difficulty) {
+  _dodgeArea(h, profile) {
+    const hazards = this._zones.filter(z => !z.follow && z.amount > 0 && z.team !== h.team);
+    for (const job of this._pending) if (job.kind === 'circle' && job.team !== h.team) hazards.push(job);
+    for (const z of hazards) {
+      const d = distance(h, z), edge = z.radius + h.radius + .35;
+      if (d >= edge || this.time - z.started < profile.reaction) continue;
+      z.dodges ??= new Map();
+      if (!z.dodges.has(h.id)) z.dodges.set(h.id, this.random() < profile.dodge);
+      if (!z.dodges.get(h.id)) continue;
+      const origin = d > .1 ? h : MAP.fountains[h.team], norm = distance(origin, z) || 1;
+      const point = { x: z.x + (origin.x - z.x) / norm * edge, y: z.y + (origin.y - z.y) / norm * edge };
+      if (this._unsafeApproach(h, point)) continue;
+      this._setGoal(h, point.x, point.y);
+      return true;
+    }
+    return false;
+  }
+  _supportFight(h, sense, brain, profile) {
+    if (h.hp < h.maxHp * .5 || h._respectUntil > this.time || h._shakenUntil > this.time) return false;
+    const { foes, friends, adv } = sense;
+    if (h.lane === 'jungle' && h.level >= 2 && h.hp >= .6 * h.maxHp && h.mp >= .3 * h.maxMp) {
+      let gank = this.getEntity(h._gankId);
+      if (!gank && this.time >= h._gankAt && adv >= 1.25 / profile.aggression) {
+        gank = foes.filter(e => !this._covering(h, e, 5) &&
+          this.time >= (h._ganked?.get(e.id) ?? 0) && this.time >= (h._gankLanes?.get(e.lane) ?? 0) &&
+          friends.some(f => f.hp > .4 * f.maxHp && distance(f, e) < 14))
+          .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp || distance(h, a) - distance(h, b))[0];
+        if (gank) {
+          h._gankId = gank.id; h._gankUntil = this.time + 24;
+          (h._ganked ??= new Map()).set(gank.id, this.time + 80);
+          (h._gankLanes ??= new Map()).set(gank.lane, this.time + 45);
+        }
+      }
+      if (gank) {
+        if (this.time < h._gankUntil && foes.includes(gank) && !this._covering(h, gank, 5) && adv >= 1) {
+          this._setGoal(h, gank.x, gank.y); return true;
+        }
+        h._gankId = null; h._gankAt = this.time + profile.gankCooldown;
+      }
+    }
+    if (!foes.length || adv < 1.05 || this.time < (h._assistAt || 0)) return false;
+    const reach = brain.phase === 'lane' ? 16 : 30;
+    const ally = this._near(h.x, h.y, reach).filter(e => e.team === h.team && e.type === 'hero' &&
+      this.time - e._lastCombat <= 2.5 && distance(h, e) >= 7 && !this._covering(h, e, 1) &&
+      foes.some(foe => distance(foe, e) < 11)).sort((a, b) => distance(h, a) - distance(h, b))[0];
+    if (!ally) return false;
+    if (brain.phase !== 'lane' && this.random() > profile.teamwork) { h._assistAt = this.time + 3; return false; }
+    this._setGoal(h, ally.x, ally.y);
+    return true;
+  }
+  _unsafeApproach(h, e) {
+    const tower = this._covering(h, e, h.radius);
+    return tower && this._towerCover(h, tower).unsafe;
+  }
+  _aiSkills(h, target, heroFight, difficulty, adv = 0) {
     if (h._nextCastAt > this.time || h.mp / h.maxMp < .18) return;
     const d = distance(h, target), def = HERO_BY_ID.get(h.heroId);
     const order = heroFight ? (h.heroId === 'mage' ? [1, 2, 0] : [2, 0, 1]) : [0, 1];
     for (const slot of order) {
       const skill = def.skills[slot]; if (h.skillLevels[slot] <= 0 || h.cooldowns[slot] > 0 || d > skill.range + .7) continue;
       if (skill.castType === 'self' && d > skill.radius + target.radius) continue;
-      if (h.heroId === 'marksman' && slot === 1) {
-        if (d > 4 || !heroFight) continue;
-        const result = this._cast(h, slot, h.x + (h.x - target.x), h.y + (h.y - target.y));
-        if (result.ok) { h._nextCastAt = this.time + .5; break; }
-      } else {
-        const error = difficulty === 'easy' ? 1.7 : difficulty === 'hard' ? .2 : .65;
-        const aimed = skill.castType === 'target' ? { x: target.x, y: target.y } : { x: target.x + (this.random() - .5) * error, y: target.y + (this.random() - .5) * error };
-        const result = this._cast(h, slot, aimed.x, aimed.y);
-        if (result.ok) { h._nextCastAt = this.time + (difficulty === 'easy' ? .8 : .3); break; }
+      const roll = h.heroId === 'marksman' && slot === 1;
+      if (roll && (d > 4 || !heroFight)) continue;
+      const error = 2 * d * BOT[difficulty].aimError;
+      let aim = target;
+      if (roll) aim = { x: 2 * h.x - target.x, y: 2 * h.y - target.y };
+      else if (skill.castType !== 'target') aim = {
+        x: target.x + (this.random() - .5) * error, y: target.y + (this.random() - .5) * error
+      };
+      if (MOBILITY_SLOTS[h.heroId]?.includes(slot)) {
+        const len = distance(h, aim) || 1;
+        const travel = skill.castType === 'target' || h.heroId === 'tank' && slot === 2 ? Math.min(len, skill.range) : skill.range;
+        const end = { x: h.x + (aim.x - h.x) * travel / len, y: h.y + (aim.y - h.y) * travel / len };
+        const cover = this._covering(h, end, h.radius);
+        if (cover && (heroFight ? !this._diveOk(h, target, cover, adv, BOT[difficulty]) : this._towerCover(h, cover).unsafe)) continue;
+      }
+      if (this._cast(h, slot, aim.x, aim.y).ok) {
+        h._nextCastAt = this.time + (roll ? .5 : BOT[difficulty].comboGap);
+        break;
       }
     }
   }
@@ -3814,6 +4117,7 @@ export class World {
       for (const camp of this._camps) if (!camp.members.length && this.time + 1e-8 >= camp.spawnAt) this._spawnCamp(camp);
     }
     this._processPending(); this._advanceZones();
+    if (!this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
     const length = this.entities.length;
     for (let i = 0; i < length; i++) {
       const e = this.entities[i]; e.moving = false;

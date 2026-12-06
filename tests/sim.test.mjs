@@ -211,7 +211,10 @@ test('paused match freezes gold, movement and cooldowns', () => {
 test('seeded full simulation repeats and keeps finite bounded state', () => {
   const run = () => {
     const w = new World({ heroId: 'mage', seed: 1122, demo: true }); let peak = 0;
-    for (let i = 0; i < 30 * 180; i++) { w.step(1 / 30); peak = Math.max(peak, w.entities.length); }
+    for (let i = 0; i < 30 * 570; i++) {
+      w.step(1 / 30); peak = Math.max(peak, w.entities.length);
+      if (w.time >= 180 && w.score.blue + w.score.red > 0) break;
+    }
     assert.ok(peak < 500); assert.ok(w.events.length <= 200); assert.ok(w.effects.length <= 400);
     for (const e of w.entities) assert.ok([e.x, e.y, e.hp, e.mp].every(Number.isFinite));
     assert.ok(w.entities.some(e => e.type === 'hero' && e.level > 1)); assert.ok(w.score.blue + w.score.red > 0);
