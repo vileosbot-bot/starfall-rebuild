@@ -447,9 +447,27 @@ export class GameAudio {
         this._noise(.06,.14,3400,.01,'sfx','highpass');
         this._noise(.14,.11,5200,.02,'sfx','bandpass');
         this._noise(.22,.09,1400,.03,'sfx','lowpass'); break;
-      // Reserved typed cast entries for remaining hero (fighter -> r19)
-      case 'cast_fighter_s1': case 'cast_fighter_s2': case 'cast_fighter_ult':
-        tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); this._noise(.12,.035,3400); break;
+      // Cheng Yaojin (fighter / chijin) skill & whirlwind synthesis (ref: orig-ref/index.html @57441..57584, @62292..63170, @69383)
+      case 'cast_fighter_s1':
+        tone(110,.22,'sine',.2,0,55); tone(520,.26,'triangle',.09,.07,380);
+        this._noise(.32,.13,1200,0,'sfx','bandpass');
+        this._noise(.26,.09,2200,.02,'sfx','bandpass');
+        [.09,.14,.2,.25].forEach(d=>this._noise(.025,.06,4200,d,'sfx','highpass')); break;
+      case 'cast_fighter_s2':
+        [0,.09,.18].forEach((d,i)=>tone(132-i*8,.09,'sine',.17,d,54));
+        tone(340,.22,'triangle',.08,.03,240);
+        this._noise(.3,.12,1800,0,'sfx','lowpass');
+        this._noise(.24,.095,2900,.04,'sfx','bandpass'); break;
+      case 'cast_fighter_ult':
+        [0,.075,.15].forEach((d,i)=>tone(96+i*18,.18,'sine',.18,d,54));
+        tone(294,.45,'triangle',.13,0,220); tone(440,.38,'triangle',.1,.07,330);
+        tone(62,.42,'sine',.17,.14,115);
+        this._noise(.55,.14,950,0,'sfx','bandpass');
+        this._noise(.48,.11,340,.14,'sfx','bandpass'); break;
+      case 'fx_fighter_ult_tick':
+        tone(88,.18,'sine',.15,.02,64); tone(1620,.09,'sine',.045,.02,1280);
+        this._noise(.24,.11,1150,0,'sfx','bandpass');
+        this._noise(.03,.065,4200,.05,'sfx','highpass'); break;
       case 'kill':
         [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,.32,'triangle',.15,i*.075)); tone(98,.4,'sine',.22); break;
       case 'death': tone(220,.65,'triangle',.15,0,55); tone(164.81,.65,'sine',.12,.08,41.2); this._noise(.2,.08,900); break;
