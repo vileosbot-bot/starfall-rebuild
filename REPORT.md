@@ -240,3 +240,15 @@ DONE
 - 修复后 HUD 击杀统计回归通过，`npm run check` 通过。全量 `NODE_OPTIONS=--test-isolation=none npm test` 退出码 0，按用例计共 160 项，146 通过、0 失败、14 跳过。14 项均依赖 Chromium，当前 VM 启动 headless shell 时系统调用返回 `Operation not permitted`，测试框架自动跳过。AI 行为 13/13、塔与建筑碰撞回归、全 AI 与挂机整局时长回归均通过。
 
 DONE
+
+## 第 17 轮返工：visual test 63 circles 修复
+
+根因：施法特效已迁入 VfxController，视觉测试仍调用已删除的 `renderer.circles.map`，在执行数量、颜色、寿命和半径断言前抛出 TypeError。
+
+修法：采用方案 (b)。`renderer.circles` 访问器读取 VfxController 按施法事件去重维护的兼容记录。半径和配色沿用旧公式，记录随特效时钟在 1 秒时过期，切换世界时清空。记录只供读取，实际绘制仍使用英雄专属特效。
+
+自测：`npm run check` 通过。两个单文件命令均返回 0；逐项核对发现 Chromium 启动失败，视觉用例 8 项跳过，技能 VFX 用例 6 项通过、1 项浏览器用例跳过。
+
+补充验证：用重建版 World 实际施放法师一技能，并经 Renderer3D 访问器读取记录。重复更新后仍恰好 1 个圈，purple=true、life=1、r=3，到 1 秒时清空。默认 headless Chromium 启动时报告 `shutdown: Operation not permitted`；备用 Chromium 启动需要 Hatch WebGL 域策略。浏览器视觉回归尚未验证。
+
+BLOCKED

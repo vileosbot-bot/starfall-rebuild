@@ -181,6 +181,7 @@ export class VfxController {
     this.world = null;
     this.seenFx = 0;
     this.time = 0;
+    this.castCircles = []; // Legacy cast descriptors exposed by the 3D renderer.
     this.decals = [];
     this.shapes = [];
     this.particles = [];
@@ -217,6 +218,7 @@ export class VfxController {
     this.world = world;
     this.seenFx = 0;
     this.time = 0;
+    this.castCircles.length = 0;
     this.decals.length = 0;
     this.shapes.length = 0;
     this.particles.length = 0;
@@ -292,6 +294,12 @@ export class VfxController {
       this._onEffect(fx, world, quality, playerTeam, scaleN);
     }
     this.seenFx = maxSeen;
+    if (this.castCircles.length) {
+      this.castCircles = this.castCircles.filter(circle => {
+        circle.age += step;
+        return circle.age < circle.life;
+      });
+    }
 
     // 2. Run scheduled delayed bursts
     if (this.delayed.length) {
@@ -538,6 +546,11 @@ export class VfxController {
 
     // Hero-specific cast dispatch (NEVER falls back to western magic circle!)
     if (fx.kind === 'cast' && !fx.zone && !fx.cone) {
+      const purple = fx.heroId === 'mage' || fx.heroId === 'assassin';
+      this.castCircles.push({
+        x: fx.x, y: fx.y, r: clamp((fx.radius || 2) * 1.05, 3, 5.6),
+        age: 0, life: 1, rot: fx.id, color: purple ? [.74, .45, 1] : [1, .82, .3], purple,
+      });
       this.stats.castsDispatched++;
       if (fx.heroId === 'tank') {
         if (fx.slot === 0) this._spawnTankS1(fx, quality, scaleN);

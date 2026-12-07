@@ -469,6 +469,7 @@ export class Renderer3D extends GLBase {
     M.lookAt(this.eye, [tx + dx, ty + dy, tz + dz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
+  get circles() { return this.vfx.castCircles; }
   get cameraShakeEnabled() { return this.cameraShake.enabled; }
   setCameraShake(enabled) {
     this.cameraShake.enabled = !!enabled;
