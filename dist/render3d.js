@@ -5,6 +5,7 @@ import { HEROES, MAP } from './sim.js';
 import { Geo, M, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
+import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
@@ -12,7 +13,6 @@ export const HERO_SCREEN_FRACTION = 1 / 10;   // a hero is ~1/10 of the viewport
 export const SHAKE_DECAY = 2.4;               // trauma/s; aligned with original WL.update (2.4/s)
 const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, MINION_SCALE = .62, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
 const HERO_COLOR = Object.fromEntries(HEROES.map(h => [h.id, h.color]));
-const PURPLE_CASTERS = new Set(['mage', 'assassin']);
 const pt = p => [p.x, p.y];
 function segDist(x, y, a, b) { const dx = b.x - a.x, dy = b.y - a.y, t = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1); return Math.hypot(x - a.x - dx * t, y - a.y - dy * t); }
 function polyDist(x, y, pts) { let d = Infinity; for (let i = 1; i < pts.length; i++) d = Math.min(d, segDist(x, y, pts[i - 1], pts[i])); return d; }
@@ -139,37 +139,176 @@ class GLBase {
 }
 const WHITE = new Float32Array([1, 1, 1, 1]), ZERO = new Float32Array([0, 0, 0]);
 
-function atlasCanvas() { // 2x2 cells: soft blob, thin ring, magic circle, four-point spark
-  const S = 512, c = document.createElement('canvas'); c.width = c.height = S * 2; const g = c.getContext('2d', { willReadFrequently: true });
-  // soft glow without shadowBlur (canvas filters are very slow on software GPUs): repeat the stroke wider and fainter
-  const glow = (draw, w) => { for (const [k, a] of [[3.2, .1], [2.1, .18], [1, 1]]) { g.globalAlpha = a; g.lineWidth = w * k; draw(); } g.globalAlpha = 1; };
-  const cell = (i, fn) => { g.save(); g.translate((i % 2) * S + S / 2, Math.floor(i / 2) * S + S / 2); g.beginPath(); g.rect(-S / 2, -S / 2, S, S); g.clip(); fn(S / 2 - 6); g.restore(); };
-  g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = 'round';
+function atlasCanvas() { // 4x4 procedural VFX atlas (16 cells, 256px each = 1024x1024 total, zero external assets)
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S * 4; const g = c.getContext('2d', { willReadFrequently: true });
+  const glow = (draw, w) => { for (const [k, a] of [[3.0, .12], [1.9, .22], [1, 1]]) { g.globalAlpha = a; g.lineWidth = w * k; draw(); } g.globalAlpha = 1; };
+  const cell = (i, fn) => { g.save(); g.translate((i % 4) * S + S / 2, Math.floor(i / 4) * S + S / 2); g.beginPath(); g.rect(-S / 2, -S / 2, S, S); g.clip(); fn(S / 2 - 4); g.restore(); };
+  g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = 'round'; g.lineJoin = 'round';
+  // 0: BLOB (soft radial glow)
   cell(0, R => { const gr = g.createRadialGradient(0, 0, 0, 0, 0, R); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.55, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(-R, -R, R * 2, R * 2); });
-  cell(1, R => { glow(() => { g.beginPath(); g.arc(0, 0, R * .88, 0, TAU); g.stroke(); }, R * .06); g.globalAlpha = .22; g.lineWidth = R * .03; g.beginPath(); g.arc(0, 0, R * .76, 0, TAU); g.stroke(); g.globalAlpha = 1; });
-  cell(2, R => { // star ring with graduation ticks
-    glow(() => { g.beginPath(); g.arc(0, 0, R * .93, 0, TAU); g.stroke(); }, R * .03); g.lineWidth = R * .02; g.beginPath(); g.arc(0, 0, R * .82, 0, TAU); g.stroke();
-    for (let i = 0; i < 48; i++) { const a = i * TAU / 48, r0 = R * (i % 4 ? .87 : .84), r1 = R * .915; g.lineWidth = R * (i % 4 ? .012 : .024); g.beginPath(); g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); g.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); g.stroke(); }
-    g.lineWidth = R * .028; g.lineJoin = 'round';
-    for (const step of [3]) { g.beginPath(); for (let i = 0; i <= 8; i++) { const a = -Math.PI / 2 + i * step * TAU / 8; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * R * .8, Math.sin(a) * R * .8); } g.stroke(); }
-    g.lineWidth = R * .02; g.beginPath(); g.arc(0, 0, R * .44, 0, TAU); g.stroke(); g.beginPath(); g.arc(0, 0, R * .3, 0, TAU); g.stroke();
-    g.beginPath(); for (let i = 0; i <= 5; i++) { const a = -Math.PI / 2 + i * 2 * TAU / 5; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * R * .3, Math.sin(a) * R * .3); } g.stroke();
-    for (let i = 0; i < 8; i++) { const a = i * TAU / 8 + TAU / 16; g.beginPath(); g.arc(Math.cos(a) * R * .62, Math.sin(a) * R * .62, R * .045, 0, TAU); g.stroke(); }
-    // Twelve short rune marks and inset sparks sharpen the spell-circle read at a glance.
-    g.lineWidth = R * .014;
-    for (let i = 0; i < 12; i++) {
-      const a = i * TAU / 12, r0 = R * .49, r1 = R * (i % 3 ? .56 : .6);
-      g.beginPath(); g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0); g.lineTo(Math.cos(a) * r1, Math.sin(a) * r1); g.stroke();
-      g.beginPath(); g.arc(Math.cos(a) * R * .68, Math.sin(a) * R * .68, R * (i % 3 ? .012 : .022), 0, TAU); g.fill();
+  // 1: RING (crisp shock/zone ring)
+  cell(1, R => { glow(() => { g.beginPath(); g.arc(0, 0, R * .88, 0, TAU); g.stroke(); }, R * .065); g.globalAlpha = .25; g.lineWidth = R * .03; g.beginPath(); g.arc(0, 0, R * .75, 0, TAU); g.stroke(); g.globalAlpha = 1; });
+  // 2: CRACKS (jagged ground fissure decal)
+  cell(2, R => {
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, R * .88); gr.addColorStop(0, 'rgba(255,255,255,.32)'); gr.addColorStop(.6, 'rgba(255,255,255,.08)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.beginPath(); g.arc(0, 0, R * .9, 0, TAU); g.fill();
+    const rays = 9;
+    for (let i = 0; i < rays; i++) {
+      const base = i * TAU / rays + (i % 2 ? .14 : -.1);
+      glow(() => {
+        g.beginPath(); g.moveTo(0, 0);
+        let px = 0, py = 0;
+        for (let s = 1; s <= 4; s++) {
+          const frac = s / 4, jag = ((i * 7 + s * 13) % 5 - 2) * .09;
+          px = Math.cos(base + jag) * R * .92 * frac; py = Math.sin(base + jag) * R * .92 * frac;
+          g.lineTo(px, py);
+        }
+        g.stroke();
+      }, R * (i % 2 ? .032 : .045));
+      if (i % 2 === 0) {
+        g.lineWidth = R * .02; g.globalAlpha = .8; g.beginPath();
+        const midR = R * .48, mx = Math.cos(base) * midR, my = Math.sin(base) * midR;
+        g.moveTo(mx, my); g.lineTo(mx + Math.cos(base + .55) * R * .34, my + Math.sin(base + .55) * R * .34); g.stroke(); g.globalAlpha = 1;
+      }
     }
-    const gr = g.createRadialGradient(0, 0, 0, 0, 0, R); gr.addColorStop(0, 'rgba(255,255,255,.34)'); gr.addColorStop(.8, 'rgba(255,255,255,.16)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.beginPath(); g.arc(0, 0, R * .93, 0, TAU); g.fill();
   });
+  // 3: SPARK (four-point star)
   cell(3, R => { const gr = g.createRadialGradient(0, 0, 0, 0, 0, R * .6); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.3, 'rgba(255,255,255,.5)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(-R, -R, R * 2, R * 2);
     g.fillStyle = '#fff'; g.beginPath(); for (let i = 0; i < 8; i++) { const a = i * TAU / 8, r = i % 2 ? R * .1 : R * .95; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); } g.closePath(); g.fill(); });
+  // 4: CRESCENT (curved slash/sonic wave arc)
+  cell(4, R => {
+    g.beginPath(); g.arc(0, 0, R * .86, -Math.PI * .52, Math.PI * .52); g.arc(-R * .24, 0, R * .72, Math.PI * .42, -Math.PI * .42, true); g.closePath();
+    const gr = g.createRadialGradient(R * .35, 0, R * .05, R * .1, 0, R * .95); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.55, 'rgba(255,255,255,.78)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fill();
+  });
+  // 5: SHIELD_MARK (Fan Kuai double-curved shield ground stamp)
+  cell(5, R => {
+    const drawShield = s => {
+      g.beginPath();
+      g.moveTo(0, -R * .9 * s);
+      g.quadraticCurveTo(R * .78 * s, -R * .62 * s, R * .68 * s, R * .08 * s);
+      g.quadraticCurveTo(R * .54 * s, R * .66 * s, 0, R * .92 * s);
+      g.quadraticCurveTo(-R * .54 * s, R * .66 * s, -R * .68 * s, R * .08 * s);
+      g.quadraticCurveTo(-R * .78 * s, -R * .62 * s, 0, -R * .9 * s);
+      g.closePath();
+    };
+    g.fillStyle = 'rgba(255,255,255,.26)'; drawShield(1); g.fill();
+    glow(() => { drawShield(1); g.stroke(); }, R * .055);
+    g.lineWidth = R * .035; drawShield(.72); g.stroke();
+    g.beginPath(); g.moveTo(0, -R * .78); g.lineTo(0, R * .82); g.moveTo(-R * .48, -R * .08); g.lineTo(R * .48, -R * .08); g.stroke();
+    g.beginPath(); g.arc(0, -R * .08, R * .16, 0, TAU); g.fillStyle = '#fff'; g.fill();
+  });
+  // 6: SHIELD_PLATE (3D upright glowing shield barrier plate)
+  cell(6, R => {
+    const drawPlate = s => {
+      g.beginPath();
+      g.moveTo(0, -R * .92 * s);
+      g.lineTo(R * .72 * s, -R * .64 * s);
+      g.lineTo(R * .64 * s, R * .35 * s);
+      g.lineTo(0, R * .92 * s);
+      g.lineTo(-R * .64 * s, R * .35 * s);
+      g.lineTo(-R * .72 * s, -R * .64 * s);
+      g.closePath();
+    };
+    const gr = g.createLinearGradient(0, -R, 0, R); gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(.5, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,.85)');
+    g.fillStyle = gr; drawPlate(.92); g.fill();
+    glow(() => { drawPlate(.96); g.stroke(); }, R * .05);
+    g.lineWidth = R * .04; g.beginPath(); g.moveTo(0, -R * .74); g.lineTo(0, R * .74); g.moveTo(-R * .42, -R * .24); g.lineTo(0, -R * .48); g.lineTo(R * .42, -R * .24); g.stroke();
+  });
+  // 7: MOON (crescent moon + fine lunar halo for Wang Zhaojun)
+  cell(7, R => {
+    g.globalAlpha = .38; g.lineWidth = R * .025; g.beginPath(); g.arc(0, 0, R * .88, 0, TAU); g.stroke(); g.globalAlpha = 1;
+    g.save();
+    g.beginPath(); g.arc(0, 0, R * .7, 0, TAU); g.fillStyle = '#fff'; g.fill();
+    g.globalCompositeOperation = 'destination-out';
+    g.beginPath(); g.arc(R * .28, -R * .14, R * .56, 0, TAU); g.fill();
+    g.restore();
+    g.globalAlpha = .25; g.beginPath(); g.arc(0, 0, R * .82, 0, TAU); g.strokeStyle = '#fff'; g.lineWidth = R * .02; g.stroke(); g.globalAlpha = 1;
+  });
+  // 8: SWIRL (4-arm vortex spiral for Wang Zhaojun s2 well)
+  cell(8, R => {
+    for (let arm = 0; arm < 4; arm++) {
+      const base = arm * TAU / 4;
+      glow(() => {
+        g.beginPath();
+        for (let i = 0; i <= 28; i++) {
+          const t = i / 28, ang = base + t * Math.PI * 1.45, rad = R * (.14 + .78 * t);
+          g[i ? 'lineTo' : 'moveTo'](Math.cos(ang) * rad, Math.sin(ang) * rad);
+        }
+        g.stroke();
+      }, R * .038);
+    }
+    g.globalAlpha = .5; g.lineWidth = R * .03; g.beginPath(); g.arc(0, 0, R * .88, 0, TAU); g.stroke(); g.globalAlpha = 1;
+  });
+  // 9: GOOSE (outstretched wild goose silhouette facing +X)
+  cell(9, R => {
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.moveTo(R * .92, 0); // beak/head
+    g.quadraticCurveTo(R * .45, -R * .16, R * .12, -R * .16);
+    g.quadraticCurveTo(-R * .08, -R * .78, -R * .46, -R * .92); // left wingtip
+    g.quadraticCurveTo(-R * .3, -R * .38, -R * .24, -R * .14);
+    g.lineTo(-R * .86, -R * .2); g.lineTo(-R * .68, 0); g.lineTo(-R * .86, R * .2); // tail
+    g.lineTo(-R * .24, R * .14);
+    g.quadraticCurveTo(-R * .3, R * .38, -R * .46, R * .92); // right wingtip
+    g.quadraticCurveTo(-R * .08, R * .78, R * .12, R * .16);
+    g.quadraticCurveTo(R * .45, R * .16, R * .92, 0);
+    g.closePath(); g.fill();
+  });
+  // 10: PLUME (delicate curved feather)
+  cell(10, R => {
+    g.fillStyle = '#fff';
+    g.beginPath(); g.moveTo(-R * .82, R * .18); g.quadraticCurveTo(0, -R * .48, R * .85, -R * .06); g.quadraticCurveTo(R * .12, R * .48, -R * .82, R * .18); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(180,210,255,.7)'; g.lineWidth = R * .04; g.beginPath(); g.moveTo(-R * .86, R * .2); g.quadraticCurveTo(0, -R * .04, R * .82, -R * .06); g.stroke();
+  });
+  // 11: DUST (organic layered puff)
+  cell(11, R => {
+    for (const [ox, oy, rr, a] of [[0, 0, .72, .85], [-.28, -.16, .48, .6], [.3, -.12, .45, .58], [.08, .28, .48, .55], [-.22, .22, .42, .5]]) {
+      const gr = g.createRadialGradient(ox * R, oy * R, 0, ox * R, oy * R, rr * R);
+      gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(.6, `rgba(255,255,255,${a * .45})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(ox * R, oy * R, rr * R, 0, TAU); g.fill();
+    }
+  });
+  // 12: STREAK (tapered high-speed light/string/wind streak along X)
+  cell(12, R => {
+    const gr = g.createLinearGradient(-R, 0, R, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(.35, 'rgba(255,255,255,.75)'); gr.addColorStop(.78, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.beginPath(); g.moveTo(-R * .95, 0); g.quadraticCurveTo(0, -R * .22, R * .95, 0); g.quadraticCurveTo(0, R * .22, -R * .95, 0); g.closePath(); g.fill();
+  });
+  // 13: DEBRIS (angular rock/bronze/chip polygon)
+  cell(13, R => {
+    g.fillStyle = '#fff'; g.beginPath(); g.moveTo(0, -R * .84); g.lineTo(R * .68, -R * .28); g.lineTo(R * .48, R * .72); g.lineTo(-R * .38, R * .82); g.lineTo(-R * .76, R * .06); g.lineTo(-R * .45, -R * .68); g.closePath(); g.fill();
+  });
+  // 14: RECT_GUIDE (bordered direction aim corridor pointing +X)
+  cell(14, R => {
+    const w = R * 1.84, h = R * 1.64;
+    const gr = g.createLinearGradient(-w / 2, 0, w / 2, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,.14)'); gr.addColorStop(.8, 'rgba(255,255,255,.32)'); gr.addColorStop(1, 'rgba(255,255,255,.55)');
+    g.fillStyle = gr; g.fillRect(-w / 2, -h / 2, w, h);
+    g.strokeStyle = '#fff'; g.lineWidth = R * .09; g.strokeRect(-w / 2 + R * .05, -h / 2 + R * .05, w - R * .1, h - R * .1);
+    g.lineWidth = R * .07; g.globalAlpha = .85;
+    for (const cx of [-.25, .25, .62]) {
+      g.beginPath(); g.moveTo((cx - .18) * R, -R * .42); g.lineTo(cx * R, 0); g.lineTo((cx - .18) * R, R * .42); g.stroke();
+    }
+    g.globalAlpha = 1;
+  });
+  // 15: LOCK_RING (segmented target-lock reticle)
+  cell(15, R => {
+    glow(() => {
+      for (let i = 0; i < 4; i++) {
+        const a = i * Math.PI / 2 + Math.PI / 4;
+        g.beginPath(); g.arc(0, 0, R * .84, a - .42, a + .42); g.stroke();
+      }
+    }, R * .065);
+    g.lineWidth = R * .055;
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 2;
+      g.beginPath(); g.moveTo(Math.cos(a) * R * .68, Math.sin(a) * R * .68); g.lineTo(Math.cos(a) * R * .95, Math.sin(a) * R * .95); g.stroke();
+    }
+  });
   return c;
 }
-const CELL = i => { const u = (i % 2) * .5, v = Math.floor(i / 2) * .5, e = .006; return [u + e, v + e, u + .5 - e, v + .5 - e]; };
-const UV = [CELL(0), CELL(1), CELL(2), CELL(3)], BLOB = 0, RING = 1, CIRCLE = 2, SPARK = 3;
+const CELL = i => { const u = (i % 4) * .25, v = Math.floor(i / 4) * .25, e = .003; return [u + e, v + e, u + .25 - e, v + .25 - e]; };
+const UV = Array.from({ length: 16 }, (_, i) => CELL(i));
+const BLOB = 0, RING = 1, CRACKS = 2, SPARK = 3, CRESCENT = 4, SHIELD_MARK = 5, SHIELD_PLATE = 6, MOON = 7, SWIRL = 8, GOOSE = 9, PLUME = 10, DUST = 11, STREAK = 12, DEBRIS = 13, RECT_GUIDE = 14, LOCK_RING = 15;
 
 function maskCanvases(trees) {
   const S = 1024, k = S / (EXTENT * 2), X = v => (v + EXTENT) * k, mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#000'; g.fillRect(0, 0, S, S); g.globalCompositeOperation = 'lighter'; g.lineCap = g.lineJoin = 'round'; return [c, g]; };
@@ -213,7 +352,7 @@ export class Renderer3D extends GLBase {
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.circles = []; this.seenFx = 0; this.fxWorld = null;
+    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null;
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -227,7 +366,7 @@ export class Renderer3D extends GLBase {
     const trees = this._buildScenery();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
-    this.fx = { ground: this._fxBuffer(4096), glow: this._fxBuffer(4096) };
+    this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
   _fxBuffer(quads) {
@@ -330,6 +469,7 @@ export class Renderer3D extends GLBase {
     M.lookAt(this.eye, [tx + dx, ty + dy, tz + dz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
+  get circles() { return this.vfx.castCircles; }
   get cameraShakeEnabled() { return this.cameraShake.enabled; }
   setCameraShake(enabled) {
     this.cameraShake.enabled = !!enabled;
@@ -416,6 +556,35 @@ export class Renderer3D extends GLBase {
     const dx = x1 - x0, dz = z1 - z0, l = Math.hypot(dx, dz) || 1, nx = -dz / l * w, nz = dx / l * w, u = UV[BLOB], um = (u[0] + u[2]) / 2;
     this._push(b, [[x0 - nx, y, z0 - nz], [x1 - nx, y, z1 - nz], [x1 + nx, y, z1 + nz], [x0 + nx, y, z0 + nz]], [um, u[1], um + .001, u[3]], c);
   }
+  _ribbon3d(b, x0, y0, z0, x1, y1, z1, w, c) { // camera-aligned 3D ribbon between two 3D endpoints
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, len = Math.hypot(dx, dy, dz) || 1;
+    const vx = this.eye[0] - (x0 + x1) * .5, vy = this.eye[1] - (y0 + y1) * .5, vz = this.eye[2] - (z0 + z1) * .5;
+    let nx = dy * vz - dz * vy, ny = dz * vx - dx * vz, nz = dx * vy - dy * vx;
+    const nl = Math.hypot(nx, ny, nz) || 1; nx = nx / nl * w; ny = ny / nl * w; nz = nz / nl * w;
+    const u = UV[BLOB], um = (u[0] + u[2]) / 2;
+    this._push(b, [[x0 - nx, y0 - ny, z0 - nz], [x1 - nx, y1 - ny, z1 - nz], [x1 + nx, y1 + ny, z1 + nz], [x0 + nx, y0 + ny, z0 + nz]], [um, u[1], um + .001, u[3]], c);
+  }
+  _quad3d(b, cx, cy, cz, rx, ry, rz, ux, uy, uz, cell, c) { // arbitrary 3D oriented quad
+    this._push(b, [
+      [cx - rx + ux, cy - ry + uy, cz - rz + uz],
+      [cx + rx + ux, cy + ry + uy, cz + rz + uz],
+      [cx + rx - ux, cy + ry - uy, cz + rz - uz],
+      [cx - rx - ux, cy - ry - uy, cz - rz - uz],
+    ], UV[cell], c);
+  }
+  _rectGround(b, x, z, y, length, width, rot, cell, c) { // ground-aligned oriented rectangle
+    const cs = Math.cos(rot), sn = Math.sin(rot), hl = length * .5, hw = width * .5;
+    const lx = cs * hl, lz = sn * hl, wx = -sn * hw, wz = cs * hw;
+    this._push(b, [[x - lx - wx, y, z - lz - wz], [x + lx - wx, y, z + lz - wz], [x + lx + wx, y, z + lz + wz], [x - lx + wx, y, z - lz + wz]], UV[cell], c);
+  }
+  _sector(b, x, z, y, r, a0, a1, c, segs = 16) { // filled ground circular sector/wedge
+    const u = UV[BLOB], um = (u[0] + u[2]) / 2, vm = (u[1] + u[3]) / 2, uv = [um, vm, um + .001, vm + .001];
+    for (let i = 0; i < segs; i++) {
+      const t0 = lerp(a0, a1, i / segs), t1 = lerp(a0, a1, (i + 1) / segs);
+      const p1 = [x + Math.cos(t0) * r, y, z + Math.sin(t0) * r], p2 = [x + Math.cos(t1) * r, y, z + Math.sin(t1) * r];
+      this._push(b, [[x, y, z], p1, p2, [x, y, z]], uv, c);
+    }
+  }
   _arc(b, x, z, y, r0, r1, a0, a1, c) { // swoosh sector made of short ribbons
     const n = 10, u = UV[BLOB], um = (u[0] + u[2]) / 2;
     for (let i = 0; i < n; i++) { const t0 = lerp(a0, a1, i / n), t1 = lerp(a0, a1, (i + 1) / n), k = Math.sin((i + .5) / n * Math.PI), cc = [c[0], c[1], c[2], c[3] * k];
@@ -434,7 +603,7 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.circles = []; this.seenFx = 0; this._maxFx = 0; }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); }
     const pPos = p ? this._renderPos(p, interp) : null;
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
@@ -481,7 +650,9 @@ export class Renderer3D extends GLBase {
       if (!vis && e.type !== 'tower' && e.type !== 'core') continue;
       units.push(e); seen.add(e.id);
     }
-    // ground decals (inlays, shadows, rings, magic circles)
+    // Advance hero-specific & common VFX before drawing units so dash/leap interpolation applies this frame
+    this.vfx.update(world, dt, quality, team);
+    // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
     const fg = this.fx.ground, fa = this.fx.glow;
@@ -489,19 +660,22 @@ export class Renderer3D extends GLBase {
       const pos = this._renderPos(e, interp);
       const st = this._state(e, dt, pos.x, pos.y), structure = e.type === 'tower' || e.type === 'core';
       if (st.hidden) continue;
-      const r = structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5;
-      this._flat(fg, st.x+.17*r, st.y-.17*r, r, BLOB, [0, 0, 0, .45 * st.fade], -Math.PI/4, groundY(st.x,st.y), 1.35);
+      const vp = e.type === 'hero' ? this.vfx.visualPos(e) : null;
+      const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
+      const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
+      const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
+      this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
       if (e.type === 'hero' && e.alive) {
-        if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, st.x, st.y, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, st.x, st.y, 1.05, BLOB, [.3, 1, .4, .22]); }
-        else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, st.x, st.y, 1.05, RING, c); }
+        if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, vx, vy, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, vx, vy, 1.05, BLOB, [.3, 1, .4, .22]); }
+        else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, vx, vy, 1.05, RING, c); }
       }
     }
     if (p && p.alive && pPos) {
-      if (showRanges || aim) this._flat(fg, pPos.x, pPos.y, (aim?.range || p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
-      if (aim) { const ax = aim.x ?? pPos.x, az = aim.y ?? pPos.y, rr = aim.radius || 1.6; this._flat(fg, ax, az, rr, BLOB, [.45, .9, 1, .3]); this._flat(fg, ax, az, rr * 1.11, RING, [.8, 1, 1, .95]); this._ribbon(fg, pPos.x, pPos.y, ax, az, groundY(pPos.x, pPos.y) + .06, .12, [.7, 1, 1, .7]); }
+      if (aim) this._drawAim(fg, fa, { ...p, x: pPos.x, y: pPos.y }, world, aim);
+      else if (showRanges) this._flat(fg, pPos.x, pPos.y, (p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
-    this._effects(world, dt, fg, fa, p);
+    this._effects(world, dt, fg, fa, p, team);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
@@ -556,8 +730,10 @@ export class Renderer3D extends GLBase {
     if (e.type === 'hero') { model = this._hero(e.heroId); scale = HERO_SCALE; }
     else if (e.type === 'minion') { scale = e.variant === 'super' ? .82 : e.variant === 'siege' ? .95 : MINION_SCALE; model = this._model(`minion:${e.variant}:${e.team}`, () => e.variant === 'siege' ? siegeCart(e.team) : minion(e.variant, e.team)); }
     else { scale = MONSTER_SCALE[e.variant] || 1; model = this._model('monster:' + e.variant, MONSTER_BUILDERS[e.variant] || MONSTER_BUILDERS.mossback); }
+    const vp = e.type === 'hero' ? this.vfx.visualPos(e) : null;
+    const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
     const fall = e.alive ? 0 : smooth(0, e.type === 'hero' ? .5 : .3, st.dead), sink = e.alive ? 0 : (1 - st.fade) * .9;
-    const root = M.translate(st.x, st.gy - sink, st.y, this.rootMatrix), part = this.partMatrix;
+    const root = M.translate(vx, st.gy + lift - sink, vy, this.rootMatrix), part = this.partMatrix;
     M.mul(root, M.rotY(Math.PI / 2 - st.yaw, part), root);
     if (fall > 0) {
       M.mul(root, M.rotX(-fall * 1.5, part), root);
@@ -567,20 +743,231 @@ export class Renderer3D extends GLBase {
     M.mul(root, M.scale(scale, scale, scale, part), root);
     const stealth = e.invisibleTimer > 0, tint = stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
-    if (e.type === 'hero' && e.alive && e.shield > 0) this._bill(fa, st.x, st.gy + 1.2, st.y, 1.7, BLOB, [1, .9, .55, .22]);
+    if (e.type === 'hero' && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
     return model.drawCalls;
   }
-  _effects(world, dt, fg, fa, p) {
+  _drawAim(fg, fa, p, world, aim) {
+    const g = aimGeometry(aim, p, world.entities || []);
+    if (!g) return;
+    const col = (c, a) => { const h = hex(c); return [h[0], h[1], h[2], a]; };
+    const gy = groundY(g.x, g.y) + .065;
+    const main = col(g.color, .82), fill = col(g.color, .22), bright = col(g.bright, .96);
+    this.lastAimType = g.castType;
+    if (g.castType === 'direction') {
+      const cx = g.x + g.dirX * g.range * .5, cz = g.y + g.dirY * g.range * .5;
+      this._rectGround(fg, cx, cz, gy, g.range, g.width, g.yaw, RECT_GUIDE, main);
+      this._rectGround(fa, cx, cz, gy + .01, g.range, g.width * .62, g.yaw, RECT_GUIDE, col(g.bright, .36));
+      return;
+    }
+    if (g.castType === 'cone') {
+      const half = g.angle * .5, a0 = g.yaw - half, a1 = g.yaw + half;
+      this._sector(fg, g.x, g.y, gy, g.range, a0, a1, fill, 18);
+      this._arc(fg, g.x, g.y, gy + .01, g.range * .9, g.range * 1.03, a0, a1, bright);
+      this._ribbon(fg, g.x, g.y, g.x + Math.cos(a0) * g.range, g.y + Math.sin(a0) * g.range, gy + .015, .09, bright);
+      this._ribbon(fg, g.x, g.y, g.x + Math.cos(a1) * g.range, g.y + Math.sin(a1) * g.range, gy + .015, .09, bright);
+      return;
+    }
+    if (g.castType === 'position') {
+      this._flat(fg, g.x, g.y, g.range * 1.11, RING, col(g.color, .68), 0, gy);
+      this._flat(fg, g.targetX, g.targetY, g.radius, BLOB, col(g.color, .28), 0, gy + .01);
+      this._flat(fg, g.targetX, g.targetY, g.radius * 1.11, RING, bright, 0, gy + .015);
+      return;
+    }
+    if (g.castType === 'target') {
+      this._flat(fg, g.x, g.y, g.range * 1.11, RING, col(g.color, .68), 0, gy);
+      if (g.targetEntity) {
+        const te = g.targetEntity, ty = groundY(te.x, te.y) + .08;
+        this._flat(fg, te.x, te.y, (te.radius || .75) + .85, LOCK_RING, bright, this.clock * 1.4, ty);
+        this._ribbon3d(fa, g.x, groundY(g.x, g.y) + 1.1, g.y, te.x, groundY(te.x, te.y) + 1.1, te.y, .16, col(g.bright, .88));
+      }
+      return;
+    }
+    // self
+    const r = Math.max(1.4, g.radius);
+    this._flat(fg, g.x, g.y, r, BLOB, col(g.color, .26), 0, gy);
+    this._flat(fg, g.x, g.y, r * 1.11, RING, bright, 0, gy + .01);
+  }
+  _effects(world, dt, fg, fa, p, playerTeam = 'blue') {
     const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a]; };
+    const vfx = this.vfx;
+
+    // 1. Render procedural decals (telegraphs, cracks, shield marks, moon emblems, swirls, shock rings)
+    for (const d of vfx.decals) {
+      if (d.delay > 0) continue;
+      const t = clamp(d.age / Math.max(.001, d.life), 0, 1);
+      const y = groundY(d.x, d.y) + .055;
+      if (d.kind === 'telegraph') {
+        const a = d.hostile ? .92 : .78;
+        this._flat(fg, d.x, d.y, d.radius * 1.11, RING, col(d.color, a), 0, y + .02);
+        this._sector(fg, d.x, d.y, y + .01, d.radius * clamp(t, .08, 1), 0, TAU, col(d.color, d.hostile ? (.16 + .2 * t) : (.12 + .14 * t)), 24);
+      } else if (d.kind === 'cracks') {
+        const a = (1 - smooth(.65, 1, t)) * .92;
+        if (d.under) this._flat(fg, d.x, d.y, d.radius * 1.04, CRACKS, col(d.under, a * .85), d.rot, y);
+        this._flat(fa, d.x, d.y, d.radius, CRACKS, col(d.color, a * .9), d.rot, y + .015);
+      } else if (d.kind === 'shieldMark') {
+        const a = smooth(0, .08, t) * (1 - smooth(.62, 1, t));
+        if (d.under) this._flat(fg, d.x, d.y, d.radius * 1.06, SHIELD_MARK, col(d.under, a * .85), d.rot, y + .01);
+        this._flat(fa, d.x, d.y, d.radius, SHIELD_MARK, col(d.color, a * .95), d.rot, y + .02);
+      } else if (d.kind === 'streak') {
+        const a = (1 - smooth(.35, 1, t)) * .85;
+        if (d.under) this._rectGround(fg, d.x, d.y, y, d.length, d.width, d.rot, STREAK, col(d.under, a * .5));
+        this._rectGround(fa, d.x, d.y, y + .015, d.length, d.width * .75, d.rot, STREAK, col(d.color, a));
+      } else if (d.kind === 'moon') {
+        const a = smooth(0, .12, t) * (1 - smooth(.68, 1, t));
+        if (d.under) this._flat(fg, d.x, d.y, d.radius * 1.08, MOON, col(d.under, a * .45), d.rot, y);
+        this._flat(fa, d.x, d.y, d.radius, MOON, col(d.color, a * .92), d.rot, y + .018);
+      } else if (d.kind === 'swirl') {
+        const a = smooth(0, .15, t) * (1 - smooth(.85, 1, t));
+        if (d.under) this._flat(fg, d.x, d.y, d.radius * 1.02, SWIRL, col(d.under, a * .38), d.age * (d.spin || 2.5), y);
+        this._flat(fa, d.x, d.y, d.radius, SWIRL, col(d.color, a * .85), d.age * (d.spin || 2.5), y + .015);
+      } else if (d.kind === 'ring' || d.kind === 'ripple') {
+        const rad = lerp(d.radius0 ?? d.radius * .3, d.radius, smooth(0, 1, t));
+        const a = (1 - t) * .92;
+        this._flat(fa, d.x, d.y, rad * 1.11, RING, col(d.color, a), 0, y + .02);
+        if (d.kind === 'ripple') this._flat(fa, d.x, d.y, rad * .72 * 1.11, RING, col(d.color, a * .65), 0, y + .022);
+      }
+    }
+
+    // 2. Render Fan Kuai s2 3-orbiting 3D shield plates + team-colored aura ring
+    for (const aura of vfx.orbitShields.values()) {
+      const y = groundY(aura.x, aura.y);
+      const hostile = aura.team !== playerTeam;
+      const zoneCol = hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.tank.accent;
+      this._flat(fg, aura.x, aura.y, aura.radius * 1.11, RING, col(zoneCol, .5), 0, y + .05);
+      const appear = clamp(aura.age * 5, 0, 1);
+      for (let i = 0; i < aura.plates; i++) {
+        const a = aura.phase + aura.age * aura.angularSpeed + i * TAU / aura.plates;
+        const px = aura.x + Math.cos(a) * aura.orbitRadius, pz = aura.y + Math.sin(a) * aura.orbitRadius;
+        const tx = -Math.sin(a) * .72 * appear, tz = Math.cos(a) * .72 * appear;
+        this._quad3d(fa, px, y + 1.05, pz, tx, 0, tz, 0, .92 * appear, 0, SHIELD_PLATE, col(VFX_PALETTES.tank.hot, .9));
+        this._quad3d(fg, px, y + 1.05, pz, tx * .88, 0, tz * .88, 0, .82 * appear, 0, SHIELD_PLATE, col(VFX_PALETTES.tank.deep, .45));
+      }
+    }
+
+    // 3. Render 3D shapes (shield plates, slash waves, radial ground waves, sonic hoops, pillars, waves, geese)
+    for (const s of vfx.shapes) {
+      if (s.delay > 0) continue;
+      const t = clamp(s.age / Math.max(.001, s.life), 0, 1);
+      const a = smooth(0, .1, t) * (1 - smooth(.65, 1, t));
+      const gy = groundY(s.x, s.z);
+      if (s.kind === 'shieldPlate') {
+        const sc = lerp(s.scale0 || 1.8, s.scale1 || 2.4, t) * .45;
+        const rx = -Math.sin(s.yaw || 0) * sc, rz = Math.cos(s.yaw || 0) * sc;
+        this._quad3d(fa, s.x, gy + (s.y || 1.05), s.z, rx, 0, rz, 0, sc * 1.18, 0, SHIELD_PLATE, col(s.color, a * .95));
+      } else if (s.kind === 'slashWave') {
+        const sc = lerp(s.scale0 || 1.2, s.scale1 || 2.0, t);
+        this._flat(fa, s.x, s.z, sc, CRESCENT, col(s.color, a * .9), s.yaw || 0, gy + (s.y || 1.0));
+      } else if (s.kind === 'groundWave') {
+        const sc = lerp(s.scale0 || .8, s.scale1 || 1.5, t);
+        const rx = -Math.sin(s.yaw) * sc * .7, rz = Math.cos(s.yaw) * sc * .7;
+        this._quad3d(fa, s.x, gy + .45 * sc, s.z, rx, 0, rz, Math.cos(s.yaw) * .22 * sc, sc * .68, Math.sin(s.yaw) * .22 * sc, CRESCENT, col(s.color, a * .92));
+      } else if (s.kind === 'hoop') {
+        const sc = lerp(s.scale0 || .4, s.scale1 || 1.6, t);
+        if (s.vertical) {
+          const rx = -Math.sin(s.yaw || 0) * sc, rz = Math.cos(s.yaw || 0) * sc;
+          this._quad3d(fa, s.x, gy + (s.y || 1.4), s.z, rx, 0, rz, 0, sc, 0, RING, col(s.color, a * .95));
+        } else {
+          this._flat(fa, s.x, s.z, sc * 1.11, RING, col(s.color, a * .92), 0, gy + (s.y || .9));
+        }
+      } else if (s.kind === 's2WellHoop') {
+        const sc = s.radius * (1 - .72 * t * t);
+        const hy = gy + .7 + t * .6;
+        this._flat(fa, s.x, s.z, sc * 1.11, RING, col(s.color, .95), s.age * 3, hy);
+        for (let i = 0; i < 4; i++) {
+          const ang = s.phase + s.age * (4 + t * 6) + i * TAU / 4;
+          const ox = s.x + Math.cos(ang) * sc, oz = s.z + Math.sin(ang) * sc;
+          this._bill(fa, ox, hy + .08, oz, .52, BLOB, col(s.accent, .92));
+          this._bill(fa, ox, hy + .08, oz, .28, SPARK, col(s.hot, 1));
+        }
+      } else if (s.kind === 'pillar') {
+        const rad = lerp(s.radius0 || .4, s.radius1 || .18, t), h = s.height || 5.5;
+        const pa = (1 - smooth(.4, 1, t)) * .92;
+        this._quad3d(fa, s.x, gy + h * .5, s.z, rad, 0, 0, 0, h * .5, 0, BLOB, col(s.color, pa));
+        this._quad3d(fa, s.x, gy + h * .5, s.z, 0, 0, rad, 0, h * .5, 0, BLOB, col(s.color2 || s.color, pa));
+        this._bill(fa, s.x, gy + .45, s.z, rad * 2.4, BLOB, col(s.color, pa * .7));
+      } else if (s.kind === 'sonicWave') {
+        const sc = (s.width || 1.3) * 1.15;
+        // Main moonlight crescent + 2 echo afterimages + golden string ribbon + ground reflection
+        for (let eIdx = 0; eIdx <= (s.echo || 2); eIdx++) {
+          const lag = eIdx * (s.echoGap || .56);
+          const ex = s.x - s.dirX * lag, ez = s.z - s.dirY * lag;
+          const ea = (1 - eIdx * .3) * (1 - smooth(.82, 1, t));
+          this._flat(fa, ex, ez, sc * (1 - eIdx * .08), CRESCENT, col(eIdx === 0 ? s.color : s.color2, ea * .95), s.yaw, gy + 1.25);
+        }
+        const tx = lerp(s.startX, s.x, .35), tz = lerp(s.startY, s.z, .35);
+        this._ribbon3d(fa, tx, gy + 1.25, tz, s.x, gy + 1.25, s.z, .55, col(s.accent, .72));
+        this._flat(fa, s.x, s.z, sc * .9, BLOB, col(s.color2, .35), 0, gy + .08);
+      } else if (s.kind === 'goose') {
+        const sc = lerp(s.scale0 || 1.2, s.scale1 || 1.6, t);
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        const pitch = s.diving ? -.55 : .12;
+        this._quad3d(fa, s.x, gy + s.y, s.z, cs * sc, Math.sin(pitch) * sc, sn * sc, -sn * sc, 0, cs * sc, GOOSE, col(s.color, a * .96));
+        this._bill(fa, s.x, gy + s.y, s.z, sc * .75, BLOB, col(s.color2, a * .42));
+      }
+    }
+
+    // 4. Render ribbons
+    for (const rb of vfx.ribbons) {
+      const t = clamp(rb.age / Math.max(.001, rb.life), 0, 1);
+      const a = (1 - t) * .82;
+      const y0 = groundY(rb.x0, rb.z0) + (rb.y0 ?? .8), y1 = groundY(rb.x1, rb.z1) + (rb.y1 ?? .8);
+      this._ribbon3d(fa, rb.x0, y0, rb.z0, rb.x1, y1, rb.z1, (rb.width || .4) * (1 - t * .4), col(rb.color, a));
+    }
+
+    // 5. Render particles
+    for (const ptc of vfx.particles) {
+      if (ptc.delay > 0) continue;
+      const t = clamp(ptc.age / Math.max(.001, ptc.life), 0, 1);
+      const sz = lerp(ptc.size0 ?? .3, ptc.size1 ?? .1, t);
+      const a = smooth(0, .08, t) * (1 - smooth(.55, 1, t));
+      const py = groundY(ptc.x, ptc.z) + ptc.y;
+      if (ptc.kind === 'dust' || ptc.kind === 'sand') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, DUST, col(ptc.color, a * .72));
+      } else if (ptc.kind === 'debris' || ptc.kind === 'rock') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, DEBRIS, col(ptc.color, a * .95));
+      } else if (ptc.kind === 'bronze' || ptc.kind === 'ember') {
+        this._bill(fa, ptc.x, py, ptc.z, sz, SPARK, col(ptc.color, a));
+      } else if (ptc.kind === 'flash') {
+        this._bill(fa, ptc.x, py, ptc.z, sz, BLOB, col(ptc.color2 || ptc.color, a * .85));
+        this._bill(fa, ptc.x, py, ptc.z, sz * .55, SPARK, col('#ffffff', a));
+      } else if (ptc.kind === 'crescent') {
+        this._flat(fa, ptc.x, ptc.z, sz, CRESCENT, col(ptc.color, a), ptc.rot || 0, py);
+      } else if (ptc.kind === 'streak' || ptc.kind === 'string') {
+        const sp = Math.hypot(ptc.vx, ptc.vy, ptc.vz) || 1;
+        const len = Math.max(sz * 2.2, Math.min(2.6, sp * .09));
+        const dx = ptc.vx / sp * len, dy = ptc.vy / sp * len, dz = ptc.vz / sp * len;
+        this._ribbon3d(fa, ptc.x - dx, py - dy, ptc.z - dz, ptc.x + dx * .4, py + dy * .4, ptc.z + dz * .4, sz * .5, col(ptc.color, a));
+      } else if (ptc.kind === 'mote') {
+        this._bill(fa, ptc.x, py, ptc.z, sz, SPARK, col(ptc.color, a));
+      } else if (ptc.kind === 'plume') {
+        this._bill(fa, ptc.x, py, ptc.z, sz, PLUME, col(ptc.color, a * .92));
+      }
+    }
+
+    // 6. Render remaining non-upgraded raw simulation effects (heal, projectiles, death, generic slash/zones)
+    //    NO western magic circle is ever drawn for any hero cast!
     for (const fx of world.effects || []) {
       const k = clamp(fx.life / (fx.maxLife || .45), 0, 1), y = groundY(fx.x, fx.y);
       if (fx.kind === 'cast') {
-        if (fx.id > this.seenFx && !fx.zone && !fx.cone) { // a fresh cast: spawn a render-side magic circle that outlives the 0.45 s sim effect
-          const heroId = HEROES.find(h => h.color === fx.color)?.id, purple = PURPLE_CASTERS.has(heroId);
-          this.circles.push({ x: fx.x, y: fx.y, r: clamp((fx.radius || 2) * 1.05, 3.0, 5.6), age: 0, life: 1.0, rot: fx.id, color: purple ? [.74, .45, 1] : [1, .82, .3], purple });
-        } else if (fx.cone) this._arc(fg, fx.x, fx.y, y + .05, .5, fx.radius, (fx.facing || 0) - Math.PI / 6, (fx.facing || 0) + Math.PI / 6, col(fx.color, .7 * (1 - k * .5)));
-        else if (fx.zone) this._flat(fg, fx.x, fx.y, (fx.radius || 2) * (1.15 - k * .25), RING, col(fx.color, k * .8));
+        if (fx.vfx === 'mage_ult_wave') continue;
+        if (fx.cone) this._arc(fg, fx.x, fx.y, y + .05, .5, fx.radius, (fx.facing || 0) - Math.PI / 6, (fx.facing || 0) + Math.PI / 6, col(fx.color, .7 * (1 - k * .5)));
+        else if (fx.zone && fx.zone !== 'tank' && fx.zone !== 'mage') this._flat(fg, fx.x, fx.y, (fx.radius || 2) * (1.15 - k * .25), RING, col(fx.color, k * .8));
       } else if (fx.kind === 'ring') {
+        if (fx.vfx === 'tank_s1_impact' || fx.vfx === 'tank_s2_burst' || fx.vfx === 'tank_shield_break' || fx.vfx === 'mage_s2_well' || fx.vfx === 'mage_s2_burst' || fx.vfx === 'mage_passive_burst') continue;
+        const elapsed = (fx.maxLife || 1) - (fx.life ?? 0);
+        if (fx.zone === 'tank') {
+          if (elapsed < (fx.leapTime || 0)) continue;
+          const hostile = fx.team !== playerTeam;
+          this._flat(fg, fx.x, fx.y, (fx.radius || 4.5) * 1.11, RING, col(hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.tank.glow, Math.min(1, fx.life * 2) * .72));
+          continue;
+        }
+        if (fx.zone === 'mage') {
+          if (elapsed < (fx.delay || 0)) continue;
+          const hostile = fx.team !== playerTeam, a = Math.min(1, fx.life * 2) * .8;
+          this._flat(fg, fx.x, fx.y, (fx.radius || 5.2) * 1.11, RING, col(hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.mage.glow, a));
+          this._flat(fa, fx.x, fx.y, (fx.radius || 5.2) * .52, MOON, col(VFX_PALETTES.mage.hot, a * .38), 0, y + .06);
+          continue;
+        }
         const grow = fx.followId || fx.zone ? 1 : 1 - k * .25, a = fx.maxLife > 1.2 ? Math.min(1, fx.life * 2) * .85 : k * .9;
         this._flat(fg, fx.x, fx.y, (fx.radius || 1) * 1.11 * grow, RING, col(fx.color, a));
         if (fx.zone) this._flat(fg, fx.x, fx.y, (fx.radius || 1), BLOB, col(fx.color, a * .2));
@@ -592,22 +979,13 @@ export class Renderer3D extends GLBase {
         this._bill(fa, x, h, z, r * 1.6, BLOB, [c[0], c[1], c[2], .55]); this._bill(fa, x, h, z, r * .9, SPARK, [1, 1, 1, .95]);
         const bx = lerp(fx.x, fx.toX ?? fx.x, Math.max(0, t - .18)), bz = lerp(fx.y, fx.toY ?? fx.y, Math.max(0, t - .18)); this._ribbon(fa, bx, bz, x, z, h, r * .5, [c[0], c[1], c[2], .5]);
       } else if (fx.kind === 'beam') {
+        if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'mage_s1_wave') continue;
         const c = col(fx.color, k * .85), w = Math.max(.25, (fx.radius || .6) * .55);
         this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w, c); this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w * .35, [1, 1, 1, k * .8]);
       } else if (fx.kind === 'slash') {
         const f = fx.facing ?? 0, sweep = (1 - k) * 1.4 - .7, r = fx.radius || 2;
         this._arc(fa, fx.x, fx.y, y + 1.05, r * .45, r * 1.05, f + sweep - .9, f + sweep + .5, col(fx.color || '#ffe9c0', k * .9));
-      } else if (fx.kind === 'hit') this._bill(fa, fx.x, y + 1.1, fx.y, .5 + (1 - k) * .5, SPARK, col(fx.color, k));
-      else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(fx.color, k * .8));
-      if (fx.id > this.seenFx) this._maxFx = Math.max(this._maxFx || 0, fx.id);
-    }
-    if (this._maxFx) this.seenFx = Math.max(this.seenFx, this._maxFx);
-    // magic circles: gold star ring (purple variant for the mage and assassin), ~1 s
-    this.circles = this.circles.filter(c => (c.age += dt) < c.life);
-    for (const c of this.circles) {
-      const t = c.age / c.life, a = smooth(0, .12, t) * (1 - smooth(.65, 1, t)), s = c.r * (.55 + .45 * smooth(0, .18, t)), col4 = [c.color[0], c.color[1], c.color[2], a];
-      this._flat(fg, c.x, c.y, s * 1.02, CIRCLE, col4, c.rot + this.clock * .9); this._flat(fg, c.x, c.y, s * .5, CIRCLE, [1, 1, .9, a * .55], -c.rot - this.clock * 1.6);
-      this._flat(fa, c.x, c.y, s * 1.15, BLOB, [c.color[0], c.color[1], c.color[2], a * .28]);
+      } else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(fx.color, k * .8));
     }
   }
   // ---- 2D overlay: health bars, names, floating numbers ------------------------
@@ -671,11 +1049,22 @@ export class Renderer3D extends GLBase {
       else if (e.type === 'minion') bar(sx, sy, 30 * k, 4 * k, frac, color);
       else if (frac < 1 || e.radius > 1.5) bar(sx, sy, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color);
     }
-    for (const fx of world.effects || []) if (fx.kind === 'text') { // damage numbers rise from above the target's head
-      const t = 1 - clamp(fx.life / (fx.maxLife || .75), 0, 1), s = this.project(fx.x + Math.sin(fx.id * 2.4) * .35, groundY(fx.x, fx.y) + 2.3 + t * 1.7, fx.y); if (s.w <= 0) continue;
+    const texts = prepareFloatingTexts(world.effects || []);
+    for (const ft of texts) { // merged & staggered floating damage numbers (crit: 31px italic + '!')
+      const t = clamp(ft.age / Math.max(.001, ft.maxLife), 0, 1);
+      const s = this.project(ft.x + ft.staggerX, groundY(ft.x, ft.y) + 2.3 + ft.liftY + t * 1.7, ft.y);
+      if (s.w <= 0) continue;
       const tx = Math.round(s.x), ty = Math.round(s.y);
-      const size = Math.round((15 + Math.min(9, String(fx.text).length * 1.5)) * k * (1 + .35 * (1 - smooth(0, .18, t))));
-      c.globalAlpha = 1 - smooth(.6, 1, t); c.font = `800 ${size}px system-ui,sans-serif`; c.lineWidth = 3.5; c.strokeStyle = 'rgba(20,10,6,.9)'; c.strokeText(fx.text, tx, ty); c.fillStyle = fx.color || '#ffe3a5'; c.fillText(fx.text, tx, ty); c.globalAlpha = 1;
+      const elastic = ft.critical ? (1 + .5 * (1 - smooth(0, .2, t))) : (1 + .3 * (1 - smooth(0, .18, t)));
+      const size = Math.round(ft.fontSizeBase * k * elastic);
+      c.globalAlpha = 1 - smooth(.6, 1, t);
+      c.font = `${ft.italic ? 'italic ' : ''}${ft.critical ? 900 : 800} ${size}px system-ui,sans-serif`;
+      c.lineWidth = ft.critical ? 4.5 : 3.5;
+      c.strokeStyle = ft.critical ? 'rgba(42,14,4,.95)' : 'rgba(20,10,6,.9)';
+      c.strokeText(ft.label, tx, ty);
+      c.fillStyle = ft.color;
+      c.fillText(ft.label, tx, ty);
+      c.globalAlpha = 1;
     }
   }
 }

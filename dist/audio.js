@@ -62,6 +62,15 @@ export const TRACK_CONFIG = {
 
 const LOOKAHEAD_SEC = .1;
 
+/** Map heroId + slot (0/1/2 or 's1'/'s2'/'ult') to typed cast sound key. */
+export function skillSoundName(heroId, slot) {
+  const hero = heroId === 'panyue' ? 'tank' : heroId === 'xingli' ? 'mage' : String(heroId || '');
+  const s = slot === 0 || slot === '0' || slot === 's1' ? 's1'
+    : slot === 1 || slot === '1' || slot === 's2' ? 's2'
+    : slot === 2 || slot === '2' || slot === 'ult' ? 'ult' : '';
+  return hero && s ? `cast_${hero}_${s}` : 'cast';
+}
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -290,27 +299,104 @@ export class GameAudio {
     };
     source.start(t); source.stop(t+duration+.015);
   }
-  /** Effect names: ui/start/attack/cast/hit/kill/death/tower/victory/defeat/recall/purchase and ann_* announce cues. */
+  /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
   play(name,team='blue') {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
+    let key=name;
+    if(typeof key==='string'&&key.startsWith('cast_')) {
+      const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
+      if(m) key=skillSoundName(m[1],m[2]);
+    }
     const now=this.ctx.currentTime;
-    const limits={attack:.10,hit:.10,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18};
-    if(now-(this.last.get(name)??-999)<(limits[name]??.08)) return;
-    this.last.set(name,now);
-    const isSettlement=name==='victory'||name==='defeat';
-    if(name==='kill'||name==='tower'||isSettlement||(typeof name==='string'&&name.startsWith('ann_'))) {
-      this.duck(isSettlement?.6:.65,isSettlement?.55:.22);
+    const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,fx_mage_ult_meteor:.07};
+    if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
+    this.last.set(key,now);
+    const isSettlement=key==='victory'||key==='defeat';
+    if(key==='kill'||key==='tower'||key==='fx_tank_ult_land'||isSettlement||(typeof key==='string'&&key.startsWith('ann_'))) {
+      this.duck(isSettlement?.6:.65,isSettlement?.55:.24);
     }
     const pitch=team==='red'?.84:1;
     const tone=(f,d,t,v,delay=0,end=null)=>this._tone(f*pitch,d,t,v,delay,end?end*pitch:null);
-    switch(name) {
+    const pluck=(f,d,v,delay=0,end=null)=>{
+      tone(f,d,'triangle',v,delay,end);
+      tone(f*2,d*.45,'sine',v*.32,delay,end?end*2:null);
+    };
+    switch(key) {
       case 'ui': tone(640,.085,'sine',.12,0,830); break;
       case 'start':
         [196,293.66,392,587.33].forEach((n,i)=>tone(n,.8,'triangle',.13,i*.13));
         tone(98,1.1,'sine',.22); this._noise(.28,.09,500); break;
       case 'attack': tone(230,.07,'triangle',.13,0,90); this._noise(.065,.045,2200); break;
       case 'hit': tone(108,.085,'triangle',.14,0,62); this._noise(.08,.07,1500); break;
+      // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
+      case 'hit_physical':
+        tone(220,.055,'triangle',.14,0,115); tone(1320,.045,'sine',.055,0,880);
+        this._noise(.045,.065,3400,0,'sfx','highpass'); break;
+      case 'hit_magic':
+        tone(880,.11,'sine',.1,0,1320); tone(1318.5,.12,'triangle',.065,.015,1760);
+        this._noise(.085,.055,3000,0,'sfx','bandpass'); break;
+      case 'hit_crit':
+        tone(200,.2,'triangle',.2,0,60); tone(1200,.1,'sine',.1,.005,3100);
+        tone(1800,.22,'triangle',.09,0,920);
+        this._noise(.08,.11,2000,0,'sfx','bandpass');
+        this._noise(.1,.06,5200,.005,'sfx','bandpass'); break;
       case 'cast':
+        tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); this._noise(.12,.035,3400); break;
+      // Fan Kuai (tank / panyue) skill & impact synthesis (ref: orig-ref/index.html @56998, @59831)
+      case 'cast_tank_s1':
+        [0,.095,.185].forEach((d,i)=>tone(120-i*8,.11,'sine',.18-i*.03,d,50));
+        tone(294,.26,'triangle',.13,.01,196); tone(440,.2,'triangle',.08,.09,294);
+        this._noise(.26,.09,900,0,'sfx','lowpass'); break;
+      case 'fx_tank_s1_impact':
+        tone(108,.42,'sine',.24,0,34); tone(250,.2,'triangle',.16,0,85);
+        tone(294,.52,'triangle',.12,.01,220); tone(1150,.11,'sine',.06,.03,720);
+        this._noise(.28,.14,1800,0,'sfx','lowpass');
+        this._noise(.04,.07,2600,0,'sfx','highpass'); break;
+      case 'cast_tank_s2':
+        tone(128,.24,'sine',.2,0,55); tone(262,.45,'triangle',.13,0,196);
+        tone(196,.36,'triangle',.1,.1,147); tone(440,.42,'sine',.085,.1,660);
+        this._noise(.14,.08,850,0,'sfx','lowpass'); break;
+      case 'fx_tank_shield_break':
+        tone(920,.16,'triangle',.14,0,280); tone(620,.22,'sine',.12,.03,180);
+        tone(1480,.12,'sine',.08,0,640); this._noise(.14,.09,3200,0,'sfx','highpass'); break;
+      case 'cast_tank_ult':
+        [0,.09,.18].forEach((d,i)=>tone(98+i*14,.22,'sine',.17+i*.03,d,52));
+        tone(196,.35,'triangle',.12,.14,294);
+        this._noise(.38,.09,1200,.02,'sfx','bandpass'); break;
+      case 'fx_tank_ult_land':
+        tone(76,.85,'sine',.28,0,26); tone(150,.42,'triangle',.18,0,48);
+        tone(56,.72,'sine',.18,.07,30); tone(220,.58,'triangle',.11,.02,147);
+        this._noise(.52,.17,1400,0,'sfx','lowpass');
+        this._noise(.18,.08,2800,.02,'sfx','bandpass'); break;
+      // Wang Zhaojun (mage / xingli) skill & impact synthesis (ref: orig-ref/index.html @57702, @63824)
+      case 'cast_mage_s1':
+        pluck(587.33,.24,.14,0); pluck(880,.3,.15,.045);
+        tone(150,.11,'sine',.09,0,70);
+        this._noise(.18,.065,2800,.01,'sfx','bandpass'); break;
+      case 'fx_mage_passive_burst':
+        [587.33,880,1174.66,1760].forEach((n,i)=>pluck(n,.46,.12-i*.015,i*.02));
+        tone(146.83,.28,'sine',.14,0,73.42);
+        this._noise(.14,.055,3400,.01,'sfx','bandpass'); break;
+      case 'cast_mage_s2':
+        pluck(440,.52,.13,0,587.33); pluck(659.25,.38,.09,.14,523.25);
+        this._noise(.24,.05,2200,.04,'sfx','bandpass'); break;
+      case 'fx_mage_s2_burst':
+        this._noise(.11,.085,2600,0,'sfx','bandpass');
+        [440,523.25,659.25,880].forEach((n,i)=>pluck(n,.48,.13,0.09+i*.02));
+        tone(124,.4,'sine',.18,.09,42);
+        this._noise(.24,.09,1600,.09,'sfx','lowpass'); break;
+      case 'cast_mage_ult':
+        [523.25,587.33,783.99,1046.5].forEach((n,i)=>pluck(n,i===3?.68:.28,.12+i*.015,i*.07));
+        tone(1318.5,.45,'sine',.07,.24,1567.98);
+        this._noise(.42,.045,5600,.18,'sfx','highpass'); break;
+      case 'fx_mage_ult_meteor':
+        pluck(880,.32,.11,0,587.33); tone(150,.28,'sine',.14,.09,48);
+        this._noise(.18,.065,2400,.09,'sfx','bandpass');
+        this._noise(.22,.035,4500,.11,'sfx','highpass'); break;
+      // Reserved typed cast entries for remaining 3 heroes (to be tailored in r17/r18)
+      case 'cast_fighter_s1': case 'cast_fighter_s2': case 'cast_fighter_ult':
+      case 'cast_marksman_s1': case 'cast_marksman_s2': case 'cast_marksman_ult':
+      case 'cast_assassin_s1': case 'cast_assassin_s2': case 'cast_assassin_ult':
         tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); this._noise(.12,.035,3400); break;
       case 'kill':
         [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,.32,'triangle',.15,i*.075)); tone(98,.4,'sine',.22); break;
