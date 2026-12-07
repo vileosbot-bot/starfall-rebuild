@@ -1,9 +1,9 @@
-进行中：2026-12-07T00:08Z（request-id `starfall-polish-r17-fanwang-resume-20261207-05`），已解决全部 3 个文件 rebase 冲突（`REPORT.md`、`dist/app.js`、`dist/render3d.js`），准备执行 `git rebase --continue` 与测试验证
+进行中：2026-12-07T01:04Z（request-id `starfall-polish-r17-fanwang-resume-20261207-06`），已接手第 6 次断点续跑（HEAD `1375791` 已落于 `main 640f455` 之上），正在执行测试验证（`npm run check` → 专项回归 → 全量 `npm test`）
 
 # 星陨打磨第 16/17 轮报告：技能特效按英雄做——樊哙 + 王昭君（含公共底座）
 
-- request-id：`starfall-polish-r17-fanwang-resume-20261207-05`（承接 `starfall-polish-r16-fanwang-20261206-01`）
-- 分支：`polish-r16`（rebase onto `main 640f455` 进行中）
+- request-id：`starfall-polish-r17-fanwang-resume-20261207-06`（承接 `starfall-polish-r16-fanwang-20261206-01` 与第 5 次续跑）
+- 分支：`polish-r16`（已完成 rebase onto `main 640f455`，HEAD `1375791`）
 - 原版只读参照：`/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`（仅分析结构/配色/合成参数，不入库、不照搬图片或音频资源）
 - 差距清单依据：`/home/hatch/orca/workspaces/starfall-rebuild/polish-r14-ui/REPORT.md`（§总览、§一樊哙、§三王昭君、§六实施顺序）
 
@@ -47,7 +47,10 @@
 - 2026-12-06T23:06Z（第 4 次续跑）：已合并 `REPORT.md` 冲突（保留两边完整报告）。
 - 2026-12-07T00:05Z（第 5 次续跑启动确认，`starfall-polish-r17-fanwang-resume-20261207-05`）：确认 `REPORT.md` 无残留 conflict marker，开始逐处解决 `dist/app.js`（2 处）与 `dist/render3d.js`（6 处）冲突。
 - 2026-12-07T00:06Z：已解决 `dist/app.js` 2 处冲突——① `hitShakeAmount` 保留 main 侧 `involvesPlayer` 与 `skill: .12/.06`、`basic: crit&&involvesPlayer?.12:0`，并保留本分支樊哙 `ult` 高档震动 `involvesPlayer ? .45 : .3`；② `frame()` 保留 main 侧 `alpha` 渲染插值计算，并保留本分支 5 型瞄准指示器字段（`castType / width / angle / targetId / cancel`）。
-- 2026-12-07T00:08Z：已解决 `dist/render3d.js` 6 处冲突——① 构造函数保留 main 侧 `prevPos / nameCache / _nameCacheDpr` 与本分支 `vfx = new VfxController()`（卸载旧 `circles / seenFx`）；② `draw()` 世界切换保留 `prevPos.clear()`、`pPos` 插值及 `vfx.reset(world)`；③ 阴影/脚底圈/瞄准指示器结合 `vp.active`（冲锋/跃空期走 `vfx.visualPos`，常规走动保留 `st.x/st.y` 60Hz 插值）并保留 `_drawAim` 5 型指示器（传入 `pPos` 插值坐标）；④ `_unit()` 模型位姿保留 `vp.active ? vp : st` + `lift`；⑤ 护盾视觉保留非樊哙英雄护盾环且使用 `(vx, st.gy + lift + 1.2, vy)`；⑥ `_overlay()` 飘字保留 `prepareFloatingTexts`（0.3s 合并/错位/暴击 31px 斜体 `!`）并叠加 main 侧 `Math.round` 像素对齐。准备执行 `git rebase --continue`。
+- 2026-12-07T00:08Z：已解决 `dist/render3d.js` 6 处冲突——① 构造函数保留 main 侧 `prevPos / nameCache / _nameCacheDpr` 与本分支 `vfx = new VfxController()`（卸载旧 `circles / seenFx`）；② `draw()` 世界切换保留 `prevPos.clear()`、`pPos` 插值及 `vfx.reset(world)`；③ 阴影/脚底圈/瞄准指示器结合 `vp.active`（冲锋/跃空期走 `vfx.visualPos`，常规走动保留 `st.x/st.y` 60Hz 插值）并保留 `_drawAim` 5 型指示器（传入 `pPos` 插值坐标）；④ `_unit()` 模型位姿保留 `vp.active ? vp : st` + `lift`；⑤ 护盾视觉保留非樊哙英雄护盾环且使用 `(vx, st.gy + lift + 1.2, vy)`；⑥ `_overlay()` 飘字保留 `prepareFloatingTexts`（0.3s 合并/错位/暴击 31px 斜体 `!`）并叠加 main 侧 `Math.round` 像素对齐。已执行 `git rebase --continue`，提交 `1375791` 落于 `main 640f455` 之上。
+- 2026-12-07T01:04Z（第 6 次续跑，`starfall-polish-r17-fanwang-resume-20261207-06`）：
+  - `npm run check`：通过（全部 13 个 `dist/*.js` 含新增 `dist/vfx.js` 语法检查无误）。
+  - `tests/skill-vfx-fanwang.test.mjs`：**7 / 7 通过，0 失败，0 跳过**（含 3D WebGL2 与 2D Canvas2D 双端 e2e 渲染验证，耗时 105.5s）。
 
 ---
 
