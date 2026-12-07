@@ -383,3 +383,25 @@ DONE
 补充验证：用重建版 World 实际施放法师一技能，并经 Renderer3D 访问器读取记录。重复更新后仍恰好 1 个圈，purple=true、life=1、r=3，到 1 秒时清空。默认 headless Chromium 启动时报告 `shutdown: Operation not permitted`；备用 Chromium 启动需要 Hatch WebGL 域策略。浏览器视觉回归尚未验证。
 
 BLOCKED
+
+## 第 19 轮返工：e2e 测试缺 skip 守卫修复
+
+根因：Chromium 启动失败时，launch() 返回 {skip}。两个 e2e 用例仍进入 try，随后 finally 对 undefined 调用 browser.close()，导致 CI 报错。
+
+修法：沿用 fanwang 和 jingke-liguang 的写法，两个 e2e 回调接收 t，先 launch()，有 skip 就返回 t.skip(launched.skip)，成功后才调用 serveDist()。断言和阈值保持原样。
+
+- 静态检查：`npm run check` 通过，13/13 个文件语法检查通过，退出码 0。
+
+- 正常命令首跑退出码 0，默认报告器仅显示文件级 2 通过、0 失败。追加逐用例核验。
+
+- 缺浏览器命令首跑结果见下方逐用例复核。
+
+- 缺浏览器演练逐项核验（NODE_OPTIONS=--test-isolation=none）：5 项中 3 通过、2 个 e2e SKIP、0 失败；两项跳过原因均指向 /nonexistent 下缺少 Chromium。
+
+- 正常路径逐项核验（NODE_OPTIONS=--test-isolation=none）：5 项中 3 通过、2 个 e2e SKIP、0 失败。默认 Chromium 启动时报 shutdown: Operation not permitted，未达到 5/5 通过。
+
+- fanwang 回归：退出码 0。逐项核验共 7 项，6 通过、1 个 e2e 因 Chromium 启动失败跳过、0 失败。
+
+备用 Chromium 复核同样为 3 通过、2 跳过、0 失败。启动日志提示需要 Hatch WebGL 域策略。尚待可启动 Chromium 的环境验证正常路径 5/5。
+
+BLOCKED

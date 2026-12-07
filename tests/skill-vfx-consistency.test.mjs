@@ -92,9 +92,10 @@ test('consistency: all 5 heroes x 3 skills (15 total) match expected aim castTyp
   }
 });
 
-test('consistency e2e: all 15 skills across 3D WebGL2 & 2D Canvas2D, high/low quality, and 4 viewports render cleanly', async () => {
-  const server = await serveDist();
+test('consistency e2e: all 15 skills across 3D WebGL2 & 2D Canvas2D, high/low quality, and 4 viewports render cleanly', async (t) => {
   const launched = await launch();
+  if (launched.skip) return t.skip(launched.skip);
+  const server = await serveDist();
   try {
     // 1. Dual-renderer full 15-skill audit (3D + 2D)
     for (const mode of [{ name: '3d', query: '' }, { name: '2d', query: '?renderer=2d' }]) {

@@ -191,9 +191,10 @@ test('Cheng Yaojin (fighter): s1 dual axe arcs + cone scorch + 14 dust + 6 tange
   assert.ok(maxPreparedTexts >= 1 && maxPreparedTexts <= 6, `rapid 10-tick damage numbers stay merged/staggered without flooding (peak=${maxPreparedTexts})`);
 });
 
-test('Cheng Yaojin 3D WebGL2 & 2D Canvas2D dual-backend e2e rendering with zero errors', async () => {
-  const server = await serveDist();
+test('Cheng Yaojin 3D WebGL2 & 2D Canvas2D dual-backend e2e rendering with zero errors', async (t) => {
   const launched = await launch();
+  if (launched.skip) return t.skip(launched.skip);
+  const server = await serveDist();
   try {
     for (const mode of [{ name: '3d', query: '' }, { name: '2d', query: '?renderer=2d' }]) {
       const { context, page, errors } = await openGame(launched.browser, server.url, { width: 1280, height: 720, query: mode.query });
