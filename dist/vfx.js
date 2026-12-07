@@ -31,6 +31,28 @@ export const VFX_PALETTES = {
     sand: '#d8c49a',
     sandDark: '#9a8460',
   },
+  assassin: {
+    glow: '#8a5cf0',
+    hot: '#e8f0ff',
+    deep: '#3a2a78',
+    steel: '#bfe9e2',
+    ink: '#0e0a16',
+    cinnabar: '#c8322a',
+    silk: '#f0e6cc',
+    paper: '#cdbf88',
+  },
+  marksman: {
+    glow: '#2ee096',
+    hot: '#7ef6be',
+    deep: '#1f9670',
+    accent: '#e9c46a',
+    dark: '#0e3428',
+    plume: '#fbfaf4',
+    grass: '#a8c060',
+    stone: '#d0ccc4',
+    stoneDark: '#8a8680',
+    dust: '#c4b89c',
+  },
   common: {
     aimMain: '#2ab8ff',
     aimBright: '#6fd8ff',
@@ -189,6 +211,7 @@ export class VfxController {
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
     this.orbitShields = new Map(); // unitId -> { x, y, team, radius, age, plates: 3, angularSpeed: 1.1 }
+    this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
     this.delayed = []; // scheduled render-side callbacks { at, fn }
     this.stats = {
       magicCirclesSpawned: 0,
@@ -211,6 +234,24 @@ export class VfxController {
       mageUltWaves: 0,
       mageUltGeese: 0,
       lastGeeseLandings: [],
+      assassinS1Dashes: 0,
+      assassinS1Refunds: 0,
+      assassinS2Casts: 0,
+      assassinS2Daggers: 0,
+      assassinS2Hits: 0,
+      assassinS2Stuck: 0,
+      assassinUltCasts: 0,
+      assassinUltStrikes: 0,
+      marksmanS1Casts: 0,
+      marksmanS1Arrows: 0,
+      marksmanS1Hits: 0,
+      marksmanS1Stuck: 0,
+      marksmanS2Rolls: 0,
+      marksmanS2Lands: 0,
+      marksmanUltCasts: 0,
+      marksmanUltWaves: 0,
+      marksmanUltVolleyArrows: 0,
+      lastArrowLandings: [],
     };
   }
 
@@ -226,22 +267,26 @@ export class VfxController {
     this.motions.clear();
     this.shieldState.clear();
     this.orbitShields.clear();
+    this.critAuras.clear();
     this.delayed.length = 0;
   }
 
-  /** Return interpolated visual position { x, y, lift } for a unit during dash/leap. */
+  /** Return interpolated visual position { x, y, lift, vanished, alpha } for a unit during dash/leap/vanish. */
   visualPos(unit) {
     const m = this.motions.get(unit.id);
-    if (!m) return { x: unit.x, y: unit.y, lift: 0, active: false };
+    if (!m) return { x: unit.x, y: unit.y, lift: 0, vanished: false, alpha: 1, active: false };
     const t = clamp(m.age / Math.max(.001, m.dur), 0, 1);
     const ease = m.kind === 'leap' ? t : (1 - Math.pow(1 - t, 1.35));
     const lift = m.kind === 'leap' ? 4 * (m.peakY || 4.2) * t * (1 - t) : 0;
+    const vanished = m.kind === 'vanish';
     return {
       x: lerp(m.startX, m.toX, ease),
       y: lerp(m.startY, m.toY, ease),
       lift,
       t,
       kind: m.kind,
+      vanished,
+      alpha: vanished ? Math.max(.08, (1 - t) * .35) : 1,
       active: true,
     };
   }
@@ -256,7 +301,7 @@ export class VfxController {
   }
 
   _addShape(s) {
-    if (this.shapes.length >= 180) this.shapes.shift();
+    if (this.shapes.length >= 240) this.shapes.shift();
     this.shapes.push({ age: 0, delay: 0, ...s });
   }
 
@@ -347,6 +392,29 @@ export class VfxController {
           }, quality);
         }
       }
+      if (m.kind === 'dash' && m.heroId === 'assassin') {
+        m.emitAcc = (m.emitAcc || 0) + step;
+        const r = m.rng;
+        while (m.emitAcc >= .028 && t < 1) {
+          m.emitAcc -= .028;
+          const side = r() < .5 ? 1 : -1;
+          const dx = m.dirX, dy = m.dirY;
+          this._addParticle({
+            kind: 'inkDot', x: pos.x + (r() - .5) * .5, y: .45 + r() * .6, z: pos.y + (r() - .5) * .5,
+            vx: -dy * side * (2.6 + r() * 3.0) - dx * 1.5, vy: 1.4 + r() * 2.2, vz: dx * side * (2.6 + r() * 3.0) - dy * 1.5,
+            gravity: 9.5, life: .42 + r() * .2, size0: .22, size1: .1, color: VFX_PALETTES.assassin.ink, color2: VFX_PALETTES.assassin.deep,
+          }, quality);
+        }
+        if (Array.isArray(m.hitPts)) {
+          const traveled = t * (m.dist || 1);
+          for (const hp of m.hitPts) {
+            if (!hp.triggered && traveled >= hp.d - .6) {
+              hp.triggered = true;
+              this._spawnAssassinS1Hit(hp.x, hp.y, m.yaw, quality, scaleN);
+            }
+          }
+        }
+      }
       if (m.age >= m.dur) {
         if (!m.finished) {
           m.finished = true;
@@ -401,6 +469,33 @@ export class VfxController {
     }
     for (const id of this.orbitShields.keys()) if (!liveTankIds.has(id)) this.orbitShields.delete(id);
 
+    // 4b. Maintain Li Guang s2 guaranteed-crit bow-ready aura during critWindow
+    const liveCritIds = new Set();
+    for (const e of world.entities || []) {
+      if (e.type !== 'hero' || e.heroId !== 'marksman' || !e.alive) continue;
+      if ((e._critUntil || 0) > (world.time || 0)) {
+        liveCritIds.add(e.id);
+        let aura = this.critAuras.get(e.id);
+        if (!aura) {
+          aura = { unitId: e.id, x: e.x, y: e.y, team: e.team, age: 0, moteAcc: 0, rng: makeRng(e.id * 617 + 19) };
+          this.critAuras.set(e.id, aura);
+        }
+        aura.x = e.x; aura.y = e.y; aura.team = e.team; aura.age += step;
+        aura.moteAcc += step;
+        const rate = lowQ ? .28 : .14;
+        while (aura.moteAcc >= rate) {
+          aura.moteAcc -= rate;
+          const a = aura.rng() * TAU;
+          this._addParticle({
+            kind: 'mote', x: e.x + Math.cos(a) * .72, y: 1.0 + aura.rng() * .6, z: e.y + Math.sin(a) * .72,
+            vx: Math.cos(a) * .5, vy: 1.3 + aura.rng() * .8, vz: Math.sin(a) * .5,
+            life: .35, size0: .22, size1: .05, color: VFX_PALETTES.marksman.accent, color2: VFX_PALETTES.marksman.hot,
+          }, quality);
+        }
+      }
+    }
+    for (const id of this.critAuras.keys()) if (!liveCritIds.has(id)) this.critAuras.delete(id);
+
     // 5. Continuous zone emitters (Fan Kuai ult 3s fissure bubbling, Wang Zhaojun s2 shrinking well, ult storm plumes)
     for (const fx of world.effects || []) {
       if (fx.kind !== 'ring') continue;
@@ -450,6 +545,25 @@ export class VfxController {
             }, quality);
           }
         }
+      } else if (fx.zone === 'arrows') {
+        const delay = fx.delay || 0;
+        if (elapsed >= delay) {
+          const r = makeRng((fx.id * 829 + Math.floor(this.time * 60)) >>> 0);
+          // Continuous ~10 slanted falling arrows/sec during 3s arrow rain zone
+          const rate = lowQ ? 5 : 10;
+          if (step > 0 && r() < Math.min(1, step * rate)) {
+            const a = r() * TAU, rad = (fx.radius || 5) * Math.sqrt(r()) * .92;
+            const tx = fx.x + Math.cos(a) * rad, tz = fx.y + Math.sin(a) * rad;
+            const sdx = fx.x - (fx.startX ?? fx.x - 4), sdz = fx.y - (fx.startY ?? fx.y);
+            const slen = Math.hypot(sdx, sdz) || 1;
+            const sxDir = sdx / slen, szDir = sdz / slen;
+            this._spawnRainArrow(tx, tz, sxDir, szDir, 0, false, r, quality);
+          }
+          if ((fx.life ?? 0) <= step + .045 && !fx._finishRingDone) {
+            fx._finishRingDone = true;
+            this._addDecal({ kind: 'ring', x: fx.x, y: fx.y, radius0: (fx.radius || 5) * .45, radius: (fx.radius || 5) * 1.08, life: .42, color: VFX_PALETTES.marksman.glow });
+          }
+        }
       }
     }
 
@@ -464,6 +578,7 @@ export class VfxController {
       return d.age < d.life;
     });
 
+    const shapeHooks = [];
     this.shapes = this.shapes.filter(s => {
       if (s.delay > 0) { s.delay -= step; return true; }
       s.age += step;
@@ -503,13 +618,60 @@ export class VfxController {
           for (const hp of s.hitPts) {
             if (!hp.triggered && traveled >= hp.d - .6) {
               hp.triggered = true;
-              this._spawnMageS1TargetHit(hp.x, hp.y, quality, scaleN);
+              shapeHooks.push(() => this._spawnMageS1TargetHit(hp.x, hp.y, quality, scaleN));
             }
           }
+        }
+      } else if (s.kind === 'dagger') {
+        const t = clamp(s.age / Math.max(.001, s.life), 0, 1);
+        const wx = lerp(s.startX, s.toX, t), wz = lerp(s.startY, s.toY, t);
+        s.x = wx; s.z = wz;
+        s.roll = (s.roll || 0) + (s.rollSpeed || 3) * TAU * step;
+        s.dotAcc = (s.dotAcc || 0) + step;
+        const rate = lowQ ? .12 : (1 / 14);
+        while (s.dotAcc >= rate && t < 1) {
+          s.dotAcc -= rate;
+          this._addParticle({
+            kind: 'inkDot', x: wx + (s.rng() - .5) * .25, y: 1.05 + (s.rng() - .5) * .2, z: wz + (s.rng() - .5) * .25,
+            vx: -s.dirX * 1.4 + (s.rng() - .5) * 1.2, vy: .3 + s.rng() * .8, vz: -s.dirY * 1.4 + (s.rng() - .5) * 1.2,
+            gravity: 8, life: .32 + s.rng() * .16, size0: .18, size1: .08, color: VFX_PALETTES.assassin.ink, color2: VFX_PALETTES.assassin.deep,
+          }, quality);
+        }
+        if (s.age >= s.life && !s.resolved) {
+          s.resolved = true;
+          shapeHooks.push(() => {
+            if (s.hitTarget) this._spawnAssassinS2Hit(s.toX, s.toY, s.yaw, s.seedId, quality, scaleN);
+            else this._spawnAssassinS2Stuck(s.toX, s.toY, s.yaw, s.seedId, quality, scaleN);
+          });
+        }
+      } else if (s.kind === 'heavyArrow') {
+        const t = clamp(s.age / Math.max(.001, s.life), 0, 1);
+        const wx = lerp(s.startX, s.toX, t), wz = lerp(s.startY, s.toY, t);
+        s.x = wx; s.z = wz;
+        s.roll = (s.roll || 0) + (s.rollSpeed || 4) * TAU * step;
+        s.grassAcc = (s.grassAcc || 0) + step;
+        const rate = lowQ ? .11 : (1 / 16);
+        while (s.grassAcc >= rate && t < 1) {
+          s.grassAcc -= rate;
+          const side = s.rng() < .5 ? 1 : -1;
+          this._addParticle({
+            kind: 'grass', x: wx - s.dirY * side * (.35 + s.rng() * .4), y: .18 + s.rng() * .25, z: wz + s.dirX * side * (.35 + s.rng() * .4),
+            vx: -s.dirY * side * (2.0 + s.rng() * 2.2) + s.dirX * 1.8, vy: 1.8 + s.rng() * 1.8, vz: s.dirX * side * (2.0 + s.rng() * 2.2) + s.dirY * 1.8,
+            gravity: 7.5, life: .48 + s.rng() * .2, size0: .32, size1: .22, rot: s.rng() * TAU,
+            color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow,
+          }, quality);
+        }
+        if (s.age >= s.life && !s.resolved) {
+          s.resolved = true;
+          shapeHooks.push(() => {
+            if (s.stoppedOnHero) this._spawnMarksmanS1Hit(s.toX, s.toY, s.yaw, s.seedId, quality, scaleN);
+            else this._spawnMarksmanS1Stuck(s.toX, s.toY, s.yaw, s.seedId, quality, scaleN);
+          });
         }
       }
       return s.age < s.life;
     });
+    for (const fn of shapeHooks) fn();
 
     this.ribbons = this.ribbons.filter(r => {
       r.age += step;
@@ -560,8 +722,16 @@ export class VfxController {
         if (fx.slot === 0) this._spawnMageS1Cast(fx, quality, scaleN);
         else if (fx.slot === 1) { /* handled by mage_s2_well ring */ }
         else if (fx.slot === 2) this._spawnMageUltCast(fx, quality, scaleN);
+      } else if (fx.heroId === 'assassin') {
+        if (fx.slot === 0) this._spawnAssassinS1(fx, quality, scaleN);
+        else if (fx.slot === 1) this._spawnAssassinS2Cast(fx, quality, scaleN);
+        else if (fx.slot === 2) this._spawnAssassinUltCast(fx, quality, scaleN);
+      } else if (fx.heroId === 'marksman') {
+        if (fx.slot === 0) this._spawnMarksmanS1Cast(fx, quality, scaleN);
+        else if (fx.slot === 1) this._spawnMarksmanS2Cast(fx, quality, scaleN);
+        else if (fx.slot === 2) this._spawnMarksmanUltCast(fx, quality, scaleN);
       }
-      // Unimplemented heroes (fighter, marksman, assassin): intentionally no magic circle fallback.
+      // Unimplemented hero (fighter): intentionally no magic circle fallback.
       return;
     }
 
@@ -580,6 +750,14 @@ export class VfxController {
       this._spawnMageS2Burst(fx, quality, scaleN);
     } else if (fx.vfx === 'mage_ult_wave') {
       this._spawnMageUltWave(fx, quality, scaleN);
+    } else if (fx.vfx === 'assassin_s2_dagger') {
+      this._spawnAssassinS2Dagger(fx, quality);
+    } else if (fx.vfx === 'marksman_s1_arrow') {
+      this._spawnMarksmanS1Arrow(fx, quality);
+    } else if (fx.vfx === 'marksman_s2_land') {
+      this._spawnMarksmanS2Land(fx, quality, scaleN);
+    } else if (fx.vfx === 'marksman_ult_wave') {
+      this._spawnMarksmanUltWave(fx, quality, scaleN);
     } else if (fx.kind === 'ring' && fx.telegraph && fx.delay > 0) {
       // Generic delayed zone telegraph (e.g. Wang Zhaojun ult 0.5s pre-storm, or future delayed zones)
       this._spawnTelegraph(fx.x, fx.y, fx.radius || 4.5, fx.delay, fx.team !== playerTeam);
@@ -1200,6 +1378,680 @@ export class VfxController {
       for (let i = 0; i < 3; i++) {
         const a = r() * TAU, spd = 1.4 + r() * 1.6;
         this._addParticle({ kind: 'plume', x: tx, y: .85, z: tz, vx: Math.cos(a) * spd, vy: 1.4 + r() * 1.2, vz: Math.sin(a) * spd, gravity: 2.0, life: .85, size0: .38, size1: .28, rot: r() * TAU, color: P.plume, color2: P.glow }, quality);
+      }
+    });
+  }
+
+  // ---- Jing Ke (assassin / yeque) VFX ---------------------------------------
+
+  _spawnAssassinS1(fx, quality, scaleN) {
+    this.stats.assassinS1Dashes++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((fx.id * 521 + 17) >>> 0);
+    const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
+    const ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
+    const dist = Math.hypot(ex - sx, ey - sy);
+    const yaw = dist > .01 ? Math.atan2(ey - sy, ex - sx) : (fx.facing || 0);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const speed = fx.dashSpeed || 30;
+    const dur = clamp(dist / speed, .12, .3);
+    const hitPts = Array.isArray(fx.hitPts) ? fx.hitPts.map(p => ({ ...p, triggered: false })) : [];
+
+    // 1. Ground dry-brush calligraphy ink stroke (width 1.24, life 1.3s, ink base + cold-steel highlight)
+    this._addDecal({
+      kind: 'inkStroke', x: (sx + ex) * .5, y: (sy + ey) * .5,
+      length: Math.max(1.5, dist), width: 1.24, rot: yaw, life: 1.3,
+      color: P.ink, edge: P.hot, steel: P.steel,
+    });
+
+    // 2. Origin ink smoke cloud + ground ink blot
+    this._addDecal({ kind: 'inkBlot', x: sx, y: sy, radius: 1.15, rot: r() * TAU, life: 1.1, color: P.ink, edge: P.deep });
+    for (let i = 0; i < scaleN(4); i++) {
+      const a = r() * TAU, spd = 1.4 + r() * 2.0;
+      this._addParticle({
+        kind: 'inkSmoke', x: sx + (r() - .5) * .6, y: .4 + r() * .5, z: sy + (r() - .5) * .6,
+        vx: -dx * 1.4 + Math.cos(a) * spd, vy: .6 + r() * 1.0, vz: -dy * 1.4 + Math.sin(a) * spd,
+        life: .52 + r() * .2, size0: .7, size1: 1.45, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+
+    // 3. Dual high-speed ribbons: dense dark ink + cold-steel white-cyan
+    this._addRibbon({ kind: 'ink', x0: sx, y0: .75, z0: sy, x1: sx, y1: .75, z1: sy, followId: fx.unitId, width: .88, life: dur + .16, color: P.ink, color2: P.deep });
+    this._addRibbon({ kind: 'steel', x0: sx, y0: 1.05, z0: sy, x1: sx, y1: 1.05, z1: sy, followId: fx.unitId, width: .34, life: dur + .14, color: P.hot, color2: P.steel });
+
+    // 4. Along path: 10 dark ink droplets splashed to both sides + 3 cold-steel streaks
+    for (let i = 0; i < 10; i++) {
+      const frac = (i + .5) / 10;
+      const px = lerp(sx, ex, frac), pz = lerp(sy, ey, frac);
+      const side = i % 2 === 0 ? 1 : -1;
+      const spd = 2.4 + r() * 2.8;
+      this._addParticle({
+        kind: 'inkDot', x: px, y: .55 + r() * .4, z: pz,
+        vx: -dy * side * spd - dx * 1.2, vy: 1.5 + r() * 2.0, vz: dx * side * spd - dy * 1.2,
+        gravity: 9.5, life: .45 + r() * .18, delay: frac * dur * .65,
+        size0: .24, size1: .1, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < 3; i++) {
+      const frac = .2 + i * .3, side = (i - 1) * .45;
+      this._addParticle({
+        kind: 'streak', x: lerp(sx, ex, frac) - dy * side, y: .9 + i * .15, z: lerp(sy, ey, frac) + dx * side,
+        vx: dx * 18, vy: (r() - .5) * .6, vz: dy * 18,
+        life: .16, delay: frac * dur * .6, size0: .26, size1: .06, color: P.hot, color2: P.steel,
+      }, quality);
+    }
+
+    // 5. Endpoint burst (cold-white flash + 5 forward ink dots + optional hero CD-refund glint)
+    const onArrive = () => {
+      for (const hp of hitPts) if (!hp.triggered) { hp.triggered = true; this._spawnAssassinS1Hit(hp.x, hp.y, yaw, quality, scaleN); }
+      this._addParticle({ kind: 'flash', x: ex, y: 1.05, z: ey, life: .15, size0: .85, size1: 1.9, color: '#ffffff', color2: P.steel }, quality);
+      for (let i = 0; i < 5; i++) {
+        const sp = yaw + (r() - .5) * .9, spd = 4.2 + r() * 3.8;
+        this._addParticle({
+          kind: 'inkDot', x: ex, y: .7 + r() * .4, z: ey,
+          vx: Math.cos(sp) * spd, vy: 1.6 + r() * 2.0, vz: Math.sin(sp) * spd,
+          gravity: 9.5, life: .42 + r() * .16, size0: .24, size1: .1, color: P.ink, color2: P.deep,
+        }, quality);
+      }
+      if (fx.refunded) {
+        this.stats.assassinS1Refunds++;
+        this._addDecal({ kind: 'ring', x: ex, y: ey, radius0: .35, radius: 1.75, life: .32, color: P.steel });
+        this._addParticle({ kind: 'glint', x: ex, y: 1.35, z: ey, life: .22, size0: .55, size1: 1.35, color: '#ffffff', color2: P.steel }, quality);
+      }
+    };
+    if (fx.unitId != null && dist > .2) {
+      this.motions.set(fx.unitId, {
+        kind: 'dash', heroId: 'assassin', startX: sx, startY: sy, toX: ex, toY: ey,
+        dist, dirX: dx, dirY: dy, yaw, age: 0, dur, rng: r, emitAcc: 0, hitPts, onArrive,
+      });
+    } else {
+      onArrive();
+    }
+  }
+
+  _spawnAssassinS1Hit(x, y, yaw, quality, scaleN) {
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((Math.floor((x * 31 + y * 17) * 100) + 9) >>> 0);
+    this._addParticle({ kind: 'crescent', x, y: 1.05, z: y, life: .18, size0: .85, size1: 1.85, rot: yaw, color: P.hot, color2: P.steel }, quality);
+    for (let i = 0; i < scaleN(5); i++) {
+      const sp = yaw + (r() - .5) * 1.4, spd = 5.0 + r() * 5.0;
+      this._addParticle({
+        kind: 'streak', x, y: 1.05, z: y,
+        vx: Math.cos(sp) * spd, vy: 1.0 + r() * 2.2, vz: Math.sin(sp) * spd,
+        life: .18, size0: .22, size1: .05, color: P.hot, color2: P.steel,
+      }, quality);
+    }
+  }
+
+  _spawnAssassinS2Cast(fx, quality, scaleN) {
+    this.stats.assassinS2Casts++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((fx.id * 563 + 11) >>> 0);
+    const yaw = fx.facing || 0;
+    const spread = fx.spread || (16 * Math.PI / 180);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+
+    // Cold-white release flash + 3 fan-angled dual cold-steel light streaks
+    this._addParticle({ kind: 'flash', x: fx.x + dx * .6, y: 1.15, z: fx.y + dy * .6, life: .14, size0: .7, size1: 1.5, color: '#ffffff', color2: P.steel }, quality);
+    for (const turn of [-spread, 0, spread]) {
+      const a = yaw + turn, adx = Math.cos(a), ady = Math.sin(a);
+      this._addParticle({ kind: 'streak', x: fx.x + adx * .5, y: 1.15, z: fx.y + ady * .5, vx: adx * 22, vy: 0, vz: ady * 22, life: .13, size0: .26, size1: .06, color: P.hot, color2: P.steel }, quality);
+      this._addParticle({ kind: 'streak', x: fx.x + adx * .35, y: 1.1, z: fx.y + ady * .35, vx: adx * 16, vy: 0, vz: ady * 16, life: .15, size0: .2, size1: .05, color: P.steel, color2: P.glow }, quality);
+    }
+    // 7 fan-splashed ink dots + ink smoke at feet
+    for (let i = 0; i < 7; i++) {
+      const a = yaw + (i - 3) * (spread * .45) + (r() - .5) * .12, spd = 4.2 + r() * 4.5;
+      this._addParticle({
+        kind: 'inkDot', x: fx.x + Math.cos(a) * .4, y: .9 + r() * .3, z: fx.y + Math.sin(a) * .4,
+        vx: Math.cos(a) * spd, vy: 1.2 + r() * 1.8, vz: Math.sin(a) * spd,
+        gravity: 9.5, life: .42 + r() * .16, size0: .22, size1: .09, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < scaleN(3); i++) {
+      this._addParticle({
+        kind: 'inkSmoke', x: fx.x + dx * .5 + (r() - .5) * .6, y: .25, z: fx.y + dy * .5 + (r() - .5) * .6,
+        vx: dx * 1.5 + (r() - .5) * 1.6, vy: .4 + r() * .6, vz: dy * 1.5 + (r() - .5) * 1.6,
+        life: .45, size0: .55, size1: 1.15, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnAssassinS2Dagger(fx, quality) {
+    this.stats.assassinS2Daggers++;
+    const P = VFX_PALETTES.assassin;
+    const sx = fx.x, sy = fx.y, ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
+    const dist = Math.max(.4, Math.hypot(ex - sx, ey - sy));
+    const yaw = Number.isFinite(fx.facing) ? fx.facing : Math.atan2(ey - sy, ex - sx);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const speed = fx.speed || 26;
+    const dur = clamp(dist / speed, .06, .42);
+
+    this._addShape({
+      kind: 'dagger',
+      startX: sx, startY: sy, toX: ex, toY: ey, dist,
+      x: sx, y: 1.12, z: sy, dirX: dx, dirY: dy, yaw,
+      scale: .86, roll: 0, rollSpeed: 3, life: dur,
+      hitTarget: !!fx.hitTarget, seedId: fx.id, bladeIdx: fx.bladeIdx ?? 0,
+      color: P.hot, color2: P.steel, trailColor: P.glow,
+      dotAcc: 0, rng: makeRng((fx.id * 599 + (fx.bladeIdx || 0) * 31 + 7) >>> 0),
+    });
+  }
+
+  _spawnAssassinS2Stuck(x, y, yaw, seedId, quality) {
+    this.stats.assassinS2Stuck++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((seedId * 631 + 3) >>> 0);
+    // Slanted dagger stuck in ground for 0.55s + ground ink blot
+    this._addShape({
+      kind: 'stuckDagger', x, y: .42, z: y, yaw, pitch: -.62, scale: .86,
+      life: .55, color: P.hot, color2: P.steel,
+    });
+    this._addDecal({ kind: 'inkBlot', x, y, radius: .75, rot: r() * TAU, life: .9, color: P.ink, edge: P.deep });
+    for (let i = 0; i < 3; i++) {
+      const a = yaw + Math.PI + (r() - .5) * 1.4, spd = 1.6 + r() * 1.8;
+      this._addParticle({
+        kind: 'inkDot', x, y: .22, z: y,
+        vx: Math.cos(a) * spd, vy: 1.5 + r() * 1.4, vz: Math.sin(a) * spd,
+        gravity: 9.5, life: .36, size0: .18, size1: .08, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnAssassinS2Hit(x, y, yaw, seedId, quality, scaleN) {
+    this.stats.assassinS2Hits++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((seedId * 647 + 19) >>> 0);
+    // White->cold-steel flash + sharp cross glint (0.14s) + dense ink smoke burst + 5 splashed ink dots
+    this._addParticle({ kind: 'flash', x, y: 1.1, z: y, life: .14, size0: .7, size1: 1.6, color: '#ffffff', color2: P.steel }, quality);
+    this._addParticle({ kind: 'glint', x, y: 1.12, z: y, life: .14, size0: .75, size1: 1.65, rot: yaw, color: '#ffffff', color2: P.steel }, quality);
+    for (let i = 0; i < scaleN(3); i++) {
+      const a = r() * TAU, spd = 1.4 + r() * 1.8;
+      this._addParticle({
+        kind: 'inkSmoke', x, y: .95, z: y,
+        vx: Math.cos(a) * spd, vy: .6 + r() * .8, vz: Math.sin(a) * spd,
+        life: .44, size0: .65, size1: 1.35, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < 5; i++) {
+      const sp = yaw + (r() - .5) * 1.8, spd = 3.6 + r() * 4.2;
+      this._addParticle({
+        kind: 'inkDot', x, y: 1.0, z: y,
+        vx: Math.cos(sp) * spd, vy: 1.4 + r() * 2.4, vz: Math.sin(sp) * spd,
+        gravity: 10, life: .4 + r() * .16, size0: .22, size1: .09, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnAssassinUltCast(fx, quality, scaleN) {
+    this.stats.assassinUltCasts++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((fx.id * 677 + 29) >>> 0);
+    const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
+    const tx = fx.targetX ?? fx.toX ?? fx.x, ty = fx.targetY ?? fx.toY ?? fx.y;
+    const ex = fx.toX ?? tx, ey = fx.toY ?? ty;
+    const vanish = fx.vanish || .35;
+    const dist = Math.hypot(tx - sx, ty - sy);
+    const yaw = dist > .01 ? Math.atan2(ty - sy, tx - sx) : (fx.facing || 0);
+
+    // 1. Animated unrolling Dukang Map ancient parchment scroll decal (0.3s unroll, 0.8s life)
+    this._addDecal({
+      kind: 'scroll', x: (sx + tx) * .5, y: (sy + ty) * .5,
+      startX: sx, startY: sy, toX: tx, toY: ty,
+      length: clamp(dist, 2.8, 8.5), width: 2.05, rot: yaw,
+      unrollDur: .3, life: .8, color: P.paper, ink: P.ink, cinnabar: P.cinnabar,
+    });
+
+    // 2. Origin high-speed spinning dark ink vortex cone (spin 11 rad/s, 0.38s)
+    this._addShape({
+      kind: 'inkVortex', x: sx, y: 0, z: sy,
+      radius: 1.45, height: 2.8, spin: 11, life: .38,
+      color: P.ink, color2: P.deep, edge: P.glow,
+    });
+
+    // 3. Two ink smoke clouds + 10 ink dots + 1.5s origin ink scorch stain + flash
+    this._addParticle({ kind: 'flash', x: sx, y: 1.0, z: sy, life: .16, size0: .9, size1: 1.85, color: P.hot, color2: P.glow }, quality);
+    this._addDecal({ kind: 'inkBlot', x: sx, y: sy, radius: 1.45, rot: r() * TAU, life: 1.5, color: P.ink, edge: P.deep });
+    for (let i = 0; i < 2; i++) {
+      const a = r() * TAU;
+      this._addParticle({
+        kind: 'inkSmoke', x: sx + Math.cos(a) * .35, y: .7 + i * .4, z: sy + Math.sin(a) * .35,
+        vx: Math.cos(a) * 1.2, vy: 1.0 + i * .5, vz: Math.sin(a) * 1.2,
+        life: .52, size0: .95, size1: 1.8, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * TAU + r() * .3, spd = 2.8 + r() * 3.4;
+      this._addParticle({
+        kind: 'inkDot', x: sx, y: .8 + r() * .5, z: sy,
+        vx: Math.cos(a) * spd, vy: 2.0 + r() * 2.4, vz: Math.sin(a) * spd,
+        gravity: 9.5, life: .48 + r() * .2, size0: .24, size1: .1, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+
+    // 4. 0.35s vanish/afterimage transition -> triggers reveal backstab execution burst
+    const onStrike = () => this._spawnAssassinUltStrike(sx, sy, tx, ty, yaw, fx.id, quality, scaleN);
+    if (fx.unitId != null) {
+      this.motions.set(fx.unitId, {
+        kind: 'vanish', heroId: 'assassin', startX: sx, startY: sy, toX: ex, toY: ey,
+        yaw, age: 0, dur: vanish, rng: r, onArrive: onStrike,
+      });
+    } else {
+      this._after(vanish, onStrike);
+    }
+  }
+
+  _spawnAssassinUltStrike(sx, sy, tx, ty, yaw, seedId, quality, scaleN) {
+    this.stats.assassinUltStrikes++;
+    const P = VFX_PALETTES.assassin;
+    const r = makeRng((seedId * 719 + 43) >>> 0);
+
+    // 1. Ultra-thin incandescent-white -> cyan-steel flash ribbon from origin to target
+    this._addRibbon({ kind: 'steel', x0: sx, y0: 1.1, z0: sy, x1: tx, y1: 1.15, z1: ty, width: .2, life: .26, color: '#ffffff', color2: P.steel });
+
+    // 2. Large vertical cold-steel dagger slash arc (scale 2.1, steep vertical angle, oriented by facing)
+    this._addShape({
+      kind: 'vertSlash', x: tx, y: 1.25, z: ty, yaw,
+      scale0: 1.75, scale1: 2.1, life: .34, color: '#ffffff', color2: P.steel, accent: P.hot,
+    });
+    // 2 upward-shooting cold-steel slash streaks
+    for (let i = 0; i < 2; i++) {
+      const off = (i === 0 ? -.28 : .28);
+      this._addParticle({
+        kind: 'streak', x: tx - Math.sin(yaw) * off, y: .7, z: ty + Math.cos(yaw) * off,
+        vx: Math.cos(yaw) * 2.2, vy: 15.5 + i * 3.0, vz: Math.sin(yaw) * 2.2,
+        life: .2, size0: .32, size1: .08, color: '#ffffff', color2: P.steel,
+      }, quality);
+    }
+
+    // 3. Strong directional flash + bright dynamic light glow + 9 cold-steel shards
+    this._addParticle({ kind: 'flash', x: tx, y: 1.25, z: ty, life: .3, size0: 1.6, size1: 3.4, color: '#ffffff', color2: P.steel }, quality);
+    this._addParticle({ kind: 'glint', x: tx, y: 1.25, z: ty, life: .24, size0: 1.2, size1: 2.6, rot: yaw, color: '#ffffff', color2: P.hot }, quality);
+    for (let i = 0; i < 9; i++) {
+      const sp = yaw + (r() - .5) * 2.2, spd = 5.5 + r() * 6.5;
+      this._addParticle({
+        kind: 'debris', x: tx, y: 1.15, z: ty,
+        vx: Math.cos(sp) * spd, vy: 2.2 + r() * 4.4, vz: Math.sin(sp) * spd,
+        gravity: 11, life: .34 + r() * .16, size0: .26, size1: .07, color: P.hot, color2: P.steel,
+      }, quality);
+    }
+
+    // 4. Five radiating 1.9m dry-brush ink slash marks centered on target (life 1.5s)
+    for (let i = 0; i < 5; i++) {
+      const a = yaw + i * TAU / 5 + (r() - .5) * .16;
+      const distOff = .85;
+      this._addDecal({
+        kind: 'inkStroke', x: tx + Math.cos(a) * distOff, y: ty + Math.sin(a) * distOff,
+        length: 1.9, width: .58, rot: a, life: 1.5,
+        color: P.ink, edge: P.hot, steel: P.steel,
+      });
+    }
+
+    // 5. Large ink smoke cloud + 10 dark ink dots + 5 vivid cinnabar red splash droplets (#c8322a)
+    for (let i = 0; i < scaleN(4); i++) {
+      const a = r() * TAU, spd = 1.6 + r() * 2.4;
+      this._addParticle({
+        kind: 'inkSmoke', x: tx, y: .9, z: ty,
+        vx: Math.cos(a) * spd, vy: .8 + r() * 1.2, vz: Math.sin(a) * spd,
+        life: .62, size0: 1.0, size1: 2.1, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * TAU + r() * .3, spd = 3.5 + r() * 4.5;
+      this._addParticle({
+        kind: 'inkDot', x: tx, y: 1.05, z: ty,
+        vx: Math.cos(a) * spd, vy: 2.2 + r() * 3.0, vz: Math.sin(a) * spd,
+        gravity: 10, life: .52 + r() * .2, size0: .26, size1: .11, color: P.ink, color2: P.deep,
+      }, quality);
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = yaw + (i - 2) * .52 + (r() - .5) * .25, spd = 4.0 + r() * 4.5;
+      this._addParticle({
+        kind: 'inkDot', cinnabar: true, x: tx, y: 1.15, z: ty,
+        vx: Math.cos(a) * spd, vy: 2.6 + r() * 3.0, vz: Math.sin(a) * spd,
+        gravity: 9.5, life: .62 + r() * .22, size0: .3, size1: .14, color: P.cinnabar, color2: '#ff4a3a',
+      }, quality);
+    }
+
+    // 6. Five drifting pale silk cloth scraps (#f0e6cc)
+    for (let i = 0; i < 5; i++) {
+      const a = r() * TAU, spd = 1.6 + r() * 2.2;
+      this._addParticle({
+        kind: 'silk', x: tx + (r() - .5) * .8, y: 1.3 + r() * .7, z: ty + (r() - .5) * .8,
+        vx: Math.cos(a) * spd, vy: 1.4 + r() * 1.4, vz: Math.sin(a) * spd,
+        gravity: 1.6, life: 1.25 + r() * .35, size0: .46, size1: .36, rot: r() * TAU,
+        color: P.silk, color2: '#ffffff',
+      }, quality);
+    }
+
+    // 7. Lingering large ground ink stain (life 2.2s)
+    this._addDecal({ kind: 'inkBlot', x: tx, y: ty, radius: 2.25, rot: r() * TAU, life: 2.2, color: P.ink, edge: P.deep });
+  }
+
+  // ---- Li Guang (marksman / fengling) VFX -----------------------------------
+
+  _spawnMarksmanS1Cast(fx, quality, scaleN) {
+    this.stats.marksmanS1Casts++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((fx.id * 761 + 13) >>> 0);
+    const yaw = fx.facing || 0;
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const ox = fx.x + dx * .85, oz = fx.y + dy * .85;
+
+    // 1. Bow muzzle y=1.4 white->bright-cyan flash + upright bowstring vibration arc
+    this._addParticle({ kind: 'flash', x: ox, y: 1.4, z: oz, life: .15, size0: .85, size1: 1.7, color: '#ffffff', color2: P.hot }, quality);
+    this._addShape({
+      kind: 'bowArc', x: ox, y: 1.4, z: oz, yaw,
+      scale0: 1.15, scale1: 1.55, life: .22, color: P.hot, color2: P.accent,
+    });
+
+    // 2. Forward-expanding white wind blast hoop (speed 12, life 0.22s)
+    this._addShape({
+      kind: 'hoop', vertical: true, x: ox, y: 1.38, z: oz,
+      vx: dx * 12, vy: 0, vz: dy * 12, yaw, scale0: .35, scale1: 1.45, life: .22,
+      color: P.plume, color2: P.hot,
+    });
+
+    // 3. Three ultra-fast forward airflow streaks (speed 20..28)
+    for (let i = 0; i < 3; i++) {
+      const off = (i - 1) * .32, spd = 20 + i * 4;
+      this._addParticle({
+        kind: 'streak', x: ox - dy * off, y: 1.38 + (i === 1 ? .14 : -.08), z: oz + dx * off,
+        vx: dx * spd, vy: 0, vz: dy * spd,
+        life: .14, size0: .24, size1: .06, color: P.plume, color2: P.hot,
+      }, quality);
+    }
+
+    // 4. Four grass blades blown to left + four to right at feet (8 total)
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < scaleN(4); i++) {
+        const spd = 2.6 + r() * 3.2;
+        this._addParticle({
+          kind: 'grass', x: fx.x - dy * side * (.35 + r() * .4), y: .22, z: fx.y + dx * side * (.35 + r() * .4),
+          vx: -dy * side * spd + dx * (1.2 + r() * 1.8), vy: 1.8 + r() * 1.8, vz: dx * side * spd + dy * (1.2 + r() * 1.8),
+          gravity: 7.5, life: .52 + r() * .2, size0: .34, size1: .24, rot: r() * TAU,
+          color: P.grass, color2: P.glow,
+        }, quality);
+      }
+    }
+
+    // 5. Ground 5.2m white gale sweep streak
+    this._addDecal({
+      kind: 'streak', x: fx.x + dx * 2.6, y: fx.y + dy * 2.6,
+      length: 5.2, width: .92, rot: yaw, life: .34, color: P.plume, under: P.dark,
+    });
+  }
+
+  _spawnMarksmanS1Arrow(fx, quality) {
+    this.stats.marksmanS1Arrows++;
+    const P = VFX_PALETTES.marksman;
+    const sx = fx.x, sy = fx.y, ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
+    const dist = Math.max(.5, Math.hypot(ex - sx, ey - sy));
+    const yaw = Number.isFinite(fx.facing) ? fx.facing : Math.atan2(ey - sy, ex - sx);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const speed = fx.speed || 32;
+    const dur = clamp(dist / speed, .08, .5);
+
+    this._addShape({
+      kind: 'heavyArrow',
+      startX: sx, startY: sy, toX: ex, toY: ey, dist,
+      x: sx, y: 1.38, z: sy, dirX: dx, dirY: dy, yaw,
+      scale: 2.0, roll: 0, rollSpeed: 4, ribbonWidth: 1.25, life: dur,
+      stoppedOnHero: !!fx.stoppedOnHero, seedId: fx.id,
+      color: P.plume, color2: P.glow, hot: P.hot,
+      grassAcc: 0, rng: makeRng((fx.id * 797 + 5) >>> 0),
+    });
+  }
+
+  _spawnMarksmanS1Stuck(x, y, yaw, seedId, quality, scaleN) {
+    this.stats.marksmanS1Stuck++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((seedId * 811 + 17) >>> 0);
+    // Missed arrow embeds slanted into ground for 0.7s (pitch -0.62) + dust & grass kickup
+    this._addShape({
+      kind: 'stuckArrow', x, y: .45, z: y, yaw, pitch: -.62, scale: 2.0,
+      life: .7, color: P.plume, color2: P.glow,
+    });
+    for (let i = 0; i < scaleN(3); i++) {
+      const a = r() * TAU, spd = 1.6 + r() * 1.8;
+      this._addParticle({
+        kind: 'dust', x, y: .2, z: y,
+        vx: Math.cos(a) * spd, vy: .8 + r() * 1.0, vz: Math.sin(a) * spd,
+        life: .52, size0: .55, size1: 1.15, color: P.dust, color2: P.stoneDark,
+      }, quality);
+    }
+    for (let i = 0; i < scaleN(4); i++) {
+      const a = r() * TAU, spd = 2.0 + r() * 2.4;
+      this._addParticle({
+        kind: 'grass', x, y: .22, z: y,
+        vx: Math.cos(a) * spd, vy: 2.0 + r() * 1.8, vz: Math.sin(a) * spd,
+        gravity: 8, life: .52, size0: .32, size1: .22, rot: r() * TAU, color: P.grass, color2: P.glow,
+      }, quality);
+    }
+  }
+
+  _spawnMarksmanS1Hit(x, y, yaw, seedId, quality, scaleN) {
+    this.stats.marksmanS1Hits++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((seedId * 823 + 31) >>> 0);
+
+    // 1. Directional white->cyan flash + 6 cyan shards + radius 1.5 pale-cyan ground shock ring
+    this._addParticle({ kind: 'flash', x, y: 1.2, z: y, life: .18, size0: 1.05, size1: 2.3, color: '#ffffff', color2: P.glow }, quality);
+    this._addDecal({ kind: 'ring', x, y, radius0: .35, radius: 1.5, life: .36, color: P.glow });
+    for (let i = 0; i < scaleN(6); i++) {
+      const sp = yaw + (r() - .5) * 1.3, spd = 5.5 + r() * 5.5;
+      this._addParticle({
+        kind: 'debris', x, y: 1.15, z: y,
+        vx: Math.cos(sp) * spd, vy: 1.8 + r() * 3.2, vz: Math.sin(sp) * spd,
+        gravity: 11, life: .32 + r() * .14, size0: .24, size1: .07, color: P.hot, color2: P.glow,
+      }, quality);
+    }
+
+    // 2. Twelve grey-white stone chunks spraying conically along arrow direction ("白羽没石")
+    for (let i = 0; i < 12; i++) {
+      const sp = yaw + (r() - .5) * 1.05, spd = 4.8 + r() * 6.2;
+      this._addParticle({
+        kind: 'stone', x, y: 1.05 + (r() - .5) * .35, z: y,
+        vx: Math.cos(sp) * spd, vy: 2.4 + r() * 4.2, vz: Math.sin(sp) * spd,
+        gravity: 13.5, life: .48 + r() * .22, size0: .3, size1: .2,
+        color: P.stone, color2: P.stoneDark,
+      }, quality);
+    }
+
+    // 3. Three stone-dust clouds + three drifting white feathers
+    for (let i = 0; i < 3; i++) {
+      const sp = yaw + (r() - .5) * 1.2, spd = 2.0 + r() * 2.4;
+      this._addParticle({
+        kind: 'dust', x, y: .6 + r() * .4, z: y,
+        vx: Math.cos(sp) * spd, vy: .8 + r() * 1.1, vz: Math.sin(sp) * spd,
+        life: .62, size0: .75, size1: 1.6, color: P.stone, color2: P.stoneDark,
+      }, quality);
+    }
+    for (let i = 0; i < 3; i++) {
+      const a = r() * TAU, spd = 1.6 + r() * 2.0;
+      this._addParticle({
+        kind: 'plume', x, y: 1.2, z: y,
+        vx: Math.cos(a) * spd, vy: 1.8 + r() * 1.4, vz: Math.sin(a) * spd,
+        gravity: 2.0, life: .95, size0: .42, size1: .32, rot: r() * TAU, color: P.plume, color2: P.hot,
+      }, quality);
+    }
+  }
+
+  _spawnMarksmanS2Cast(fx, quality, scaleN) {
+    this.stats.marksmanS2Rolls++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((fx.id * 853 + 7) >>> 0);
+    const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
+    const ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
+    const dist = Math.hypot(ex - sx, ey - sy);
+    const yaw = dist > .01 ? Math.atan2(ey - sy, ex - sx) : (fx.facing || 0);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const dur = clamp(dist / (fx.dashSpeed || 26), .12, .3);
+
+    // 1. Takeoff 4 light dust + 5 reverse-kicked grass blades
+    for (let i = 0; i < 4; i++) {
+      const spd = 2.2 + r() * 2.4;
+      this._addParticle({
+        kind: 'dust', x: sx + (r() - .5) * .6, y: .2, z: sy + (r() - .5) * .6,
+        vx: -dx * spd + (r() - .5) * 1.6, vy: .6 + r() * .9, vz: -dy * spd + (r() - .5) * 1.6,
+        life: .48 + r() * .16, size0: .55, size1: 1.15, color: P.dust, color2: P.stoneDark,
+      }, quality);
+    }
+    for (let i = 0; i < 5; i++) {
+      const spd = 2.8 + r() * 3.0;
+      this._addParticle({
+        kind: 'grass', x: sx + (r() - .5) * .5, y: .22, z: sy + (r() - .5) * .5,
+        vx: -dx * spd + (r() - .5) * 2.2, vy: 1.8 + r() * 1.8, vz: -dy * spd + (r() - .5) * 2.2,
+        gravity: 7.5, life: .5 + r() * .18, size0: .32, size1: .22, rot: r() * TAU, color: P.grass, color2: P.glow,
+      }, quality);
+    }
+
+    // 2. Ground cyan swift sweep streak (life 0.4s)
+    this._addDecal({
+      kind: 'streak', x: (sx + ex) * .5, y: (sy + ey) * .5,
+      length: Math.max(1.8, dist), width: 1.0, rot: yaw, life: .4, color: P.glow, under: P.dark,
+    });
+
+    // 3. Dual lightweight ribbons following Li Guang during _roll: white + thin bright cyan
+    this._addRibbon({ kind: 'plume', x0: sx, y0: .9, z0: sy, x1: sx, y1: .9, z1: sy, followId: fx.unitId, width: .55, life: dur + .2, color: P.plume, color2: P.hot });
+    this._addRibbon({ kind: 'thin', x0: sx, y0: 1.15, z0: sy, x1: sx, y1: 1.15, z1: sy, followId: fx.unitId, width: .24, life: dur + .18, color: P.hot, color2: P.glow });
+  }
+
+  _spawnMarksmanS2Land(fx, quality) {
+    this.stats.marksmanS2Lands++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((fx.id * 877 + 19) >>> 0);
+    // Landing 2 light dust + 2 drifting white feathers + bowstring-ready flash & cyan-gold ring
+    for (let i = 0; i < 2; i++) {
+      const a = r() * TAU, spd = 1.5 + r() * 1.6;
+      this._addParticle({
+        kind: 'dust', x: fx.x, y: .2, z: fx.y,
+        vx: Math.cos(a) * spd, vy: .6 + r() * .7, vz: Math.sin(a) * spd,
+        life: .46, size0: .5, size1: 1.0, color: P.dust, color2: P.stoneDark,
+      }, quality);
+    }
+    for (let i = 0; i < 2; i++) {
+      const a = r() * TAU, spd = 1.4 + r() * 1.6;
+      this._addParticle({
+        kind: 'plume', x: fx.x, y: .95, z: fx.y,
+        vx: Math.cos(a) * spd, vy: 1.4 + r() * 1.2, vz: Math.sin(a) * spd,
+        gravity: 2.0, life: .85, size0: .38, size1: .28, rot: r() * TAU, color: P.plume, color2: P.hot,
+      }, quality);
+    }
+    this._addParticle({ kind: 'flash', x: fx.x, y: 1.25, z: fx.y, life: .16, size0: .7, size1: 1.55, color: '#ffffff', color2: P.accent }, quality);
+    this._addDecal({ kind: 'ring', x: fx.x, y: fx.y, radius0: .35, radius: 1.45, life: .34, color: P.hot });
+  }
+
+  _spawnMarksmanUltCast(fx, quality, scaleN) {
+    this.stats.marksmanUltCasts++;
+    const P = VFX_PALETTES.marksman;
+    const r = makeRng((fx.id * 907 + 23) >>> 0);
+    const yaw = fx.facing || 0;
+
+    // 1. Twelve white-feathered cyan arrows staggered shooting straight up from above head (vy 26..36)
+    for (let i = 0; i < 12; i++) {
+      const a = i / 12 * TAU + (r() - .5) * .35, rad = .25 + r() * .75;
+      this._addShape({
+        kind: 'skyArrow',
+        x: fx.x + Math.cos(a) * rad, y: 1.8 + r() * .4, z: fx.y + Math.sin(a) * rad,
+        vx: Math.cos(a) * 1.1, vy: 26 + r() * 10, vz: Math.sin(a) * 1.1,
+        yaw: a, scale: 1.15, life: .34, delay: i * .014,
+        color: P.plume, color2: P.glow, hot: P.hot,
+      });
+    }
+
+    // 2. Skyward cyan pillar (height 9) + tilted upward bowstring light arc
+    this._addShape({
+      kind: 'pillar', followId: fx.unitId, offX: 0, offZ: 0, baseY: 0,
+      x: fx.x, y: 0, z: fx.y, radius0: .46, radius1: .18, height: 9.0, life: .5,
+      color: P.hot, color2: P.glow,
+    });
+    this._addShape({
+      kind: 'bowArc', x: fx.x, y: 1.85, z: fx.y, yaw, upward: true,
+      scale0: 1.4, scale1: 1.9, life: .3, color: P.hot, color2: P.accent,
+    });
+
+    // 3. Expanding cyan ring under feet + 5 white feathers + 5 grass blades + flash
+    this._addDecal({ kind: 'ring', x: fx.x, y: fx.y, radius0: .45, radius: 2.4, life: .42, color: P.glow });
+    this._addParticle({ kind: 'flash', x: fx.x, y: 1.7, z: fx.y, life: .2, size0: 1.1, size1: 2.3, color: '#ffffff', color2: P.hot }, quality);
+    for (let i = 0; i < 5; i++) {
+      const a = r() * TAU, spd = 1.6 + r() * 2.0;
+      this._addParticle({
+        kind: 'plume', x: fx.x, y: 1.3, z: fx.y,
+        vx: Math.cos(a) * spd, vy: 2.0 + r() * 1.8, vz: Math.sin(a) * spd,
+        gravity: 2.0, life: .95, size0: .4, size1: .3, rot: r() * TAU, color: P.plume, color2: P.hot,
+      }, quality);
+    }
+    for (let i = 0; i < scaleN(5); i++) {
+      const a = r() * TAU, spd = 2.2 + r() * 2.5;
+      this._addParticle({
+        kind: 'grass', x: fx.x, y: .25, z: fx.y,
+        vx: Math.cos(a) * spd, vy: 2.2 + r() * 1.8, vz: Math.sin(a) * spd,
+        gravity: 8, life: .55, size0: .34, size1: .22, rot: r() * TAU, color: P.grass, color2: P.glow,
+      }, quality);
+    }
+  }
+
+  _spawnMarksmanUltWave(fx, quality) {
+    this.stats.marksmanUltWaves++;
+    const P = VFX_PALETTES.marksman;
+    const radius = fx.radius || 5;
+    const r = makeRng((fx.id * 941 + (fx.wave || 0) * 89 + 17) >>> 0);
+    // Real slant direction from caster to zone center
+    const sdx = fx.x - (fx.startX ?? fx.x - 4), sdz = fx.y - (fx.startY ?? fx.y);
+    const slen = Math.hypot(sdx, sdz) || 1;
+    const sxDir = sdx / slen, szDir = sdz / slen;
+
+    // Outer ring pulse synchronized with each 0.5s volley
+    this._addDecal({ kind: 'ring', x: fx.x, y: fx.y, radius0: radius * .82, radius: radius * 1.04, life: .36, color: P.hot });
+
+    // 16 staggered arrows slamming down over 0.3s
+    const count = 16;
+    for (let i = 0; i < count; i++) {
+      const a = r() * TAU, rad = radius * Math.sqrt(r()) * .92;
+      const tx = fx.x + Math.cos(a) * rad, tz = fx.y + Math.sin(a) * rad;
+      const stagger = (i / count) * .3 + r() * .018;
+      this.stats.marksmanUltVolleyArrows++;
+      this.stats.lastArrowLandings.push({ x: tx, y: tz, wave: fx.wave ?? 0 });
+      if (this.stats.lastArrowLandings.length > 120) this.stats.lastArrowLandings.shift();
+      this._spawnRainArrow(tx, tz, sxDir, szDir, stagger, i % 2 === 0, r, quality);
+    }
+  }
+
+  _spawnRainArrow(tx, tz, sxDir, szDir, delay, useGrass, r, quality) {
+    const P = VFX_PALETTES.marksman;
+    const startY = 10.0;
+    const slantDist = 3.2;
+    const ox = -sxDir * slantDist, oz = -szDir * slantDist;
+    const fallTime = .16;
+    const vx = -ox / fallTime, vy = -(startY - .15) / fallTime, vz = -oz / fallTime;
+    const yaw = Math.atan2(vz, vx);
+
+    this._addShape({
+      kind: 'rainArrow',
+      x: tx + ox, y: startY, z: tz + oz,
+      vx, vy, vz, yaw, scale: 1.25, life: fallTime, delay,
+      color: P.plume, color2: P.glow, hot: P.hot,
+    });
+
+    this._after(delay + fallTime, () => {
+      // Touchdown dust + alternating grass or white-cyan chips
+      this._addParticle({
+        kind: 'dust', x: tx, y: .16, z: tz,
+        vx: (r() - .5) * 1.2, vy: .7 + r() * .7, vz: (r() - .5) * 1.2,
+        life: .38, size0: .42, size1: .88, color: P.dust, color2: P.stoneDark,
+      }, quality);
+      if (useGrass) {
+        this._addParticle({
+          kind: 'grass', x: tx, y: .18, z: tz,
+          vx: (r() - .5) * 2.6, vy: 1.8 + r() * 1.5, vz: (r() - .5) * 2.6,
+          gravity: 8, life: .44, size0: .3, size1: .2, rot: r() * TAU, color: P.grass, color2: P.glow,
+        }, quality);
+      } else {
+        this._addParticle({
+          kind: 'debris', x: tx, y: .2, z: tz,
+          vx: (r() - .5) * 3.0, vy: 2.0 + r() * 1.8, vz: (r() - .5) * 3.0,
+          gravity: 10, life: .32, size0: .2, size1: .06, color: P.hot, color2: P.glow,
+        }, quality);
       }
     });
   }

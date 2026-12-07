@@ -393,10 +393,62 @@ export class GameAudio {
         pluck(880,.32,.11,0,587.33); tone(150,.28,'sine',.14,.09,48);
         this._noise(.18,.065,2400,.09,'sfx','bandpass');
         this._noise(.22,.035,4500,.11,'sfx','highpass'); break;
-      // Reserved typed cast entries for remaining 3 heroes (to be tailored in r17/r18)
+      // Li Guang (marksman / fengling) skill & impact synthesis (ref: orig-ref/index.html @42596, @42766, @58108..58305, @65171..66067)
+      case 'cast_marksman_s1':
+        tone(123,.26,'sine',.17,0,58); tone(98,.24,'triangle',.12,0,147);
+        tone(2200,.22,'sine',.05,.02,1150);
+        this._noise(.26,.11,2400,.01,'sfx','bandpass');
+        this._noise(.18,.075,3800,.02,'sfx','highpass'); break;
+      case 'fx_marksman_s1_hit':
+        tone(230,.12,'sine',.2,0,92); tone(430,.14,'triangle',.14,0,280);
+        tone(172,.22,'triangle',.12,.01,110);
+        this._noise(.18,.13,1800,0,'sfx','highpass');
+        this._noise(.22,.11,950,.01,'sfx','lowpass'); break;
+      case 'cast_marksman_s2':
+        pluck(392,.14,.11,0,523.25); tone(587.33,.18,'triangle',.09,.04,440);
+        this._noise(.22,.095,1800,0,'sfx','bandpass'); break;
+      case 'fx_marksman_s2_land':
+        tone(110,.09,'sine',.16,0,58); this._noise(.08,.09,520,0,'sfx','lowpass');
+        tone(1900,.045,'sine',.12,.08,1300); tone(520,.07,'triangle',.1,.085,420);
+        this._noise(.03,.08,3200,.08,'sfx','bandpass'); break;
+      case 'cast_marksman_ult':
+        [0,.075,.15].forEach((d,i)=>pluck(165+i*22,.24,.14,d,240+i*28));
+        [0,.05,.1,.15].forEach((d,i)=>tone(1200+i*260,.26,'sine',.045,d+.02,2400+i*320));
+        this._noise(.38,.1,2600,.04,'sfx','bandpass'); break;
+      case 'fx_marksman_ult_tick':
+        [0,.06,.12,.18,.24].forEach((d,i)=>{
+          tone(160+(i%3)*24,.075,'sine',.11,d,72);
+          this._noise(.055,.065,2800+(i%2)*900,d,'sfx','bandpass');
+        });
+        this._noise(.22,.08,650,.02,'sfx','bandpass'); break;
+      // Jing Ke (assassin / yeque) skill & impact synthesis (ref: orig-ref/index.html @43354, @43489, @58430..58787, @66342..67262)
+      case 'cast_assassin_s1':
+        tone(98,.18,'sine',.18,0,52); tone(73.4,.26,'triangle',.12,0,55);
+        tone(2900,.16,'sine',.06,.03,1850);
+        this._noise(.18,.12,2600,0,'sfx','bandpass');
+        this._noise(.24,.07,1400,.06,'sfx','bandpass'); break;
+      case 'cast_assassin_s2':
+        [0,.035,.07].forEach((d,i)=>{
+          tone(3200+i*260,.09,'sine',.055,d,2100+i*180);
+          this._noise(.05,.095,3200+i*450,d,'sfx','bandpass');
+        });
+        this._noise(.11,.075,620,0,'sfx','lowpass'); break;
+      case 'fx_assassin_s2_hit':
+        tone(3300,.16,'sine',.085,0,2200); tone(250,.09,'triangle',.16,0,95);
+        this._noise(.04,.11,4500,0,'sfx','highpass');
+        this._noise(.1,.07,720,.01,'sfx','bandpass'); break;
+      case 'cast_assassin_ult':
+        tone(62,.28,'sine',.18,.02,40); tone(92,.26,'triangle',.12,0,45);
+        this._noise(.32,.11,2200,.02,'sfx','bandpass');
+        this._noise(.26,.06,5500,.04,'sfx','highpass'); break;
+      case 'fx_assassin_ult_strike':
+        tone(84,.34,'sine',.24,0,32); tone(2600,.2,'sine',.09,.02,1650);
+        tone(3900,.16,'triangle',.06,.025,2400);
+        this._noise(.06,.14,3400,.01,'sfx','highpass');
+        this._noise(.14,.11,5200,.02,'sfx','bandpass');
+        this._noise(.22,.09,1400,.03,'sfx','lowpass'); break;
+      // Reserved typed cast entries for remaining hero (fighter -> r19)
       case 'cast_fighter_s1': case 'cast_fighter_s2': case 'cast_fighter_ult':
-      case 'cast_marksman_s1': case 'cast_marksman_s2': case 'cast_marksman_ult':
-      case 'cast_assassin_s1': case 'cast_assassin_s2': case 'cast_assassin_ult':
         tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); this._noise(.12,.035,3400); break;
       case 'kill':
         [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,.32,'triangle',.15,i*.075)); tone(98,.4,'sine',.22); break;
