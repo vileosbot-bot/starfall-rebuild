@@ -205,6 +205,7 @@ function command(cmd,{quiet=false}={}){
       const heroId=world.player.heroId;
       audio.play(skillSoundName(heroId,cmd.slot),world.player.team);
       if(heroId==='tank'&&cmd.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',world.player.team);},650);
+      if(heroId==='assassin'&&cmd.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_ult_strike',world.player.team);},350);
       advanceTutorial('skill');
     }else if(cmd.type==='recall')audio.play('recall');
     else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}
@@ -561,6 +562,8 @@ function hitShakeAmount(hit,playerId){
   if(!hit)return 0;
   const involvesPlayer=hit.sourceId===playerId||hit.targetId===playerId;
   if(hit.kind==='ult'&&hit.heroId==='tank')return involvesPlayer?.45:.3;
+  if(hit.kind==='ult'&&hit.heroId==='assassin')return involvesPlayer?.4:.25;
+  if(hit.kind==='dash'&&hit.heroId==='assassin')return hit.sourceId===playerId?(hit.amount||.08):0;
   if(hit.kind==='skill')return involvesPlayer?.12:.06;
   if(hit.kind==='tower')return hit.targetId===playerId?.1:0;
   if(hit.kind==='basic')return hit.critical&&involvesPlayer?.12:0;
@@ -621,12 +624,16 @@ function updateHUD(){
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
   for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<18){
     if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team);}
-    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){audio.play(skillSoundName(fx.heroId,fx.slot),fx.team);if(fx.heroId==='tank'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',fx.team);},650);}
+    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){audio.play(skillSoundName(fx.heroId,fx.slot),fx.team);if(fx.heroId==='tank'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',fx.team);},650);if(fx.heroId==='assassin'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_ult_strike',fx.team);},350);}
     else if(fx.vfx==='tank_s1_impact')audio.play('fx_tank_s1_impact',fx.team);
     else if(fx.vfx==='tank_shield_break')audio.play('fx_tank_shield_break',fx.team);
     else if(fx.vfx==='mage_passive_burst')audio.play('fx_mage_passive_burst',fx.team);
     else if(fx.vfx==='mage_s2_burst')audio.play('fx_mage_s2_burst',fx.team);
     else if(fx.vfx==='mage_ult_wave')audio.play('fx_mage_ult_meteor',fx.team);
+    else if(fx.vfx==='marksman_s1_arrow'&&fx.stoppedOnHero)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_marksman_s1_hit',fx.team);},Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
+    else if(fx.vfx==='marksman_s2_land')audio.play('fx_marksman_s2_land',fx.team);
+    else if(fx.vfx==='marksman_ult_wave')audio.play('fx_marksman_ult_tick',fx.team);
+    else if(fx.vfx==='assassin_s2_dagger'&&fx.hitTarget)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_s2_hit',fx.team);},Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
     else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team);
   }}
   let pendingBanner=null,recentKill=null;

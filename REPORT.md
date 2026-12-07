@@ -1,5 +1,69 @@
-进行中：2026-12-07T01:04Z（request-id `starfall-polish-r17-fanwang-resume-20261207-06`），已接手第 6 次断点续跑（HEAD `1375791` 已落于 `main 640f455` 之上），正在执行测试验证（`npm run check` → 专项回归 → 全量 `npm test`）
+DONE：2026-12-07T05:50Z（request-id `starfall-polish-r18-jingke-liguang-20261207-01`），分支 `polish-r18`（基线 `main 365ec17`），已完成荆轲 + 李广 6 技能释放段与命中段特效、11 个音频分型、3D/2D 双端渲染与回归用例；`npm run check` 通过、专项回归 4/4 通过、全量 `npm test` 171/171 通过（0 失败，0 跳过，日志见 `/tmp/r18-test.log`）。
 
+# 星陨打磨第 18 轮报告：技能特效按英雄做——荆轲 + 李广
+
+- request-id：`starfall-polish-r18-jingke-liguang-20261207-01`
+- 分支：`polish-r18`（基线 `main 365ec17`）
+- 差距清单依据：`/home/hatch/orca/workspaces/starfall-rebuild/polish-r14-ui/REPORT.md`（§四 李广、§五 荆轲、§六 实施顺序）
+- 底座依据：`/home/hatch/orca/workspaces/starfall-rebuild/polish-r16/REPORT.md`（§一/§二，已合入 `main 365ec17`）
+- 原版只读参照：`/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`（仅分析结构/配色/合成参数，不入库、不照搬图片或音频资源）
+
+## 一、最小 `dist/sim.js` 纯视觉透传方案（零数值与结算变更）
+
+严格遵守禁区：未改动任何伤害、冷却、射程、半径、持续时间、命中判定与结算时序，仅补充纯视觉元数据与震动事件挂钩：
+
+1. **李广 `marksman`（`dist/sim.js:3213-3238, 3312, 3641, 3707`）**：
+   - `s1`（`dist/sim.js:3214-3228`）：沿用 `_lineTargets` 排序及命中首名英雄 `break` 结算逻辑不变，记录 `stopHero / hitPts`，将视觉终点 `stopPt` 截断在首名敌方英雄位置（未中英雄则到 14m 终点），透传 `vfx: 'marksman_s1_arrow' / speed / stoppedOnHero / hitPts`；
+   - `s2`（`dist/sim.js:3229-3233, 3707`）：`castFx` 透传 `toX / toY / dashSpeed / critWindow / hasteDur`，`_roll` 结束落地瞬间补发纯视觉 `vfx: 'marksman_s2_land'`；
+   - `ult`（`dist/sim.js:3234-3237, 3312, 3641`）：`_addZone` 记录施法者起点 `startX / startY` 并沿用既有 `delay / telegraph` 预警圈，`_advanceZones` 每跳补发 `vfx: 'marksman_ult_wave'` 与 `startX / startY` 供渲染层计算真实箭雨倾角。
+2. **荆轲 `assassin`（`dist/sim.js:3239-3269`）**：
+   - `s1`（`dist/sim.js:3240-3248`）：`_dash` 透传 `'assassin_s1_dash'`，保留原伤害与英雄命中 40% 冷却返还，`castFx` 透传 `startX / startY / toX / toY / dashSpeed / refunded / hitPts`，玩家自身追加 `0.08` 轻震条目（`kind: 'dash'`）；
+   - `s2`（`dist/sim.js:3249-3261`）：沿用三路 `±16°` 排序与重复命中衰减结算不变，每路视觉终点 `stopPt` 截断在首名命中目标处（未中则至 9m），透传 `vfx: 'assassin_s2_dagger' / facing / speed / bladeIdx / hitTarget / targetId`；
+   - `ult`（`dist/sim.js:3262-3269`）：保留 `invulnerableTimer = v('vanish')`、`_dash`（透传 `'assassin_ult_blink'`）与斩杀伤害结算时序不变，`castFx` 透传 `startX / startY / toX / toY / targetX / targetY / targetId / vanish / facing`，推送高档大招震动 `{ kind: 'ult', heroId: 'assassin' }`，并将 `slash` 标记 `vfx: 'assassin_ult_strike'` 与 `facing` 避免通用平扫紫弧双绘。
+
+## 二、逐项改动说明（改动文件 + 行号 + 原版依据）
+
+### A. 荆轲（`assassin`，原版色板 `ws.yeque @770080`：`#8a5cf0 / #e8f0ff / #3a2a78 / #bfe9e2 / #0e0a16 / #c8322a / #f0e6cc / #cdbf88`）
+- **s1 风萧易水**（`orig-ref/index.html` `Se.yeque.skills.s1 @53506`、`FD @870838..871995`、`JM @817225`、`Th @817028`、`Sh @816679`）：
+  - `dist/vfx.js:35-44, 395-417, 725-730, 1384-1467`、`dist/render3d.js:307-335, 932-941, 1091-1114`、`dist/render.js:547-557, 702-710`：无紫魔法阵；沿用底座 `direction` 矩形通道瞄准器；渲染层平滑突刺插值；地面苍劲枯笔墨痕（宽 `1.24`、持续 `1.3s`，浓墨 `#0e0a16` 底 + 寒钢白 `#e8f0ff` / 青钢 `#bfe9e2` 边锋）；浓墨 + 寒钢双高速丝带（浓墨走 Alpha 混合 `fg` 避免加法变透明）；起点墨烟团与贴地墨渍；沿途两侧飞溅 `10+` 浓墨点与 `3` 道寒锋亮线；终点寒白闪光 + `5` 滴顺向墨点；命中目标爆方向性寒芒火花与月牙，命中英雄返还冷却时触发寒光闪回环与十字寒芒；玩家轻震 `0.08`（`dist/app.js:566`）。
+- **s2 引匕一掷**（`Se.yeque.skills.s2 @53874`、`UD @871998..872665`、`Bb.yeque_s2 @884885..885850`）：
+  - `dist/vfx.js:625-646, 753-755, 1469-1556`、`dist/render3d.js:352-366, 375-384, 1030-1042, 1117-1120, 1184`、`dist/render.js:648-657, 706-711, 774`：无紫魔法阵；出手 3 道 `±16°` 双层寒锋光丝 + 寒白闪光 + 7 滴扇形墨点 + 脚前墨烟；静态 3 条 `beam` 替换为 3 枚自旋 3D 青钢飞匕（`scale 0.86`、`rollSpeed 3`、速度 `26`，拖寒紫丝带与每秒 `14` 滴沿途墨点）；**命中时在首名命中目标处截断**并爆白→寒钢闪光 + `0.14s` 十字寒芒 + 浓墨团 + `5` 滴飞溅墨点；空掷终点斜插钉地 `0.55s`（`pitch -0.62`）并晕开贴地墨渍。
+- **ult 卷尽匕现**（`Se.yeque.skills.ult @54316`、`OD @872668..873730`、`BD @873733..874645`）：
+  - `dist/vfx.js:274-290, 1558-1678`、`dist/render3d.js:336-351, 389-397, 848, 941-946, 1043-1057, 1134-1138, 1184-1188, 1274`、`dist/render.js:275, 558-566, 658-671, 718, 774-775`、`dist/app.js:565`：无紫魔法阵；沿用底座 `target` 锁敌环与实体连线；`0.35s` 展卷隐身过渡段：地面沿起点→目标动态展开古纸 `#cdbf88` 墨绘「督亢地图」卷轴贴花（`0.3s` 展卷、持续 `0.8s`，含卷轴木轴、山川墨迹与朱砂印），原地高速旋转浓墨旋涡锥（`spin 11 rad/s`, `0.38s`）+ 两重墨烟 + 10 墨点 + `1.5s` 残墨焦印，同时英雄进入 `0.35s` 隐身残影过渡（`visualPos.vanished`）；现身绝杀段：起点→目标极细炽白青钢丝带、大号纵劈寒钢匕首弧光（`scale 2.1`，继承 `facing`）+ 2 道直冲向上冷光刀丝 + 9 枚寒锋碎片 + **5 道放射 `1.9m` 水墨枯笔斩痕（`1.5s`）** + 大墨团 + 10 浓墨点 + **5 滴朱砂红飞溅点（`#c8322a`）** + **5 片飘散素绢（`#f0e6cc`）** + `2.2s` 大滩残墨；高档大招震动 `0.40 / 0.25`（`dist/app.js:565`）。
+
+### B. 李广（`marksman`，原版色板 `ws.fengling @770003`：`#2ee096 / #7ef6be / #1f9670 / #e9c46a / #0e3428 / #fbfaf4 / #a8c060 / #d0ccc4`）
+- **s1 白羽没石**（`Se.fengling.skills.s1 @51404`、`ZP @845875..846750`、`Bb.fengling_s1 @883320..884880`）：
+  - `dist/vfx.js:647-670, 755-757, 1682-1812`、`dist/render3d.js:367-374, 385-388, 398-406, 1058-1079, 1112, 1134, 1184`、`dist/render.js:672-685, 704, 718, 774`：无魔法阵；沿用底座长矩形瞄准器；弓口 `y=1.4` 白→亮青闪光 + 竖立弓弦震荡弧 + 前冲扩张白色气浪圆环（`0.22s`）+ 3 道高速气流丝 + 脚下左右各 4 片飞草 + `5.2m` 白色疾风扫痕；静态射线改为 2 倍大号 3D 白羽重箭（`scale 2.0`, `rollSpeed 4`, 速度 `32`），拖宽 `1.25` 素白丝带与苍青光晕、沿途每秒卷起 `16` 片草叶；**命中首名敌方英雄在撞停点截断箭道**（修复穿透画满 14m 问题）并爆白→青爆闪、6 碎片、半径 `1.5` 苍青冲击环、**12 块锥形飞溅灰白碎石 `#d0ccc4`**、3 团石尘与 3 片飘散白羽；空箭终点斜插钉地停留 `0.7s`（`pitch -0.62`）激起尘土与草屑。
+- **s2 飞将腾身**（`Se.fengling.skills.s2 @51936`、`QP @846753..847460`、`iD @849751`）：
+  - `dist/vfx.js:472-498, 757-759, 1814-1879`、`dist/render3d.js:965-969, 1151`、`dist/render.js:574-577, 746`：无魔法阵；补齐 `_roll` 全程特效：起跳 4 轻尘 + 反向蹬飞 5 草叶 + 地面 `0.4s` 苍青疾掠短痕 + 跟随式素白 `#fbfaf4` & 亮青 `#7ef6be` 双轻盈丝带；落地补 2 轻尘 + 2 飘扬白羽 + 弓弦就绪闪光与环，并在 4s 必暴击窗（`_critUntil > world.time`）期间挂载青金就绪光环（`critAuras`）；端到端确认落地后 4s 内下一发普攻真实触发暴击受击特效（`hitsCrit`）+ `31px` 斜体带 `!` 暴击飘字 + `0.12` 暴击震动 + `hit_crit` 音效。
+- **ult 箭锁阴山**（`Se.fengling.skills.ult @52164`、`JP @847463..848190`、`Pb.fengling_ult_rain @824648..825285`、`tD @848193..849055`）：
+  - `dist/vfx.js:548-566, 759-761, 1881-1988`、`dist/render3d.js:1080-1087, 1147-1172`、`dist/render.js:686-690, 746-768`：无魔法阵；施法者头顶 12 支错峰冲天羽箭（`vy 26..36`）+ 9m 苍青光柱 + 斜仰弓弦弧 + 脚下扩散环/5 白羽/5 草叶；目标点先铺 `0.5s` 敌我倒计时预警圈（`radius 5`）；持续 `3s` 箭雨区（`zone:'arrows'`）：压暗阴影底盘 + 敌我外圈 + 每秒 ~10 支自 `y=10` 斜落箭矢与触地尘烟 + 结束苍青收尾环；每 `0.5s` 一轮齐落（共 6 轮）按施法者到圆心真实倾角错峰 `0.3s` 砸下 `16` 支白羽青芒箭（总计 `96` 支），触地爆尘土并交替激起草叶/白青碎屑，外圈同步脉冲。
+
+### C. 音频分型与渲染图集扩展
+- **程序化音频分型**（`dist/audio.js:396-451`，`dist/app.js:208, 627, 633-636`，参考 `orig-ref/index.html @42596, @42766, @43354, @43489, @58108..58787, @65171..67262`）：新增纯 Oscillator + 程序化噪声合成的 11 个音效 cue：`cast_marksman_s1`、`fx_marksman_s1_hit`、`cast_marksman_s2`、`fx_marksman_s2_land`、`cast_marksman_ult`、`fx_marksman_ult_tick`、`cast_assassin_s1`、`cast_assassin_s2`、`fx_assassin_s2_hit`、`cast_assassin_ult`、`fx_assassin_ult_strike`（不引入任何外部音频文件）。
+- **程序化 3D 图集升级**（`dist/render3d.js:142-415`）：保持 `1024×1024` 二的幂画布（显存占用不变），由 `4×4` 升级为 `5×5`（`204px` 单元格，25 格），新增 9 格纯矢量程序化贴图：`INK_STROKE`、`INK_BLOT`、`SCROLL`、`DAGGER`、`ARROW`、`GLINT`、`GRASS`、`SILK`、`BOW_ARC`。
+- **公共底座细节修复**（`dist/vfx.js:581, 621-674`）：修复 `this.shapes = this.shapes.filter(...)` 回调期间调用 `_addShape` 会将新生成形状（如 `stuckDagger` / `stuckArrow` / `sonicWave` 命中音环）写入旧数组被覆盖的问题，改为收集 `shapeHooks` 在 `filter` 后统一派发；并将 `shapes` 上限提升至 `240` 以容纳密集箭雨齐射。
+
+## 三、自测结果
+
+- `npm run check`：通过（全部 13 个 `dist/*.js` 语法检查无误）。
+- `node --test tests/hit-shake.test.mjs tests/sim.test.mjs`：**60 / 60 通过，0 失败，0 跳过**（耗时 18.6s）。
+- `node --test tests/skill-vfx-jingke-liguang.test.mjs`：**4 / 4 通过，0 失败，0 跳过**（耗时 201.3s，覆盖 11 个音频 cue、荆轲 3 技能、李广 3 技能含截断/插地/必暴击/96 支齐射箭雨，以及 3D WebGL2 + 2D Canvas2D 双端 e2e 渲染零报错）。
+- 全量 `npm test`（输出完整落盘至 `/tmp/r18-test.log`，覆盖全部 23 个 `tests/*.test.mjs`）：**171 / 171 通过，0 失败，0 跳过**（耗时 1309.2s / 21m51s，含 `tests/skill-vfx-fanwang.test.mjs` 7/7、`tests/skill-vfx-jingke-liguang.test.mjs` 4/4、`tests/visual.test.mjs` 视觉基线全部通过：`title 0.032 / select 0 / spawn 3.724 / river 3.739 / dead 1.786`）。
+
+## 进度日志
+- 2026-12-07T05:05Z：启动确认，已读完简报全文，开始阅读 r14 差距清单与主干底座代码。
+- 2026-12-07T05:10Z：读完 r14 §四/§五/§六、r16 底座及 `dist/` 关键文件，完成 `dist/sim.js` 纯视觉透传（`hit-shake` + `sim` 60/60 通过）。
+- 2026-12-07T05:19Z：完成 `dist/vfx.js`、`dist/render3d.js`、`dist/render.js`、`dist/audio.js`、`dist/app.js`，`npm run check` 通过。
+- 2026-12-07T05:26Z：新增 `tests/skill-vfx-jingke-liguang.test.mjs`，定位并修复 `vfx.js` `shapes.filter` 内 `_addShape` 丢失 bug，专项回归 4/4 全通过（含 3D + 2D 双端 e2e）。
+- 2026-12-07T05:27Z：将完整报告草稿落盘至 `REPORT.md`，启动全量 `npm test`（日志写入 `/tmp/r18-test.log`）。
+- 2026-12-07T05:50Z：全量 `npm test` 全部通过（171/171，0 失败，0 跳过），已收口 `REPORT.md`，未提交/未 push/未动 `main`。
+
+DONE | npm run check: pass (13/13) | skill-vfx-jingke-liguang: 4/4 pass (0 fail, 0 skip) | npm test: 171/171 pass (0 fail, 0 skip)
+
+---
+
+（以下为此前轮次归档报告）
 # 星陨打磨第 16/17 轮报告：技能特效按英雄做——樊哙 + 王昭君（含公共底座）
 
 - request-id：`starfall-polish-r17-fanwang-resume-20261207-06`（承接 `starfall-polish-r16-fanwang-20261206-01` 与第 5 次续跑）

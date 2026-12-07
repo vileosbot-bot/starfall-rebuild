@@ -139,10 +139,10 @@ class GLBase {
 }
 const WHITE = new Float32Array([1, 1, 1, 1]), ZERO = new Float32Array([0, 0, 0]);
 
-function atlasCanvas() { // 4x4 procedural VFX atlas (16 cells, 256px each = 1024x1024 total, zero external assets)
-  const S = 256, c = document.createElement('canvas'); c.width = c.height = S * 4; const g = c.getContext('2d', { willReadFrequently: true });
+function atlasCanvas() { // 5x5 procedural VFX atlas (25 cells of 204px on a 1024x1024 power-of-2 canvas, zero external assets)
+  const N = 5, S = 204, c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d', { willReadFrequently: true });
   const glow = (draw, w) => { for (const [k, a] of [[3.0, .12], [1.9, .22], [1, 1]]) { g.globalAlpha = a; g.lineWidth = w * k; draw(); } g.globalAlpha = 1; };
-  const cell = (i, fn) => { g.save(); g.translate((i % 4) * S + S / 2, Math.floor(i / 4) * S + S / 2); g.beginPath(); g.rect(-S / 2, -S / 2, S, S); g.clip(); fn(S / 2 - 4); g.restore(); };
+  const cell = (i, fn) => { g.save(); g.translate((i % N) * S + S / 2, Math.floor(i / N) * S + S / 2); g.beginPath(); g.rect(-S / 2, -S / 2, S, S); g.clip(); fn(S / 2 - 4); g.restore(); };
   g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = 'round'; g.lineJoin = 'round';
   // 0: BLOB (soft radial glow)
   cell(0, R => { const gr = g.createRadialGradient(0, 0, 0, 0, 0, R); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.55, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(-R, -R, R * 2, R * 2); });
@@ -304,11 +304,115 @@ function atlasCanvas() { // 4x4 procedural VFX atlas (16 cells, 256px each = 102
       g.beginPath(); g.moveTo(Math.cos(a) * R * .68, Math.sin(a) * R * .68); g.lineTo(Math.cos(a) * R * .95, Math.sin(a) * R * .95); g.stroke();
     }
   });
+  // 16: INK_STROKE (calligraphic dry-brush ink slash along X)
+  cell(16, R => {
+    const gr = g.createLinearGradient(-R, 0, R, 0);
+    gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(.14, 'rgba(255,255,255,.95)'); gr.addColorStop(.72, 'rgba(255,255,255,.88)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr;
+    g.beginPath(); g.moveTo(-R * .96, 0); g.quadraticCurveTo(-R * .2, -R * .42, R * .94, -R * .06); g.quadraticCurveTo(R * .25, R * .38, -R * .96, 0); g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(255,255,255,.65)';
+    for (const [oy, w] of [[-.26, .04], [.22, .035], [-.1, .025], [.12, .03]]) {
+      g.lineWidth = R * w; g.beginPath(); g.moveTo(-R * .85, oy * R * .5); g.quadraticCurveTo(0, oy * R * 1.15, R * .9, oy * R * .4); g.stroke();
+    }
+  });
+  // 17: INK_BLOT (organic ragged ink puddle stain)
+  cell(17, R => {
+    const gr = g.createRadialGradient(0, 0, R * .1, 0, 0, R * .9);
+    gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(.62, 'rgba(255,255,255,.72)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.beginPath();
+    const pts = 18;
+    for (let i = 0; i <= pts; i++) {
+      const a = i / pts * TAU, rad = R * (.58 + ((i * 37) % 11) * .032);
+      g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    g.closePath(); g.fill();
+    for (let i = 0; i < 6; i++) {
+      const a = i * TAU / 6 + .3, d = R * (.65 + (i % 3) * .1);
+      g.beginPath(); g.arc(Math.cos(a) * d, Math.sin(a) * d, R * (.07 + (i % 2) * .04), 0, TAU); g.fill();
+    }
+  });
+  // 18: SCROLL (ancient Dukang Map parchment scroll with rolled ends & ink brushwork)
+  cell(18, R => {
+    const w = R * 1.76, h = R * 1.24;
+    g.fillStyle = 'rgba(255,255,255,.92)'; g.fillRect(-w / 2, -h / 2, w, h);
+    g.strokeStyle = 'rgba(60,42,24,.75)'; g.lineWidth = R * .06; g.strokeRect(-w / 2 + R * .04, -h / 2 + R * .04, w - R * .08, h - R * .08);
+    // Rolled scroll rods at left & right edges
+    g.fillStyle = 'rgba(130,96,52,.92)';
+    g.fillRect(-w / 2 - R * .08, -h / 2 - R * .08, R * .14, h + R * .16);
+    g.fillRect(w / 2 - R * .06, -h / 2 - R * .08, R * .14, h + R * .16);
+    // Mountain-river ink map strokes
+    g.strokeStyle = 'rgba(24,18,32,.78)'; g.lineWidth = R * .04;
+    g.beginPath(); g.moveTo(-w * .36, h * .18); g.quadraticCurveTo(-w * .14, -h * .28, w * .04, h * .05); g.quadraticCurveTo(w * .22, -h * .22, w * .34, h * .14); g.stroke();
+    g.beginPath(); g.moveTo(-w * .32, -h * .24); g.lineTo(-w * .18, -h * .02); g.lineTo(-w * .05, -h * .26); g.lineTo(w * .12, -h * .04); g.stroke();
+    // Vermilion seal square
+    g.fillStyle = 'rgba(200,50,42,.92)'; g.fillRect(w * .22, -h * .32, R * .22, R * .22);
+  });
+  // 19: DAGGER (sleek ancient leaf-bladed dagger pointing +X)
+  cell(19, R => {
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.moveTo(R * .94, 0);
+    g.quadraticCurveTo(R * .45, -R * .24, -R * .22, -R * .18);
+    g.lineTo(-R * .28, -R * .34); g.lineTo(-R * .4, -R * .34); g.lineTo(-R * .4, -R * .1);
+    g.lineTo(-R * .86, -R * .1); g.lineTo(-R * .94, 0); g.lineTo(-R * .86, R * .1);
+    g.lineTo(-R * .4, R * .1); g.lineTo(-R * .4, R * .34); g.lineTo(-R * .28, R * .34); g.lineTo(-R * .22, R * .18);
+    g.quadraticCurveTo(R * .45, R * .24, R * .94, 0);
+    g.closePath(); g.fill();
+    g.strokeStyle = 'rgba(130,180,220,.7)'; g.lineWidth = R * .045;
+    g.beginPath(); g.moveTo(-R * .2, 0); g.lineTo(R * .72, 0); g.stroke();
+  });
+  // 20: ARROW (white-feathered heavy arrow pointing +X)
+  cell(20, R => {
+    g.fillStyle = '#fff';
+    // Broad steel arrowhead
+    g.beginPath(); g.moveTo(R * .96, 0); g.lineTo(R * .42, -R * .26); g.lineTo(R * .54, 0); g.lineTo(R * .42, R * .26); g.closePath(); g.fill();
+    // Shaft
+    g.fillRect(-R * .82, -R * .055, R * 1.4, R * .11);
+    // White fletching feathers
+    g.beginPath(); g.moveTo(-R * .42, -R * .06); g.lineTo(-R * .88, -R * .32); g.lineTo(-R * .96, -R * .08); g.lineTo(-R * .62, -R * .06); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(-R * .42, R * .06); g.lineTo(-R * .88, R * .32); g.lineTo(-R * .96, R * .08); g.lineTo(-R * .62, R * .06); g.closePath(); g.fill();
+  });
+  // 21: GLINT (razor-sharp 4-point cold-steel cross glint)
+  cell(21, R => {
+    g.fillStyle = '#fff';
+    g.beginPath();
+    g.moveTo(0, -R * .96); g.lineTo(R * .11, -R * .11); g.lineTo(R * .96, 0); g.lineTo(R * .11, R * .11);
+    g.lineTo(0, R * .96); g.lineTo(-R * .11, R * .11); g.lineTo(-R * .96, 0); g.lineTo(-R * .11, -R * .11);
+    g.closePath(); g.fill();
+    const gr = g.createRadialGradient(0, 0, 0, 0, 0, R * .48);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.beginPath(); g.arc(0, 0, R * .48, 0, TAU); g.fill();
+  });
+  // 22: GRASS (slender curved grass blade)
+  cell(22, R => {
+    g.fillStyle = '#fff';
+    g.beginPath(); g.moveTo(-R * .86, R * .26); g.quadraticCurveTo(-R * .05, -R * .44, R * .88, -R * .14); g.quadraticCurveTo(R * .02, R * .12, -R * .86, R * .26); g.closePath(); g.fill();
+  });
+  // 23: SILK (wavy fluttering pale silk scrap)
+  cell(23, R => {
+    g.fillStyle = 'rgba(255,255,255,.92)';
+    g.beginPath();
+    g.moveTo(-R * .86, -R * .24);
+    g.bezierCurveTo(-R * .25, -R * .58, R * .25, R * .16, R * .86, -R * .18);
+    g.lineTo(R * .78, R * .3);
+    g.bezierCurveTo(R * .2, R * .62, -R * .25, -R * .12, -R * .82, R * .26);
+    g.closePath(); g.fill();
+  });
+  // 24: BOW_ARC (taut curved bowstring energy arc facing +X)
+  cell(24, R => {
+    glow(() => {
+      g.beginPath(); g.arc(-R * .35, 0, R * .92, -Math.PI * .42, Math.PI * .42); g.stroke();
+    }, R * .06);
+    g.lineWidth = R * .03; g.globalAlpha = .85;
+    g.beginPath(); g.moveTo(R * .02, -R * .82); g.lineTo(-R * .18, 0); g.lineTo(R * .02, R * .82); g.stroke();
+    g.globalAlpha = 1;
+  });
   return c;
 }
-const CELL = i => { const u = (i % 4) * .25, v = Math.floor(i / 4) * .25, e = .003; return [u + e, v + e, u + .25 - e, v + .25 - e]; };
-const UV = Array.from({ length: 16 }, (_, i) => CELL(i));
-const BLOB = 0, RING = 1, CRACKS = 2, SPARK = 3, CRESCENT = 4, SHIELD_MARK = 5, SHIELD_PLATE = 6, MOON = 7, SWIRL = 8, GOOSE = 9, PLUME = 10, DUST = 11, STREAK = 12, DEBRIS = 13, RECT_GUIDE = 14, LOCK_RING = 15;
+const ATLAS_STEP = 204 / 1024;
+const CELL = i => { const u = (i % 5) * ATLAS_STEP, v = Math.floor(i / 5) * ATLAS_STEP, e = .0025; return [u + e, v + e, u + ATLAS_STEP - e, v + ATLAS_STEP - e]; };
+const UV = Array.from({ length: 25 }, (_, i) => CELL(i));
+const BLOB = 0, RING = 1, CRACKS = 2, SPARK = 3, CRESCENT = 4, SHIELD_MARK = 5, SHIELD_PLATE = 6, MOON = 7, SWIRL = 8, GOOSE = 9, PLUME = 10, DUST = 11, STREAK = 12, DEBRIS = 13, RECT_GUIDE = 14, LOCK_RING = 15, INK_STROKE = 16, INK_BLOT = 17, SCROLL = 18, DAGGER = 19, ARROW = 20, GLINT = 21, GRASS = 22, SILK = 23, BOW_ARC = 24;
 
 function maskCanvases(trees) {
   const S = 1024, k = S / (EXTENT * 2), X = v => (v + EXTENT) * k, mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#000'; g.fillRect(0, 0, S, S); g.globalCompositeOperation = 'lighter'; g.lineCap = g.lineJoin = 'round'; return [c, g]; };
@@ -741,7 +845,7 @@ export class Renderer3D extends GLBase {
     }
     if (e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
     M.mul(root, M.scale(scale, scale, scale, part), root);
-    const stealth = e.invisibleTimer > 0, tint = stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
+    const stealth = e.invisibleTimer > 0 || !!vp?.vanished, tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
     if (e.type === 'hero' && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
     return model.drawCalls;
@@ -825,10 +929,25 @@ export class Renderer3D extends GLBase {
         const a = (1 - t) * .92;
         this._flat(fa, d.x, d.y, rad * 1.11, RING, col(d.color, a), 0, y + .02);
         if (d.kind === 'ripple') this._flat(fa, d.x, d.y, rad * .72 * 1.11, RING, col(d.color, a * .65), 0, y + .022);
+      } else if (d.kind === 'inkStroke') {
+        const a = smooth(0, .06, t) * (1 - smooth(.65, 1, t));
+        this._rectGround(fg, d.x, d.y, y + .01, d.length, d.width, d.rot, INK_STROKE, col(d.color || '#0e0a16', a * .92));
+        if (d.edge) this._rectGround(fa, d.x, d.y, y + .022, d.length * .92, d.width * .26, d.rot, STREAK, col(d.steel || d.edge, a * .78));
+      } else if (d.kind === 'inkBlot') {
+        const a = smooth(0, .08, t) * (1 - smooth(.68, 1, t));
+        this._flat(fg, d.x, d.y, d.radius, INK_BLOT, col(d.color || '#0e0a16', a * .85), d.rot || 0, y + .008);
+      } else if (d.kind === 'scroll') {
+        const unroll = clamp(d.age / Math.max(.05, d.unrollDur || .3), .08, 1);
+        const a = smooth(0, .08, t) * (1 - smooth(.72, 1, t));
+        const curLen = (d.length || 4) * unroll;
+        const cx = (d.startX ?? d.x) + Math.cos(d.rot || 0) * curLen * .5;
+        const cz = (d.startY ?? d.y) + Math.sin(d.rot || 0) * curLen * .5;
+        this._rectGround(fg, cx, cz, y + .014, curLen, d.width || 2.0, d.rot || 0, SCROLL, col(d.color || '#cdbf88', a * .95));
+        this._rectGround(fa, cx, cz, y + .022, curLen * .96, (d.width || 2.0) * .16, d.rot || 0, STREAK, col(VFX_PALETTES.assassin.hot, a * .45 * (1 - unroll * .5)));
       }
     }
 
-    // 2. Render Fan Kuai s2 3-orbiting 3D shield plates + team-colored aura ring
+    // 2. Render Fan Kuai s2 3-orbiting 3D shield plates + team-colored aura ring, and Li Guang crit-ready aura
     for (const aura of vfx.orbitShields.values()) {
       const y = groundY(aura.x, aura.y);
       const hostile = aura.team !== playerTeam;
@@ -842,6 +961,11 @@ export class Renderer3D extends GLBase {
         this._quad3d(fa, px, y + 1.05, pz, tx, 0, tz, 0, .92 * appear, 0, SHIELD_PLATE, col(VFX_PALETTES.tank.hot, .9));
         this._quad3d(fg, px, y + 1.05, pz, tx * .88, 0, tz * .88, 0, .82 * appear, 0, SHIELD_PLATE, col(VFX_PALETTES.tank.deep, .45));
       }
+    }
+    for (const ca of vfx.critAuras.values()) {
+      const y = groundY(ca.x, ca.y), pulse = 1 + Math.sin(ca.age * 8) * .08;
+      this._flat(fa, ca.x, ca.y, 1.38 * pulse, RING, col(VFX_PALETTES.marksman.accent, .72), ca.age * 2, y + .08);
+      this._bill(fa, ca.x, y + 1.45, ca.y, .72 * pulse, GLINT, col(VFX_PALETTES.marksman.hot, .55));
     }
 
     // 3. Render 3D shapes (shield plates, slash waves, radial ground waves, sonic hoops, pillars, waves, geese)
@@ -903,15 +1027,73 @@ export class Renderer3D extends GLBase {
         const pitch = s.diving ? -.55 : .12;
         this._quad3d(fa, s.x, gy + s.y, s.z, cs * sc, Math.sin(pitch) * sc, sn * sc, -sn * sc, 0, cs * sc, GOOSE, col(s.color, a * .96));
         this._bill(fa, s.x, gy + s.y, s.z, sc * .75, BLOB, col(s.color2, a * .42));
+      } else if (s.kind === 'dagger') {
+        const sc = (s.scale || .86) * .85;
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        const rollW = (.45 + .55 * Math.abs(Math.cos(s.roll || 0))) * sc * .52;
+        this._quad3d(fa, s.x, gy + (s.y || 1.12), s.z, cs * sc, 0, sn * sc, -sn * rollW, rollW * .65, cs * rollW, DAGGER, col(s.color, .98));
+        this._bill(fa, s.x, gy + (s.y || 1.12), s.z, sc * .55, BLOB, col(s.color2, .5));
+        const tx = lerp(s.startX, s.x, .32), tz = lerp(s.startY, s.z, .32);
+        this._ribbon3d(fa, tx, gy + 1.12, tz, s.x, gy + 1.12, s.z, .22, col(s.trailColor || VFX_PALETTES.assassin.glow, .72));
+      } else if (s.kind === 'stuckDagger') {
+        const sc = (s.scale || .86) * .82, fa0 = 1 - smooth(.65, 1, t);
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        this._quad3d(fg, s.x, gy + .42, s.z, cs * sc * .7, -.62 * sc, sn * sc * .7, -sn * sc * .32, sc * .32, cs * sc * .32, DAGGER, col(s.color2, fa0 * .92));
+        this._quad3d(fa, s.x, gy + .42, s.z, cs * sc * .7, -.62 * sc, sn * sc * .7, -sn * sc * .24, sc * .24, cs * sc * .24, DAGGER, col(s.color, fa0 * .65));
+      } else if (s.kind === 'inkVortex') {
+        const va = smooth(0, .1, t) * (1 - smooth(.72, 1, t));
+        for (let lv = 0; lv < 4; lv++) {
+          const frac = lv / 3, rad = (s.radius || 1.45) * (.55 + frac * .75) * (1 - t * .28);
+          const ly = gy + .25 + frac * (s.height || 2.8) * (.65 + t * .35);
+          const rot = s.age * (s.spin || 11) + lv * 1.1;
+          this._flat(fg, s.x, s.z, rad, SWIRL, col(lv % 2 === 0 ? s.color : s.color2, va * .88), rot, ly);
+        }
+        this._flat(fa, s.x, s.z, (s.radius || 1.45) * .9, SWIRL, col(s.edge || VFX_PALETTES.assassin.glow, va * .55), s.age * (s.spin || 11), gy + 1.2);
+      } else if (s.kind === 'vertSlash') {
+        const sc = lerp(s.scale0 || 1.75, s.scale1 || 2.1, t);
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        // Steep vertical slash plane oriented along facing yaw
+        this._quad3d(fa, s.x, gy + (s.y || 1.25), s.z, cs * sc * .95, sc * .55, sn * sc * .95, -sn * sc * .28, sc * 1.15, cs * sc * .28, CRESCENT, col(s.color, a * .98));
+        this._quad3d(fa, s.x, gy + (s.y || 1.25), s.z, cs * sc * .8, sc * .45, sn * sc * .8, -sn * sc * .22, sc * .95, cs * sc * .22, CRESCENT, col(s.color2, a * .85));
+      } else if (s.kind === 'heavyArrow') {
+        const sc = (s.scale || 2.0) * .72;
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        const rollW = (.5 + .5 * Math.abs(Math.cos(s.roll || 0))) * sc * .42;
+        this._quad3d(fa, s.x, gy + (s.y || 1.38), s.z, cs * sc, 0, sn * sc, -sn * rollW, rollW * .55, cs * rollW, ARROW, col(s.color, .98));
+        this._bill(fa, s.x, gy + (s.y || 1.38), s.z, sc * .7, BLOB, col(s.color2, .52));
+        const tx = lerp(s.startX, s.x, .25), tz = lerp(s.startY, s.z, .25);
+        this._ribbon3d(fa, tx, gy + 1.38, tz, s.x, gy + 1.38, s.z, (s.ribbonWidth || 1.25) * .42, col(s.color, .82));
+        this._ribbon3d(fa, tx, gy + 1.38, tz, s.x, gy + 1.38, s.z, (s.ribbonWidth || 1.25) * .22, col(s.color2, .65));
+      } else if (s.kind === 'stuckArrow') {
+        const sc = (s.scale || 2.0) * .68, fa0 = 1 - smooth(.68, 1, t);
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        this._quad3d(fg, s.x, gy + .52, s.z, cs * sc * .75, -.62 * sc, sn * sc * .75, -sn * sc * .26, sc * .28, cs * sc * .26, ARROW, col(s.color, fa0 * .92));
+        this._quad3d(fa, s.x, gy + .52, s.z, cs * sc * .75, -.62 * sc, sn * sc * .75, -sn * sc * .2, sc * .22, cs * sc * .2, ARROW, col(s.color2, fa0 * .55));
+      } else if (s.kind === 'bowArc') {
+        const sc = lerp(s.scale0 || 1.15, s.scale1 || 1.65, t);
+        const cs = Math.cos(s.yaw || 0), sn = Math.sin(s.yaw || 0);
+        if (s.upward) {
+          this._quad3d(fa, s.x, gy + (s.y || 1.85), s.z, cs * sc * .65, sc * .75, sn * sc * .65, -sn * sc, 0, cs * sc, BOW_ARC, col(s.color, a * .95));
+        } else {
+          this._quad3d(fa, s.x, gy + (s.y || 1.4), s.z, cs * sc * .75, 0, sn * sc * .75, 0, sc, 0, BOW_ARC, col(s.color, a * .95));
+        }
+      } else if (s.kind === 'skyArrow' || s.kind === 'rainArrow') {
+        const sc = (s.scale || 1.2) * .75;
+        const sp = Math.hypot(s.vx || 0, s.vy || 0, s.vz || 0) || 1;
+        const dx = (s.vx || 0) / sp, dy = (s.vy || 0) / sp, dz = (s.vz || 0) / sp;
+        const py = gy + (s.y || 1);
+        this._ribbon3d(fa, s.x - dx * sc * 1.9, py - dy * sc * 1.9, s.z - dz * sc * 1.9, s.x + dx * sc * .45, py + dy * sc * .45, s.z + dz * sc * .45, .14, col(s.color, .95));
+        this._ribbon3d(fa, s.x - dx * sc * 1.3, py - dy * sc * 1.3, s.z - dz * sc * 1.3, s.x + dx * sc * .5, py + dy * sc * .5, s.z + dz * sc * .5, .08, col(s.color2, .85));
+        this._bill(fa, s.x + dx * sc * .35, py + dy * sc * .35, s.z + dz * sc * .35, .28, SPARK, col(s.hot || '#ffffff', .9));
       }
     }
 
-    // 4. Render ribbons
+    // 4. Render ribbons (ink ribbons alpha-blended in fg; glowing ribbons additive in fa)
     for (const rb of vfx.ribbons) {
       const t = clamp(rb.age / Math.max(.001, rb.life), 0, 1);
-      const a = (1 - t) * .82;
+      const a = (1 - t) * (rb.kind === 'ink' ? .88 : .82);
       const y0 = groundY(rb.x0, rb.z0) + (rb.y0 ?? .8), y1 = groundY(rb.x1, rb.z1) + (rb.y1 ?? .8);
-      this._ribbon3d(fa, rb.x0, y0, rb.z0, rb.x1, y1, rb.z1, (rb.width || .4) * (1 - t * .4), col(rb.color, a));
+      this._ribbon3d(rb.kind === 'ink' ? fg : fa, rb.x0, y0, rb.z0, rb.x1, y1, rb.z1, (rb.width || .4) * (1 - t * .4), col(rb.color, a));
     }
 
     // 5. Render particles
@@ -923,10 +1105,18 @@ export class Renderer3D extends GLBase {
       const py = groundY(ptc.x, ptc.z) + ptc.y;
       if (ptc.kind === 'dust' || ptc.kind === 'sand') {
         this._bill(fg, ptc.x, py, ptc.z, sz, DUST, col(ptc.color, a * .72));
-      } else if (ptc.kind === 'debris' || ptc.kind === 'rock') {
+      } else if (ptc.kind === 'inkSmoke') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, DUST, col(ptc.color || '#0e0a16', a * .85));
+      } else if (ptc.kind === 'inkDot') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, BLOB, col(ptc.color || '#0e0a16', a * .96));
+        if (ptc.cinnabar) this._bill(fa, ptc.x, py, ptc.z, sz * .85, SPARK, col(ptc.color2 || '#ff4a3a', a * .55));
+      } else if (ptc.kind === 'debris' || ptc.kind === 'rock' || ptc.kind === 'stone') {
         this._bill(fg, ptc.x, py, ptc.z, sz, DEBRIS, col(ptc.color, a * .95));
       } else if (ptc.kind === 'bronze' || ptc.kind === 'ember') {
         this._bill(fa, ptc.x, py, ptc.z, sz, SPARK, col(ptc.color, a));
+      } else if (ptc.kind === 'glint') {
+        this._bill(fa, ptc.x, py, ptc.z, sz, GLINT, col(ptc.color, a));
+        if (ptc.color2) this._bill(fa, ptc.x, py, ptc.z, sz * 1.2, BLOB, col(ptc.color2, a * .45));
       } else if (ptc.kind === 'flash') {
         this._bill(fa, ptc.x, py, ptc.z, sz, BLOB, col(ptc.color2 || ptc.color, a * .85));
         this._bill(fa, ptc.x, py, ptc.z, sz * .55, SPARK, col('#ffffff', a));
@@ -941,6 +1131,11 @@ export class Renderer3D extends GLBase {
         this._bill(fa, ptc.x, py, ptc.z, sz, SPARK, col(ptc.color, a));
       } else if (ptc.kind === 'plume') {
         this._bill(fa, ptc.x, py, ptc.z, sz, PLUME, col(ptc.color, a * .92));
+      } else if (ptc.kind === 'grass') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, GRASS, col(ptc.color, a * .92));
+      } else if (ptc.kind === 'silk') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, SILK, col(ptc.color, a * .92));
+        this._bill(fa, ptc.x, py, ptc.z, sz * .85, SILK, col('#ffffff', a * .32));
       }
     }
 
@@ -949,11 +1144,11 @@ export class Renderer3D extends GLBase {
     for (const fx of world.effects || []) {
       const k = clamp(fx.life / (fx.maxLife || .45), 0, 1), y = groundY(fx.x, fx.y);
       if (fx.kind === 'cast') {
-        if (fx.vfx === 'mage_ult_wave') continue;
+        if (fx.vfx === 'mage_ult_wave' || fx.vfx === 'marksman_ult_wave') continue;
         if (fx.cone) this._arc(fg, fx.x, fx.y, y + .05, .5, fx.radius, (fx.facing || 0) - Math.PI / 6, (fx.facing || 0) + Math.PI / 6, col(fx.color, .7 * (1 - k * .5)));
-        else if (fx.zone && fx.zone !== 'tank' && fx.zone !== 'mage') this._flat(fg, fx.x, fx.y, (fx.radius || 2) * (1.15 - k * .25), RING, col(fx.color, k * .8));
+        else if (fx.zone && fx.zone !== 'tank' && fx.zone !== 'mage' && fx.zone !== 'arrows') this._flat(fg, fx.x, fx.y, (fx.radius || 2) * (1.15 - k * .25), RING, col(fx.color, k * .8));
       } else if (fx.kind === 'ring') {
-        if (fx.vfx === 'tank_s1_impact' || fx.vfx === 'tank_s2_burst' || fx.vfx === 'tank_shield_break' || fx.vfx === 'mage_s2_well' || fx.vfx === 'mage_s2_burst' || fx.vfx === 'mage_passive_burst') continue;
+        if (fx.vfx === 'tank_s1_impact' || fx.vfx === 'tank_s2_burst' || fx.vfx === 'tank_shield_break' || fx.vfx === 'mage_s2_well' || fx.vfx === 'mage_s2_burst' || fx.vfx === 'mage_passive_burst' || fx.vfx === 'marksman_s2_land') continue;
         const elapsed = (fx.maxLife || 1) - (fx.life ?? 0);
         if (fx.zone === 'tank') {
           if (elapsed < (fx.leapTime || 0)) continue;
@@ -968,6 +1163,13 @@ export class Renderer3D extends GLBase {
           this._flat(fa, fx.x, fx.y, (fx.radius || 5.2) * .52, MOON, col(VFX_PALETTES.mage.hot, a * .38), 0, y + .06);
           continue;
         }
+        if (fx.zone === 'arrows') {
+          if (elapsed < (fx.delay || 0)) continue;
+          const hostile = fx.team !== playerTeam, a = Math.min(1, fx.life * 2) * .82;
+          this._flat(fg, fx.x, fx.y, (fx.radius || 5.0) * 1.02, BLOB, col(VFX_PALETTES.marksman.dark, a * .42), 0, y + .04);
+          this._flat(fg, fx.x, fx.y, (fx.radius || 5.0) * 1.11, RING, col(hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.marksman.glow, a), 0, y + .055);
+          continue;
+        }
         const grow = fx.followId || fx.zone ? 1 : 1 - k * .25, a = fx.maxLife > 1.2 ? Math.min(1, fx.life * 2) * .85 : k * .9;
         this._flat(fg, fx.x, fx.y, (fx.radius || 1) * 1.11 * grow, RING, col(fx.color, a));
         if (fx.zone) this._flat(fg, fx.x, fx.y, (fx.radius || 1), BLOB, col(fx.color, a * .2));
@@ -979,10 +1181,11 @@ export class Renderer3D extends GLBase {
         this._bill(fa, x, h, z, r * 1.6, BLOB, [c[0], c[1], c[2], .55]); this._bill(fa, x, h, z, r * .9, SPARK, [1, 1, 1, .95]);
         const bx = lerp(fx.x, fx.toX ?? fx.x, Math.max(0, t - .18)), bz = lerp(fx.y, fx.toY ?? fx.y, Math.max(0, t - .18)); this._ribbon(fa, bx, bz, x, z, h, r * .5, [c[0], c[1], c[2], .5]);
       } else if (fx.kind === 'beam') {
-        if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'mage_s1_wave') continue;
+        if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'mage_s1_wave' || fx.vfx === 'assassin_s1_dash' || fx.vfx === 'assassin_s2_dagger' || fx.vfx === 'assassin_ult_blink' || fx.vfx === 'marksman_s1_arrow') continue;
         const c = col(fx.color, k * .85), w = Math.max(.25, (fx.radius || .6) * .55);
         this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w, c); this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w * .35, [1, 1, 1, k * .8]);
       } else if (fx.kind === 'slash') {
+        if (fx.vfx === 'assassin_ult_strike') continue;
         const f = fx.facing ?? 0, sweep = (1 - k) * 1.4 - .7, r = fx.radius || 2;
         this._arc(fa, fx.x, fx.y, y + 1.05, r * .45, r * 1.05, f + sweep - .9, f + sweep + .5, col(fx.color || '#ffe9c0', k * .9));
       } else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(fx.color, k * .8));
@@ -1068,7 +1271,7 @@ export class Renderer3D extends GLBase {
     }
   }
 }
-const IDENT = M.ident(), HIT_ADD = new Float32Array([.28, .26, .22]), STEALTH = new Float32Array([.5, .58, .9, 1]);
+const IDENT = M.ident(), HIT_ADD = new Float32Array([.28, .26, .22]), STEALTH = new Float32Array([.5, .58, .9, 1]), VANISH_TINT = new Float32Array([.18, .16, .34, 1]);
 
 // Hero-select stage: one hero standing on a slate-and-gold round pedestal.
 export class HeroStage extends GLBase {
