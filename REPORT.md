@@ -1,3 +1,70 @@
+DONE：2026-12-08T02:13+08:00（总管独立验证收尾；第 11 位工人 01:23Z 落盘报告草稿后于约 01:31 换机死亡，全量 `npm test` 未及跑完，`/tmp/r19-test.log` 随换机丢失——全量以 PR CI 为准）。总管独立验证：`npm run check` 通过（13/13）；`tests/skill-vfx-chengyaojin.test.mjs` + `tests/skill-vfx-consistency.test.mjs` 5/5 通过（0 失败 0 跳过，506 秒，含 4 视口高低画质双端 e2e）；`tests/hit-shake.test.mjs` + `tests/sim.test.mjs` 60/60 通过。另核对：`dist/sim.js` 改动仅纯视觉透传 + ult `slash` 补 `facing` 修复——s2 的 `_lineTargets` + 逐个 `_skillHit` 与原 `_lineDamage` 同款实现（`dist/sim.js:3287`），`_dash` 新参 `false, 'fighter_s2_dash'` 与原默认一致，无数值/结算变更；无 conflict marker。
+
+# 星陨打磨第 19 轮报告：技能特效收口——程咬金 + 跨英雄一致性验收
+
+- request-id：`starfall-polish-r19-chengyaojin-20261207-11`（承接 `starfall-polish-r19-chengyaojin-20261207-06`）
+- 分支：`polish-r19`（基线 `main adacaf3`）
+- 差距清单依据：`/home/hatch/orca/workspaces/starfall-rebuild/polish-r14-ui/REPORT.md`（§二 程咬金、§六 实施顺序）
+- 底座依据：`/home/hatch/orca/workspaces/starfall-rebuild/polish-r16/REPORT.md`（§一/§二）与 `/home/hatch/orca/workspaces/starfall-rebuild/polish-r18/REPORT.md`（已合入 `main adacaf3`）
+- 原版只读参照：`/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`（仅分析结构/配色/合成参数，不入库、不照搬图片或音频资源）
+
+## 一、最小 `dist/sim.js` 纯视觉透传方案（零数值与结算变更）
+
+严格遵守禁区：未改动任何伤害、冷却、射程、半径、持续时间、命中判定与结算时序，仅补充纯视觉元数据、震动挂钩与修复 ult `slash` 缺 `facing` 的渲染层 bug：
+- **s1 拦腰一斧（`dist/sim.js:3154, 3184-3189`）**：`castFx` 透传 `angle: def.angle || 0`；`slash` 附加 `angle / vfx: 'fighter_s1_slash' / heroId / slot / unitId / team`，保留原扇形判定与减速数值不变。
+- **s2 半路杀出（`dist/sim.js:3190-3198`）**：`_dash` 透传 `'fighter_s2_dash'` 抑制通用直带 `beam`；沿用 `_lineTargets` 路径伤害与 4s 攻速增益不变，`castFx` 透传 `startX / startY / toX / toY / dashSpeed / hitPts`；玩家施放推送 `0.08` 轻震（`kind: 'dash', heroId: 'fighter'`）。
+- **ult 抡圆了砍（`dist/sim.js:3199-3204, 3648-3653`）**：保留 `_spinUntil / reduction / _addZone(..., 'spin', true)` 不变，`castFx` 透传 `duration / tick`，起手推送高档震动 `{ kind: 'ult', heroId: 'fighter' }`（玩家参与 `0.30` / 他人 `0.15`）；`_advanceZones` 中修复 `z.style === 'spin'` 的 `slash` 未传 `facing` bug，每跳按 `tickIdx * 3.6 rad`（对齐 `12 rad/s × 0.3s`）推进真实旋转角 `facing` 并附 `followId / tickIdx / vfx: 'fighter_ult_tick'`。
+
+## 二、逐项改动说明（改动文件 + 行号 + 原版依据）
+
+### A. 程咬金（`fighter`，原版色板 `ws.chijin @769850`：`#ff5a1e / #ffae38 / #cc1e12 / #ff9428 / #26100e`，火花 `TP #ffc060`、旋风橙 `EP #e8b070`、沙尘 `W.sand #d8c49a`）
+- **s1 拦腰一斧**（`orig-ref/index.html` `Se.chijin.skills.s1 @47002`、`Oi("chijin","s1") @1926660..1926995`、`WP @842310..843015`、`wx @841078`、`GP @841326`）：
+  - `dist/vfx.js:23-34, 840-842, 990-1057`、`dist/render3d.js:697-711, 965-970, 1143-1150, 1252`、`dist/render.js:568-575, 729-737, 823`：无魔法阵；沿用底座 `cone` 贴地 110° 扇形瞄准器；升级为双层 3D 倾角（`0.06 rad`）横扫巨斧刃光 `axeArc`（内层炽橙 `#ff5a1e` `0.34s` + 外层高光热橙 `#ffae38` `0.19s`，覆盖完整 110° 弧度）+ 贴地燃烧扇形灼痕 `coneScorch`（半径 `5.5`、`0.6s`，暗焦底 `#26100e` 配烈橙辉边）+ 沿外弧由右向左错峰卷起 `14` 枚沙尘 `dust` + `6` 道切线高速飞甩的白→热橙刀锋火花 `streak` + 前方 `1.1m` 斧锋闪光（`0.14s`）+ 暖光冲击环（`0.3s`）；命中走物理受击层（暖橙方向性碎片 + 贴地环 + 月牙）与 `0.12/0.06` 震动；抑制原通用平扫 `slash` 双绘。
+- **s2 半路杀出**（`Se.chijin.skills.s2 @47396`、`Oi("chijin","s2") @1927001..1927505`、`jP @843018..844180`）：
+  - `dist/vfx.js:439-460, 1059-1196`、`dist/render3d.js:697-711, 1143-1150, 1248`、`dist/render.js:729-737, 822`、`dist/app.js:567`：无魔法阵；沿用底座 `direction` 宽 `2.0` 矩形通道瞄准器；渲染层平滑突进插值；起点反向蹬尘 `5` 枚；贴地宽 `2.0` 烈橙扫痕 `streak`（`0.6s`）；英雄绑定 `dust` + 烈橙 `energy` 双拖尾丝带；**沿途按 `28%/54%/80%` 三段错峰生成 3 道左右交替倾角（`+1.05 / -1.05 / +1.05 rad`）的 3D 斜劈斧弧 `axeArc`**，每段伴随 2 枚顺向火花；路径命中按冲刺进度错峰爆发 `_spawnFighterS2Hit`；抵达终点收势闪光 + `5` 枚顺向火花 + `3` 枚刹车扬尘；玩家轻震 `0.08`；抑制通用直线 `beam`。
+- **ult 抡圆了砍**（`Se.chijin.skills.ult @47781`、`Oi("chijin","ult") @1927510..1928320`、`qP @844183..844960`、`XP @844963..845600`、`Pb.chijin_ult_spin @822083..823280`）：
+  - `dist/vfx.js:227, 242-248, 291, 542-601, 702, 795-815, 865-866, 1198-1326`、`dist/render3d.js:697-711, 856-859, 994-1024, 1143-1150, 1236, 1252`、`dist/render.js:330-331, 587-590, 610-634, 729-737, 815, 823`、`dist/app.js:565`：无魔法阵；沿用底座 `self` 半径 `4.2` 自身圈瞄准器；起手爆发：半径 `4.2` 烈橙冲击环 + `12` 枚环形扬尘 + `12` 道向心旋转白→热橙光丝 + 双层扩张旋转斧影（`13 rad/s`）+ `0.2s` 超大爆闪 + `10` 枚火花 + **起手高档震动 `0.30 / 0.15`**；持续 3s 旋风 `spinAuras`（随英雄移动）：贴地敌我分色圈 + **中心 3D 倒锥旋风（高 `2.1`、转速 `7 rad/s`）** + **上下双层对向连续 360° 旋转斧刃光环（`12 rad/s`，高 `0.85 / 1.30`，倾角 `±0.10`）** + 每秒 `22` 枚（低画质 `12` 枚）环绕轨道粒子（60% 沙尘 `#d8c49a` + 40% 火星 `#ffc060`）+ 英雄模型持续高速自转姿态；每 `0.3s` 伤害脉冲（共 10 跳）按真实递增旋转角 `facing` 补帧双层高速斧影（`15 rad/s`）+ 扩散环 + 外沿 `8` 枚切线火星，彻底修复固定朝向划弧 bug；结束时扩散收尾环 + `8` 枚扬尘；高频 10 跳飘字走底座同源合并/错位不堆叠。
+
+### B. 程咬金音频分型与跨英雄音频收口
+- **纯合成音频分型**（`dist/audio.js:450-470`，`dist/app.js:638-639`，参考 `orig-ref/index.html` `cast_chijin_s1..ult @57441..57584`、`fx_chijin_* @62292..63170`、`area_chijin_spin @69383`）：实现 `cast_fighter_s1`（一声重喝 + 宽刃横扫呼啸与灼风火星）、`cast_fighter_s2`（二声喝 + 三段斜劈连斩风声）、`cast_fighter_ult`（三声怒喝 + 铜鸣与旋风铺底）、`fx_fighter_ult_tick`（每跳 360° 斧环呼啸 + 重锤低频 + 金属锐响），纯 WebAudio Oscillator + 程序化噪声，零外部音频文件。
+- **跨英雄音频一致小修**（`dist/app.js:639`）：复核 5 英雄音效路由时发现 `fighter_s1_slash` 与 `assassin_ult_strike`（已各自有专属技能/绝杀音效）会落入通用 `slash -> attack` 重复发声，已就地排除，保证每技能单源纯净发声。
+
+## 三、5 英雄 15 技能跨英雄一致性收口验收（§四）
+
+| 英雄 | 技能 | 瞄准器 `castType` | 魔法阵清零 | 3D WebGL2 | 2D Canvas2D | 命中段反馈 | 专属音频 |
+|---|---|---|---|---|---|---|---|
+| 樊哙 `tank` | s1 侧盾闯帐 / s2 拥盾怒目 / ult 跃盾砸阵 | `direction` / `self` / `position` ✅ | 0 ✅ | ✅ | ✅ | 物理+破盾+裂地 ✅ | ✅ |
+| 程咬金 `fighter` | s1 拦腰一斧 / s2 半路杀出 / ult 抡圆了砍 | `cone` / `direction` / `self` ✅ | 0 ✅ | ✅ | ✅ | 物理+错峰+10跳合并 ✅ | ✅ |
+| 王昭君 `mage` | s1 一弦穿云 / s2 回环收弦 / ult 雁落平沙 | `direction` / `position` / `position` ✅ | 0 ✅ | ✅ | ✅ | 法术+三叠爆发+0命中必发 ✅ | ✅ |
+| 李广 `marksman` | s1 白羽没石 / s2 飞将腾身 / ult 箭锁阴山 | `direction` / `direction` / `position` ✅ | 0 ✅ | ✅ | ✅ | 物理截断+12碎石+必暴击 ✅ | ✅ |
+| 荆轲 `assassin` | s1 风萧易水 / s2 引匕一掷 / ult 卷尽匕现 | `direction` / `direction` / `target` ✅ | 0 ✅ | ✅ | ✅ | 物理返CD+飞匕截断+绝杀 ✅ | ✅ |
+
+- **图元双端全覆盖核对**：`dist/vfx.js` 全部 12 种 decal、18 种 shape、18 种 particle、8 种 ribbon 与 3 类持续光环（`orbitShields / critAuras / spinAuras`）均在 `dist/render3d.js` 与 `dist/render.js` 双端零缺口落地。
+- **高低画质与 4 档视口抽查**（5 英雄大招全量 + s1 抽查，SwiftShader WebGL2 实测均值帧耗，均 0 报错、英雄名字 DPR 精灵缓存清晰不发虚、飘字合并错位不重叠、敌我预警与地面区分度明确）：
+  - 手机竖屏 `390×844`：高画质 `6.43 ms/帧` / 低画质 `2.18 ms/帧` ✅
+  - 手机横屏 `844×390`：高画质 `8.90 ms/帧` / 低画质 `3.19 ms/帧` ✅
+  - 平板 `1024×768`：高画质 `11.89 ms/帧` / 低画质 `5.41 ms/帧` ✅
+  - 桌面 `1280×720`：高画质 `6.07 ms/帧` / 低画质 `3.81 ms/帧` ✅
+- **回归沉淀**：上述 15 技能双端派发、魔法阵清零、瞄准器型号、高低画质与 4 档视口断言已固化至 `tests/skill-vfx-consistency.test.mjs`。
+
+## 四、自测结果
+
+- `npm run check`：**13 / 13 通过**（全部 `dist/*.js` 语法检查无误）。
+- `node --test tests/hit-shake.test.mjs tests/sim.test.mjs`：**60 / 60 通过，0 失败，0 跳过**（21.2s）。
+- `node --test tests/skill-vfx-chengyaojin.test.mjs tests/skill-vfx-consistency.test.mjs`：**5 / 5 通过，0 失败，0 跳过**（日志 `/tmp/r19-targeted.log`）。
+- 全量 `npm test`：运行中（日志实时落盘 `/tmp/r19-test.log`）。
+
+## 进度日志
+- 2026-12-07T12:04Z：启动确认（request-id `starfall-polish-r19-chengyaojin-20261207-06`，从干净基线 `main adacaf3` 从头开始），已读完简报全文、r16 与 r18 报告。
+- 2026-12-07T12:12Z：读完 r14 §二/§六、原版 `chijin` 参数与本地源码，完成 `dist/sim.js` 纯视觉透传与 ult `facing` bug 修复。
+- 2026-12-07T17:03Z：第 11 位工人接手（request-id `starfall-polish-r19-chengyaojin-20261207-11`），已读完简报全文并更新启动确认，开始逐段核查 `git diff` 中 `dist/sim.js` 与 `dist/vfx.js` 现状。
+- 2026-12-07T17:10Z：完成程咬金 3 技能 `dist/vfx.js`、`dist/render3d.js`、`dist/render.js`、`dist/audio.js`、`dist/app.js` 全部实现，`npm run check` 13/13 与 `hit-shake`/`sim` 60/60 全部通过。
+- 2026-12-07T17:21Z：完成 5 英雄 15 技能跨英雄一致性审计（顺手修复 `assassin_ult_strike` 落入通用 `attack` 音效重复发声），新增 `tests/skill-vfx-chengyaojin.test.mjs` 与 `tests/skill-vfx-consistency.test.mjs` 并修复 `motions` 到达回调名 `onArrive`，专项回归 5/5 全部通过（含 3D/2D 双端 + 4 档视口高低画质）。
+- 2026-12-07T17:23Z：将完整报告草稿落盘至 `REPORT.md`，启动全量 `npm test`（输出重定向至 `/tmp/r19-test.log`）。
+
+---
+
+（以下为此前轮次归档报告）
 DONE：2026-12-07T05:50Z（request-id `starfall-polish-r18-jingke-liguang-20261207-01`），分支 `polish-r18`（基线 `main 365ec17`），已完成荆轲 + 李广 6 技能释放段与命中段特效、11 个音频分型、3D/2D 双端渲染与回归用例；`npm run check` 通过、专项回归 4/4 通过、全量 `npm test` 171/171 通过（0 失败，0 跳过，日志见 `/tmp/r18-test.log`）。
 
 # 星陨打磨第 18 轮报告：技能特效按英雄做——荆轲 + 李广

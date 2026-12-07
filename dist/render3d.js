@@ -694,6 +694,21 @@ export class Renderer3D extends GLBase {
     for (let i = 0; i < n; i++) { const t0 = lerp(a0, a1, i / n), t1 = lerp(a0, a1, (i + 1) / n), k = Math.sin((i + .5) / n * Math.PI), cc = [c[0], c[1], c[2], c[3] * k];
       this._push(b, [[x + Math.cos(t0) * r0, y, z + Math.sin(t0) * r0], [x + Math.cos(t1) * r0, y, z + Math.sin(t1) * r0], [x + Math.cos(t1) * r1, y, z + Math.sin(t1) * r1], [x + Math.cos(t0) * r1, y, z + Math.sin(t0) * r1]], [um, u[1], um + .001, (u[1] + u[3]) / 2], cc); }
   }
+  _arc3d(b, x, y, z, r0, r1, a0, a1, tilt, yaw, c, segs = 14) { // 3D tilted axe/blade swoosh arc
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), ct = Math.cos(tilt), st = Math.sin(tilt);
+    const pt = (ang, r) => {
+      const d = ang - yaw, lx = Math.cos(d) * r, lz = Math.sin(d) * r;
+      const wy = y + st * lz, lz2 = ct * lz;
+      return [x + cy * lx - sy * lz2, wy, z + sy * lx + cy * lz2];
+    };
+    const u = UV[BLOB], um = (u[0] + u[2]) / 2, vm = (u[1] + u[3]) / 2;
+    for (let i = 0; i < segs; i++) {
+      const t0 = lerp(a0, a1, i / segs), t1 = lerp(a0, a1, (i + 1) / segs);
+      const k = Math.sin((i + .5) / segs * Math.PI);
+      const cc = [c[0], c[1], c[2], c[3] * k];
+      this._push(b, [pt(t0, r0), pt(t1, r0), pt(t1, r1), pt(t0, r1)], [um, u[1], um + .001, vm], cc);
+    }
+  }
   _flush(b, additive) {
     if (!b.n) return; const gl = this.gl;
     gl.blendFunc(gl.SRC_ALPHA, additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
@@ -838,7 +853,10 @@ export class Renderer3D extends GLBase {
     const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
     const fall = e.alive ? 0 : smooth(0, e.type === 'hero' ? .5 : .3, st.dead), sink = e.alive ? 0 : (1 - st.fade) * .9;
     const root = M.translate(vx, st.gy + lift - sink, vy, this.rootMatrix), part = this.partMatrix;
-    M.mul(root, M.rotY(Math.PI / 2 - st.yaw, part), root);
+    const spinAura = e.type === 'hero' && e.heroId === 'fighter' && e.alive ? this.vfx.spinAuras.get(e.id) : null;
+    const spinExtra = spinAura ? spinAura.age * (spinAura.haloSpeed || 12) : (e.type === 'hero' && e.heroId === 'fighter' && e.alive && (e._spinUntil || 0) > this.time ? T * 12 : 0);
+    M.mul(root, M.rotY(Math.PI / 2 - st.yaw - spinExtra, part), root);
+    if (spinExtra) M.mul(root, M.rotX(.12, part), root);
     if (fall > 0) {
       M.mul(root, M.rotX(-fall * 1.5, part), root);
       M.mul(root, M.translate(0, fall * .1, 0, part), root);
@@ -944,6 +962,12 @@ export class Renderer3D extends GLBase {
         const cz = (d.startY ?? d.y) + Math.sin(d.rot || 0) * curLen * .5;
         this._rectGround(fg, cx, cz, y + .014, curLen, d.width || 2.0, d.rot || 0, SCROLL, col(d.color || '#cdbf88', a * .95));
         this._rectGround(fa, cx, cz, y + .022, curLen * .96, (d.width || 2.0) * .16, d.rot || 0, STREAK, col(VFX_PALETTES.assassin.hot, a * .45 * (1 - unroll * .5)));
+      } else if (d.kind === 'coneScorch') {
+        const a = smooth(0, .06, t) * (1 - smooth(.55, 1, t));
+        const half = (d.angle || 1.92) * .5, a0 = (d.yaw || 0) - half, a1 = (d.yaw || 0) + half;
+        this._sector(fg, d.x, d.y, y + .006, d.radius, a0, a1, col(d.under || '#26100e', a * .54), 18);
+        this._sector(fa, d.x, d.y, y + .014, d.radius * .96, a0, a1, col(d.color || '#ff5a1e', a * .34), 18);
+        this._arc(fa, d.x, d.y, y + .02, d.radius * .84, d.radius * 1.02, a0, a1, col(d.hot || '#ffae38', a * .88));
       }
     }
 
@@ -966,6 +990,37 @@ export class Renderer3D extends GLBase {
       const y = groundY(ca.x, ca.y), pulse = 1 + Math.sin(ca.age * 8) * .08;
       this._flat(fa, ca.x, ca.y, 1.38 * pulse, RING, col(VFX_PALETTES.marksman.accent, .72), ca.age * 2, y + .08);
       this._bill(fa, ca.x, y + 1.45, ca.y, .72 * pulse, GLINT, col(VFX_PALETTES.marksman.hot, .55));
+    }
+    // Cheng Yaojin ult continuous 3s whirlwind: team zone ring + center inverted cone (h=2.1, 7 rad/s) + dual counter-rotating 12 rad/s axe halos
+    for (const sa of vfx.spinAuras.values()) {
+      const y = groundY(sa.x, sa.y), PF = VFX_PALETTES.fighter;
+      const hostile = sa.team !== playerTeam;
+      const zoneCol = hostile ? VFX_PALETTES.common.teleEnemy : PF.glow;
+      this._flat(fg, sa.x, sa.y, sa.radius * 1.11, RING, col(zoneCol, .84), 0, y + .05);
+      this._flat(fg, sa.x, sa.y, sa.radius * .94, SWIRL, col(PF.dark, .34), -sa.age * 5, y + .04);
+      // Center inverted-cone whirlwind (height 2.1, spin 7 rad/s)
+      const coneH = sa.coneHeight || 2.1, coneSpin = sa.coneSpin || 7;
+      for (let lv = 0; lv < 5; lv++) {
+        const frac = lv / 4;
+        const rad = lerp(.55, sa.radius * .62, frac);
+        const ly = y + .22 + frac * (coneH - .22);
+        const rot = sa.age * coneSpin + lv * .95;
+        this._flat(fa, sa.x, sa.y, rad, SWIRL, col(lv % 2 === 0 ? PF.spinOrange : PF.glow, .46 + frac * .18), rot, ly);
+      }
+      for (let w = 0; w < 3; w++) {
+        const a0 = sa.age * coneSpin + w * TAU / 3, a1 = a0 + 1.1;
+        this._ribbon3d(fa, sa.x + Math.cos(a0) * .6, y + .25, sa.y + Math.sin(a0) * .6, sa.x + Math.cos(a1) * (sa.radius * .58), y + coneH, sa.y + Math.sin(a1) * (sa.radius * .58), .22, col(PF.spinOrange, .55));
+      }
+      // Dual counter-rotating 360° axe blade halos (12 rad/s, heights 0.85 & 1.30, tilts ±0.10)
+      const loAng = sa.phase + sa.age * (sa.haloSpeed || 12);
+      const hiAng = sa.phase - sa.age * (sa.haloSpeed || 12) + 1.25;
+      for (let b = 0; b < 2; b++) {
+        const la = loAng + b * Math.PI, ha = hiAng + b * Math.PI;
+        this._arc3d(fa, sa.x, y + .85, sa.y, sa.radius * .48, sa.radius * .98, la - 1.25, la + 1.25, .10, la, col(PF.glow, .88), 12);
+        this._arc3d(fa, sa.x, y + .87, sa.y, sa.radius * .72, sa.radius * 1.02, la - 1.1, la + 1.1, .10, la, col(PF.hot, .72), 10);
+        this._arc3d(fa, sa.x, y + 1.30, sa.y, sa.radius * .54, sa.radius * 1.01, ha - 1.2, ha + 1.2, -.10, ha, col(PF.hot, .82), 12);
+        this._arc3d(fa, sa.x, y + 1.32, sa.y, sa.radius * .78, sa.radius * 1.04, ha - 1.0, ha + 1.0, -.10, ha, col('#fff4cc', .64), 10);
+      }
     }
 
     // 3. Render 3D shapes (shield plates, slash waves, radial ground waves, sonic hoops, pillars, waves, geese)
@@ -1085,6 +1140,14 @@ export class Renderer3D extends GLBase {
         this._ribbon3d(fa, s.x - dx * sc * 1.9, py - dy * sc * 1.9, s.z - dz * sc * 1.9, s.x + dx * sc * .45, py + dy * sc * .45, s.z + dz * sc * .45, .14, col(s.color, .95));
         this._ribbon3d(fa, s.x - dx * sc * 1.3, py - dy * sc * 1.3, s.z - dz * sc * 1.3, s.x + dx * sc * .5, py + dy * sc * .5, s.z + dz * sc * .5, .08, col(s.color2, .85));
         this._bill(fa, s.x + dx * sc * .35, py + dy * sc * .35, s.z + dz * sc * .35, .28, SPARK, col(s.hot || '#ffffff', .9));
+      } else if (s.kind === 'axeArc') {
+        const half = (s.angle || 1.92) * .5, yaw = s.yaw || 0;
+        const grow = s.spin ? lerp(.45, 1, smooth(0, .35, t)) : 1;
+        const r0 = (s.radius0 || 1.2) * grow, r1 = (s.radius1 || 4.8) * grow;
+        const a0 = yaw - half, a1 = yaw + half;
+        const py = gy + (s.y || 1.1);
+        this._arc3d(fa, s.x, py, s.z, r0, r1, a0, a1, s.tilt || 0, yaw, col(s.color, a * .95), 14);
+        if (s.color2) this._arc3d(fa, s.x, py + .03, s.z, lerp(r0, r1, .52), r1 * 1.03, a0 + .08, a1 - .08, s.tilt || 0, yaw, col(s.color2, a * .85), 12);
       }
     }
 
@@ -1170,6 +1233,7 @@ export class Renderer3D extends GLBase {
           this._flat(fg, fx.x, fx.y, (fx.radius || 5.0) * 1.11, RING, col(hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.marksman.glow, a), 0, y + .055);
           continue;
         }
+        if (fx.zone === 'spin') continue;
         const grow = fx.followId || fx.zone ? 1 : 1 - k * .25, a = fx.maxLife > 1.2 ? Math.min(1, fx.life * 2) * .85 : k * .9;
         this._flat(fg, fx.x, fx.y, (fx.radius || 1) * 1.11 * grow, RING, col(fx.color, a));
         if (fx.zone) this._flat(fg, fx.x, fx.y, (fx.radius || 1), BLOB, col(fx.color, a * .2));
@@ -1181,11 +1245,11 @@ export class Renderer3D extends GLBase {
         this._bill(fa, x, h, z, r * 1.6, BLOB, [c[0], c[1], c[2], .55]); this._bill(fa, x, h, z, r * .9, SPARK, [1, 1, 1, .95]);
         const bx = lerp(fx.x, fx.toX ?? fx.x, Math.max(0, t - .18)), bz = lerp(fx.y, fx.toY ?? fx.y, Math.max(0, t - .18)); this._ribbon(fa, bx, bz, x, z, h, r * .5, [c[0], c[1], c[2], .5]);
       } else if (fx.kind === 'beam') {
-        if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'mage_s1_wave' || fx.vfx === 'assassin_s1_dash' || fx.vfx === 'assassin_s2_dagger' || fx.vfx === 'assassin_ult_blink' || fx.vfx === 'marksman_s1_arrow') continue;
+        if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'fighter_s2_dash' || fx.vfx === 'mage_s1_wave' || fx.vfx === 'assassin_s1_dash' || fx.vfx === 'assassin_s2_dagger' || fx.vfx === 'assassin_ult_blink' || fx.vfx === 'marksman_s1_arrow') continue;
         const c = col(fx.color, k * .85), w = Math.max(.25, (fx.radius || .6) * .55);
         this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w, c); this._ribbon(fa, fx.x, fx.y, fx.toX ?? fx.x, fx.toY ?? fx.y, y + 1.0, w * .35, [1, 1, 1, k * .8]);
       } else if (fx.kind === 'slash') {
-        if (fx.vfx === 'assassin_ult_strike') continue;
+        if (fx.vfx === 'assassin_ult_strike' || fx.vfx === 'fighter_s1_slash' || fx.vfx === 'fighter_ult_tick') continue;
         const f = fx.facing ?? 0, sweep = (1 - k) * 1.4 - .7, r = fx.radius || 2;
         this._arc(fa, fx.x, fx.y, y + 1.05, r * .45, r * 1.05, f + sweep - .9, f + sweep + .5, col(fx.color || '#ffe9c0', k * .9));
       } else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(fx.color, k * .8));

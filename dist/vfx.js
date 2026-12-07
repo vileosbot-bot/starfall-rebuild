@@ -6,7 +6,7 @@ const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 
-/** Hero palettes aligned with reference color tiers (orig-ref ws.panyue @769776, ws.xingli @769925). */
+/** Hero palettes aligned with reference color tiers (orig-ref ws.panyue @769776, ws.chijin @769850, ws.xingli @769925, ws.fengling @770003, ws.yeque @770080). */
 export const VFX_PALETTES = {
   tank: {
     glow: '#ff9218',
@@ -19,6 +19,18 @@ export const VFX_PALETTES = {
     dustDark: '#7a6c56',
     earth: '#9a7c58',
     earthDark: '#5b4731',
+  },
+  fighter: {
+    glow: '#ff5a1e',
+    hot: '#ffae38',
+    deep: '#cc1e12',
+    accent: '#ff9428',
+    dark: '#26100e',
+    spark: '#ffc060',
+    spinOrange: '#e8b070',
+    sand: '#d8c49a',
+    dust: '#b8a688',
+    dustDark: '#7a6c56',
   },
   mage: {
     glow: '#8cc4ff',
@@ -212,6 +224,7 @@ export class VfxController {
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
     this.orbitShields = new Map(); // unitId -> { x, y, team, radius, age, plates: 3, angularSpeed: 1.1 }
     this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
+    this.spinAuras = new Map(); // unitId -> { unitId, x, y, team, radius, age, duration, phase, coneHeight, coneSpin, haloSpeed, particleAcc, rng }
     this.delayed = []; // scheduled render-side callbacks { at, fn }
     this.stats = {
       magicCirclesSpawned: 0,
@@ -226,6 +239,13 @@ export class VfxController {
       tankShieldBreaks: 0,
       tankUltLeaps: 0,
       tankUltLands: 0,
+      fighterS1Casts: 0,
+      fighterS2Dashes: 0,
+      fighterS2Slashes: 0,
+      fighterUltCasts: 0,
+      fighterUltTicks: 0,
+      fighterUltTickFacings: [],
+      fighterUltOrbitParticles: 0,
       mageS1Waves: 0,
       magePassiveBursts: 0,
       mageS2Wells: 0,
@@ -268,6 +288,7 @@ export class VfxController {
     this.shieldState.clear();
     this.orbitShields.clear();
     this.critAuras.clear();
+    this.spinAuras.clear();
     this.delayed.length = 0;
   }
 
@@ -415,6 +436,28 @@ export class VfxController {
           }
         }
       }
+      if (m.kind === 'dash' && m.heroId === 'fighter') {
+        m.emitAcc = (m.emitAcc || 0) + step;
+        const r = m.rng;
+        while (m.emitAcc >= .035 && t < 1) {
+          m.emitAcc -= .035;
+          const dx = m.dirX, dy = m.dirY;
+          this._addParticle({
+            kind: 'ember', x: pos.x + (r() - .5) * .65, y: .55 + r() * .6, z: pos.y + (r() - .5) * .65,
+            vx: -dx * (2.5 + r() * 2.5) + (r() - .5) * 2.0, vy: 1.2 + r() * 1.8, vz: -dy * (2.5 + r() * 2.5) + (r() - .5) * 2.0,
+            gravity: 7, life: .28 + r() * .14, size0: .22, size1: .05, color: VFX_PALETTES.fighter.hot, color2: VFX_PALETTES.fighter.deep,
+          }, quality);
+        }
+        if (Array.isArray(m.hitPts)) {
+          const traveled = t * (m.dist || 1);
+          for (const hp of m.hitPts) {
+            if (!hp.triggered && traveled >= hp.d - .6) {
+              hp.triggered = true;
+              this._spawnFighterS2Hit(hp.x, hp.y, m.yaw, quality, scaleN);
+            }
+          }
+        }
+      }
       if (m.age >= m.dur) {
         if (!m.finished) {
           m.finished = true;
@@ -495,6 +538,66 @@ export class VfxController {
       }
     }
     for (const id of this.critAuras.keys()) if (!liveCritIds.has(id)) this.critAuras.delete(id);
+
+    // 4c. Maintain Cheng Yaojin ult 3s spinning whirlwind aura (3D vortex cone + dual counter-rotating 12 rad/s axe halos + ~22/s orbiting sand/sparks)
+    const liveSpinIds = new Set();
+    const spinRings = new Map();
+    for (const fx of world.effects || []) {
+      if (fx.kind === 'ring' && fx.zone === 'spin' && fx.followId != null) spinRings.set(fx.followId, fx);
+    }
+    for (const e of world.entities || []) {
+      if (e.type !== 'hero' || e.heroId !== 'fighter' || !e.alive) continue;
+      const ringFx = spinRings.get(e.id);
+      if ((e._spinUntil || 0) > (world.time || 0) || ringFx) {
+        liveSpinIds.add(e.id);
+        let aura = this.spinAuras.get(e.id);
+        const rad = ringFx?.radius || 4.2;
+        if (!aura) {
+          aura = {
+            unitId: e.id, x: e.x, y: e.y, team: e.team, radius: rad,
+            age: 0, duration: ringFx?.maxLife || 3, phase: e.facing || 0,
+            coneHeight: 2.1, coneSpin: 7, haloSpeed: 12,
+            particleAcc: 0, rng: makeRng(e.id * 743 + 29),
+          };
+          this.spinAuras.set(e.id, aura);
+        }
+        const vp = this.visualPos(e);
+        aura.x = vp.x; aura.y = vp.y; aura.team = e.team; aura.radius = rad;
+        aura.age += step;
+        aura.particleAcc += step;
+        const P = VFX_PALETTES.fighter;
+        const emitPerSec = lowQ ? 12 : 22;
+        const interval = 1 / emitPerSec;
+        while (aura.particleAcc >= interval) {
+          aura.particleAcc -= interval;
+          const r = aura.rng, ang = r() * TAU;
+          this.stats.fighterUltOrbitParticles++;
+          if (r() < .6) {
+            const r0 = rad * (.45 + r() * .25), r1 = rad * (.9 + r() * .15);
+            this._addParticle({
+              kind: 'dust', orbit: true, centerId: e.id, cx: aura.x, cz: aura.y,
+              x: aura.x + Math.cos(ang) * r0, y: .15 + r() * .45, z: aura.y + Math.sin(ang) * r0,
+              r0, r1, ang, angVel: -5, vy: .3 + r() * .7,
+              life: .4 + r() * .2, size0: .5, size1: 1.0, color: P.sand, color2: P.dustDark,
+            }, quality);
+          } else {
+            const r0 = rad * (.7 + r() * .2), r1 = rad * (.95 + r() * .15);
+            this._addParticle({
+              kind: 'ember', orbit: true, centerId: e.id, cx: aura.x, cz: aura.y,
+              x: aura.x + Math.cos(ang) * r0, y: .4 + r() * 1.0, z: aura.y + Math.sin(ang) * r0,
+              r0, r1, ang, angVel: -9, vy: .5 + r() * 1.5,
+              life: .16 + r() * .08, size0: .22, size1: .06, color: P.spark, color2: P.deep,
+            }, quality);
+          }
+        }
+      }
+    }
+    for (const [id, aura] of Array.from(this.spinAuras.entries())) {
+      if (!liveSpinIds.has(id)) {
+        this._spawnFighterUltEnd(aura.x, aura.y, aura.radius, id, quality);
+        this.spinAuras.delete(id);
+      }
+    }
 
     // 5. Continuous zone emitters (Fan Kuai ult 3s fissure bubbling, Wang Zhaojun s2 shrinking well, ult storm plumes)
     for (const fx of world.effects || []) {
@@ -596,6 +699,7 @@ export class VfxController {
         s.z += (s.vz || 0) * step;
         if (s.gravity) s.vy -= s.gravity * step;
       }
+      if (s.spin) s.yaw = (s.yaw || 0) + s.spin * step;
       // Sonic wave mid-flight string sparks & target hit ripples
       if (s.kind === 'sonicWave') {
         const t = clamp(s.age / Math.max(.001, s.life), 0, 1);
@@ -688,12 +792,27 @@ export class VfxController {
     this.particles = this.particles.filter(p => {
       if (p.delay > 0) { p.delay -= step; return true; }
       p.age += step;
-      p.x += p.vx * step;
-      p.y += p.vy * step;
-      p.z += p.vz * step;
-      if (p.gravity) {
-        p.vy -= p.gravity * step;
-        if (p.y < .06) { p.y = .06; p.vy *= -.28; p.vx *= .7; p.vz *= .7; }
+      if (p.orbit) {
+        if (p.centerId != null) {
+          const cu = world.entities?.find(e => e.id === p.centerId);
+          if (cu) { const vp = this.visualPos(cu); p.cx = vp.x; p.cz = vp.y; }
+        }
+        const t = clamp(p.age / Math.max(.001, p.life), 0, 1);
+        p.ang = (p.ang || 0) + (p.angVel || -6) * step;
+        const rad = lerp(p.r0 ?? 1, p.r1 ?? 4, t);
+        const nx = (p.cx ?? 0) + Math.cos(p.ang) * rad;
+        const nz = (p.cz ?? 0) + Math.sin(p.ang) * rad;
+        if (step > 1e-5) { p.vx = (nx - p.x) / step; p.vz = (nz - p.z) / step; }
+        p.x = nx; p.z = nz;
+        p.y += (p.vy || 0) * step;
+      } else {
+        p.x += p.vx * step;
+        p.y += p.vy * step;
+        p.z += p.vz * step;
+        if (p.gravity) {
+          p.vy -= p.gravity * step;
+          if (p.y < .06) { p.y = .06; p.vy *= -.28; p.vx *= .7; p.vz *= .7; }
+        }
       }
       return p.age < p.life;
     });
@@ -718,6 +837,10 @@ export class VfxController {
         if (fx.slot === 0) this._spawnTankS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnTankS2(fx, quality, scaleN);
         else if (fx.slot === 2) this._spawnTankUlt(fx, quality, playerTeam, scaleN);
+      } else if (fx.heroId === 'fighter') {
+        if (fx.slot === 0) this._spawnFighterS1(fx, quality, scaleN);
+        else if (fx.slot === 1) this._spawnFighterS2(fx, quality, scaleN);
+        else if (fx.slot === 2) this._spawnFighterUltCast(fx, quality, scaleN);
       } else if (fx.heroId === 'mage') {
         if (fx.slot === 0) this._spawnMageS1Cast(fx, quality, scaleN);
         else if (fx.slot === 1) { /* handled by mage_s2_well ring */ }
@@ -731,7 +854,6 @@ export class VfxController {
         else if (fx.slot === 1) this._spawnMarksmanS2Cast(fx, quality, scaleN);
         else if (fx.slot === 2) this._spawnMarksmanUltCast(fx, quality, scaleN);
       }
-      // Unimplemented hero (fighter): intentionally no magic circle fallback.
       return;
     }
 
@@ -740,6 +862,8 @@ export class VfxController {
       const st = this.shieldState.get(fx.unitId);
       if (st) st.shatteredAt = this.time;
       this._spawnTankShieldBreak(fx.x, fx.y, fx.unitId, quality, scaleN);
+    } else if (fx.vfx === 'fighter_ult_tick') {
+      this._spawnFighterUltTick(fx, quality);
     } else if (fx.vfx === 'mage_s1_wave') {
       this._spawnMageS1Wave(fx, quality);
     } else if (fx.vfx === 'mage_passive_burst') {
@@ -859,6 +983,343 @@ export class VfxController {
         kind: 'debris', x: fx.x, y: 1.0, z: fx.y,
         vx: Math.cos(sp) * spd, vy: 1.2 + r() * 3.2, vz: Math.sin(sp) * spd, gravity: 10,
         life: .22 + r() * .12, size0: .2, size1: .05, color: VFX_PALETTES.common.physWarm, color2: VFX_PALETTES.common.physDeep,
+      }, quality);
+    }
+  }
+
+  // ---- Cheng Yaojin (fighter / chijin) VFX ----------------------------------
+
+  _spawnFighterS1(fx, quality, scaleN) {
+    this.stats.fighterS1Casts++;
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((fx.id * 521 + 13) >>> 0);
+    const yaw = fx.facing || 0;
+    const range = fx.range || 5.5;
+    const angle = fx.angle || (110 * Math.PI / 180);
+
+    // 1. Ground burning cone scorch decal (radius 5.5, 110°, 0.6s, blazing orange + charred dark base)
+    this._addDecal({
+      kind: 'coneScorch', x: fx.x, y: fx.y,
+      radius: range, yaw, angle, life: .6,
+      color: P.glow, hot: P.hot, under: P.dark,
+    });
+
+    // 2. Dual-layer 3D giant sweeping axe blade arcs (inner glow 0.34s + outer hot highlight 0.19s, full 110°, tilt 0.06 rad)
+    this._addShape({
+      kind: 'axeArc', x: fx.x, y: 1.08, z: fx.y,
+      radius0: range * .42, radius1: range * 1.02,
+      angle, yaw, tilt: .06, sweepDir: -1, life: .34,
+      color: P.glow, color2: P.deep, layer: 'inner', tag: 'fighter_s1_arc',
+    });
+    this._addShape({
+      kind: 'axeArc', x: fx.x, y: 1.15, z: fx.y,
+      radius0: range * .62, radius1: range * 1.06,
+      angle, yaw, tilt: .06, sweepDir: -1, life: .19,
+      color: P.hot, color2: '#fff4cc', layer: 'outer', tag: 'fighter_s1_arc',
+    });
+
+    // 3. Fourteen sweeping dust puffs rolled right-to-left along the outer arc
+    for (let i = 0; i < 14; i++) {
+      const frac = i / 13;
+      const ang = yaw + angle * .5 - frac * angle;
+      const rad = range * (.82 + r() * .2);
+      const tx = -Math.sin(ang), tz = Math.cos(ang);
+      this._addParticle({
+        kind: 'dust', tag: 'fighter_s1_dust',
+        x: fx.x + Math.cos(ang) * rad, y: .2 + r() * .25, z: fx.y + Math.sin(ang) * rad,
+        vx: -tx * (2.2 + r() * 1.8) + Math.cos(ang) * 1.4,
+        vy: .65 + r() * 1.05,
+        vz: -tz * (2.2 + r() * 1.8) + Math.sin(ang) * 1.4,
+        delay: frac * .085,
+        life: .5 + r() * .22, size0: .55, size1: 1.25,
+        color: P.sand, color2: P.dustDark,
+      }, quality);
+    }
+
+    // 4. Six high-speed tangential white->hot-orange blade-edge streaks
+    for (let i = 0; i < 6; i++) {
+      const frac = (i + .5) / 6;
+      const ang = yaw + angle * .5 - frac * angle;
+      const rad = range * (.78 + r() * .22);
+      const tAng = ang - Math.PI * .42;
+      const spd = 13 + r() * 6;
+      this._addParticle({
+        kind: 'streak', tag: 'fighter_s1_spark',
+        x: fx.x + Math.cos(ang) * rad, y: 1.05 + (r() - .5) * .25, z: fx.y + Math.sin(ang) * rad,
+        vx: Math.cos(tAng) * spd, vy: .6 + r() * 1.4, vz: Math.sin(tAng) * spd,
+        life: .22 + r() * .08, size0: .34, size1: .08, rot: tAng,
+        color: '#ffffff', color2: P.hot,
+      }, quality);
+    }
+
+    // 5. Axe-tip flash 1.1m ahead (0.14s) + warm dynamic fiery ground pulse (0.3s)
+    this._addParticle({
+      kind: 'flash', x: fx.x + Math.cos(yaw) * 1.1, y: 1.15, z: fx.y + Math.sin(yaw) * 1.1,
+      life: .14, size0: 1.0, size1: 2.25, color: '#ffffff', color2: P.hot,
+    }, quality);
+    this._addDecal({
+      kind: 'ring', x: fx.x + Math.cos(yaw) * 1.2, y: fx.y + Math.sin(yaw) * 1.2,
+      radius0: .6, radius: 3.4, life: .3, color: P.glow,
+    });
+  }
+
+  _spawnFighterS2(fx, quality, scaleN) {
+    this.stats.fighterS2Dashes++;
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((fx.id * 563 + 17) >>> 0);
+    const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
+    const ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
+    const dist = Math.hypot(ex - sx, ey - sy);
+    const yaw = dist > .01 ? Math.atan2(ey - sy, ex - sx) : (fx.facing || 0);
+    const dx = Math.cos(yaw), dy = Math.sin(yaw);
+    const speed = fx.dashSpeed || 24;
+    const dur = clamp(dist / speed, .14, .34);
+    const width = fx.width || 2.0;
+
+    // 1. Takeoff reverse-kicked dust (5 puffs)
+    for (let i = 0; i < 5; i++) {
+      const spd = 2.8 + r() * 3.2;
+      this._addParticle({
+        kind: 'dust', tag: 'fighter_s2_start_dust',
+        x: sx + (r() - .5) * .75, y: .2 + r() * .3, z: sy + (r() - .5) * .75,
+        vx: -dx * spd + (r() - .5) * 2.0, vy: .65 + r() * 1.1, vz: -dy * spd + (r() - .5) * 2.0,
+        life: .48 + r() * .2, size0: .55, size1: 1.25, color: P.sand, color2: P.dustDark,
+      }, quality);
+    }
+
+    // 2. Ground blazing-orange sweep streak matching corridor width (0.6s)
+    this._addDecal({
+      kind: 'streak', x: (sx + ex) * .5, y: (sy + ey) * .5,
+      length: Math.max(2.0, dist), width, rot: yaw, life: .6,
+      color: P.glow, under: P.dark,
+    });
+
+    // 3. Hero-bound dual ribbons: sand dust + blazing hot-orange energy
+    this._addRibbon({
+      kind: 'dust', x0: sx, y0: .35, z0: sy, x1: sx, y1: .35, z1: sy, h1: .35,
+      followId: fx.unitId, width: .62, life: dur + .2, color: P.sand, color2: P.dustDark,
+    });
+    this._addRibbon({
+      kind: 'energy', x0: sx, y0: 1.05, z0: sy, x1: sx, y1: 1.05, z1: sy, h1: 1.05,
+      followId: fx.unitId, width: 1.1, life: dur + .16, color: P.glow, color2: P.hot,
+    });
+
+    // 4. Three staggered alternating diagonal axe slashes at 28% / 54% / 80% with ±1.05 rad tilt + 2 forward sparks each
+    const stages = [
+      { idx: 0, progress: .28, tilt: 1.05 },
+      { idx: 1, progress: .54, tilt: -1.05 },
+      { idx: 2, progress: .80, tilt: 1.05 },
+    ];
+    for (const st of stages) {
+      const delay = dur * st.progress;
+      const px = lerp(sx, ex, st.progress), py = lerp(sy, ey, st.progress);
+      this._addShape({
+        kind: 'axeArc', tag: 'fighter_s2_slash',
+        x: px, y: 1.12, z: py,
+        radius0: .95, radius1: 2.75, angle: 2.05, yaw,
+        tilt: st.tilt, progress: st.progress, slashIdx: st.idx,
+        delay, life: .22, color: P.glow, color2: P.hot,
+      });
+      this._after(delay, () => {
+        this.stats.fighterS2Slashes++;
+        for (let k = 0; k < 2; k++) {
+          const sp = yaw + (r() - .5) * .65, spd = 7 + r() * 4.5;
+          this._addParticle({
+            kind: 'ember', tag: 'fighter_s2_slash_spark',
+            x: px + (r() - .5) * .35, y: 1.0 + r() * .4, z: py + (r() - .5) * .35,
+            vx: Math.cos(sp) * spd, vy: 1.4 + r() * 1.8, vz: Math.sin(sp) * spd,
+            gravity: 9, life: .24 + r() * .1, size0: .24, size1: .06,
+            color: P.spark, color2: P.deep,
+          }, quality);
+        }
+      });
+    }
+
+    // 5. Arrival收势 flash + 5 forward sparks + 3 braking dust puffs
+    const spawnEnd = () => {
+      this._addParticle({
+        kind: 'flash', x: ex, y: 1.15, z: ey,
+        life: .16, size0: .9, size1: 1.9, color: '#ffffff', color2: P.hot,
+      }, quality);
+      for (let i = 0; i < 5; i++) {
+        const sp = yaw + (r() - .5) * .9, spd = 6.5 + r() * 5.0;
+        this._addParticle({
+          kind: 'ember', tag: 'fighter_s2_end_spark',
+          x: ex, y: 1.0 + (r() - .5) * .3, z: ey,
+          vx: Math.cos(sp) * spd, vy: 1.6 + r() * 2.2, vz: Math.sin(sp) * spd,
+          gravity: 9.5, life: .28 + r() * .12, size0: .24, size1: .06,
+          color: P.spark, color2: P.deep,
+        }, quality);
+      }
+      for (let i = 0; i < 3; i++) {
+        const sp = yaw + (r() - .5) * 1.1, spd = 2.4 + r() * 2.6;
+        this._addParticle({
+          kind: 'dust', tag: 'fighter_s2_end_dust',
+          x: ex + (r() - .5) * .5, y: .22, z: ey + (r() - .5) * .5,
+          vx: Math.cos(sp) * spd, vy: .7 + r() * 1.0, vz: Math.sin(sp) * spd,
+          life: .46 + r() * .18, size0: .55, size1: 1.2, color: P.sand, color2: P.dustDark,
+        }, quality);
+      }
+    };
+
+    if (fx.unitId != null && dist > .2) {
+      this.motions.set(fx.unitId, {
+        kind: 'dash', heroId: 'fighter',
+        startX: sx, startY: sy, toX: ex, toY: ey,
+        dirX: dx, dirY: dy, dist, yaw, age: 0, dur,
+        hitPts: (fx.hitPts || []).map(hp => ({ ...hp, triggered: false })),
+        emitAcc: 0, rng: makeRng((fx.id * 577 + 3) >>> 0),
+        onArrive: spawnEnd,
+      });
+    } else {
+      spawnEnd();
+    }
+  }
+
+  _spawnFighterS2Hit(x, y, yaw, quality, scaleN) {
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((Math.round(x * 71 + y * 137) + 5) >>> 0);
+    this._addParticle({
+      kind: 'flash', x, y: 1.1, z: y,
+      life: .12, size0: .55, size1: 1.35, color: '#fff4de', color2: P.hot,
+    }, quality);
+    this._addDecal({
+      kind: 'ring', x, y, radius0: .25, radius: 1.15, life: .22, color: P.glow,
+    });
+    for (let i = 0; i < scaleN(4); i++) {
+      const sp = yaw + (r() - .5) * 1.2, spd = 5 + r() * 4.5;
+      this._addParticle({
+        kind: 'ember', x, y: 1.05, z: y,
+        vx: Math.cos(sp) * spd, vy: 1.5 + r() * 2.2, vz: Math.sin(sp) * spd,
+        gravity: 10, life: .24 + r() * .1, size0: .22, size1: .05,
+        color: P.spark, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnFighterUltCast(fx, quality, scaleN) {
+    this.stats.fighterUltCasts++;
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((fx.id * 613 + 31) >>> 0);
+    const rad = fx.radius || 4.2;
+    const yaw = fx.facing || 0;
+
+    // 1. Opening blazing-orange shock ring (radius 4.2)
+    this._addDecal({
+      kind: 'ring', followId: fx.unitId, x: fx.x, y: fx.y,
+      radius0: .55, radius: rad, life: .38, color: P.glow,
+    });
+
+    // 2. Twelve radial dust puffs (Ha)
+    for (let i = 0; i < 12; i++) {
+      const a = i * TAU / 12 + (r() - .5) * .18;
+      const spd = 4.2 + r() * 2.6;
+      this._addParticle({
+        kind: 'dust', tag: 'fighter_ult_start_dust',
+        x: fx.x + Math.cos(a) * .85, y: .22, z: fx.y + Math.sin(a) * .85,
+        vx: Math.cos(a) * spd, vy: .8 + r() * 1.1, vz: Math.sin(a) * spd,
+        life: .52 + r() * .2, size0: .6, size1: 1.35, color: P.sand, color2: P.dustDark,
+      }, quality);
+    }
+
+    // 3. Twelve orbiting whirling white->hot-orange streaks (Mt.streak.orbit)
+    for (let i = 0; i < 12; i++) {
+      const ang = i * TAU / 12;
+      this._addParticle({
+        kind: 'streak', orbit: true, centerId: fx.unitId, cx: fx.x, cz: fx.y,
+        x: fx.x + Math.cos(ang) * rad * .35, y: .55 + (i % 3) * .35, z: fx.y + Math.sin(ang) * rad * .35,
+        r0: rad * .35, r1: rad * 1.05, ang, angVel: -10, vy: .85,
+        life: .32, size0: .32, size1: .08, color: '#ffffff', color2: P.hot,
+      }, quality);
+    }
+
+    // 4. Dual-layer following expanding spinning axe arcs (spin 13 rad/s, 0.35r -> 0.95r)
+    this._addShape({
+      kind: 'axeArc', followId: fx.unitId, x: fx.x, z: fx.y, baseY: .92, y: .92,
+      radius0: rad * .35, radius1: rad * .95, angle: Math.PI * 1.45,
+      yaw, spin: 13, tilt: .12, life: .38, color: P.glow, color2: P.deep,
+      tag: 'fighter_ult_start_arc',
+    });
+    this._addShape({
+      kind: 'axeArc', followId: fx.unitId, x: fx.x, z: fx.y, baseY: 1.26, y: 1.26,
+      radius0: rad * .42, radius1: rad * .98, angle: Math.PI * 1.35,
+      yaw: yaw + Math.PI, spin: -13, tilt: -.12, life: .34, color: P.hot, color2: '#fff4cc',
+      tag: 'fighter_ult_start_arc',
+    });
+
+    // 5. Huge opening flash (0.2s) + 10 radial sparks (O1)
+    this._addParticle({
+      kind: 'flash', x: fx.x, y: 1.2, z: fx.y,
+      life: .2, size0: 1.4, size1: 3.1, color: '#ffffff', color2: P.hot,
+    }, quality);
+    for (let i = 0; i < 10; i++) {
+      const a = i * TAU / 10 + (r() - .5) * .3, spd = 6 + r() * 5.5;
+      this._addParticle({
+        kind: 'ember', x: fx.x, y: 1.05, z: fx.y,
+        vx: Math.cos(a) * spd, vy: 2.0 + r() * 2.6, vz: Math.sin(a) * spd,
+        gravity: 9.5, life: .34 + r() * .16, size0: .26, size1: .06,
+        color: P.spark, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnFighterUltTick(fx, quality) {
+    this.stats.fighterUltTicks++;
+    const facing = Number.isFinite(fx.facing) ? fx.facing : 0;
+    this.stats.fighterUltTickFacings.push(facing);
+    if (this.stats.fighterUltTickFacings.length > 32) this.stats.fighterUltTickFacings.shift();
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((fx.id * 641 + (fx.tickIdx || 0) * 53 + 7) >>> 0);
+    const rad = fx.radius || 4.2;
+    const fid = fx.followId ?? fx.unitId;
+
+    // 1. Following ground pulse ring
+    this._addDecal({
+      kind: 'ring', followId: fid, x: fx.x, y: fx.y,
+      radius0: rad * .48, radius: rad * 1.04, life: .28, color: P.glow,
+    });
+
+    // 2. Dual-layer high-speed infill axe arcs (15 rad/s) seeded at true rotating facing
+    this._addShape({
+      kind: 'axeArc', followId: fid, x: fx.x, z: fx.y, baseY: .88, y: .88,
+      radius0: rad * .42, radius1: rad * .96, angle: Math.PI * 1.35,
+      yaw: facing, spin: 15, tilt: .1, life: .24,
+      color: P.glow, color2: P.deep, tag: 'fighter_ult_tick_arc',
+    });
+    this._addShape({
+      kind: 'axeArc', followId: fid, x: fx.x, z: fx.y, baseY: 1.28, y: 1.28,
+      radius0: rad * .5, radius1: rad * 1.02, angle: Math.PI * 1.25,
+      yaw: facing + Math.PI, spin: -15, tilt: -.1, life: .22,
+      color: P.hot, color2: '#fff4cc', tag: 'fighter_ult_tick_arc',
+    });
+
+    // 3. Eight tangential outer-rim sparks
+    for (let i = 0; i < 8; i++) {
+      const ang = facing + i * TAU / 8 + (r() - .5) * .2;
+      const px = fx.x + Math.cos(ang) * rad * .88, pz = fx.y + Math.sin(ang) * rad * .88;
+      const tAng = ang - Math.PI * .45, spd = 6 + r() * 4.5;
+      this._addParticle({
+        kind: 'ember', x: px, y: .75 + r() * .6, z: pz,
+        vx: Math.cos(tAng) * spd, vy: 1.2 + r() * 1.6, vz: Math.sin(tAng) * spd,
+        gravity: 8, life: .24 + r() * .1, size0: .22, size1: .05,
+        color: P.spark, color2: P.deep,
+      }, quality);
+    }
+  }
+
+  _spawnFighterUltEnd(x, y, radius, unitId, quality) {
+    const P = VFX_PALETTES.fighter;
+    const r = makeRng((unitId * 673 + 11) >>> 0);
+    const rad = radius || 4.2;
+    this._addDecal({
+      kind: 'ring', x, y, radius0: rad * .35, radius: rad * 1.1, life: .42, color: P.accent,
+    });
+    for (let i = 0; i < 8; i++) {
+      const a = i * TAU / 8 + (r() - .5) * .25, spd = 3.2 + r() * 2.2;
+      this._addParticle({
+        kind: 'dust', x: x + Math.cos(a) * rad * .5, y: .22, z: y + Math.sin(a) * rad * .5,
+        vx: Math.cos(a) * spd, vy: .7 + r() * 1.0, vz: Math.sin(a) * spd,
+        life: .52 + r() * .18, size0: .55, size1: 1.25, color: P.sand, color2: P.dustDark,
       }, quality);
     }
   }
