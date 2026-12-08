@@ -1,0 +1,96 @@
+# 星陨战纪 Cloudflare Pages 自动部署
+# 位置：.github/workflows/deploy.yml（vileosbot-bot/starfall-rebuild）
+# 前置：仓库 Secrets 里配好 CLOUDFLARE_API_TOKEN（仅 Account / Cloudflare Pages / Edit）
+#   与 CLOUDFLARE_ACCOUNT_ID。
+# 依据：Cloudflare 官方文档《Use Direct Upload with continuous integration》
+#   （developers.cloudflare.com/pages/how-to/use-direct-upload-with-continuous-integration/，
+#   2026-11-30 更新，示例用 cloudflare/wrangler-action@v4）
+#
+# 设计要点：
+# 1. 不直接监听 push，而等“Full test suite”在 main 上跑完且成功才部署。
+#    这样部署一定是测过的 main；PR 不会触发部署；也不用在部署流程里
+#    把 8 分钟的浏览器测试再跑一遍。
+# 2. 打包用仓库内的 scripts/build-single.mjs（压缩版，606K 口径），
+#    不用 ~/workspace/tools 下的 pack-single.py（不压缩，813K 口径）。
+#    两者同源但产物尺寸不同，线上现行 606K 版以压缩版为准。
+# 3. 部署产物只是 CI 临时目录 pages-dist/index.html，不提交单文件进仓库。
+# 4. 并发：排队、不取消进行中的部署，避免两次合并抢同一条线上。
+name: Deploy to Cloudflare Pages
+
+'on':
+  workflow_run:
+    workflows: ["Full test suite"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy
+    # workflow_run 事件只在上游结论成功时部署；手动触发不限。
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v4
+        with:
+          # workflow_run 默认检出默认分支，必须指向上游跑过的那次提交；
+          # 手动触发时该字段为空，退回当前提交。
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install esbuild (pinned, matches local 0.28.2)
+        run: npm install --no-save esbuild@0.28.2
+
+      - name: Pack single file
+        run: node scripts/build-single.mjs . pages-dist/index.html
+
+      - name: Verify packed file
+        shell: bash
+        run: |
+          test -s pages-dist/index.html
+          echo "size: $(stat -c%s pages-dist/index.html) bytes"
+          echo "sha256: $(sha256sum pages-dist/index.html | cut -d' ' -f1)"
+          if grep -q 'href="./' pages-dist/index.html || grep -q 'src="./' pages-dist/index.html; then
+            echo "::error::packed file still references local ./ assets"
+            exit 1
+          fi
+          grep -q '\$\$' pages-dist/index.html || { echo "::error::$$ helper missing from bundle"; exit 1; }
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy pages-dist --project-name=starfall --branch=main
+          gitHubToken: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify live site matches build
+        shell: bash
+        run: |
+          want="$(sha256sum pages-dist/index.html | cut -d' ' -f1)"
+          for i in $(seq 1 24); do
+            curl -s --max-time 25 https://starfall-961.pages.dev/ -o /tmp/live.html || true
+            got="$(sha256sum /tmp/live.html 2>/dev/null | cut -d' ' -f1)"
+            if [ "$got" = "$want" ]; then
+              echo "live site verified: $got"
+              exit 0
+            fi
+            echo "attempt $i: live=$got want=$want, retrying in 5s"
+            sleep 5
+          done
+          echo "::error::live site did not match build after 2 minutes"
+          exit 1
