@@ -12,9 +12,9 @@ const PALETTE = {
   neutral: { light: '#ffe7a6', main: '#d1b36f', dark: '#716748', glow: '#ffe29d', stone: '#a2a599', trim: '#d7c494' },
 };
 const HERO_STYLE = {
-  tank: { cloth: '#306a85', light: '#80b2c0', metal: '#cad6ce', dark: '#30485e', hair: '#2a242b', skin: '#cf9873' },
+  tank: { cloth: '#7a4e30', light: '#7c8898', metal: '#d9a441', dark: '#343b46', hair: '#221c1c', skin: '#d9a67c', lacquer: '#1b181d', red: '#a8302a', steel: '#c9d2da' },
   fighter: { cloth: '#aa463e', light: '#e89970', metal: '#d8c49c', dark: '#572e31', hair: '#512e28', skin: '#dca37a' },
-  mage: { cloth: '#86bfd3', light: '#e9ffff', metal: '#d9c990', dark: '#39728e', hair: '#263b52', skin: '#f1d5be' },
+  mage: { cloth: '#aa2448', light: '#f3ede0', metal: '#f0c060', dark: '#701737', hair: '#1c1a22', skin: '#f6d5c2', fur: '#faf7f0', trim: '#2f5d7c', wood: '#e2c08a', woodDeep: '#7c4a26' },
   marksman: { cloth: '#587f53', light: '#c3c88b', metal: '#cbb579', dark: '#354d3e', hair: '#3c3029', skin: '#d9ae82' },
   assassin: { cloth: '#695177', light: '#ba9ac9', metal: '#c9d8e5', dark: '#2d2d48', hair: '#242333', skin: '#d5b4a4' },
 };
@@ -381,10 +381,14 @@ export class Renderer {
     polygon(c,[[.06,-.75],[.32,-.69],[.32-step,-.04],[.09-step,-.02]],'#263842');
     ellipse(c,-.2+step,-.04,.2,.08,'#363b3c');ellipse(c,.24-step,-.02,.2,.08,'#3a4142');
     if(id==='mage'){
-      polygon(c,[[-.3,-1.68],[.27,-1.67],[.49,-.18],[.1,-.03],[-.51,-.22]],s.light);
-      polygon(c,[[-.3,-1.68],[-.05,-1.5],[-.12,-.06],[-.51,-.22]],s.cloth);
-      polygon(c,[[.1,-1.57],[.25,-1.65],[.43,-.26],[.24,-.14]],'#b8ddea');
-      line(c,[[-.37,-.32],[.1,-.11],[.42,-.27]],s.metal,.055);
+      // Outbound Han noblewoman: crimson cloak behind, moon-white Quju skirt + lotus-pink hem + indigo-teal trim + twin team ribbons
+      polygon(c,[[-.44,-1.64],[.38,-1.64],[.62+step,-.18],[.08,-.05],[-.62-step,-.20]],s.cloth);
+      polygon(c,[[-.30,-1.66],[.26,-1.65],[.46,-.16],[.08,-.03],[-.48,-.19]],s.light);
+      polygon(c,[[-.46,-.34],[.44,-.32],[.46,-.16],[.08,-.03],[-.48,-.19]],'#d79aa0');
+      line(c,[[-.48,-.18],[.08,-.04],[.46,-.16]],s.trim,.065);
+      line(c,[[-.22,-1.62],[.14,-1.28],[.34,-.28]],s.trim,.045);
+      line(c,[[-.12,-1.18],[-.22,-.42]],team.main,.055);
+      line(c,[[.14,-1.18],[.24,-.40]],team.main,.055);
     }else{
       polygon(c,[[-.34,-1.65],[.27,-1.67],[.42,-.83],[.12,-.65],[-.36,-.85]],s.cloth);
       polygon(c,[[-.3,-1.56],[.04,-1.65],[.18,-1.0],[-.34,-1.08]],s.metal);
@@ -398,22 +402,47 @@ export class Renderer {
     polygon(c,[[-.25,-1.94],[-.26,-2.23],[-.1,-2.39],[.16,-2.36],[.3,-2.1],[.1,-2.18],[-.08,-2.13],[-.13,-1.91]],s.hair);
     line(c,[[.1,-2.05],[.23,-2.05]],'#343b42',.025);
     if(id==='tank'){
-      polygon(c,[[-.27,-2.08],[-.3,-2.33],[-.05,-2.51],[.24,-2.3],[.29,-2.13],[.04,-2.23]],s.metal);
-      polygon(c,[[-.12,-1.87],[.2,-1.86],[.13,-1.64],[-.08,-1.7]],s.hair);
-      polygon(c,[[-.48,-1.68],[-.2,-1.7],[-.36,-1.28],[-.63,-1.27]],s.metal);
-      ellipse(c,-.59,-.94,.4,.65,s.dark,s.metal,.08);ellipse(c,-.62,-1.02,.28,.44,s.cloth,s.metal,.04);polygon(c,[[-.62,-1.4],[-.4,-1.03],[-.63,-.64],[-.83,-1.04]],team.main);ellipse(c,-.62,-1.03,.11,.13,s.metal);
-      line(c,[[.43,-.48],[.7,-2.0]],'#67563e',.105);polygon(c,[[.6,-1.93],[.9,-2.44],[.95,-1.92],[.75,-1.66]],s.metal);polygon(c,[[.67,-1.92],[.89,-2.38],[.82,-1.86]],'#eef3dc');
+      // Bareheaded roaring Fan Kuai: bristling upward black mane + crimson headband & tie ribbons + full beard (NO helmet/horns)
+      polygon(c,[[-.26,-2.22],[-.34,-2.52],[-.14,-2.42],[-.02,-2.66],[.10,-2.44],[.28,-2.56],[.24,-2.22]],s.hair);
+      line(c,[[-.26,-2.16],[.02,-2.21],[.26,-2.15]],s.red,.075);
+      line(c,[[-.24,-2.16],[-.40,-1.96]],s.red,.045);
+      polygon(c,[[-.20,-1.88],[.22,-1.86],[.16,-1.60],[-.14,-1.64]],s.hair);
+      // Layered Xuan-Tie lamellar pauldron
+      polygon(c,[[-.48,-1.68],[-.20,-1.70],[-.36,-1.28],[-.64,-1.26]],s.dark,s.metal,.04);
+      // Black-lacquer double-curved great shield (NO oval shield)
+      polygon(c,[[-.92,-1.64],[-.66,-1.74],[-.40,-1.60],[-.38,-.44],[-.64,-.34],[-.94,-.46]],s.lacquer,s.red,.065);
+      polygon(c,[[-.72,-1.62],[-.58,-1.62],[-.58,-.42],[-.72,-.42]],team.main);
+      ellipse(c,-.65,-1.02,.12,.14,s.metal,'#94682a',.035);
+      // Straight Han sword with bronze diamond crossguard & steel blade (NO halberd)
+      line(c,[[.42,-1.05],[.50,-1.26]],'#2c1f18',.08);
+      line(c,[[.38,-1.28],[.64,-1.22]],s.metal,.075);
+      polygon(c,[[.46,-1.26],[.56,-1.26],[.74,-2.32],[.69,-2.44],[.62,-2.32]],s.steel,'#7c8894',.025);
+      line(c,[[.51,-1.28],[.68,-2.36]],'#eef3f8',.025);
     }else if(id==='fighter'){
       polygon(c,[[-.24,-1.95],[-.18,-1.7],[.14,-1.61],[.25,-1.84],[.02,-1.93]],'#63402c');
       polygon(c,[[-.44,-1.67],[-.24,-1.65],[-.41,-1.12],[-.65,-1.18]],s.metal);
       line(c,[[.43,-.63],[.7,-2.43]],'#6d5137',.13);polygon(c,[[.64,-2.34],[.22,-2.52],[.2,-2.07],[.58,-2.03],[.77,-1.99],[1.16,-2.09],[1.13,-2.55],[.77,-2.36]],s.metal);line(c,[[.23,-2.49],[.2,-2.08]],'#f9edcc',.06);line(c,[[1.13,-2.53],[1.16,-2.1]],'#f9edcc',.06);
     }else if(id==='mage'){
-      polygon(c,[[-.26,-2.16],[-.3,-1.85],[-.47,-1.05],[-.23,-1.22],[-.1,-1.9]],s.hair);
-      line(c,[[-.27,-2.29],[.03,-2.47],[.27,-2.28]],s.metal,.065);ellipse(c,.04,-2.4,.06,.08,team.light);
-      polygon(c,[[-.34,-1.61],[-.5,-1.56],[-.78,-.97],[-.5,-.93],[-.25,-1.36]],s.light);
-      polygon(c,[[.26,-1.61],[.47,-1.47],[.6,-1.02],[.37,-.98],[.15,-1.4]],s.light);
-      line(c,[[.63,-.19],[.66,-2.3]],'#c9c48f',.055);c.save();c.translate(.66,-2.33);this._crystal(c,.32,.44,team);c.restore();
-      ellipse(c,-.67,-1.05,.15,.15,'#bcefff99','#eaffff',.025);
+      // Wang Zhaojun: snow-white fur collar & hat brim + double black chignon + gold buyao + huadian + cradled pear Pipa (NO crystal staff!)
+      polygon(c,[[-.24,-2.16],[-.28,-1.84],[-.40,-1.12],[-.20,-1.24],[-.10,-1.90]],s.hair);
+      ellipse(c,-.02,-2.36,.14,.11,s.hair);ellipse(c,-.02,-2.48,.09,.08,s.hair);
+      // Snow-white fur hat brim + gold buyao hairpin & crimson huadian
+      line(c,[[-.27,-2.18],[.01,-2.28],[.27,-2.17]],s.fur,.12);
+      line(c,[[-.04,-2.40],[-.28,-2.50]],s.metal,.04);ellipse(c,-.27,-2.42,.04,.05,'#ffea98');
+      ellipse(c,.03,-2.12,.03,.04,'#c8384a');
+      // Plush snow-white fur collar around shoulders
+      ellipse(c,0,-1.64,.36,.13,s.fur,'#c9cfdd',.03);
+      // Crimson cloak sleeves & moon-white wide cuffs cradling Pipa
+      polygon(c,[[-.34,-1.60],[-.48,-1.44],[-.34,-1.12],[-.18,-1.24]],s.light,s.fur,.035);
+      polygon(c,[[.26,-1.60],[.44,-1.44],[.34,-1.10],[.14,-1.22]],s.light,s.fur,.035);
+      // Pear-shaped four-string Pipa diagonally across chest (NO staff)
+      c.save();c.translate(.08,-1.22);c.rotate(-.85);
+      ellipse(c,0,.04,.19,.24,s.wood,s.woodDeep,.04);
+      line(c,[[0,-.18],[0,-.56]],s.woodDeep,.065);
+      line(c,[[-.05,.18],[-.02,-.48]],'#ffe9b8',.016);
+      line(c,[[.00,.18],[.00,-.48]],'#ffe9b8',.016);
+      line(c,[[.05,.18],[.02,-.48]],'#ffe9b8',.016);
+      c.restore();
     }else if(id==='marksman'){
       polygon(c,[[-.26,-2.17],[-.25,-2.36],[.15,-2.43],[.44,-2.15]],s.cloth);line(c,[[-.2,-2.34],[-.4,-2.7]],'#ddd1a1',.07);
       polygon(c,[[-.38,-1.6],[-.63,-1.2],[-.42,-1.07],[-.17,-1.4]],s.cloth);
