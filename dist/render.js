@@ -15,8 +15,8 @@ const HERO_STYLE = {
   tank: { cloth: '#7a4e30', light: '#7c8898', metal: '#d9a441', dark: '#343b46', hair: '#221c1c', skin: '#d9a67c', lacquer: '#1b181d', red: '#a8302a', steel: '#c9d2da' },
   fighter: { cloth: '#aa463e', light: '#e89970', metal: '#d8c49c', dark: '#572e31', hair: '#512e28', skin: '#dca37a' },
   mage: { cloth: '#aa2448', light: '#f3ede0', metal: '#f0c060', dark: '#701737', hair: '#1c1a22', skin: '#f6d5c2', fur: '#faf7f0', trim: '#2f5d7c', wood: '#e2c08a', woodDeep: '#7c4a26' },
-  marksman: { cloth: '#587f53', light: '#c3c88b', metal: '#cbb579', dark: '#354d3e', hair: '#3c3029', skin: '#d9ae82' },
-  assassin: { cloth: '#695177', light: '#ba9ac9', metal: '#c9d8e5', dark: '#2d2d48', hair: '#242333', skin: '#d5b4a4' },
+  marksman: { cloth: '#2f6f78', light: '#e9e2cf', metal: '#c99a45', dark: '#1d4a52', hair: '#2a2a2e', hairHi: '#6a6a70', skin: '#d9a47e', cap: '#1c1b20', pheasant: '#a07242', pheasantTip: '#2a1c12', leather: '#8a6238', lacquer: '#3a2a22', bone: '#e8dcc0', silk: '#b0342a', jade: '#e6efe0' },
+  assassin: { cloth: '#242030', light: '#ece8de', metal: '#9fc2c8', dark: '#18141f', hair: '#18161c', skin: '#e2b690', sash: '#4a3a78', ink: '#1a1626', tube: '#5a2a1e', bronze: '#a8843c', edge: '#d8f4f2', plain: '#b8bcc4' },
 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const point = p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: Number(p.x ?? p.cx ?? 0), y: Number(p.y ?? p.z ?? p.cy ?? 0) };
@@ -444,13 +444,55 @@ export class Renderer {
       line(c,[[.05,.18],[.02,-.48]],'#ffe9b8',.016);
       c.restore();
     }else if(id==='marksman'){
-      polygon(c,[[-.26,-2.17],[-.25,-2.36],[.15,-2.43],[.44,-2.15]],s.cloth);line(c,[[-.2,-2.34],[-.4,-2.7]],'#ddd1a1',.07);
-      polygon(c,[[-.38,-1.6],[-.63,-1.2],[-.42,-1.07],[-.17,-1.4]],s.cloth);
-      c.save();c.translate(.59,-1.3);c.beginPath();c.arc(-.25,0,.8,-1.2,1.2);c.strokeStyle='#c4a774';c.lineWidth=.08;c.stroke();line(c,[[.04,-.75],[.04,.75]],'#e1d6a6',.025);line(c,[[-.4,.02],[.68,.02]],'#dfd8b4',.04);polygon(c,[[.68,.02],[.5,-.07],[.5,.11]],'#e8e8c9');c.restore();
+      // Li Guang: Han black-lacquer cap + dual tiger-striped pheasant feathers + frosted sideburns + asymmetric left pauldron + right-hip quiver + black-lacquer recurve horn bow (NO grass-green / bun / single white feather!)
+      // Frosted grey sideburns & short goatee
+      line(c,[[-.22,-2.04],[-.20,-1.86]],s.hairHi,.045);line(c,[[.21,-2.04],[.19,-1.86]],s.hairHi,.045);
+      polygon(c,[[-.05,-1.74],[.06,-1.74],[.01,-1.60]],s.hair);
+      // Han black-lacquer military cap + brass rivet + dual long tiger-striped pheasant feathers
+      polygon(c,[[-.25,-2.18],[-.22,-2.34],[.12,-2.36],[.26,-2.18]],s.cap,s.metal,.025);
+      polygon(c,[[-.14,-2.32],[-.10,-2.52],[.06,-2.52],[.10,-2.32]],s.cap);
+      ellipse(c,-.08,-2.36,.04,.04,s.metal);
+      line(c,[[-.08,-2.48],[-.34,-2.72],[-.58,-2.66]],s.pheasant,.065);
+      line(c,[[-.38,-2.70],[-.58,-2.66]],s.pheasantTip,.055);
+      line(c,[[.04,-2.48],[-.22,-2.80],[-.48,-2.78]],s.pheasant,.065);
+      line(c,[[-.26,-2.79],[-.48,-2.78]],s.pheasantTip,.055);
+      // Asymmetric left leather/iron lamellar pauldron & teal sleeve
+      polygon(c,[[-.44,-1.66],[-.20,-1.66],[-.34,-1.28],[-.56,-1.32]],s.leather,'#59616b',.04);
+      // Right-back hip leather quiver with white-fletched arrows
+      polygon(c,[[.18,-1.18],[.34,-1.22],[.44,-.76],[.26,-.72]],s.leather,s.metal,.03);
+      line(c,[[.22,-1.20],[.18,-1.44]],'#f4f1e8',.04);line(c,[[.30,-1.22],[.30,-1.46]],'#f4f1e8',.04);
+      // Black-lacquer recurve horn bow with ivory bone tips, vermilion silk grip & white-fletched arrow
+      c.save();c.translate(.56,-1.30);
+      c.beginPath();c.moveTo(-.02,-.84);c.quadraticCurveTo(.32,-.44,.14,0);c.quadraticCurveTo(.32,.44,-.02,.84);
+      c.strokeStyle=s.lacquer;c.lineWidth=.085;c.stroke();
+      line(c,[[-.02,-.84],[.10,-.92]],s.bone,.065);line(c,[[-.02,.84],[.10,.92]],s.bone,.065);
+      line(c,[[.14,-.14],[.14,.14]],s.silk,.09);
+      line(c,[[-.02,-.82],[-.18,0],[-.02,.82]],'#f2ead6',.025);
+      line(c,[[-.18,0],[.66,0]],'#c8a870',.038);polygon(c,[[.66,0],[.50,-.07],[.50,.07]],'#8f98a3');
+      line(c,[[-.18,0],[-.06,-.06]],'#f4f1e8',.03);line(c,[[-.18,0],[-.06,.06]],'#f4f1e8',.03);
+      c.restore();
     }else{
-      polygon(c,[[-.3,-2.05],[-.31,-2.32],[-.08,-2.56],[.25,-2.3],[.32,-2.03],[.1,-2.2],[-.08,-2.16],[-.16,-1.99]],s.dark);polygon(c,[[-.13,-1.99],[.28,-2],[.15,-1.82],[-.12,-1.83]],s.cloth);
-      polygon(c,[[-.41,-1.6],[-.65,-1.24],[-.48,-1.13],[-.21,-1.37]],s.dark);polygon(c,[[.3,-1.6],[.52,-1.12],[.7,-1.19],[.51,-1.64]],s.dark);
-      line(c,[[-.61,-1.18],[-.77,-.73]],'#c0b58f',.09);polygon(c,[[-.77,-.73],[-.98,-.13],[-.56,-.65]],'#c5dfeb');line(c,[[.63,-1.16],[.85,-1.5]],'#c0b58f',.09);polygon(c,[[.85,-1.5],[1.13,-2.12],[.67,-1.57]],'#d1eaf1');
+      // Jing Ke: bareheaded open face + topknot with white hair-tie + 4 loose locks (NO purple hood! NO black mask!) + long white-to-ink scarf + diagonal Dukang scroll tube + asymmetric cyan-steel reverse-grip main dagger & short plain-steel offhand dagger
+      // Topknot bun + white cloth hair-tie ring & trailing ribbons
+      ellipse(c,-.06,-2.38,.12,.11,s.hair);
+      line(c,[[-.16,-2.34],[.05,-2.38]],s.light,.055);
+      line(c,[[-.14,-2.34],[-.34,-2.12]],s.light,.04);
+      // Long asymmetric white-to-ink neck scarf trailing back
+      line(c,[[-.12,-1.66],[.14,-1.66]],s.light,.10);
+      polygon(c,[[-.14,-1.64],[-.46,-1.44],[-.76,-.92],[-.58,-.86],[-.30,-1.34],[-.08,-1.56]],s.light);
+      polygon(c,[[-.58,-.86],[-.76,-.92],[-.96,-.48],[-.76,-.44]],s.ink);
+      // Diagonal vermilion-brown Dukang map scroll tube with bronze caps across back
+      line(c,[[-.38,-1.56],[.30,-1.06]],s.tube,.11);
+      ellipse(c,-.38,-1.56,.06,.06,s.bronze);ellipse(c,.30,-1.06,.06,.06,s.bronze);
+      // Lean ink-purple sleeves
+      polygon(c,[[-.36,-1.58],[-.56,-1.20],[-.40,-1.12],[-.18,-1.36]],s.cloth);
+      polygon(c,[[.26,-1.58],[.46,-1.14],[.62,-1.20],[.44,-1.60]],s.cloth);
+      // Left hand: short plain-steel offhand dagger
+      line(c,[[-.54,-1.16],[-.64,-.96]],'#3e2e26',.065);
+      polygon(c,[[-.64,-.96],[-.80,-.60],[-.50,-.88]],s.plain,'#5e7a82',.02);
+      // Right hand: longer poisoned cyan-steel reverse-grip main dagger + cold-white edge
+      line(c,[[.56,-1.16],[.70,-1.36]],'#3e2e26',.075);
+      polygon(c,[[.70,-1.36],[1.06,-1.96],[.58,-1.48]],s.metal,s.edge,.028);
     }
     c.restore();
   }
