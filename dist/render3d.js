@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -24,17 +24,19 @@ export const GAIT_DEFAULTS = {
   lean: 12 * DEG, sway: 0.03, twist: 9 * DEG, arm: 38 * DEG, elbow: 70 * DEG,
 };
 export const HERO_GAIT = {
-  tank:     { ...GAIT_DEFAULTS, stride: 2.9,  stance: 0.44, lift: 0.22, bob: 0.065, drop: 0.07, lean: 11 * DEG, sway: 0.055, twist: 7 * DEG,  arm: 18 * DEG, armLScale: 0.35, elbow: 55 * DEG },
+  // Fan Kuai heavy gait y3 (index.html@1188521): stride 2.9, stance 0.44, lift 0.22, bob 0.07, drop 0.08, sway 0.06, width 0.22
+  tank:     { ...GAIT_DEFAULTS, stride: 2.9,  stance: 0.44, lift: 0.22, bob: 0.070, drop: 0.08,  lean: 10 * DEG, sway: 0.060, twist: 7 * DEG,  arm: 12 * DEG, armLScale: 0.42, elbow: 40 * DEG, stepWidth: 0.22 },
   fighter:  { ...GAIT_DEFAULTS, stride: 2.75, stance: 0.38, lift: 0.25, bob: 0.058, drop: 0.075, lean: 14 * DEG, sway: 0.048, twist: 12 * DEG, arm: 34 * DEG, armLScale: 0.75, elbow: 65 * DEG },
-  mage:     { ...GAIT_DEFAULTS, stride: 2.1,  stance: 0.40, lift: 0.14, bob: 0.028, drop: 0.04,  lean: 10 * DEG, sway: 0.020, twist: 4 * DEG,  arm: 20 * DEG, armLScale: 0.25, elbow: 60 * DEG },
+  // Wang Zhaojun dignified gait bw (index.html@1204633): stride 2.1, stance 0.42, lift 0.14, bob 0.028, drop 0.03, lean 11°, twist 4°, sway 0.02
+  mage:     { ...GAIT_DEFAULTS, stride: 2.1,  stance: 0.42, lift: 0.14, bob: 0.028, drop: 0.03,  lean: 11 * DEG, sway: 0.020, twist: 4 * DEG,  arm: 6 * DEG,  armLScale: 0.0,  elbow: 62 * DEG, stepWidth: 0.10 },
   marksman: { ...GAIT_DEFAULTS, stride: 2.8,  stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.065, lean: 14 * DEG, sway: 0.030, twist: 10 * DEG, arm: 34 * DEG, armLScale: 0.22, elbow: 68 * DEG },
   assassin: { ...GAIT_DEFAULTS, stride: 3.0,  stance: 0.32, lift: 0.30, bob: 0.042, drop: 0.12,  lean: 22 * DEG, sway: 0.026, twist: 11 * DEG, arm: 28 * DEG, armLScale: 0.70, elbow: 78 * DEG },
 };
 // Per-hero smoothstep SLERP transition durations (0.05s..0.20s; original class of @1323392).
 export const HERO_POSE_BLEND = {
-  tank:     { default: 0.18, attack: 0.14, stunned: 0.10, airborne: 0.08, dead: 0.10 },
+  tank:     { default: 0.16, attack: 0.10, s1: 0.08, s2: 0.10, ult: 0.08, guard: 0.14, stunned: 0.10, airborne: 0.08, dead: 0.06 },
   fighter:  { default: 0.15, attack: 0.10, stunned: 0.09, airborne: 0.08, dead: 0.10 },
-  mage:     { default: 0.16, attack: 0.12, stunned: 0.10, airborne: 0.08, dead: 0.12 },
+  mage:     { default: 0.14, attack: 0.08, s1: 0.07, s2: 0.08, ult: 0.08, stunned: 0.10, airborne: 0.08, dead: 0.06 },
   marksman: { default: 0.13, attack: 0.08, stunned: 0.09, airborne: 0.07, dead: 0.10 },
   assassin: { default: 0.10, attack: 0.06, stunned: 0.08, airborne: 0.06, dead: 0.09 },
 };
@@ -127,7 +129,316 @@ export function blendHeroPose(fromQ, toQ, alpha) {
   return { quats, hipsOffset, liftY: lerp(fromQ.liftY || 0, toQ.liftY || 0, u), action: toQ.action };
 }
 
-/** Universal 16-joint hero pose evaluator: breathing idle, knee-bend gait, attack, stunned, airborne, 1.2s death. */
+function bellPulse(x, center, halfWidth) {
+  const u = Math.abs(x - center) / Math.max(1e-4, halfWidth);
+  return u >= 1 ? 0 : (1 + Math.cos(u * Math.PI)) * 0.5;
+}
+
+// ---- Fan Kuai (tank, orig panyue FU/UU @1188677, 1192238) bespoke pose overlay ----
+function applyTankPose(pose, spec, st, t, move, stride, br, base) {
+  const J = pose.joints;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+  const guard = !!(st.guard || st.action === 'guard');
+  const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' ? st.action : null);
+  const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
+  const phase = st.atk ?? -1;
+
+  // Base stance / guard arm posture (left arm holds curved great shield, right arm holds Han sword)
+  const shArmL = guard ? [-48 * DEG, 0, -8 * DEG] : [...TANK_STANCE_ARM_L.armL];
+  const shForeL = guard ? [-84 * DEG, 72 * DEG, 0] : [...TANK_STANCE_ARM_L.foreL];
+  let armL = [...shArmL], foreL = [...shForeL], wepL = [0, 0, 0];
+  let armR = guard ? [-20 * DEG, 0, 22 * DEG] : [-8 * DEG, 0, 16 * DEG];
+  let foreR = guard ? [-48 * DEG, 0, 0] : [-26 * DEG, 0, 0];
+  let wepR = guard ? [50 * DEG, 18 * DEG, 0] : [58 * DEG, 10 * DEG, 0];
+  let hipOffX = base.hipOffX, hipOffY = base.hipOffY - (guard ? 0.12 : 0.05) * (1 - move), hipOffZ = 0;
+  let hipsR = [base.hipsRx + (guard ? 6 : 3) * DEG * (1 - move), base.hipsRy + (guard ? 16 : 12) * DEG * (1 - move), 0];
+  let torsoR = [base.torsoRx + (guard ? 6 : 2) * DEG * (1 - move), base.torsoRy - (guard ? 10 : 8) * DEG * (1 - move), 0];
+  let headR = [base.headRx, base.headRy - 4 * DEG * (1 - move), 0];
+  let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
+
+  // Grounded heavy stance knees when idle
+  if (move <= 0.005) {
+    const ikL = solveLegIK2D(hipY, kneeY, 0.14, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.12, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+    thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    // Heavy idle breathing sword sway (0.75x freq, 1.5x amp already in br)
+    wepR[0] += Math.sin(t * 1.1) * 2 * DEG;
+    pose.action = guard ? 'guard' : 'idle';
+  } else {
+    // Heavy shield-warrior walk: shield arm sways ±5°, Han sword arm sways ∓12°, sword ∓5° (UU @1192238)
+    const c = Math.cos(stride * TAU);
+    armL[0] = shArmL[0] + c * 5 * DEG;
+    foreL = [...shForeL];
+    armR = [0 - c * 12 * DEG, 0, 18 * DEG];
+    foreR = [-40 * DEG, 0, 0];
+    wepR = [50 * DEG - c * 5 * DEG, 10 * DEG, 0];
+    pose.action = 'run';
+  }
+
+  // ---- Skill 1 / Dash: Shield Charge (NU @1188521: lean 30°, drop 0.16, shield locked forward) ----
+  if (skill === 's1') {
+    pose.action = 's1';
+    const chargeStride = (t * 3.4) % 1;
+    const zAmp = 0.28;
+    const legT = u => u < 0.36 ? { z: lerp(zAmp, -zAmp, u / 0.36), y: 0 } : { z: -Math.cos(((u - 0.36) / 0.64) * Math.PI) * zAmp, y: 0.26 * Math.sin(((u - 0.36) / 0.64) * Math.PI) };
+    hipOffY = -0.16 + 0.03 * Math.cos(chargeStride * 2 * TAU);
+    hipOffZ = 0.08;
+    const ikL = solveLegIK2D(hipY, kneeY, legT(chargeStride).z, legT(chargeStride).y, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, legT((chargeStride + 0.5) % 1).z, legT((chargeStride + 0.5) % 1).y, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    hipsR = [10 * DEG, 6 * DEG, 0];
+    torsoR = [20 * DEG, -6 * DEG, 0]; // total forward lean = 30°
+    headR = [-16 * DEG, 0, 0];
+    armL = [-58 * DEG, 0, -2 * DEG];
+    foreL = [-84 * DEG, 62 * DEG, 0];
+    wepL = [0, 0, 8 * DEG];
+    armR = [44 * DEG, 0, 26 * DEG];
+    foreR = [-20 * DEG, 0, 0];
+    wepR = [96 * DEG, 10 * DEG, 0];
+  } else if (skill === 's2') {
+    // ---- Skill 2: Shield Bash into Guard Stance (FU x @1188677) ----
+    pose.action = 's2';
+    const wind = smooth(0, 0.30, sp) * (1 - smooth(0.30, 0.55, sp));
+    const slam = smooth(0.30, 0.55, sp) * (1 - smooth(0.82, 1.0, sp));
+    hipOffY = lerp(-0.05, 0.02, wind) + lerp(0, -0.21, slam);
+    hipOffZ = lerp(0, -0.05, wind) + lerp(0, 0.09, slam);
+    hipsR = [lerp(3, 14, slam) * DEG, lerp(12, 14, slam) * DEG, 0];
+    torsoR = [lerp(2, -12, wind) * DEG + lerp(0, 12, slam) * DEG, -6 * DEG, 0];
+    headR = [lerp(0, 6, wind) * DEG + lerp(0, -24, slam) * DEG, 0, 0];
+    armL = [lerp(-24, -62, wind) * DEG + lerp(0, -22, slam) * DEG, 0, lerp(-16, -26, wind) * DEG + lerp(0, 12, slam) * DEG];
+    foreL = [lerp(-76, -96, wind) * DEG + lerp(0, -10, slam) * DEG, lerp(38, 60, wind) * DEG + lerp(0, 24, slam) * DEG, 0];
+    armR = [lerp(-8, 10, slam) * DEG, 0, lerp(16, 48, Math.max(wind, slam)) * DEG];
+    foreR = [lerp(-26, -48, wind) * DEG, 0, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, 0.16, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.14, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+  } else if (skill === 'ult') {
+    // ---- Ultimate: Leap Shield-Slam (3.4m peak air height; FU _ @1188677) ----
+    pose.action = 'ult';
+    pose.liftY = 4 * 3.4 * sp * (1 - sp);
+    if (sp < 0.22) {
+      const u = smooth(0, 0.22, sp);
+      hipOffY = lerp(-0.06, -0.28, u);
+      hipsR = [lerp(3, 18, u) * DEG, 0, 0];
+      torsoR = [lerp(2, 10, u) * DEG, 0, 0];
+      armL = [lerp(-24, -40, u) * DEG, 0, -18 * DEG];
+      armR = [lerp(-8, 20, u) * DEG, 0, 30 * DEG];
+    } else if (sp < 0.68) {
+      const u = smooth(0.22, 0.42, sp);
+      hipOffY = lerp(-0.28, 0.0, u);
+      hipsR = [lerp(18, -16, u) * DEG, 0, 0];
+      torsoR = [lerp(10, -14, u) * DEG, 0, 0];
+      headR = [lerp(0, 12, u) * DEG, 0, 0];
+      armR = [lerp(20, -150, u) * DEG, 0, lerp(30, 68, u) * DEG];
+      foreR = [-30 * DEG, 0, 0];
+      wepR = [-20 * DEG, 0, 0];
+      armL = [lerp(-40, -120, u) * DEG, 0, lerp(-18, -58, u) * DEG];
+      foreL = [-60 * DEG, 40 * DEG, 0];
+      thighLRx = -46 * DEG * u; shinLRx = 74 * DEG * u;
+      thighRRx = 22 * DEG * u; shinRRx = 80 * DEG * u;
+    } else {
+      const u = smooth(0.68, 0.90, sp);
+      hipOffY = lerp(0, -0.32, u);
+      hipOffZ = lerp(0, 0.16, u);
+      hipsR = [lerp(-16, 30, u) * DEG, 0, 0];
+      torsoR = [lerp(-14, 14, u) * DEG, 0, 0];
+      headR = [lerp(12, -30, u) * DEG, 0, 0];
+      armL = [lerp(-120, -58, u) * DEG, 0, lerp(-58, -4, u) * DEG];
+      foreL = [-60 * DEG, lerp(40, 82, u) * DEG, 0];
+      wepL = [0, 0, 28 * DEG * u];
+      armR = [lerp(-150, -40, u) * DEG, 0, lerp(68, 56, u) * DEG];
+      foreR = [-30 * DEG, 0, 0];
+      wepR = [40 * DEG * u, 20 * DEG * u, 0];
+      const ikL = solveLegIK2D(hipY, kneeY, 0.32, 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, -0.18, 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    }
+  } else if (phase >= 0) {
+    // ---- 3-Variant Normal Attack: atkA (overhead cleave), atkB (backhand slash), slam (two-arm smash) ----
+    pose.action = 'attack';
+    const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
+    const kind = st.atkKind || ((st.atkVariant ?? 0) % 3 === 2 ? 'slam' : (st.atkVariant ?? 0) % 2 === 1 ? 'atkB' : 'atkA');
+    const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
+
+    if (kind === 'slam') {
+      // Enhanced two-arm slam: armL -150°, armR -120° -> heavy smash with hips drop -0.24 (FU h @1188677)
+      const w = a < 0.30 ? smooth(0, 0.30, a) : 1 - smooth(0.30, 0.44, a);
+      const s = a < 0.30 ? 0 : a < 0.68 ? smooth(0.30, 0.44, a) : 1 - smooth(0.68, 1.0, a);
+      hipOffY = -0.05 + w * 0.05 - s * 0.19; // reaches -0.24 at smash!
+      hipOffZ = -0.08 * w + 0.16 * s;
+      hipsR = [(3 - 13 * w + 23 * s) * DEG, 6 * DEG, 0];
+      torsoR = [(2 - 16 * w + 12 * s) * DEG, 0, 0];
+      headR = [(10 * w - 28 * s) * DEG, 0, 0];
+      armL = [(-24 - 126 * w - 34 * s) * DEG, 0, (-16 + 0 * w + 10 * s) * DEG]; // peaks at -150°!
+      foreL = [(-76 + 26 * w + 10 * s) * DEG, (38 + 42 * w + 46 * s) * DEG, 0];
+      wepL = [0, 0, 18 * DEG * s];
+      armR = [(-8 - 112 * w - 22 * s) * DEG, 0, (16 + 24 * w + 14 * s) * DEG]; // peaks at -120°!
+      foreR = [(-26 - 34 * w - 14 * s) * DEG, 0, 0];
+      wepR = [(58 - 48 * w + 12 * s) * DEG, (10 + 10 * s) * DEG, 0];
+      const ikL = solveLegIK2D(hipY, kneeY, lerp(0.14, 0.32, s), 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, lerp(-0.12, -0.16, s), 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    } else if (kind === 'atkB') {
+      // Side backhand sweep (FU c @1188677)
+      armR = [
+        (a < 0.28 ? k(0, 0.28, -8, -50) : a < 0.62 ? -50 : k(0.62, 1, -50, -8)) * DEG,
+        (a < 0.28 ? k(0, 0.28, 0, -58) : a < 0.50 ? k(0.28, 0.50, -58, 46) : k(0.62, 1, 46, 0)) * DEG,
+        (a < 0.28 ? k(0, 0.28, 16, 20) : a < 0.50 ? k(0.28, 0.50, 20, 74) : k(0.62, 1, 74, 16)) * DEG,
+      ];
+      foreR = [(a < 0.28 ? k(0, 0.28, -26, -50) : a < 0.50 ? k(0.28, 0.50, -50, -10) : k(0.62, 1, -10, -26)) * DEG, 0, 0];
+      wepR = [(a < 0.50 ? 54 : k(0.62, 1, 50, 58)) * DEG, (a < 0.28 ? -42 : 28) * DEG, 0];
+      torsoR[1] += (a < 0.28 ? k(0, 0.28, 0, 12) : a < 0.55 ? k(0.28, 0.55, 12, -16) : k(0.55, 1, -16, 0)) * DEG;
+      hipOffY = -0.05 - 0.09 * Math.sin(a * Math.PI);
+      hipOffZ = 0.12 * smooth(0.26, 0.50, a) * (1 - smooth(0.62, 1.0, a));
+    } else {
+      // atkA: Overhead cleave (FU o @1188677: armR -150° -> -28°, stride 0.30)
+      const lunge = smooth(0.28, 0.48, a) * (1 - smooth(0.62, 1.0, a));
+      hipOffY = -0.05 - 0.10 * lunge;
+      hipOffZ = -0.06 * (1 - lunge) * smooth(0, 0.25, a) + 0.14 * lunge;
+      armR = [
+        (a < 0.28 ? k(0, 0.28, -8, -150) : a < 0.56 ? k(0.28, 0.56, -150, -28) : k(0.56, 1, -28, -8)) * DEG,
+        (a < 0.28 ? 0 : a < 0.56 ? k(0.28, 0.56, 0, -60) : k(0.56, 1, -60, 0)) * DEG,
+        (a < 0.28 ? k(0, 0.28, 16, 44) : a < 0.56 ? k(0.28, 0.56, 44, 12) : k(0.56, 1, 12, 16)) * DEG,
+      ];
+      foreR = [(a < 0.28 ? k(0, 0.28, -26, -70) : a < 0.56 ? k(0.28, 0.56, -70, -18) : k(0.56, 1, -18, -26)) * DEG, 0, 0];
+      wepR = [(a < 0.28 ? k(0, 0.28, 58, -10) : a < 0.56 ? k(0.28, 0.56, -10, 82) : k(0.56, 1, 82, 58)) * DEG, (a < 0.28 ? 16 : -30 * lunge) * DEG, 0];
+      torsoR[0] += (a < 0.28 ? k(0, 0.28, 0, -8) : a < 0.56 ? k(0.28, 0.56, -8, 12) : k(0.56, 1, 12, 0)) * DEG;
+      torsoR[1] += (a < 0.28 ? k(0, 0.28, 0, -14) : a < 0.56 ? k(0.28, 0.56, -14, 18) : k(0.56, 1, 18, 0)) * DEG;
+      const ikL = solveLegIK2D(hipY, kneeY, lerp(0.14, 0.30, lunge), 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, -0.12, 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    }
+  }
+
+  pose.hipsOffset = [hipOffX, hipOffY, hipOffZ];
+  J.hips = hipsR; J.torso = torsoR; J.head = headR;
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = armL; J.foreL = foreL; J.weaponL = wepL;
+  J.armR = armR; J.foreR = foreR; J.weaponR = wepR;
+  return pose;
+}
+
+// ---- Wang Zhaojun (mage, orig xingli HU/$U @1204733, 1206730) bespoke pipa-cradling pose overlay ----
+function applyMagePose(pose, spec, st, t, move, stride, br, base) {
+  const J = pose.joints;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+  const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' ? st.action : null);
+  const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
+  const phase = st.atk ?? -1;
+
+  // Hands ALWAYS stay anchored to MAGE_CRADLE_POSE so Pipa stays cradled across chest (ZERO overhead club clipping!)
+  let armL = [...MAGE_CRADLE_POSE.armL];
+  let foreL = [...MAGE_CRADLE_POSE.foreL];
+  let wepL = [0, 0, 0];
+  let armR = [...MAGE_CRADLE_POSE.armR];
+  let foreR = [...MAGE_CRADLE_POSE.foreR];
+  let wepR = [0, 0, 0];
+  let hipOffX = base.hipOffX, hipOffY = base.hipOffY, hipOffZ = 0;
+  let hipsR = [base.hipsRx, base.hipsRy - 8 * DEG * (1 - move), Math.sin(t * 0.8) * 1.2 * DEG * (1 - move)];
+  let torsoR = [base.torsoRx + 2 * DEG * (1 - move), base.torsoRy + 6 * DEG * (1 - move), 0];
+  let headR = [base.headRx + 4 * DEG * (1 - move), base.headRy + 4 * DEG * (1 - move), -2 * DEG * (1 - move)];
+  let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
+  let stringGlow = 1.0 + 0.08 * Math.sin(t * 2.6);
+
+  if (move > 0.005) {
+    // Dignified small-step walk: steady 11° cradle lean, pipa rocks only ±1.5° ($U @1206730)
+    wepL = [(-6 + Math.sin(stride * 2 * TAU) * 1.5) * DEG, 0, 4 * DEG];
+    headR[0] -= 4 * DEG * move;
+    pose.action = 'run';
+  } else {
+    // Idle: gentle pluck every ~2.78s (t * 0.36 cycle), head nods +2°, strings softly glow ($U @1206730)
+    const cycle = (t * 0.36) % 1;
+    const pluck = bellPulse(cycle, 0.5, 0.07);
+    headR[0] += pluck * 2 * DEG;
+    armR[0] += pluck * 5 * DEG;
+    foreR[0] += pluck * 9 * DEG;
+    wepL[0] += pluck * 2 * DEG;
+    stringGlow += pluck * 0.78;
+    pose.action = 'idle';
+  }
+
+  if (skill === 'ult') {
+    // ---- Ultimate: 7Hz High-Frequency Right-Hand Tremolo (轮指 sin(t*44)*0.035) + Chest Resonance ±1.2° + 3.6x Glow ----
+    pose.action = 'ult';
+    const rise = smooth(0, 0.35, sp);
+    const env = Math.min(1, sp * 3) * (1 - 0.5 * sp);
+    const trem = Math.sin(t * 44) * 0.035 * env; // exact 7Hz (44 rad/s) tremolo
+    hipOffY = lerp(hipOffY, 0.03, rise);
+    hipOffZ = lerp(0, -0.02, rise);
+    hipsR = [lerp(hipsR[0], -4 * DEG, rise), 0, 0];
+    torsoR = [lerp(torsoR[0], -10 * DEG, rise), Math.sin(t * 44) * 1.2 * DEG * env, 0]; // exact ±1.2° chest resonance!
+    headR = [lerp(headR[0], -18 * DEG, rise), 0, 0];
+    armL = [MAGE_CRADLE_POSE.armL[0] - 8 * DEG * rise, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
+    wepL = [-10 * DEG * rise, 4 * DEG * rise, 12 * DEG * rise];
+    armR = [MAGE_CRADLE_POSE.armR[0] - 6 * DEG * rise + trem * 3.5, MAGE_CRADLE_POSE.armR[1], MAGE_CRADLE_POSE.armR[2]];
+    foreR = [MAGE_CRADLE_POSE.foreR[0] + trem * 8.0, MAGE_CRADLE_POSE.foreR[1] + trem * 4.0, 0];
+    stringGlow = 1.0 + 2.6 * Math.min(1, sp * 3) * (0.8 + 0.2 * Math.sin(t * 44)); // peaks at 3.6x!
+    pose.tremolo = trem;
+  } else if (skill === 's1') {
+    // ---- Skill 1: Wide-Arm Forward Push (pipa +42°, stride 0.26; HU l @1204733) ----
+    pose.action = 's1';
+    const w = sp < 0.26 ? smooth(0, 0.26, sp) : 1 - smooth(0.26, 0.42, sp);
+    const push = sp < 0.24 ? 0 : sp < 0.74 ? smooth(0.24, 0.42, sp) : 1 - smooth(0.74, 1.0, sp);
+    hipOffY = -0.03 * w - 0.07 * push;
+    hipOffZ = -0.05 * w + 0.12 * push;
+    hipsR = [(-2 * w + 8 * push) * DEG, (-20 * w + 6 * push) * DEG, 0];
+    torsoR = [(-6 * w + 10 * push) * DEG, (-12 * w + 12 * push) * DEG, 0];
+    headR = [(2 * w - 10 * push) * DEG, (24 * w - 14 * push) * DEG, 0];
+    wepL = [(-12 * w + 42 * push) * DEG, -8 * DEG * push, (8 * w - 6 * push) * DEG]; // pipa surges to +42°!
+    armL = [MAGE_CRADLE_POSE.armL[0] + 6 * DEG * push, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
+    armR = [MAGE_CRADLE_POSE.armR[0] - 10 * DEG * push, MAGE_CRADLE_POSE.armR[1] - 12 * DEG * push, MAGE_CRADLE_POSE.armR[2] + 22 * DEG * push];
+    foreR = [MAGE_CRADLE_POSE.foreR[0] + 32 * DEG * push, MAGE_CRADLE_POSE.foreR[1] + 28 * DEG * push, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, lerp(0.06, 0.26, push), 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, lerp(-0.05, -0.14, push), 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    stringGlow = 1.0 + 2.4 * bellPulse(sp, 0.44, 0.34);
+  } else if (skill === 's2') {
+    // ---- Skill 2: Lift Pipa & Gather Resonant Well (HU d @1204733) ----
+    pose.action = 's2';
+    const fwd = sp < 0.32 ? smooth(0, 0.32, sp) : 1 - smooth(0.32, 0.50, sp);
+    const lift = sp < 0.30 ? 0 : sp < 0.78 ? smooth(0.30, 0.50, sp) : 1 - smooth(0.78, 1.0, sp);
+    hipOffY = -0.03 * fwd - 0.02 * lift;
+    hipOffZ = 0.05 * fwd - 0.07 * lift;
+    hipsR = [(4 * fwd - 6 * lift) * DEG, (-4 * fwd - 14 * lift) * DEG, 0];
+    torsoR = [(8 * fwd - 8 * lift) * DEG, (6 * fwd - 6 * lift) * DEG, 0];
+    headR = [(-4 * fwd - 12 * lift) * DEG, (-4 * fwd + 10 * lift) * DEG, 0];
+    wepL = [(20 * fwd - 16 * lift) * DEG, 6 * DEG * lift, (-6 * fwd + 16 * lift) * DEG];
+    armL = [MAGE_CRADLE_POSE.armL[0] - 10 * DEG * lift, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
+    armR = [MAGE_CRADLE_POSE.armR[0] - 14 * DEG * lift, MAGE_CRADLE_POSE.armR[1] - 6 * DEG * fwd, MAGE_CRADLE_POSE.armR[2] + 10 * DEG * fwd];
+    foreR = [MAGE_CRADLE_POSE.foreR[0] + 18 * DEG * fwd - 10 * DEG * lift, MAGE_CRADLE_POSE.foreR[1], 0];
+    stringGlow = 1.0 + 2.4 * bellPulse(sp, 0.50, 0.36);
+  } else if (phase >= 0) {
+    // ---- Normal Attack: Pluck & Push Soundwave (pipa -8° -> +14°; HU a @1204733) ----
+    pose.action = 'attack';
+    const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
+    const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
+    const pipaPitch = a < 0.24 ? k(0, 0.24, 0, -8) : a < 0.46 ? k(0.24, 0.46, -8, 14) : k(0.46, 1.0, 14, 0);
+    const pipaRoll = a < 0.24 ? k(0, 0.24, 0, 4) : a < 0.46 ? k(0.24, 0.46, 4, -4) : k(0.46, 1.0, -4, 0);
+    wepL = [pipaPitch * DEG, 0, pipaRoll * DEG];
+    torsoR[0] += (a < 0.24 ? k(0, 0.24, 0, -2) : a < 0.46 ? k(0.24, 0.46, -2, 6) : k(0.46, 1.0, 6, 0)) * DEG;
+    torsoR[1] += (a < 0.24 ? k(0, 0.24, 0, -6) : a < 0.46 ? k(0.24, 0.46, -6, 10) : k(0.46, 1.0, 10, 0)) * DEG;
+    // Right hand plucks downward across strings and sweeps outward gracefully (left arm NEVER swings overhead!)
+    const pluckSweep = a < 0.24 ? k(0, 0.24, 0, -12) : a < 0.52 ? k(0.24, 0.52, -12, 16) : k(0.52, 1.0, 16, 0);
+    armR[0] += pluckSweep * DEG * 0.65;
+    foreR[0] += pluckSweep * DEG;
+    foreR[1] += (a < 0.52 ? k(0.24, 0.52, 0, 12) : k(0.52, 1.0, 12, 0)) * DEG;
+    hipOffZ = 0.04 * smooth(0.24, 0.46, a) * (1 - smooth(0.55, 1.0, a));
+    stringGlow = 1.0 + 1.8 * bellPulse(a, 0.38, 0.22);
+  }
+
+  pose.stringGlow = stringGlow;
+  pose.hipsOffset = [hipOffX, hipOffY, hipOffZ];
+  J.hips = hipsR; J.torso = torsoR; J.head = headR;
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = armL; J.foreL = foreL; J.weaponL = wepL;
+  J.armR = armR; J.foreR = foreR; J.weaponR = wepR;
+  return pose;
+}
+
+/** Universal 16-joint hero pose evaluator: breathing idle, knee-bend gait, attack, stunned, airborne, 1.2s death, plus r22 bespoke hero poses. */
 export function evaluateHeroPose(model, st) {
   const pose = emptyPose();
   const J = pose.joints;
@@ -283,6 +594,20 @@ export function evaluateHeroPose(model, st) {
     foreLRx = lerp(foreLRx, -(g.elbow * (0.65 + 0.35 * Math.max(0, -sw))), move);
     foreRRx = lerp(foreRRx, -(g.elbow * (0.65 + 0.35 * Math.max(0, sw))), move);
     if (style.twoHanded) { armLRx = armRRx; foreLRx = foreRRx; }
+  }
+
+  // ---- 5b. Bespoke Hero Pose Overlays (r22: Fan Kuai tank + Wang Zhaojun mage) ----
+  if (heroId === 'tank') {
+    return applyTankPose(pose, spec, st, t, move, stride, br, {
+      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      thighLRx, shinLRx, thighRRx, shinRRx,
+    });
+  }
+  if (heroId === 'mage') {
+    return applyMagePose(pose, spec, st, t, move, stride, br, {
+      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      thighLRx, shinLRx, thighRRx, shinRRx,
+    });
   }
 
   // ---- 6. Attack Overlay on 16-Joint Skeleton (windup hold + fast release + bent elbows + wrist flick) ----
@@ -471,10 +796,17 @@ class GLBase {
     }
     let calls = 0;
     const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
+    // Optional warm golden bloom on Wang Zhaojun's pipa strings during pluck / ult tremolo (stringGlow up to 3.6x)
+    const glowBoost = targetPose.stringGlow > 1.08 ? clamp((targetPose.stringGlow - 1.0) / 2.6, 0, 1) : 0;
     // Pass 1: shaded cel/material pass
     for (const j of model.joints) {
       const mj = G[j]; if (!mj) continue;
-      this._draw(mj, W[j], tint, add, flash, tc, teamMix);
+      let jAdd = add;
+      if (glowBoost > 0 && j === 'weaponL' && model.id === 'mage') {
+        const ba = add || ZERO;
+        jAdd = [ba[0] + 0.14 * glowBoost, ba[1] + 0.10 * glowBoost, ba[2] + 0.04 * glowBoost];
+      }
+      this._draw(mj, W[j], tint, jAdd, flash, tc, teamMix);
       calls++;
     }
     // Pass 2: backface-extruded screen-constant pixel outline pass
@@ -1192,6 +1524,7 @@ export class Renderer3D extends GLBase {
     }
     // Advance hero-specific & common VFX before drawing units so dash/leap interpolation applies this frame
     this.vfx.update(world, dt, quality, team);
+    this._ingestHeroSkills(world);
     // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
@@ -1233,13 +1566,35 @@ export class Renderer3D extends GLBase {
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;
   }
+  _ingestHeroSkills(world) {
+    if (!this._seenFx) this._seenFx = new WeakSet();
+    for (const fx of world.effects || []) {
+      if (!fx || this._seenFx.has(fx)) continue;
+      this._seenFx.add(fx);
+      const uid = fx.unitId;
+      if (!uid) continue;
+      const st = this.state.get(uid);
+      if (!st) continue;
+      const hid = fx.heroId;
+      if (hid === 'tank') {
+        if (fx.vfx === 'tank_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.55; }
+        else if (fx.vfx === 'tank_s2_burst' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.65; }
+        else if (fx.vfx === 'tank_ult_leap' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = 0.85; }
+      } else if (hid === 'mage') {
+        if (fx.vfx === 'mage_s1_wave' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.65; }
+        else if (fx.vfx === 'mage_s2_well' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.72; }
+        else if (fx.vfx === 'mage_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 1.4); }
+      }
+    }
+  }
   _state(e, dt, rx = e.x, ry = e.y) {
     let st = this.state.get(e.id);
     if (!st) {
       st = {
         yaw: e.facing || 0, yawVel: 0, walk: (e.id * 1.7) % TAU, stride: ((e.id * 0.27) % 1), move: 0,
-        x: rx, y: ry, atk: -1, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
+        x: rx, y: ry, atk: -1, atkCount: 0, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
         lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0,
+        skill: null, skillT: 0, skillDur: 0.6,
         cape: newCapeState(), capeAngles: null,
         blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
       };
@@ -1260,8 +1615,9 @@ export class Renderer3D extends GLBase {
       const prevYaw = st.yaw;
       st.yaw += angDiff(e.facing || 0, st.yaw) * (1 - Math.exp(-dt * 14));
       st.yawVel = angDiff(st.yaw, prevYaw) / Math.max(dt, 1e-4);
-      if ((e.attackFlash || 0) > st.flash + .05) st.atk = 0; st.flash = e.attackFlash || 0;
+      if ((e.attackFlash || 0) > st.flash + .05) { st.atk = 0; st.atkCount = ((st.atkCount || 0) + 1) % 3; } st.flash = e.attackFlash || 0;
       if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
+      if (st.skill) { st.skillT = (st.skillT || 0) + dt; if (st.skillT >= (st.skillDur || 0.6)) { st.skill = null; st.skillT = 0; } }
       st.gy += (groundY(rx, ry) - st.gy) * (1 - Math.exp(-dt * 16));
       // Hit-flash cooldown gate (0.25s cooldown, 0.16s quadratic decay)
       const hitT = e.lastHitTime ?? -99;
@@ -1336,8 +1692,12 @@ export class Renderer3D extends GLBase {
     const stealth = e.invisibleTimer > 0 || !!vp?.vanished, tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
     const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
+    const activeSkill = !e.alive ? null : (vp?.active && vp.kind === 'dash' && e.heroId === 'tank' ? 's1' : vp?.active && vp.kind === 'leap' && e.heroId === 'tank' ? 'ult' : st.skill);
+    const activeSkillProg = vp?.active && (activeSkill === 's1' || activeSkill === 'ult') ? vp.t : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
     const poseInput = {
-      walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id,
+      walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, atkVariant: st.atkCount || 0,
+      skill: activeSkill, skillProg: activeSkillProg, guard: e.alive && e.heroId === 'tank' && (e.shield || 0) > 0,
+      t: T + e.id,
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
       capeAngles: st.capeAngles, blendState: st.blendState,
