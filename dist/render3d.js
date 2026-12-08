@@ -2,8 +2,8 @@
 // render.js (see CONTRACT.md), so app.js can fall back to it when WebGL2 is unavailable.
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { HEROES, MAP } from './sim.js';
-import { Geo, M, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -11,6 +11,330 @@ export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
 export const HERO_SCREEN_FRACTION = 1 / 10;   // a hero is ~1/10 of the viewport height
 export const SHAKE_DECAY = 2.4;               // trauma/s; aligned with original WL.update (2.4/s)
+// Hit flash & character pose constants (aligned with original s4/YO @1333982, Rm @1118162, Yo @1120702, Wh/jh @1119247).
+export const HIT_FLASH_DURATION = 0.16;
+export const HIT_FLASH_COOLDOWN = 0.25;
+export const HIT_FLASH_BOOST = 0.85;
+export const HIT_FLASH_ADD = 0.10;
+export const DEATH_DURATION = 1.2;
+export const AIRBORNE_PEAK_Y = 2.2;
+const DEG = Math.PI / 180;
+export const GAIT_DEFAULTS = {
+  stride: 2.6, stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.07,
+  lean: 12 * DEG, sway: 0.03, twist: 9 * DEG, arm: 38 * DEG, elbow: 70 * DEG,
+};
+export const HERO_GAIT = {
+  tank:     { ...GAIT_DEFAULTS, stride: 2.9,  stance: 0.44, lift: 0.22, bob: 0.065, drop: 0.07, lean: 11 * DEG, sway: 0.055, twist: 7 * DEG,  arm: 18 * DEG, armLScale: 0.35, elbow: 55 * DEG },
+  fighter:  { ...GAIT_DEFAULTS, stride: 2.75, stance: 0.38, lift: 0.25, bob: 0.058, drop: 0.075, lean: 14 * DEG, sway: 0.048, twist: 12 * DEG, arm: 34 * DEG, armLScale: 0.75, elbow: 65 * DEG },
+  mage:     { ...GAIT_DEFAULTS, stride: 2.1,  stance: 0.40, lift: 0.14, bob: 0.028, drop: 0.04,  lean: 10 * DEG, sway: 0.020, twist: 4 * DEG,  arm: 20 * DEG, armLScale: 0.25, elbow: 60 * DEG },
+  marksman: { ...GAIT_DEFAULTS, stride: 2.8,  stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.065, lean: 14 * DEG, sway: 0.030, twist: 10 * DEG, arm: 34 * DEG, armLScale: 0.22, elbow: 68 * DEG },
+  assassin: { ...GAIT_DEFAULTS, stride: 3.0,  stance: 0.32, lift: 0.30, bob: 0.042, drop: 0.12,  lean: 22 * DEG, sway: 0.026, twist: 11 * DEG, arm: 28 * DEG, armLScale: 0.70, elbow: 78 * DEG },
+};
+// Per-hero smoothstep SLERP transition durations (0.05s..0.20s; original class of @1323392).
+export const HERO_POSE_BLEND = {
+  tank:     { default: 0.18, attack: 0.14, stunned: 0.10, airborne: 0.08, dead: 0.10 },
+  fighter:  { default: 0.15, attack: 0.10, stunned: 0.09, airborne: 0.08, dead: 0.10 },
+  mage:     { default: 0.16, attack: 0.12, stunned: 0.10, airborne: 0.08, dead: 0.12 },
+  marksman: { default: 0.13, attack: 0.08, stunned: 0.09, airborne: 0.07, dead: 0.10 },
+  assassin: { default: 0.10, attack: 0.06, stunned: 0.08, airborne: 0.06, dead: 0.09 },
+};
+export function heroBlendDuration(heroId, nextAction) {
+  const b = HERO_POSE_BLEND[heroId] || HERO_POSE_BLEND.fighter;
+  return clamp(b[nextAction] ?? b.default, 0.05, 0.20);
+}
+/** Quadratic hit-flash decay (1 at t=0 -> 0 at t=0.16s). */
+export function computeHitFlash(elapsed, duration = HIT_FLASH_DURATION) {
+  if (!(elapsed >= 0) || elapsed >= duration) return 0;
+  const u = 1 - elapsed / duration;
+  return u * u;
+}
+/** Distance-driven stride phase advancement (prevents foot sliding; original lB @1342095). */
+export function advanceStride(st, dist, defStride = GAIT_DEFAULTS.stride, worldScale = 1) {
+  const stepLen = Math.max(0.1, defStride * worldScale);
+  st.stride = ((st.stride || 0) + Math.max(0, dist) / stepLen) % 1;
+  st.walk = st.stride * TAU;
+  return st.stride;
+}
+/** Exact 2-bone analytical leg IK in the Y-Z plane (fixed thigh/shin lengths L1/L2, feet grounded at y=0, shin bends backward +rotX). */
+export function solveLegIK2D(hipY, kneeY, targetZ, targetY, hipOffsetY = 0) {
+  const L1 = Math.max(0.05, hipY - kneeY), L2 = Math.max(0.05, kneeY);
+  const curHipY = hipY + hipOffsetY;
+  const dz = targetZ, dy = curHipY - targetY;
+  const dist = clamp(Math.hypot(dz, dy), 0.10, (L1 + L2) * 0.996);
+  const cosKnee = clamp((L1 * L1 + L2 * L2 - dist * dist) / (2 * L1 * L2), -1, 1);
+  const kneeFlex = Math.PI - Math.acos(cosKnee);
+  const cosAlpha = clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
+  const alpha = Math.acos(cosAlpha);
+  const baseAng = Math.atan2(dz, dy);
+  const thighRx = -(baseAng + alpha);
+  const shinRx = kneeFlex;
+  const ky = curHipY - L1 * Math.cos(-thighRx), kz = L1 * Math.sin(-thighRx);
+  const sAng = -(thighRx + shinRx);
+  const footY = ky - L2 * Math.cos(sAng), footZ = kz + L2 * Math.sin(sAng);
+  return { thighRx, shinRx, kneeFlex, footY, footZ };
+}
+/** 2-segment angular-velocity damped cape/ribbon follower (cape1 & cape2 follow cape0 with lag). */
+export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0) {
+  const h = clamp(dt || 0, 0, 0.05);
+  const b0 = Math.sin(t * 2.3 + phase) * 0.035 + Math.sin(t * 5.7 + phase * 1.7) * 0.015;
+  const b1 = Math.sin(t * 2.3 + phase - 0.85) * 0.05 + Math.sin(t * 5.7 + phase * 1.7 - 1.1) * 0.022;
+  const b2 = Math.sin(t * 2.3 + phase - 1.7) * 0.065 + Math.sin(t * 5.7 + phase * 1.7 - 2.1) * 0.03;
+  const rx0 = clamp(0.08 + move * 0.24 + b0, -0.04, 0.55);
+  const rz0 = clamp(-yawVel * 0.04, -0.25, 0.25);
+  const tgtRx1 = clamp(0.06 + move * 0.34 + b1, -0.04, 0.72);
+  const tgtRz1 = clamp(-yawVel * 0.09 + Math.sin(t * 1.9 + phase) * 0.02, -0.45, 0.45);
+  if (h > 0) {
+    // Segment 1 (cape1): stiffer & faster response
+    cs.vx1 += (38 * (tgtRx1 - cs.rx1) - 9.0 * cs.vx1) * h;
+    cs.rx1 = clamp(cs.rx1 + cs.vx1 * h, -0.06, 0.85);
+    cs.vz1 += (34 * (tgtRz1 - cs.rz1) - 8.5 * cs.vz1) * h;
+    cs.rz1 = clamp(cs.rz1 + cs.vz1 * h, -0.55, 0.55);
+    // Segment 2 (cape2): softer spring-damper following segment 1 for secondary wave lag
+    const tgtRx2 = clamp(cs.rx1 * 0.65 + move * 0.16 + b2, -0.05, 0.78);
+    const tgtRz2 = clamp(cs.rz1 * 0.75 - yawVel * 0.07, -0.55, 0.55);
+    cs.vx2 += (24 * (tgtRx2 - cs.rx2) - 7.0 * cs.vx2) * h;
+    cs.rx2 = clamp(cs.rx2 + cs.vx2 * h, -0.06, 0.90);
+    cs.vz2 += (22 * (tgtRz2 - cs.rz2) - 6.8 * cs.vz2) * h;
+    cs.rz2 = clamp(cs.rz2 + cs.vz2 * h, -0.60, 0.60);
+  }
+  return { cape0: [rx0, 0, rz0], cape1: [cs.rx1, 0, cs.rz1], cape2: [cs.rx2, 0, cs.rz2] };
+}
+export function newCapeState() { return { rx1: 0.08, vx1: 0, rz1: 0, vz1: 0, rx2: 0.06, vx2: 0, rz2: 0, vz2: 0 }; }
+
+function emptyPose() {
+  const joints = {};
+  for (const name of HERO_JOINTS) joints[name] = [0, 0, 0];
+  return { joints, hipsOffset: [0, 0, 0], liftY: 0, action: 'idle' };
+}
+function poseToQuats(pose) {
+  const quats = {};
+  for (const name of HERO_JOINTS) {
+    const r = pose.joints[name] || [0, 0, 0];
+    quats[name] = Q.fromEuler(r[0], r[1], r[2]);
+  }
+  return { quats, hipsOffset: [...pose.hipsOffset], liftY: pose.liftY || 0, action: pose.action };
+}
+/** Smoothstep quaternion SLERP blend between two hero poses. */
+export function blendHeroPose(fromQ, toQ, alpha) {
+  const u = smooth(0, 1, alpha);
+  const quats = {};
+  for (const name of HERO_JOINTS) quats[name] = Q.slerp(fromQ.quats[name], toQ.quats[name], u);
+  const hipsOffset = [
+    lerp(fromQ.hipsOffset[0], toQ.hipsOffset[0], u),
+    lerp(fromQ.hipsOffset[1], toQ.hipsOffset[1], u),
+    lerp(fromQ.hipsOffset[2], toQ.hipsOffset[2], u),
+  ];
+  return { quats, hipsOffset, liftY: lerp(fromQ.liftY || 0, toQ.liftY || 0, u), action: toQ.action };
+}
+
+/** Universal 16-joint hero pose evaluator: breathing idle, knee-bend gait, attack, stunned, airborne, 1.2s death. */
+export function evaluateHeroPose(model, st) {
+  const pose = emptyPose();
+  const J = pose.joints;
+  const spec = model.spec || HERO_SPECS[model.id] || HERO_SPECS.fighter;
+  const style = model.style || {};
+  const heroId = model.id || 'fighter';
+  const g = HERO_GAIT[heroId] || GAIT_DEFAULTS;
+  const t = st.t || 0;
+  const move = clamp(st.move || 0, 0, 1);
+  const stride = ((st.stride ?? ((st.walk || 0) / TAU)) % 1 + 1) % 1;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+
+  // Cape chain angles (if pre-stepped in st.capeAngles, otherwise gentle default)
+  const ca = st.capeAngles || { cape0: [0.08 + move * 0.2, 0, 0], cape1: [0.08 + move * 0.25, 0, 0], cape2: [0.06 + move * 0.2, 0, 0] };
+  J.cape0 = [...ca.cape0]; J.cape1 = [...ca.cape1]; J.cape2 = [...ca.cape2];
+
+  // ---- 1. 1.2s 3-stage kneel-to-lie-flat death animation (original @1119750) ----
+  if (st.dead > 0 || st.action === 'dead') {
+    pose.action = 'dead';
+    const p = clamp((st.dead || 0) / DEATH_DURATION, 0, 1);
+    const s1 = smooth(0.0, 0.40, p);  // kneel drop
+    const s2 = smooth(0.40, 0.78, p); // collapse back to flat
+    const s3 = smooth(0.78, 1.0, p);  // settle on ground
+    const kneelDrop = -(hipY - kneeY * 0.84);
+    const lieDrop = -(hipY - 0.17);
+    pose.hipsOffset[1] = lerp(lerp(0, kneelDrop, s1), lieDrop, s2);
+    J.hips[0] = lerp(0, -84 * DEG, s2);
+    J.torso[0] = lerp(lerp(0, 26 * DEG, s1), 4 * DEG, s2);
+    J.head[0] = lerp(lerp(0, 22 * DEG, s1), -6 * DEG, s2);
+    J.head[1] = 18 * DEG * s3;
+    J.head[2] = 10 * DEG * s3;
+    J.thighL[0] = lerp(lerp(0, -18 * DEG, s1), 12 * DEG, s2);
+    J.thighR[0] = lerp(lerp(0, -16 * DEG, s1), 16 * DEG, s2);
+    J.shinL[0] = lerp(lerp(0, 108 * DEG, s1), 36 * DEG, s2);
+    J.shinR[0] = lerp(lerp(0, 104 * DEG, s1), 22 * DEG, s2);
+    J.armL[0] = lerp(lerp(0, 12 * DEG, s1), -10 * DEG, s2);
+    J.armR[0] = lerp(lerp(0, 16 * DEG, s1), -6 * DEG, s2);
+    J.armL[2] = -42 * DEG * s2;
+    J.armR[2] = 48 * DEG * s2;
+    J.foreL[0] = lerp(-24 * DEG, -15 * DEG, s3);
+    J.foreR[0] = lerp(-28 * DEG, -14 * DEG, s3);
+    J.cape0[0] = lerp(0.08, -0.15, s2); J.cape1[0] = 0.04; J.cape2[0] = 0.02;
+    return pose;
+  }
+
+  // ---- 2. Airborne knockup pose (-24 deg lean-back + flung limbs + 2.2m parabola @1341440) ----
+  if ((st.airborne || 0) > 0 || st.action === 'airborne') {
+    pose.action = 'airborne';
+    const prog = clamp(st.airborneProg ?? 0.5, 0, 1);
+    pose.liftY = 4 * AIRBORNE_PEAK_Y * prog * (1 - prog);
+    const flail = Math.sin(t * 11);
+    J.hips[0] = -10 * DEG;
+    J.torso[0] = -24 * DEG;
+    J.head[0] = -14 * DEG;
+    J.armL[0] = -36 * DEG + flail * 10 * DEG;
+    J.armR[0] = -32 * DEG - flail * 10 * DEG;
+    J.armL[2] = -58 * DEG;
+    J.armR[2] = 58 * DEG;
+    J.foreL[0] = -28 * DEG;
+    J.foreR[0] = -26 * DEG;
+    J.thighL[0] = -28 * DEG + flail * 8 * DEG;
+    J.thighR[0] = 18 * DEG - flail * 8 * DEG;
+    J.shinL[0] = 46 * DEG;
+    J.shinR[0] = 32 * DEG;
+    J.cape0[0] = 0.50; J.cape1[0] = 0.45; J.cape2[0] = 0.40;
+    return pose;
+  }
+
+  // ---- 3. Stunned crouch (12% leg drop) + hunched back + 5.2 rad/s dizzy sway (Wh/jh @1119247) ----
+  if (st.stunned || st.action === 'stunned') {
+    pose.action = 'stunned';
+    const crouchY = -0.12 * hipY;
+    const swX = Math.sin(t * 5.2), swZ = Math.cos(t * 5.2);
+    pose.hipsOffset[1] = crouchY;
+    J.hips[0] = swX * 4 * DEG;
+    J.hips[2] = swZ * 5 * DEG;
+    J.torso[0] = 22 * DEG + swX * 3 * DEG;
+    J.torso[2] = swZ * 3 * DEG;
+    J.head[0] = 12 * DEG + Math.sin(t * 5.2 + 0.7) * 6 * DEG;
+    J.head[2] = Math.cos(t * 5.2 + 0.7) * 8 * DEG;
+    const ikL = solveLegIK2D(hipY, kneeY, 0.04, 0, crouchY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.04, 0, crouchY);
+    J.thighL[0] = ikL.thighRx; J.shinL[0] = ikL.shinRx;
+    J.thighR[0] = ikR.thighRx; J.shinR[0] = ikR.shinRx;
+    J.armL[0] = -18 * DEG + swX * 6 * DEG; J.armL[2] = -14 * DEG;
+    J.armR[0] = -14 * DEG - swX * 6 * DEG; J.armR[2] = 14 * DEG;
+    J.foreL[0] = -52 * DEG; J.foreR[0] = -48 * DEG;
+    return pose;
+  }
+
+  // ---- 4. Breathing Idle (Yo @1120702: 2.1 rad/s chest ±1.4°, spine ±0.6°, hip ±0.006, head ∓0.8° + 0.7 rad/s ±3°, arms ±1.2°) ----
+  const bFreq = heroId === 'tank' ? 2.1 * 0.75 : 2.1;
+  const bAmp = heroId === 'tank' ? 1.5 : heroId === 'assassin' ? 0.75 : 1.0;
+  const br = Math.sin(t * bFreq);
+  const idleHipY = br * 0.006 * bAmp - (heroId === 'assassin' ? 0.04 : 0);
+  const idleSpineRx = br * 0.6 * DEG * bAmp;
+  const idleChestRx = br * 1.4 * DEG * bAmp + (heroId === 'assassin' ? 6 * DEG : 0);
+  const idleHeadRx = -br * 0.8 * DEG * bAmp;
+  const idleHeadRy = Math.sin(t * 0.7) * 3.0 * DEG;
+  const idleArmAbd = br * 1.2 * DEG * bAmp;
+  const idleElb = -(style.elbowBase ?? 0.35);
+
+  let hipOffX = 0, hipOffY = idleHipY;
+  let hipsRx = idleSpineRx, hipsRy = 0;
+  let torsoRx = idleChestRx, torsoRy = 0;
+  let headRx = idleHeadRx, headRy = idleHeadRy;
+  let thighLRx = 0, shinLRx = 0, thighRRx = 0, shinRRx = 0;
+  if (heroId === 'assassin') {
+    const ik = solveLegIK2D(hipY, kneeY, 0, 0, idleHipY);
+    thighLRx = thighRRx = ik.thighRx; shinLRx = shinRRx = ik.shinRx;
+  }
+  let armLRx = style.armLBase ?? 0, armRRx = style.armBase ?? 0;
+  let armLRz = -idleArmAbd - 0.05, armRRz = idleArmAbd + 0.05;
+  let foreLRx = idleElb, foreRRx = idleElb;
+  let wepLRx = 0, wepRRx = 0;
+
+  // ---- 5. Distance-Driven Knee-Bend Gait (Rm/Mf @1118162, 1118607) ----
+  if (move > 0.005) {
+    const legTarget = (u) => {
+      const zAmp = Math.min(0.36, g.stride * 0.115);
+      if (u < g.stance) {
+        const s = u / g.stance;
+        return { z: lerp(zAmp, -zAmp, s), y: 0 };
+      }
+      const s = (u - g.stance) / (1 - g.stance);
+      return { z: -Math.cos(s * Math.PI) * zAmp, y: g.lift * Math.sin(s * Math.PI) };
+    };
+    const runHipY = -g.drop + g.bob * Math.cos(stride * 2 * TAU);
+    const runSway = g.sway * Math.sin(stride * TAU);
+    const fL = legTarget(stride), fR = legTarget((stride + 0.5) % 1);
+    const ikL = solveLegIK2D(hipY, kneeY, fL.z, fL.y, runHipY);
+    const ikR = solveLegIK2D(hipY, kneeY, fR.z, fR.y, runHipY);
+    const sw = Math.sin(stride * TAU);
+
+    hipOffX = lerp(0, runSway, move);
+    hipOffY = lerp(idleHipY, runHipY, move);
+    hipsRx = lerp(idleSpineRx, g.lean * 0.35, move);
+    hipsRy = lerp(0, g.twist * 0.4 * sw, move);
+    torsoRx = lerp(idleChestRx, g.lean * 0.65, move);
+    torsoRy = lerp(0, -g.twist * sw, move);
+    headRx = lerp(idleHeadRx, -g.lean * 0.55 + Math.sin(stride * 2 * TAU) * 2 * DEG, move);
+    headRy = lerp(idleHeadRy, g.twist * 0.5 * sw, move);
+    thighLRx = lerp(thighLRx, ikL.thighRx, move);
+    shinLRx = lerp(shinLRx, ikL.shinRx, move);
+    thighRRx = lerp(thighRRx, ikR.thighRx, move);
+    shinRRx = lerp(shinRRx, ikR.shinRx, move);
+
+    const armLMult = g.armLScale ?? 1.0;
+    const runArmL = (style.armLBase ?? 0) - sw * g.arm * armLMult;
+    const runArmR = (style.armBase ?? 0) + sw * g.arm;
+    armLRx = lerp(armLRx, runArmL, move);
+    armRRx = lerp(armRRx, runArmR, move);
+    foreLRx = lerp(foreLRx, -(g.elbow * (0.65 + 0.35 * Math.max(0, -sw))), move);
+    foreRRx = lerp(foreRRx, -(g.elbow * (0.65 + 0.35 * Math.max(0, sw))), move);
+    if (style.twoHanded) { armLRx = armRRx; foreLRx = foreRRx; }
+  }
+
+  // ---- 6. Attack Overlay on 16-Joint Skeleton (windup hold + fast release + bent elbows + wrist flick) ----
+  const phase = st.atk ?? -1;
+  if (phase >= 0) {
+    pose.action = 'attack';
+    const a = style.hero ? (phase < .24 ? phase / .24 * .30 : phase < .43 ? .30 : .30 + .70 * (phase - .43) / .57) : phase;
+    const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
+    torsoRx += -.10 * smooth(0, .25, phase) + .34 * smooth(.43, .56, phase) - .36 * smooth(.56, .73, phase) + .12 * smooth(.73, 1, phase);
+    if (style.attack === 'swing') {
+      armRRx = a < .32 ? k(0, .32, armRRx, -2.55) : a < .62 ? k(.32, .62, -2.55, -.25) : k(.62, 1, -.25, armRRx);
+      foreRRx = a < .32 ? k(0, .32, foreRRx, -0.95) : a < .62 ? k(.32, .62, -0.95, -0.22) : k(.62, 1, -0.22, foreRRx);
+      wepRRx = a < .32 ? k(0, .32, 0, -0.35) : a < .62 ? k(.32, .62, -0.35, 0.45) : k(.62, 1, 0.45, 0);
+      torsoRy += a < .32 ? k(0, .32, 0, -.38) : a < .62 ? k(.32, .62, -.38, .34) : k(.62, 1, .34, 0);
+      if (style.twoHanded) { armLRx = armRRx; foreLRx = foreRRx; }
+    } else if (style.attack === 'stab') {
+      armRRx = a < .3 ? k(0, .3, armRRx, .35) : a < .55 ? k(.3, .55, .35, -1.48) : k(.55, 1, -1.48, armRRx);
+      foreRRx = a < .3 ? k(0, .3, foreRRx, -1.05) : a < .55 ? k(.3, .55, -1.05, -0.18) : k(.55, 1, -0.18, foreRRx);
+      if (style.dual) {
+        armLRx = a < .5 ? k(.2, .5, armLRx, -1.42) : k(.5, 1, -1.42, armLRx);
+        foreLRx = a < .5 ? k(.2, .5, foreLRx, -0.25) : k(.5, 1, -0.25, foreLRx);
+      }
+      torsoRy += Math.sin(a * Math.PI) * .30;
+    } else if (style.attack === 'cast') {
+      const up = Math.sin(a * Math.PI);
+      armRRx = lerp(armRRx, -2.15, up); foreRRx = lerp(foreRRx, -0.45, up);
+      armLRx = lerp(armLRx, -1.05, up * .55); foreLRx = lerp(foreLRx, -0.65, up * .55);
+      wepLRx = up * 0.25;
+    } else if (style.attack === 'shoot') {
+      const draw = smooth(0, .25, a) * (1 - smooth(.8, 1, a));
+      armLRx = lerp(armLRx, -1.52, draw); foreLRx = lerp(foreLRx, -0.12, draw);
+      armRRx = a < .45 ? k(0, .45, armRRx, -1.45) : k(.45, 1, -.85, armRRx);
+      foreRRx = a < .45 ? k(0, .45, foreRRx, -1.25) : k(.45, 1, -0.4, foreRRx);
+      torsoRy += -.52 * Math.sin(a * Math.PI);
+      headRy += .45 * Math.sin(a * Math.PI);
+    }
+  } else {
+    pose.action = move > 0.12 ? 'run' : 'idle';
+  }
+
+  pose.hipsOffset[0] = hipOffX;
+  pose.hipsOffset[1] = hipOffY;
+  J.hips = [hipsRx, hipsRy, 0];
+  J.torso = [torsoRx, torsoRy, 0];
+  J.head = [headRx, headRy, 0];
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = [armLRx, 0, armLRz]; J.foreL = [foreLRx, 0, 0]; J.weaponL = [wepLRx, 0, 0];
+  J.armR = [armRRx, 0, armRRz]; J.foreR = [foreRRx, 0, 0]; J.weaponR = [wepRRx, 0, 0];
+  return pose;
+}
+
 const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, MINION_SCALE = .62, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
 const HERO_COLOR = Object.fromEntries(HEROES.map(h => [h.id, h.color]));
 const pt = p => [p.x, p.y];
@@ -64,45 +388,133 @@ export function groundY(x, y) {
   return h;
 }
 
+const MESH_UNIFORMS = ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
+const OUTLINE_UNIFORMS = ['uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
+const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
+
 // Shared GL plumbing for the battlefield renderer and the hero-select stage.
 class GLBase {
   constructor(canvas, attrs) {
     this.canvas = canvas;
     const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
     if (!gl) throw new Error('WebGL2 unavailable');
-    this.meshP = program(gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport']);
+    this.meshP = program(gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
+    this.outlineP = program(gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
+    this.outlineEnabled = true;
+    this.outlinePx = OUTLINE_DEFAULTS.px;
+    this.projY = 1 / Math.tan(CAMERA_FOV / 2);
     this.rootMatrix = M.ident(); this.bodyMatrix = M.ident(); this.partMatrix = M.ident();
+    this._rotBuf = M.ident(); this._localBuf = M.ident(); this._offBuf = M.ident();
+    this._jointMats = Object.fromEntries(HERO_JOINTS.map(j => [j, new Float32Array(16)]));
     this.view = M.ident(); this.ivp = M.ident();
     this.models = new Map(); this.vp = M.ident(); this.eye = [0, 10, 10];
   }
-  _model(key, build) {
+  _model(key, build, { outline = false } = {}) {
     let m = this.models.get(key);
-    if (!m) { const src = build(); m = { ...src, meshes: Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g) : null])) }; m.drawCalls = Object.values(m.meshes).filter(Boolean).length; this.models.set(key, m); }
+    if (!m) {
+      const src = build();
+      m = { ...src, hasOutline: outline, meshes: Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null])) };
+      m.drawCalls = Object.values(m.meshes).filter(Boolean).length;
+      this.models.set(key, m);
+    }
     return m;
   }
   _useMesh(mode = 0) {
     const gl = this.gl, P = this.meshP; gl.useProgram(P.p); gl.uniformMatrix4fv(P.u.uVP, false, this.vp); gl.uniform3fv(P.u.uEye, this.eye); gl.uniform1i(P.u.uMode, mode);
-    gl.uniform1f(P.u.uTime,this.clock); gl.uniform2f(P.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight);
+    gl.uniform1f(P.u.uTime, this.clock); gl.uniform2f(P.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform4f(P.u.uTint, 1, 1, 1, 1); gl.uniform3f(P.u.uAdd, 0, 0, 0);
+    gl.uniform3f(P.u.uTeamCol, 0.25, 0.56, 1.0); gl.uniform1f(P.u.uTeamMix, 0.0); gl.uniform1f(P.u.uFlash, 0.0);
   }
-  _draw(m, matrix, tint, add) {
+  _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0) {
     if (!m) return; const gl = this.gl, u = this.meshP.u;
     gl.uniformMatrix4fv(u.uM, false, matrix); gl.uniform4fv(u.uTint, tint || WHITE); gl.uniform3fv(u.uAdd, add || ZERO);
+    gl.uniform1f(u.uFlash, flash || 0); gl.uniform1f(u.uTeamMix, teamMix || 0);
+    if (teamCol) gl.uniform3f(u.uTeamCol, teamCol[0], teamCol[1], teamCol[2]);
     gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count);
   }
-  _drawJoint(mesh, body, pivot, rotation, tint, add) {
+  _drawJoint(meshObj, body, pivot, rotation, tint, add) {
     const part = M.pivot(pivot, rotation, this.partMatrix);
-    this._draw(mesh, M.mul(body, part, part), tint, add);
+    this._draw(meshObj, M.mul(body, part, part), tint, add);
+  }
+  // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
+  _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
+    const targetPose = evaluateHeroPose(model, st);
+    const targetQ = poseToQuats(targetPose);
+    let finalQ = targetQ;
+    if (st.blendState) {
+      const bs = st.blendState;
+      if (bs.curPose && bs.action !== targetPose.action) {
+        bs.fromPose = bs.curPose;
+        bs.blendDur = heroBlendDuration(model.id, targetPose.action);
+        bs.blendT = 0;
+        bs.action = targetPose.action;
+      } else if (!bs.action) {
+        bs.action = targetPose.action;
+      }
+      if (bs.fromPose && bs.blendT < 1) {
+        finalQ = blendHeroPose(bs.fromPose, targetQ, bs.blendT);
+      }
+      bs.curPose = finalQ;
+    }
+    const P = model.pivots, parents = model.parents, G = model.meshes, W = this._jointMats;
+    const rot = this._rotBuf, loc = this._localBuf, off = this._offBuf;
+    const ho = finalQ.hipsOffset;
+    for (const j of model.joints) {
+      const p = parents[j], piv = P[j];
+      Q.toMat4(finalQ.quats[j], rot);
+      M.pivot(piv, rot, loc);
+      if (j === 'hips' && (ho[0] || ho[1] || ho[2])) {
+        M.mul(M.translate(ho[0], ho[1], ho[2], off), loc, loc);
+      }
+      if (p) M.mul(W[p], loc, W[j]);
+      else M.mul(root, loc, W[j]);
+    }
+    let calls = 0;
+    const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
+    // Pass 1: shaded cel/material pass
+    for (const j of model.joints) {
+      const mj = G[j]; if (!mj) continue;
+      this._draw(mj, W[j], tint, add, flash, tc, teamMix);
+      calls++;
+    }
+    // Pass 2: backface-extruded screen-constant pixel outline pass
+    if (allowOutline && this.outlineEnabled && this.outlinePx > 0.001 && model.hasOutline) {
+      const gl = this.gl, O = this.outlineP, u = O.u;
+      gl.useProgram(O.p);
+      gl.uniformMatrix4fv(u.uVP, false, this.vp);
+      gl.uniform2f(u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.uniform1f(u.uProjY, this.projY);
+      gl.uniform1f(u.uOutlinePx, this.outlinePx);
+      gl.uniform3fv(u.uEye, this.eye);
+      gl.uniform3fv(u.uOutlineCol, OUTLINE_COLOR);
+      gl.uniform4fv(u.uTint, tint || WHITE);
+      gl.uniform3fv(u.uAdd, add || ZERO);
+      gl.uniform3f(u.uTeamCol, tc[0], tc[1], tc[2]);
+      gl.uniform1f(u.uTeamMix, teamMix || 0);
+      gl.uniform1f(u.uFlash, flash || 0);
+      gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT);
+      for (const j of model.joints) {
+        const mj = G[j]; if (!mj || !mj.hasOutline) continue;
+        gl.uniformMatrix4fv(u.uM, false, W[j]);
+        gl.bindVertexArray(mj.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, mj.count);
+        calls++;
+      }
+      gl.disable(gl.CULL_FACE); gl.cullFace(gl.BACK);
+      this._useMesh(0);
+    }
+    return calls;
   }
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
-  _drawModel(model, root, st, tint, add) {
+  _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
+    if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline);
     const P = model.pivots, G = model.meshes, s = model.style || {}, sw = Math.sin(st.walk) * st.move, phase = st.atk;
     // Hold the fully wound pose, then release quickly through contact.
     const a = s.hero && phase >= 0 ? (phase < .24 ? phase/.24*.30 : phase < .43 ? .30 : .30+.70*(phase-.43)/.57) : phase;
     const r = this.bodyMatrix, part = this.partMatrix;
     if (s.cart) {
       const rec = a >= 0 ? Math.sin(a * Math.PI) * -.25 : 0; M.mul(root, M.translate(0, 0, rec, part), r);
-      this._draw(G.body, r, tint, add); this._draw(G.wheels, r, tint, add); return;
+      this._draw(G.body, r, tint, add); this._draw(G.wheels, r, tint, add); return 2;
     }
     if (s.beast) {
       const lunge = a >= 0 ? Math.sin(a * Math.PI) : 0;
@@ -112,7 +524,7 @@ class GLBase {
       this._drawJoint(G.legFL, r, P.legFL, M.rotX(sw * .7, part), tint, add); this._drawJoint(G.legBR, r, P.legBR, M.rotX(sw * .7, part), tint, add);
       this._drawJoint(G.legFR, r, P.legFR, M.rotX(-sw * .7, part), tint, add); this._drawJoint(G.legBL, r, P.legBL, M.rotX(-sw * .7, part), tint, add);
       if (G.wingL) { const f = Math.sin(st.t * 9) * .55 + .15; this._drawJoint(G.wingL, r, P.wingL, M.rotZ(-f, part), tint, add); this._drawJoint(G.wingR, r, P.wingR, M.rotZ(f, part), tint, add); }
-      return;
+      return model.drawCalls;
     }
     let aR = (s.armBase ?? 0) + sw * .22, aL = (s.armLBase ?? 0) - sw * (s.shield ? .15 : .5), twist = 0, bodyLean = st.move * .1;
     if (s.twoHanded) aL = aR;
@@ -134,8 +546,16 @@ class GLBase {
     this._drawJoint(G.armL, r, P.armL, M.rotX(aL, part), tint, add);
     this._drawJoint(G.armR, r, P.armR, M.rotX(aR, part), tint, add);
     if (G.cape) this._drawJoint(G.cape, r, P.cape, M.rotX(.1 + st.move * .45 + Math.sin(st.t * 3.1 + st.walk * .5) * (.04 + st.move * .06), part), tint, add);
+    return model.drawCalls;
   }
-  _hero(id) { return this._model('hero:' + id, () => { const model=(HERO_BUILDERS[id] || HERO_BUILDERS.fighter)(); model.style.hero=true; return model; }); }
+  _hero(id, team = 'blue') {
+    const tKey = team || 'blue';
+    return this._model(`hero:${id}:${tKey}`, () => {
+      const model = (HERO_BUILDERS[id] || HERO_BUILDERS.fighter)(tKey);
+      model.style.hero = true;
+      return model;
+    }, { outline: true });
+  }
 }
 const WHITE = new Float32Array([1, 1, 1, 1]), ZERO = new Float32Array([0, 0, 0]);
 
@@ -460,7 +880,7 @@ export class Renderer3D extends GLBase {
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport']); this._init(); this.lost = false; });
+    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS); this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS); this._init(); this.lost = false; });
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
   }
   _init() {
@@ -554,6 +974,7 @@ export class Renderer3D extends GLBase {
     const aspect = this.width / this.height, span = HERO_HEIGHT * Math.cos(CAMERA_PITCH) / HERO_SCREEN_FRACTION; // view height at the hero, perpendicular to the view axis
     // keep at least ~15 world units visible across narrow (portrait) screens
     this.proj = M.perspective(CAMERA_FOV, aspect, 1, 160);
+    this.projY = this.proj[5];
     // solve the distance at which a hero (feet to crest) covers exactly the target fraction, perspective included
     const savedOffset = this.cameraShake.offset;
     this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
@@ -814,26 +1235,71 @@ export class Renderer3D extends GLBase {
   }
   _state(e, dt, rx = e.x, ry = e.y) {
     let st = this.state.get(e.id);
-    if (!st) { st = { yaw: e.facing || 0, walk: (e.id * 1.7) % TAU, move: 0, x: rx, y: ry, atk: -1, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry) }; this.state.set(e.id, st); }
+    if (!st) {
+      st = {
+        yaw: e.facing || 0, yawVel: 0, walk: (e.id * 1.7) % TAU, stride: ((e.id * 0.27) % 1), move: 0,
+        x: rx, y: ry, atk: -1, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
+        lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0,
+        cape: newCapeState(), capeAngles: null,
+        blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
+      };
+      this.state.set(e.id, st);
+    }
     if (dt > 0) {
       const d = Math.hypot(rx - st.x, ry - st.y), speed = d / dt, teleported = d > 3; st.x = rx; st.y = ry;
       const isPlayer = e.id === this.playerId;
       const moving = isPlayer ? updateLocomotion(st, speed, dt, e.alive, teleported) : e.alive && !teleported && speed > .6;
       if (!isPlayer) st.move += ((moving ? 1 : 0) - st.move) * (1 - Math.exp(-dt * 12));
-      if (moving) st.walk += Math.min(speed, 12) * dt * 1.75;
+      if (e.type === 'hero') {
+        const g = HERO_GAIT[e.heroId] || GAIT_DEFAULTS;
+        const ws = HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldScale : HERO_SCALE;
+        if (moving && !teleported) advanceStride(st, Math.min(d, 12 * dt), g.stride, ws);
+      } else if (moving) {
+        st.walk += Math.min(speed, 12) * dt * 1.75;
+      }
+      const prevYaw = st.yaw;
       st.yaw += angDiff(e.facing || 0, st.yaw) * (1 - Math.exp(-dt * 14));
+      st.yawVel = angDiff(st.yaw, prevYaw) / Math.max(dt, 1e-4);
       if ((e.attackFlash || 0) > st.flash + .05) st.atk = 0; st.flash = e.attackFlash || 0;
       if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
       st.gy += (groundY(rx, ry) - st.gy) * (1 - Math.exp(-dt * 16));
-      if (!e.alive && e.type !== 'tower' && e.type !== 'core') { st.dead += dt; st.fade = 1 - smooth(e.type === 'hero' ? 1.3 : .35, e.type === 'hero' ? 2.1 : .6, st.dead); st.hidden = st.fade <= .01; }
-      else { st.dead = 0; st.fade = 1; st.hidden = false; }
+      // Hit-flash cooldown gate (0.25s cooldown, 0.16s quadratic decay)
+      const hitT = e.lastHitTime ?? -99;
+      if (hitT !== st.lastSeenHit) {
+        if (hitT - st.lastFlashStart >= HIT_FLASH_COOLDOWN || hitT < st.lastFlashStart) st.lastFlashStart = hitT;
+        st.lastSeenHit = hitT;
+      }
+      // Airborne knockup arc progression
+      if (e.airborneTimer > 0 && e.alive) {
+        st.airborneDur = Math.max(st.airborneDur || 0, e.airborneTimer);
+        st.airborneProg = clamp(1 - e.airborneTimer / Math.max(0.05, st.airborneDur), 0, 1);
+      } else {
+        st.airborneDur = 0; st.airborneProg = 0;
+      }
+      // Pose blend progress & 2-segment damped cape chain update
+      if (st.blendState.blendT < 1) st.blendState.blendT = Math.min(1, st.blendState.blendT + dt / Math.max(0.05, st.blendState.blendDur));
+      if (e.type === 'hero') st.capeAngles = stepCapeChain(st.cape, dt, e.alive ? st.move : 0, st.yawVel, this.clock + e.id, e.id * 0.9);
+      if (!e.alive && e.type !== 'tower' && e.type !== 'core') {
+        st.dead += dt;
+        st.fade = 1 - smooth(e.type === 'hero' ? 1.8 : .35, e.type === 'hero' ? 2.6 : .6, st.dead);
+        st.hidden = st.fade <= .01;
+      } else {
+        st.dead = 0; st.fade = 1; st.hidden = false;
+      }
     } else {
       st.x = rx; st.y = ry; st.gy = groundY(rx, ry);
+      const hitT = e.lastHitTime ?? -99;
+      if (hitT !== st.lastSeenHit) {
+        if (hitT - st.lastFlashStart >= HIT_FLASH_COOLDOWN || hitT < st.lastFlashStart) st.lastFlashStart = hitT;
+        st.lastSeenHit = hitT;
+      }
     }
     return st;
   }
   _unit(e, st, p, T, fa) {
-    const hit = this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
+    const isHero = e.type === 'hero';
+    const heroFlash = isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
+    const hit = !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
     if (e.type === 'tower' || e.type === 'core') {
       const key = e.type + e.team + (e.tier || 0); let m = this.towerModels.get(key);
       if (!m) { const src = e.type === 'tower' ? tower(e.team, e.tier || 1) : core(e.team); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
@@ -846,27 +1312,39 @@ export class Renderer3D extends GLBase {
       return 2;
     }
     let model, scale = 1;
-    if (e.type === 'hero') { model = this._hero(e.heroId); scale = HERO_SCALE; }
+    if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
     else if (e.type === 'minion') { scale = e.variant === 'super' ? .82 : e.variant === 'siege' ? .95 : MINION_SCALE; model = this._model(`minion:${e.variant}:${e.team}`, () => e.variant === 'siege' ? siegeCart(e.team) : minion(e.variant, e.team)); }
     else { scale = MONSTER_SCALE[e.variant] || 1; model = this._model('monster:' + e.variant, MONSTER_BUILDERS[e.variant] || MONSTER_BUILDERS.mossback); }
-    const vp = e.type === 'hero' ? this.vfx.visualPos(e) : null;
-    const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
-    const fall = e.alive ? 0 : smooth(0, e.type === 'hero' ? .5 : .3, st.dead), sink = e.alive ? 0 : (1 - st.fade) * .9;
+    const vp = isHero ? this.vfx.visualPos(e) : null;
+    const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y;
+    const airborneLift = isHero && e.alive && e.airborneTimer > 0 ? 4 * AIRBORNE_PEAK_Y * st.airborneProg * (1 - st.airborneProg) : 0;
+    const lift = (vp?.active ? vp.lift : 0) + airborneLift;
+    const isRig16 = model.rig === 'humanoid16';
+    const fall = e.alive || isRig16 ? 0 : smooth(0, .3, st.dead);
+    const sink = e.alive ? 0 : (1 - st.fade) * (isRig16 ? .45 : .9);
     const root = M.translate(vx, st.gy + lift - sink, vy, this.rootMatrix), part = this.partMatrix;
-    const spinAura = e.type === 'hero' && e.heroId === 'fighter' && e.alive ? this.vfx.spinAuras.get(e.id) : null;
-    const spinExtra = spinAura ? spinAura.age * (spinAura.haloSpeed || 12) : (e.type === 'hero' && e.heroId === 'fighter' && e.alive && (e._spinUntil || 0) > this.time ? T * 12 : 0);
+    const spinAura = isHero && e.heroId === 'fighter' && e.alive ? this.vfx.spinAuras.get(e.id) : null;
+    const spinExtra = spinAura ? spinAura.age * (spinAura.haloSpeed || 12) : (isHero && e.heroId === 'fighter' && e.alive && (e._spinUntil || 0) > this.time ? T * 12 : 0);
     M.mul(root, M.rotY(Math.PI / 2 - st.yaw - spinExtra, part), root);
     if (spinExtra) M.mul(root, M.rotX(.12, part), root);
     if (fall > 0) {
       M.mul(root, M.rotX(-fall * 1.5, part), root);
       M.mul(root, M.translate(0, fall * .1, 0, part), root);
     }
-    if (e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
+    if (!isRig16 && e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
     M.mul(root, M.scale(scale, scale, scale, part), root);
     const stealth = e.invisibleTimer > 0 || !!vp?.vanished, tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
-    this._drawModel(model, root, { walk: st.walk, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id }, tint, hit);
-    if (e.type === 'hero' && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
-    return model.drawCalls;
+    const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
+    const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
+    const poseInput = {
+      walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, t: T + e.id,
+      dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
+      airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
+      capeAngles: st.capeAngles, blendState: st.blendState,
+    };
+    const calls = this._drawModel(model, root, poseInput, tint, hit, heroFlash, hex(teamHex), teamMix, !stealth);
+    if (isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
+    return calls;
   }
   _drawAim(fg, fa, p, world, aim) {
     const g = aimGeometry(aim, p, world.entities || []);
@@ -1294,7 +1772,8 @@ export class Renderer3D extends GLBase {
     const k = clamp(this.scale / 44, .7, 1.5);
     for (const e of units) {
       const st = this.state.get(e.id); if (!e.alive || !st || st.hidden) continue;
-      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? HERO_HEIGHT + .35 : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : 2.3 * (MONSTER_SCALE[e.variant] || 1) + .3;
+      const heroTop = e.type === 'hero' ? (HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT) + .35 : 0;
+      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : 2.3 * (MONSTER_SCALE[e.variant] || 1) + .3;
       const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
       const sx = Math.round(s.x), sy = Math.round(s.y);
       const frac = e.hp / (e.maxHp || 1), ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';
@@ -1351,13 +1830,17 @@ export class HeroStage extends GLBase {
     for (let i=0;i<32;i++) shadow.tri(center,edge(i*TAU/32),edge((i+1)*TAU/32),up,up,up,dark,clear,clear);
     this.footShadow=mesh(this.gl,shadow);
     this.pedestal = mesh(this.gl, g); this.heroId = 'fighter'; this.accent=hex(HERO_COLOR.fighter,1); this.clock = 0;
+    this.stageCape = newCapeState();
+    this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
   }
-  setHero(id) { if (id !== this.heroId) { this.heroId = id; this.accent=hex(HERO_COLOR[id] || HERO_COLOR.fighter,1); } }
+  setHero(id) { if (id !== this.heroId) { this.heroId = id; this.accent=hex(HERO_COLOR[id] || HERO_COLOR.fighter,1); this.stageCape = newCapeState(); this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 }; } }
   draw(dt = 1 / 60) {
     const gl = this.gl, c = this.canvas, w = Math.max(1, Math.round(c.clientWidth * Math.min(devicePixelRatio || 1, 2))), h = Math.max(1, Math.round(c.clientHeight * Math.min(devicePixelRatio || 1, 2)));
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     this.clock += dt; const T = this.clock;
-    this.eye = [0, 2.75, 7.1]; this.vp = M.mul(M.perspective(34 * Math.PI / 180, w / h, .5, 40), M.lookAt(this.eye, [0, 1.42, 0]), new Float32Array(16));
+    const proj = M.perspective(34 * Math.PI / 180, w / h, .5, 40);
+    this.projY = proj[5];
+    this.eye = [0, 2.75, 7.1]; this.vp = M.mul(proj, M.lookAt(this.eye, [0, 1.42, 0]), new Float32Array(16));
     gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     this._useMesh(0); this._draw(this.pedestal, M.rotY(T * .15));
     this._draw(this.innerRing,IDENT,this.accent);
@@ -1365,7 +1848,12 @@ export class HeroStage extends GLBase {
     this._useMesh(1); this._draw(this.footShadow,IDENT);
     gl.depthMask(true); gl.disable(gl.BLEND); this._useMesh(0);
     const cycle = T % 4.2, atk = cycle > 3.2 ? (cycle - 3.2) / 1.0 : -1;
-    this._drawModel(this._hero(this.heroId), M.chain(M.translate(0, .43, 0), M.rotY(Math.sin(T * .5) * .45 + .2), M.scale(1.02)), { walk: 0, move: 0, atk, t: T });
+    const model = this._hero(this.heroId, 'blue');
+    const stageScale = (model.worldScale || 1.6) * 0.72;
+    const yawVel = Math.cos(T * .5) * .225;
+    if (this.stageBlend.blendT < 1) this.stageBlend.blendT = Math.min(1, this.stageBlend.blendT + dt / Math.max(0.05, this.stageBlend.blendDur));
+    const capeAngles = stepCapeChain(this.stageCape, dt, 0, yawVel, T, 0.3);
+    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(Math.sin(T * .5) * .45 + .2), M.scale(stageScale)), { walk: 0, stride: 0, move: 0, atk, t: T, capeAngles, blendState: this.stageBlend });
     gl.bindVertexArray(null);
   }
 }
