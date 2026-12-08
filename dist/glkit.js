@@ -2,9 +2,48 @@
 // geometry builder and the three shader programs. Original code, no dependencies.
 
 export const TAU = Math.PI * 2;
+export const VERTEX_STRIDE = 14; // pos(3) nrm(3) col(4) mat(4: matId, team, line, ao)
+export const MAT = { cloth: 0, skin: 1, leather: 2, metal: 3, crystal: 4, fur: 5, rock: 6 };
+export const MAT_SPEC = {
+  [MAT.cloth]:   { name: 'cloth',   specPow: 14, specStr: 0.06, rimPow: 3.0, rimStr: 0.18, celSoft: 0.24, shadowTint: [0.76, 0.82, 0.96], specTint: 0.15 },
+  [MAT.skin]:    { name: 'skin',    specPow: 20, specStr: 0.15, rimPow: 2.8, rimStr: 0.16, celSoft: 0.34, shadowTint: [0.87, 0.77, 0.82], specTint: 0.20 },
+  [MAT.leather]: { name: 'leather', specPow: 28, specStr: 0.28, rimPow: 2.8, rimStr: 0.22, celSoft: 0.26, shadowTint: [0.78, 0.78, 0.88], specTint: 0.25 },
+  [MAT.metal]:   { name: 'metal',   specPow: 64, specStr: 0.84, rimPow: 2.2, rimStr: 0.42, celSoft: 0.16, shadowTint: [0.72, 0.80, 0.96], specTint: 0.55 },
+  [MAT.crystal]: { name: 'crystal', specPow: 96, specStr: 1.00, rimPow: 2.0, rimStr: 0.55, celSoft: 0.20, shadowTint: [0.78, 0.88, 1.00], specTint: 0.35 },
+  [MAT.fur]:     { name: 'fur',     specPow: 8,  specStr: 0.04, rimPow: 1.9, rimStr: 0.38, celSoft: 0.42, shadowTint: [0.80, 0.80, 0.88], specTint: 0.10 },
+  [MAT.rock]:    { name: 'rock',    specPow: 12, specStr: 0.05, rimPow: 3.2, rimStr: 0.10, celSoft: 0.18, shadowTint: [0.70, 0.76, 0.88], specTint: 0.05 },
+};
+export const OUTLINE_DEFAULTS = { px: 1.5, color: [0.09, 0.08, 0.13], bodyMix: 0.5, bodyDarken: 0.38 };
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+export function evaluateMaterialResponse(matId, ndl, ndh, ndv) {
+  const s = MAT_SPEC[matId] || MAT_SPEC[MAT.cloth];
+  const cel = smooth(-0.08, s.celSoft, ndl) * 0.72 + smooth(0.32, 0.78, ndl) * 0.28;
+  const half = clamp(ndl * 0.5 + 0.5, 0, 1);
+  const lit = lerp(half, cel, matId === MAT.fur ? 0.35 : matId === MAT.skin ? 0.52 : 0.68);
+  const spec = Math.pow(Math.max(ndh, 0), s.specPow) * s.specStr * (0.25 + 0.75 * lit);
+  const rim = Math.pow(1 - clamp(ndv, 0, 1), s.rimPow) * s.rimStr * (0.25 + 0.75 * lit);
+  return { lit, spec, rim, shadowTint: s.shadowTint, specPow: s.specPow, specStr: s.specStr };
+}
+export function computeOutlineWorldWidth(viewZ, viewportH, projY, outlinePx = OUTLINE_DEFAULTS.px, lineWeight = 1) {
+  if (!(outlinePx > 0) || !(lineWeight > 0.001)) return 0;
+  const depth = clamp(viewZ, 1.5, 65.0);
+  const worldPerPx = (2.0 * depth) / Math.max(projY * viewportH, 1.0);
+  return Math.min(outlinePx * lineWeight * worldPerPx, 0.14);
+}
+export function computeOutlineColor(baseRgb, outlineCol = OUTLINE_DEFAULTS.color, teamCol = null, teamWeight = 0) {
+  const w = clamp(teamWeight || 0, 0, 1);
+  const br = teamCol ? lerp(baseRgb[0], teamCol[0], w) : baseRgb[0];
+  const bg = teamCol ? lerp(baseRgb[1], teamCol[1], w) : baseRgb[1];
+  const bb = teamCol ? lerp(baseRgb[2], teamCol[2], w) : baseRgb[2];
+  const dk = OUTLINE_DEFAULTS.bodyDarken, mx = OUTLINE_DEFAULTS.bodyMix;
+  return [
+    lerp(outlineCol[0], br * dk, mx),
+    lerp(outlineCol[1], bg * dk, mx),
+    lerp(outlineCol[2], bb * dk, mx),
+  ];
+}
 export function rng(seed) { let s = seed >>> 0 || 1; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
 export function hex(color, emissive = 0) {
   const n = parseInt(color.slice(1), 16);
@@ -69,20 +108,88 @@ export const M = {
     out.set(o); return out;
   },
   // returns [x,y,z,w] in clip space
-  project(m, x, y, z) { return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14], m[3] * x + m[7] * y + m[11] * z + m[15]]; }
+  project(m, x, y, z) { return [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14], m[3] * x + m[7] * y + m[11] * z + m[15]]; },
+  det3(m) {
+    return m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+  }
+};
+
+// ---- unit quaternions [x, y, z, w] for smoothstep SLERP pose blending ------
+export const Q = {
+  ident() { return [0, 0, 0, 1]; },
+  fromEuler(rx = 0, ry = 0, rz = 0, out = [0, 0, 0, 1]) {
+    // Matches M.rotY(ry) * M.rotX(rx) * M.rotZ(rz)
+    const cx = Math.cos(rx * .5), sx = Math.sin(rx * .5);
+    const cy = Math.cos(ry * .5), sy = Math.sin(ry * .5);
+    const cz = Math.cos(rz * .5), sz = Math.sin(rz * .5);
+    out[0] = cy * sx * cz + sy * cx * sz;
+    out[1] = sy * cx * cz - cy * sx * sz;
+    out[2] = cy * cx * sz - sy * sx * cz;
+    out[3] = cy * cx * cz + sy * sx * sz;
+    return out;
+  },
+  slerp(a, b, t, out = [0, 0, 0, 1]) {
+    let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+    let dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+    if (dot < 0) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+    let s0, s1;
+    if (dot > 0.9995) { s0 = 1 - t; s1 = t; }
+    else {
+      const th = Math.acos(clamp(dot, -1, 1)), inv = 1 / Math.sin(th);
+      s0 = Math.sin((1 - t) * th) * inv; s1 = Math.sin(t * th) * inv;
+    }
+    const x = s0 * a[0] + s1 * bx, y = s0 * a[1] + s1 * by, z = s0 * a[2] + s1 * bz, w = s0 * a[3] + s1 * bw;
+    const l = Math.hypot(x, y, z, w) || 1;
+    out[0] = x / l; out[1] = y / l; out[2] = z / l; out[3] = w / l;
+    return out;
+  },
+  toMat4(q, m = new Float32Array(16)) {
+    const x = q[0], y = q[1], z = q[2], w = q[3];
+    const x2 = x + x, y2 = y + y, z2 = z + z;
+    const xx = x * x2, xy = x * y2, xz = x * z2, yy = y * y2, yz = y * z2, zz = z * z2;
+    const wx = w * x2, wy = w * y2, wz = w * z2;
+    m[0] = 1 - (yy + zz); m[1] = xy + wz; m[2] = xz - wy; m[3] = 0;
+    m[4] = xy - wz; m[5] = 1 - (xx + zz); m[6] = yz + wx; m[7] = 0;
+    m[8] = xz + wy; m[9] = yz - wx; m[10] = 1 - (xx + yy); m[11] = 0;
+    m[12] = 0; m[13] = 0; m[14] = 0; m[15] = 1;
+    return m;
+  }
 };
 
 // ---- geometry builder ------------------------------------------------------
-// Non-indexed triangles; vertex = position(3) normal(3) colour rgba(4), alpha channel = emissive
-// amount for lit meshes or opacity for decals.
+// Non-indexed triangles; vertex = position(3) normal(3) colour rgba(4) mat(4: matId, team, line, ao).
+// Alpha channel = emissive amount (0..1) for lit meshes, negative for legacy specular, or >= 2 for grass bend.
 export class Geo {
-  constructor() { this.buf = new Float32Array(3000); this.n = 0; this.m = null; this.c = [1, 1, 1, 0]; }
-  _v(p, nr, c) { // append one vertex (10 floats), growing the buffer geometrically
-    if (this.n + 10 > this.buf.length) { const b = new Float32Array(this.buf.length * 2); b.set(this.buf); this.buf = b; }
-    const b = this.buf, o = this.n; b[o] = p[0]; b[o + 1] = p[1]; b[o + 2] = p[2]; b[o + 3] = nr[0]; b[o + 4] = nr[1]; b[o + 5] = nr[2]; b[o + 6] = c[0]; b[o + 7] = c[1]; b[o + 8] = c[2]; b[o + 9] = c[3] ?? 0; this.n = o + 10;
+  constructor() {
+    this.buf = new Float32Array(VERTEX_STRIDE * 300); this.n = 0;
+    this.m = null; this.flipWinding = false;
+    this.c = [1, 1, 1, 0];
+    this.ms = [0, 0, 1, 1]; // [matId, teamWeight, lineWeight, ao]
+  }
+  _v(p, nr, c, mt = this.ms) { // append one vertex (14 floats), growing the buffer geometrically
+    if (this.n + VERTEX_STRIDE > this.buf.length) { const b = new Float32Array(this.buf.length * 2); b.set(this.buf); this.buf = b; }
+    const b = this.buf, o = this.n;
+    b[o] = p[0]; b[o + 1] = p[1]; b[o + 2] = p[2];
+    b[o + 3] = nr[0]; b[o + 4] = nr[1]; b[o + 5] = nr[2];
+    b[o + 6] = c[0]; b[o + 7] = c[1]; b[o + 8] = c[2]; b[o + 9] = c[3] ?? 0;
+    b[o + 10] = mt[0]; b[o + 11] = mt[1]; b[o + 12] = mt[2]; b[o + 13] = mt[3];
+    this.n = o + VERTEX_STRIDE;
   }
   color(c, emissive) { this.c = typeof c === 'string' ? hex(c, emissive ?? 0) : emissive == null ? c : [c[0], c[1], c[2], emissive]; return this; }
-  at(m) { this.m = m; return this; } // local transform applied to subsequently added primitives
+  mat(id) { this.ms[0] = typeof id === 'string' ? (MAT[id] ?? 0) : (id ?? 0); return this; }
+  team(w = 1) { this.ms[1] = clamp(w, 0, 1); return this; }
+  outline(w = 1) { this.ms[2] = Math.max(0, w); return this; }
+  ao(v = 1) { this.ms[3] = clamp(v, 0, 1); return this; }
+  style(o = {}) {
+    if (o.mat !== undefined) this.mat(o.mat);
+    if (o.team !== undefined) this.team(o.team);
+    if (o.line !== undefined) this.outline(o.line);
+    if (o.outline !== undefined) this.outline(o.outline);
+    if (o.ao !== undefined) this.ao(o.ao);
+    return this;
+  }
+  resetStyle() { this.ms[0] = 0; this.ms[1] = 0; this.ms[2] = 1; this.ms[3] = 1; return this; }
+  at(m) { this.m = m; this.flipWinding = !!(m && M.det3(m) < 0); return this; } // local transform applied to subsequently added primitives
   _p(x, y, z) { const m = this.m; return m ? [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]] : [x, y, z]; }
   _n(x, y, z) { const m = this.m; if (!m) return [x, y, z]; const a = m[0] * x + m[4] * y + m[8] * z, b = m[1] * x + m[5] * y + m[9] * z, c = m[2] * x + m[6] * y + m[10] * z, l = Math.hypot(a, b, c) || 1; return [a / l, b / l, c / l]; }
   // raw triangle in local space with optional per-vertex normals / colours
@@ -92,9 +199,14 @@ export class Geo {
     if (na) { NA = this._n(...na); NB = this._n(...nb); NC = this._n(...nc); }
     else {
       const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
-      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const l = Math.hypot(nx, ny, nz) || 1; NA = NB = NC = [nx / l, ny / l, nz / l];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      if (this.flipWinding) { nx = -nx; ny = -ny; nz = -nz; }
+      const l = Math.hypot(nx, ny, nz) || 1; NA = NB = NC = [nx / l, ny / l, nz / l];
     }
-    this._v(A, NA, ca || this.c); this._v(B, NB, cb || this.c); this._v(C, NC, cc || this.c); return this;
+    const cA = ca || this.c, cB = cb || this.c, cC = cc || this.c;
+    if (this.flipWinding) { this._v(A, NA, cA); this._v(C, NC, cC); this._v(B, NB, cB); }
+    else { this._v(A, NA, cA); this._v(B, NB, cB); this._v(C, NC, cC); }
+    return this;
   }
   quad(a, b, c, d) { return this.tri(a, b, c).tri(a, c, d); }
   box(w, h, d, x = 0, y = 0, z = 0) { // centred on x,z; base at y
@@ -170,7 +282,41 @@ export class Geo {
     return this;
   }
   data() { return this.buf.subarray(0, this.n); }
-  get count() { return this.n / 10; }
+  get count() { return this.n / VERTEX_STRIDE; }
+}
+
+/** Smooth welded vertex normals for crack-free backface-extruded outlines. */
+export function computeOutlineNormals(data, stride = VERTEX_STRIDE) {
+  const count = Math.floor(data.length / stride);
+  const out = new Float32Array(count * 3);
+  const buckets = new Map();
+  const key = (x, y, z) => `${Math.round(x * 1000)},${Math.round(y * 1000)},${Math.round(z * 1000)}`;
+  for (let i = 0; i < count; i++) {
+    const o = i * stride;
+    const k = key(data[o], data[o + 1], data[o + 2]);
+    let list = buckets.get(k);
+    if (!list) { list = []; buckets.set(k, list); }
+    const nx = data[o + 3], ny = data[o + 4], nz = data[o + 5];
+    let dup = false;
+    for (let j = 0; j < list.length; j++) {
+      const q = list[j];
+      if (q[0] * nx + q[1] * ny + q[2] * nz > 0.995) { dup = true; break; }
+    }
+    if (!dup) list.push([nx, ny, nz]);
+  }
+  const avg = new Map();
+  for (const [k, list] of buckets) {
+    let ax = 0, ay = 0, az = 0;
+    for (const q of list) { ax += q[0]; ay += q[1]; az += q[2]; }
+    const l = Math.hypot(ax, ay, az) || 1;
+    avg.set(k, [ax / l, ay / l, az / l]);
+  }
+  for (let i = 0; i < count; i++) {
+    const o = i * stride;
+    const n = avg.get(key(data[o], data[o + 1], data[o + 2]));
+    out[i * 3] = n[0]; out[i * 3 + 1] = n[1]; out[i * 3 + 2] = n[2];
+  }
+  return out;
 }
 
 // ---- GL wrappers -----------------------------------------------------------
@@ -185,14 +331,25 @@ export function program(gl, vs, fs, uniforms) {
   const u = {}; for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
   return { p, u };
 }
-export function mesh(gl, geo) {
+export function mesh(gl, geo, { outline = false } = {}) {
   const data = geo instanceof Float32Array ? geo : geo.data(), vao = gl.createVertexArray(), buf = gl.createBuffer();
+  const strideBytes = VERTEX_STRIDE * 4;
   gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
-  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 24);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, strideBytes, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, strideBytes, 12);
+  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, strideBytes, 24);
+  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, strideBytes, 40);
+  let outBuf = null;
+  if (outline) {
+    const outNormals = computeOutlineNormals(data, VERTEX_STRIDE);
+    outBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, outBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, outNormals, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 12, 0);
+  }
   gl.bindVertexArray(null);
-  return { vao, buf, count: data.length / 10 };
+  return { vao, buf, outBuf, count: data.length / VERTEX_STRIDE, hasOutline: outline };
 }
 export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -206,11 +363,11 @@ export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
 
 // ---- shaders ---------------------------------------------------------------
 export const MESH_VS = `#version 300 es
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol;
-uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
+uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
 void main(){ vec4 w = uM * vec4(aPos, 1.0); // Grass stores local bend weight above the lit material range.
   w.x += max(aCol.a - 2.0, 0.0) * sin(uTime * 1.8 + w.x * .5 + w.z * .4) * .08;
-  vW = w.xyz; vN = mat3(uM) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); gl_Position = uVP * w; }`;
+  vL = aPos; vW = w.xyz; vN = mat3(uM) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
 const finishColor = `
 uniform vec2 uViewport;
@@ -223,21 +380,82 @@ vec3 finishColor(vec3 color, float dist) {
 }`;
 export const MESH_FS = `#version 300 es
 precision mediump float;
-in vec3 vN; in vec4 vC; in vec3 vW; uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye; out vec4 o;
+in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL;
+uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye;
+uniform vec3 uTeamCol; uniform float uTeamMix; uniform float uFlash;
+out vec4 o;
 ${finishColor}
 void main(){
-  if (uMode == 1) { o = vec4(vC.rgb * uTint.rgb + uAdd, vC.a * uTint.a); return; }
+  vec3 albedo = mix(vC.rgb, uTeamCol, clamp(vMat.y * uTeamMix, 0.0, 1.0)) * uTint.rgb;
+  if (uMode == 1) { o = vec4(albedo + uAdd, vC.a * uTint.a); return; }
   vec3 n = normalize(vN), L = normalize(vec3(-0.42, 0.80, 0.43)), v = normalize(uEye - vW);
   if (dot(n, v) < 0.0) n = -n; // winding-agnostic: every solid is viewed from outside
-  float d = dot(n, L), lit = mix(clamp(d*.5+.5,0.,1.), smoothstep(-.08,.28,d), .65);
-  vec3 light = .45*vec3(.76,.82,.96) + lit*.68*vec3(1.05,.96,.82);
-  vec3 shaded = vC.rgb * uTint.rgb * light;
-  float spec = pow(max(dot(n,normalize(v+L)),0.),48.) * max(-vC.a,0.) * lit;
-  shaded += spec * vec3(1.,.96,.85);
-  float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0);
-  shaded += rim * (.25+.75*lit) * .22 * vec3(1.,.94,.80);
-  vec3 c = mix(shaded, vC.rgb * uTint.rgb * 1.25, clamp(vC.a, 0.0, 1.0)) + uAdd;
-  o = vec4(finishColor(c, distance(uEye,vW)), uTint.a);
+  int m = int(vMat.x + 0.5);
+  float d = dot(n, L);
+  float celSoft = 0.24, specPow = 14.0, specStr = 0.06, rimPow = 3.0, rimStr = 0.18, celWeight = 0.68, specTint = 0.15;
+  vec3 shCol = vec3(.76, .82, .96);
+  float grain = 1.0;
+  if (m == 1) { // skin: warm soft cel
+    celSoft = 0.34; celWeight = 0.52; specPow = 20.0; specStr = 0.15; rimPow = 2.8; rimStr = 0.16; shCol = vec3(.87, .77, .82); specTint = 0.20;
+  } else if (m == 2) { // leather: mid satin sheen
+    celSoft = 0.26; specPow = 28.0; specStr = 0.28; rimPow = 2.8; rimStr = 0.22; shCol = vec3(.78, .78, .88); specTint = 0.25;
+  } else if (m == 3) { // metal: crisp dual-band cel + bright metallic specular
+    celSoft = 0.16; specPow = 64.0; specStr = 0.84; rimPow = 2.2; rimStr = 0.42; shCol = vec3(.72, .80, .96); specTint = 0.55;
+  } else if (m == 4) { // crystal: razor highlight + luminous rim
+    celSoft = 0.20; specPow = 96.0; specStr = 1.00; rimPow = 2.0; rimStr = 0.55; shCol = vec3(.78, .88, 1.0); specTint = 0.35;
+  } else if (m == 5) { // fur: soft wrap lighting + velvet scatter rim + strand micro-grain
+    celSoft = 0.42; celWeight = 0.35; specPow = 8.0; specStr = 0.04; rimPow = 1.9; rimStr = 0.38; shCol = vec3(.80, .80, .88); specTint = 0.10;
+    grain = 0.96 + 0.05 * sin(vL.x * 46.0 + sin(vL.y * 18.0) * 1.4);
+  } else if (m == 6) { // rock: matte faceted contrast
+    celSoft = 0.18; specPow = 12.0; specStr = 0.05; rimPow = 3.2; rimStr = 0.10; shCol = vec3(.70, .76, .88); specTint = 0.05;
+  }
+  float cel = smoothstep(-0.08, celSoft, d) * 0.72 + smoothstep(0.32, 0.78, d) * 0.28;
+  float lit = mix(clamp(d * .5 + .5, 0., 1.), cel, celWeight);
+  vec3 light = .45 * shCol + lit * .68 * vec3(1.05, .96, .82);
+  vec3 shaded = albedo * light * grain * clamp(vMat.w, 0.4, 1.0);
+  float ndh = max(dot(n, normalize(v + L)), 0.0);
+  float legacySpec = max(-vC.a, 0.0);
+  float specAmt = max(specStr, legacySpec);
+  float specP = legacySpec > specStr ? 48.0 : specPow;
+  float spec = pow(ndh, specP) * specAmt * (0.25 + 0.75 * lit);
+  vec3 specCol = mix(vec3(1.0, .96, .85), albedo * 1.25, specTint);
+  shaded += spec * specCol;
+  float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rimPow);
+  shaded += rim * (.25 + .75 * lit) * rimStr * vec3(1.0, .94, .82);
+  vec3 c = mix(shaded, albedo * 1.25, clamp(vC.a, 0.0, 1.0));
+  c = c * (1.0 + uFlash * 0.85) + vec3(uFlash * 0.10) + uAdd;
+  o = vec4(finishColor(c, distance(uEye, vW)), uTint.a);
+}`;
+
+// Backface-extruded screen-constant pixel width outline pass (original _L @663100..664300).
+export const OUTLINE_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat; layout(location=4) in vec3 aOutNrm;
+uniform mat4 uVP, uM; uniform mediump vec2 uViewport; uniform float uProjY; uniform float uOutlinePx;
+out vec3 vW; out vec4 vC; out float vTeam;
+void main(){
+  if (aMat.z <= 0.001 || uOutlinePx <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vW = vec3(0.0); vC = vec4(0.0); vTeam = 0.0; return; }
+  vec4 wPos = uM * vec4(aPos, 1.0);
+  vec4 clip = uVP * wPos;
+  float depth = clamp(clip.w, 1.5, 65.0);
+  float worldPerPx = (2.0 * depth) / max(uProjY * uViewport.y, 1.0);
+  float width = min(uOutlinePx * aMat.z * worldPerPx, 0.14);
+  vec3 nW = normalize(mat3(uM) * aOutNrm);
+  wPos.xyz += nW * width;
+  vW = wPos.xyz; vC = aCol; vTeam = aMat.y;
+  gl_Position = uVP * wPos;
+}`;
+export const OUTLINE_FS = `#version 300 es
+precision mediump float;
+in vec3 vW; in vec4 vC; in float vTeam;
+uniform vec4 uTint; uniform vec3 uAdd; uniform vec3 uEye;
+uniform vec3 uTeamCol; uniform float uTeamMix; uniform vec3 uOutlineCol; uniform float uFlash;
+out vec4 o;
+${finishColor}
+void main(){
+  vec3 base = mix(vC.rgb, uTeamCol, clamp(vTeam * uTeamMix, 0.0, 1.0)) * uTint.rgb;
+  vec3 darkBase = base * 0.38;
+  vec3 c = mix(uOutlineCol, darkBase, 0.5) * (1.0 + uFlash * 0.45) + uAdd * 0.35;
+  o = vec4(finishColor(c, distance(uEye, vW)), uTint.a);
 }`;
 
 export const GROUND_VS = `#version 300 es
