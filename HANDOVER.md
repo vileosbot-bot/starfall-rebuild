@@ -1,34 +1,41 @@
-# HANDOVER — polish-r22（高落差双星重塑：樊哙 + 王昭君）
+# HANDOVER — 第 23 轮（国风特色双星重塑：荆轲 + 李广）
 
-- request-id: `starfall-polish-r22-fanhui-wangzhaojun-20261208-01`
-- 分支: `polish-r22`（基线 main `9c1c074`）
-- UTC 时间: `2026-12-08T10:05:00Z`
-- 状态: `DONE`
+- request-id: `starfall-polish-r23-jingke-liguang-20261208-01`
+- 分支: `polish-r23`（基线 main `fe14e41`）
+- 更新时间 (UTC): `2026-12-08T20:52:00Z`
+- 状态: `DONE`（总管本地直跑收尾：基线重生成 + 更新后复验 + 10 英雄帧耗两轮实测 + REPORT §一–§五完整落盘，全部完成）
 
 ## 已完成
-- **樊哙（`tank`）3D/2D 彻底重塑**：移除维京角盔/护鼻条/短锤/平板钢盾与 2D 长戟/椭圆盾；按原版 `DU/de/zU/FU/UU` 重塑魁梧骨架（半肩宽 `0.47`、世界高 `3.799` 全场最高、头身比 `1:3.97`、腿占比 `36.5%`）、玄铁 4 层札甲与方片披膊、赤红抹额 + 6 束戟张怒发 + 7 簇络腮虬髯与八字胡、黑漆金纹双弧大盾（`1.45×0.90` 曲率 `-0.11` + `team:1` 中带，已目视修正 Z 锚点零穿模）、全长 `1.185` 汉剑；接入沉重步态、慢呼吸、三段普攻/重砸、`s1` 顶盾冲锋 `30°`、`s2`/护盾守势与 `ult` `3.4m` 跃砸。
-- **王昭君（`mage`）3D/2D 彻底重塑**：移除冰蓝水晶冠/冰蓝裙/冰蓝飘带与 2D 水晶法杖；按原版 `OU/ie/BU/HU/$U` 重塑纤细骨架（半肩宽 `0.265`、髋半宽 `0.105`、世界高 `3.268`、头身比 `1:4.05`）、绛红 3 段阻尼长斗篷、雪白 9 簇毛领与毛帽箍、月白曲裾深衣（藕粉裙边+青黛镶边+双条 `team:1` 长绶带）、双层黑发髻/金步摇双垂珠/眉心花钿、胸前斜抱四弦琵琶；接入端庄小步态、待机 `2.78s` 轻拨、普攻 `-8°→+14°` 防穿模抱琴、`s1 +42°`、`s2 -16°` 与 `ult` `7Hz` 轮指（`sin(t*44)*0.035`）+ 胸腔共振 `±1.2°` + `3.6×` 琴弦高光。
-- **全部回归与性能实测通过**：
-  - `npm run check`：13/13 通过。
-  - `tests/character-base.test.mjs`：6/6 通过（含 WebGL2 浏览器冒烟）。
-  - `tests/character-heroes22.test.mjs`：5/5 通过（双英雄体型/配饰/专属姿态/防穿模/3D-2D 一致性）。
-  - `tests/visual.test.mjs`：更新前记录 `title 0.069/0.00%`、`select 2.625/2.28%`、`spawn 5.342/4.86%`、`river 4.551/4.09%`、`dead 2.120/1.56%`；确认改动有意后 `UPDATE_VISUAL=1` 重生成 5 张 `tests/visual-baseline/*.png`（零阈值改动）；更新后复跑 `title 0.012/0.00%`、`select 0/0.00%`、`spawn 0.031/0.00%`、`river 0/0.00%`、`dead 0/0.00%` 及 4 档视口 `selection layout` 全部通过。
-  - 10 英雄同屏 4 档视口帧耗（描边开）：`0.90 / 1.10 / 1.00 / 0.90 ms`（`321–330` drawCalls，`0` 报错）。
-  - 禁区核查：仅改 `dist/models3d.js`、`dist/render3d.js`、`dist/render.js`、`tests/character-heroes22.test.mjs`、`tests/visual-baseline/*.png`、`REPORT.md`、`HANDOVER.md`；未改 `sim.js`/`vfx.js`/`portraits.js`/`visual.test.mjs`；未 commit/push/deploy。
+- `dist/models3d.js`、`dist/render.js`、`dist/render3d.js`、`tests/character-heroes23.test.mjs` 全部落盘。
+- 实跑通过：`npm run check`（13/13）、`tests/character-base.test.mjs`（6/6）、`tests/character-heroes22.test.mjs`（5/5）、`tests/character-heroes23.test.mjs`（5/5）——总管已独立重跑确认。
+- 实跑基线更新前 `visual regression` + `selection layout`（4 档视口）全部通过，记录真实更新前漂移：
+  - `title`: `0.011 / 0.00%`
+  - `select`（程咬金）: `0 / 0.00%`
+  - `spawn`（3D 泉水含荆轲+李广）: `0.4 / 0.35%`
+  - `river`（王昭君施法）: `0 / 0.00%`
+  - `dead`: `0.372 / 0.34%`
+  - `selection layout`（4 档视口）: PASS
+- `UPDATE_VISUAL=1` 重生成全部 5 张基线图（`visual.test.mjs` 8/8 通过，703 秒）；重生成后仅 `spawn.png` 与 `title.png` 与 `fe14e41` 基线字节不同。
+- 更新后复验（无 `UPDATE_VISUAL`，`visual.test.mjs` 8/8 通过，708 秒）：`title 0.002/0.00%`、`select 0/0.00%`、`spawn 0.126/0.06%`、`river 0/0.00%`、`dead 0/0.00%`；`selection layout` 4 档视口 PASS。
+- 10 英雄同屏 4 档视口帧耗实测两轮（`/tmp/r23-frame-probe.mjs`，结果见 `hidden_files/r23-frame-probe.json` 与 `r23-frame-probe-2.json`）：描边开启中位 `1.4–2.0 ms` 典型值（抖动峰值 `3.5 ms`，随视口移动）、`drawCalls` 开启 `189–228` / 关闭 `108–147`、零报错；`?renderer=2d` 随 visual 两轮 8/8 通过，HeroStage 近景由角色测试实渲染覆盖。
+- 终版 `REPORT.md` §一–§五完整落盘。
 
 ## 进行中
-- 无（全部任务已完成并落盘）。
+- 无，全部完成，待总管合并。
 
 ## 下一步
-- 交由评审/CI 跑全量套件并合入；第 23 轮按 `REPORT.md` §四复用原语与逆 FK 挂载范式推进荆轲 + 李广重塑。
+- 总管：提交 + 推 `origin/polish-r23` → 开 PR → CI 三任务全绿 → 合并 → `rounds_completed` 记 3。
 
 ## 关键数字
-- 樊哙 `tank`: `worldH=3.799`, `bboxWorldH=4.372`, `headRatio=3.97`, `legPct=36.5%`, `shoulderX=0.47`, `tris=5784`
-- 王昭君 `mage`: `worldH=3.268`, `bboxWorldH=3.583`, `headRatio=4.05`, `legPct=38.7%`, `shoulderX=0.265`, `tris=5922`
-- 视觉回归（更新后）: `title 0.012/0.00%`, `select 0/0.00%`, `spawn 0.031/0.00%`, `river 0/0.00%`, `dead 0/0.00%`
-- 10 英雄 4 视口中位帧耗（描边开）: `0.90–1.10 ms`（`0` 报错）
+- 荆轲：`worldH=3.181`, `ratio=4.042`, `verts=14418+600`, `teamV=480`
+- 李广：`worldH=3.262`, `ratio=4.010`, `verts=18552+1314`, `teamV=498`, `bboxWH=3.584`
+- 更新前视觉漂移：`title 0.011/0.00%`, `select 0/0.00%`, `spawn 0.4/0.35%`, `river 0/0.00%`, `dead 0.372/0.34%`
+- 更新后复验：`title 0.002/0.00%`, `select 0/0.00%`, `spawn 0.126/0.06%`, `river 0/0.00%`, `dead 0/0.00%`
+- 10 英雄帧耗（两轮）：描边开启中位 `1.4–2.0 ms` 典型值（抖动峰值 `3.5 ms`）、`drawCalls` 开启 `189–228`，零报错
 
 ## REPORT 完成情况
-- `REPORT.md` 全部五节（§一改动清单与原版出处、§二回归结果含更新前后视觉数值与帧率表、§三未做/风险、§四对第 23 轮的接口说明、§五自测核对表）已完整重写并落盘。
+- §一–§五完整落盘。
 
-DONE
+## 总管注（2026-12-09 04:06 CST，第 10 位工人启动即死）
+- 反重力 Bot1 账号 04:02 起被谷歌资格检查拦住：`agy usage` 两次报错（`Eligibility check failed` / `PERMISSION_DENIED (code 403): Verify your account to continue.`），第 10 位工人 `agy --conversation` 启动 6 秒即死，日志原文：`error: Verification Required / AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): Verify your account to continue.","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false,"error_id":"1599d013-6d64-4f4d-82bb-c4a4094c9ae3-145"}`（见 `hidden_files/r23-agy10.log`，exit 3）。token 文件仍可刷新，quota/eligibility 端点 403——不是掉登录，是账号需在浏览器里验证。
+- 本轮剩余收尾（基线重生成、更新后复验、10 英雄帧耗、REPORT 补齐）改走总管本地测试直跑，不再等反重力；后续反重力 UI 活须等 Bot1 账号验证恢复后才能派。已于 04:06 向星陨旁聊报此新卡点（登录/验证类，按循环第 8 步立即报）。

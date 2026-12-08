@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -29,16 +29,18 @@ export const HERO_GAIT = {
   fighter:  { ...GAIT_DEFAULTS, stride: 2.75, stance: 0.38, lift: 0.25, bob: 0.058, drop: 0.075, lean: 14 * DEG, sway: 0.048, twist: 12 * DEG, arm: 34 * DEG, armLScale: 0.75, elbow: 65 * DEG },
   // Wang Zhaojun dignified gait bw (index.html@1204633): stride 2.1, stance 0.42, lift 0.14, bob 0.028, drop 0.03, lean 11°, twist 4°, sway 0.02
   mage:     { ...GAIT_DEFAULTS, stride: 2.1,  stance: 0.42, lift: 0.14, bob: 0.028, drop: 0.03,  lean: 11 * DEG, sway: 0.020, twist: 4 * DEG,  arm: 6 * DEG,  armLScale: 0.0,  elbow: 62 * DEG, stepWidth: 0.10 },
-  marksman: { ...GAIT_DEFAULTS, stride: 2.8,  stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.065, lean: 14 * DEG, sway: 0.030, twist: 10 * DEG, arm: 34 * DEG, armLScale: 0.22, elbow: 68 * DEG },
-  assassin: { ...GAIT_DEFAULTS, stride: 3.0,  stance: 0.32, lift: 0.30, bob: 0.042, drop: 0.12,  lean: 22 * DEG, sway: 0.026, twist: 11 * DEG, arm: 28 * DEG, armLScale: 0.70, elbow: 78 * DEG },
+  // Li Guang brisk frontier stride mw (index.html@1173179): stride 2.8, lean 14°, left bow-arm ±6°, right arm ∓34°
+  marksman: { ...GAIT_DEFAULTS, stride: 2.8,  stance: 0.33, lift: 0.28, bob: 0.050, drop: 0.05,  lean: 14 * DEG, sway: 0.030, twist: 9 * DEG,  arm: 34 * DEG, armLScale: 0.18, elbow: 70 * DEG, stepWidth: 0.12 },
+  // Jing Ke low stealth sprint ww (index.html@1218100): stride 3.0, lean 24° (lowest), drop 0.12, lift 0.30
+  assassin: { ...GAIT_DEFAULTS, stride: 3.0,  stance: 0.30, lift: 0.30, bob: 0.040, drop: 0.12,  lean: 24 * DEG, sway: 0.024, twist: 8 * DEG,  arm: 16 * DEG, armLScale: 1.0,  elbow: 78 * DEG, stepWidth: 0.10 },
 };
 // Per-hero smoothstep SLERP transition durations (0.05s..0.20s; original class of @1323392).
 export const HERO_POSE_BLEND = {
   tank:     { default: 0.16, attack: 0.10, s1: 0.08, s2: 0.10, ult: 0.08, guard: 0.14, stunned: 0.10, airborne: 0.08, dead: 0.06 },
   fighter:  { default: 0.15, attack: 0.10, stunned: 0.09, airborne: 0.08, dead: 0.10 },
   mage:     { default: 0.14, attack: 0.08, s1: 0.07, s2: 0.08, ult: 0.08, stunned: 0.10, airborne: 0.08, dead: 0.06 },
-  marksman: { default: 0.13, attack: 0.08, stunned: 0.09, airborne: 0.07, dead: 0.10 },
-  assassin: { default: 0.10, attack: 0.06, stunned: 0.08, airborne: 0.06, dead: 0.09 },
+  marksman: { default: 0.13, attack: 0.06, s1: 0.07, s2: 0.05, ult: 0.07, stunned: 0.09, airborne: 0.07, dead: 0.05 },
+  assassin: { default: 0.12, attack: 0.06, s1: 0.06, s2: 0.07, ult: 0.08, stunned: 0.08, airborne: 0.06, dead: 0.05 },
 };
 export function heroBlendDuration(heroId, nextAction) {
   const b = HERO_POSE_BLEND[heroId] || HERO_POSE_BLEND.fighter;
@@ -75,29 +77,32 @@ export function solveLegIK2D(hipY, kneeY, targetZ, targetY, hipOffsetY = 0) {
   const footY = ky - L2 * Math.cos(sAng), footZ = kz + L2 * Math.sin(sAng);
   return { thighRx, shinRx, kneeFlex, footY, footZ };
 }
-/** 2-segment angular-velocity damped cape/ribbon follower (cape1 & cape2 follow cape0 with lag). */
-export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0) {
+/** 2-segment angular-velocity damped cape/ribbon follower (cape1 & cape2 follow cape0 with lag; windBoost > 1 enables Jing Ke high-wind 80° scarf). */
+export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0, windBoost = 1.0) {
   const h = clamp(dt || 0, 0, 0.05);
-  const b0 = Math.sin(t * 2.3 + phase) * 0.035 + Math.sin(t * 5.7 + phase * 1.7) * 0.015;
-  const b1 = Math.sin(t * 2.3 + phase - 0.85) * 0.05 + Math.sin(t * 5.7 + phase * 1.7 - 1.1) * 0.022;
-  const b2 = Math.sin(t * 2.3 + phase - 1.7) * 0.065 + Math.sin(t * 5.7 + phase * 1.7 - 2.1) * 0.03;
-  const rx0 = clamp(0.08 + move * 0.24 + b0, -0.04, 0.55);
-  const rz0 = clamp(-yawVel * 0.04, -0.25, 0.25);
-  const tgtRx1 = clamp(0.06 + move * 0.34 + b1, -0.04, 0.72);
-  const tgtRz1 = clamp(-yawVel * 0.09 + Math.sin(t * 1.9 + phase) * 0.02, -0.45, 0.45);
+  const wb = clamp(windBoost || 1.0, 0.5, 1.8);
+  const max1 = wb > 1.1 ? 1.25 : 0.85;
+  const max2 = wb > 1.1 ? 1.38 : 0.90; // up to ~80 deg for Jing Ke long scarf (orig wind:3.4 / maxAngle:80°)
+  const b0 = (Math.sin(t * 2.3 + phase) * 0.035 + Math.sin(t * 5.7 + phase * 1.7) * 0.015) * wb;
+  const b1 = (Math.sin(t * 2.3 + phase - 0.85) * 0.05 + Math.sin(t * 5.7 + phase * 1.7 - 1.1) * 0.022) * wb;
+  const b2 = (Math.sin(t * 2.3 + phase - 1.7) * 0.065 + Math.sin(t * 5.7 + phase * 1.7 - 2.1) * 0.03) * wb;
+  const rx0 = clamp((0.08 + move * 0.24) * wb + b0, -0.04, wb > 1.1 ? 0.90 : 0.55);
+  const rz0 = clamp(-yawVel * 0.04 * wb, -0.32, 0.32);
+  const tgtRx1 = clamp((0.06 + move * 0.34) * wb + b1, -0.04, max1);
+  const tgtRz1 = clamp(-yawVel * 0.09 * wb + Math.sin(t * 1.9 + phase) * 0.02 * wb, -0.55, 0.55);
   if (h > 0) {
     // Segment 1 (cape1): stiffer & faster response
     cs.vx1 += (38 * (tgtRx1 - cs.rx1) - 9.0 * cs.vx1) * h;
-    cs.rx1 = clamp(cs.rx1 + cs.vx1 * h, -0.06, 0.85);
+    cs.rx1 = clamp(cs.rx1 + cs.vx1 * h, -0.06, max1);
     cs.vz1 += (34 * (tgtRz1 - cs.rz1) - 8.5 * cs.vz1) * h;
-    cs.rz1 = clamp(cs.rz1 + cs.vz1 * h, -0.55, 0.55);
+    cs.rz1 = clamp(cs.rz1 + cs.vz1 * h, -0.60, 0.60);
     // Segment 2 (cape2): softer spring-damper following segment 1 for secondary wave lag
-    const tgtRx2 = clamp(cs.rx1 * 0.65 + move * 0.16 + b2, -0.05, 0.78);
-    const tgtRz2 = clamp(cs.rz1 * 0.75 - yawVel * 0.07, -0.55, 0.55);
+    const tgtRx2 = clamp(cs.rx1 * 0.65 + move * 0.16 * wb + b2, -0.05, max2);
+    const tgtRz2 = clamp(cs.rz1 * 0.75 - yawVel * 0.07 * wb, -0.60, 0.60);
     cs.vx2 += (24 * (tgtRx2 - cs.rx2) - 7.0 * cs.vx2) * h;
-    cs.rx2 = clamp(cs.rx2 + cs.vx2 * h, -0.06, 0.90);
+    cs.rx2 = clamp(cs.rx2 + cs.vx2 * h, -0.06, max2);
     cs.vz2 += (22 * (tgtRz2 - cs.rz2) - 6.8 * cs.vz2) * h;
-    cs.rz2 = clamp(cs.rz2 + cs.vz2 * h, -0.60, 0.60);
+    cs.rz2 = clamp(cs.rz2 + cs.vz2 * h, -0.65, 0.65);
   }
   return { cape0: [rx0, 0, rz0], cape1: [cs.rx1, 0, cs.rz1], cape2: [cs.rx2, 0, cs.rz2] };
 }
@@ -438,6 +443,386 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
   return pose;
 }
 
+// ---- Math helpers for r23 bespoke poses (linear ramp ma, YXZ Euler extraction, 2-bone right-arm bow-draw IK, segment transform) ----
+function ramp01(v, a, b) { return clamp((v - a) / Math.max(1e-4, b - a), 0, 1); }
+
+function mat3ToEulerYXZ(X, Y, Z) {
+  const rx = Math.asin(clamp(-Z[1], -1, 1));
+  if (Math.abs(Math.cos(rx)) > 1e-4) {
+    return [rx, Math.atan2(Z[0], Z[2]), Math.atan2(X[1], Y[1])];
+  }
+  return [rx, Math.atan2(-X[2], X[0]), 0];
+}
+
+/** Analytical 2-bone 3D arm IK for Li Guang's right hand locking onto the pulled bowstring nock (orig P0 @1174718). */
+function solveRightArmIK(spec, targetInTorso, pole = [0.55, 0.35, -0.75]) {
+  const S = [spec.shoulderX, spec.shoulderY, 0];
+  const L1 = Math.max(0.08, spec.shoulderY - spec.elbowY);
+  const L2 = Math.max(0.08, spec.elbowY - spec.handY);
+  const vx = targetInTorso[0] - S[0], vy = targetInTorso[1] - S[1], vz = targetInTorso[2] - S[2];
+  const rawD = Math.hypot(vx, vy, vz) || 1e-4;
+  const d = clamp(rawD, 0.12, (L1 + L2) * 0.992);
+  const dx = vx / rawD, dy = vy / rawD, dz = vz / rawD;
+  const cosElb = clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1);
+  const elbowBend = Math.PI - Math.acos(cosElb);
+  const cosA = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  const dotP = pole[0] * dx + pole[1] * dy + pole[2] * dz;
+  let px = pole[0] - dx * dotP, py = pole[1] - dy * dotP, pz = pole[2] - dz * dotP;
+  let pl = Math.hypot(px, py, pz);
+  if (pl < 1e-4) { px = 1; py = 0; pz = 0; pl = 1; }
+  px /= pl; py /= pl; pz /= pl;
+  const ex = S[0] + dx * (L1 * cosA) + px * (L1 * sinA);
+  const ey = S[1] + dy * (L1 * cosA) + py * (L1 * sinA);
+  const ez = S[2] + dz * (L1 * cosA) + pz * (L1 * sinA);
+  const ux = (ex - S[0]) / L1, uy = (ey - S[1]) / L1, uz = (ez - S[2]) / L1;
+  const fx = (targetInTorso[0] - ex) / L2, fy = (targetInTorso[1] - ey) / L2, fz = (targetInTorso[2] - ez) / L2;
+  // armR local -Y aligns with uArm => Y = -uArm; forearm bends toward local +Z => Z aligns with component of uFore perp to Y
+  const Y = [-ux, -uy, -uz];
+  const df = fx * Y[0] + fy * Y[1] + fz * Y[2];
+  let zx = fx - Y[0] * df, zy = fy - Y[1] * df, zz = fz - Y[2] * df;
+  let zl = Math.hypot(zx, zy, zz);
+  if (zl < 1e-4) {
+    // Straight-arm fallback perpendicular to Y
+    zx = -Y[2]; zy = 0; zz = Y[0]; zl = Math.hypot(zx, zy, zz) || 1;
+  }
+  const Z = [zx / zl, zy / zl, zz / zl];
+  const X = [Y[1] * Z[2] - Y[2] * Z[1], Y[2] * Z[0] - Y[0] * Z[2], Y[0] * Z[1] - Y[1] * Z[0]];
+  return { armR: mat3ToEulerYXZ(X, Y, Z), foreR: [-elbowBend, 0, 0] };
+}
+
+/** Build affine 4x4 matrix mapping local unit cylinder (0,0,0)->(0,1,0) onto world/model segment p0->p1 (zero VBO upload for dynamic bowstring). */
+function segmentMat(p0, p1, out = new Float32Array(16)) {
+  const yx = p1[0] - p0[0], yy = p1[1] - p0[1], yz = p1[2] - p0[2];
+  const len = Math.hypot(yx, yy, yz) || 1e-5;
+  const ux = yx / len, uy = yy / len, uz = yz / len;
+  const ref = Math.abs(ux) < 0.85 ? [1, 0, 0] : [0, 0, 1];
+  let xx = uy * ref[2] - uz * ref[1], xy = uz * ref[0] - ux * ref[2], xz = ux * ref[1] - uy * ref[0];
+  const xl = Math.hypot(xx, xy, xz) || 1;
+  xx /= xl; xy /= xl; xz /= xl;
+  const zx = xy * uz - xz * uy, zy = xz * ux - xx * uz, zz = xx * uy - xy * ux;
+  out[0] = xx; out[1] = xy; out[2] = xz; out[3] = 0;
+  out[4] = yx; out[5] = yy; out[6] = yz; out[7] = 0;
+  out[8] = zx; out[9] = zy; out[10] = zz; out[11] = 0;
+  out[12] = p0[0]; out[13] = p0[1]; out[14] = p0[2]; out[15] = 1;
+  return out;
+}
+
+// ---- Jing Ke (assassin, orig yeque WU/jU @1218192, 1220602) bespoke stealth, dual-combo & Dukang-scroll-unroll pose overlay ----
+function applyAssassinPose(pose, spec, st, t, move, stride, br, base) {
+  const J = pose.joints;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+  const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' ? st.action : null);
+  const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
+  const phase = st.atk ?? -1;
+
+  // Low-center half-crouch stealth idle stance (orig WU stance: hipsPos -0.10, hips twist -20°, micro breath 0.6x)
+  const brLow = Math.sin(t * 2.1 * 0.9) * 0.6;
+  let hipOffX = base.hipOffX + Math.sin(t * 1.1) * 0.006 * (1 - move);
+  let hipOffY = lerp(-0.10 + brLow * 0.006, base.hipOffY, move);
+  let hipOffZ = 0;
+  let hipsR = [lerp(6 * DEG + brLow * 0.6 * DEG, 8.4 * DEG, move), lerp(-20 * DEG, base.hipsRy, move), 0];
+  let torsoR = [lerp(9 * DEG + brLow * 1.4 * DEG, 15.6 * DEG, move), lerp(16 * DEG, base.torsoRy, move), 0];
+  let headR = [lerp(-12 * DEG - brLow * 0.8 * DEG, -13 * DEG, move), lerp(8 * DEG + Math.sin(t * 0.7) * 2.5 * DEG, base.headRy, move), 0];
+  let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
+
+  let armL = [-14 * DEG, 0, -14 * DEG], foreL = [-40 * DEG, 10 * DEG, 0], wepL = [10 * DEG, 0, 0];
+  let armR = [-6 * DEG, 0, 18 * DEG], foreR = [-70 * DEG, -30 * DEG, 0], wepR = [6 * DEG, 0, 0];
+  let furlScale = 0, furlUnroll = 0, rootSpinY = 0;
+
+  if (move <= 0.005) {
+    const ikL = solveLegIK2D(hipY, kneeY, 0.16, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.16, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    pose.action = 'idle';
+  } else {
+    // Iconic 24° ultra-low stealth sprint: left arm swings ±16°, right dagger arm stays steady ∓5° (orig ww/jU @1218100, 1220602)
+    const u = Math.cos(stride * TAU);
+    armL = [(-34 + u * 16) * DEG, 0, -18 * DEG];
+    foreL = [-30 * DEG, 0, 0];
+    wepL = [10 * DEG, 0, 0];
+    armR = [(10 - u * 5) * DEG, 0, 16 * DEG];
+    foreR = [-90 * DEG, -30 * DEG, 0];
+    wepR = [10 * DEG, 0, 0];
+    pose.action = 'run';
+  }
+
+  if (skill === 'ult') {
+    // ---- Ultimate: Dukang Map Scroll Unroll (0.07..0.30 unroll, 0.55..0.77 roll back) + Self-Spin -120° (orig WU u / jU cast_ult) ----
+    pose.action = 'ult';
+    const show = smooth(0, 0.28, sp) * (1 - smooth(0.50, 0.72, sp));
+    const crouch = smooth(0.50, 0.75, sp);
+    hipOffY = lerp(-0.10, -0.34, crouch);
+    hipOffZ = lerp(0, 0.04, show);
+    hipsR = [lerp(6, 24, crouch) * DEG, lerp(-10, 0, crouch) * DEG, 0];
+    torsoR = [lerp(4, 24, crouch) * DEG, lerp(-6, 0, crouch) * DEG, 0];
+    headR = [lerp(6, 10, crouch) * DEG, lerp(6, 0, crouch) * DEG, 0];
+    armL = [lerp(-80, -30, crouch) * DEG, 0, lerp(-10, -50, crouch) * DEG];
+    foreL = [lerp(-10, -100, crouch) * DEG, lerp(0, 30, crouch) * DEG, 0];
+    wepL = [0, 0, 0];
+    armR = [lerp(-60, -30, crouch) * DEG, 0, lerp(20, 50, crouch) * DEG];
+    foreR = [lerp(-60, -100, crouch) * DEG, lerp(-20, -30, crouch) * DEG, 0];
+    wepR = [lerp(-40, 0, crouch) * DEG, 0, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, 0.14, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.14, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    rootSpinY = -ramp01(sp, 0.50, 1.0) * 120 * DEG;
+    furlScale = Math.min(ramp01(sp, 0.03, 0.09), 1 - ramp01(sp, 0.76, 0.82));
+    const h = Math.min(ramp01(sp, 0.07, 0.30), 1 - ramp01(sp, 0.55, 0.77));
+    furlUnroll = h * (2 - h);
+  } else if (skill === 's1') {
+    // ---- Skill 1 / Dash: Ground-Skimming Dart Thrust (orig WU x @1218192) ----
+    pose.action = 's1';
+    hipOffY = -0.26;
+    hipOffZ = 0.12;
+    hipsR = [48 * DEG, -24 * DEG, 0];
+    torsoR = [16 * DEG, 20 * DEG, 0];
+    headR = [-52 * DEG, 6 * DEG, 0];
+    armR = [-110 * DEG, -20 * DEG, 16 * DEG];
+    foreR = [-10 * DEG, 0, 0];
+    wepR = [-150 * DEG, 0, 0];
+    armL = [70 * DEG, 0, -30 * DEG];
+    foreL = [-10 * DEG, 0, 0];
+    wepL = [30 * DEG, 0, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, 0.34, 0.02, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+    thighRRx = 38 * DEG; shinRRx = 68 * DEG;
+  } else if (skill === 's2') {
+    // ---- Skill 2: Spread-Arm Triple-Dagger Fan Throw (orig WU f @1218192) ----
+    pose.action = 's2';
+    const w = sp < 0.30 ? smooth(0, 0.30, sp) : 1 - smooth(0.30, 0.48, sp);
+    const thr = sp < 0.28 ? 0 : smooth(0.28, 0.52, sp);
+    hipOffY = lerp(-0.10, -0.16, thr);
+    hipOffZ = lerp(0, 0.10, thr);
+    hipsR = [lerp(8, 12, thr) * DEG, (-26 * w + 24 * thr) * DEG, 0];
+    torsoR = [lerp(4, 8, thr) * DEG, (-30 * w + 30 * thr) * DEG, 0];
+    headR = [lerp(-8, -10, thr) * DEG, (40 * w - 40 * thr) * DEG, 0];
+    armL = [(40 * w - 84 * thr) * DEG, (30 * w + 50 * thr) * DEG, (-30 * w - 40 * thr) * DEG];
+    foreL = [(-90 * w - 6 * thr) * DEG, 0, 0];
+    wepL = [(30 * w - 30 * thr) * DEG, 0, 0];
+    armR = [lerp(-6, 20, thr) * DEG, 0, lerp(18, 40, thr) * DEG];
+    foreR = [lerp(-70, -80, thr) * DEG, -30 * DEG, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, lerp(0.16, 0.28, thr), 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.16, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+  } else if (phase >= 0) {
+    // ---- Two-Stage Normal Attack Combo: atkA (right reverse-grip slash) / atkB (left offhand reverse cut) ----
+    pose.action = 'attack';
+    const a = phase < 0.22 ? (phase / 0.22) * 0.28 : phase < 0.38 ? 0.28 : 0.28 + 0.72 * (phase - 0.38) / 0.62;
+    const kind = st.atkKind || ((st.atkVariant ?? 0) % 2 === 1 ? 'atkB' : 'atkA');
+    const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
+
+    if (kind === 'atkB') {
+      // atkB: Left offhand dagger reverse cut (armL 30° -> -84°, propL -> -176°, chest +24° -> -30°; orig WU r)
+      const lunge = smooth(0.24, 0.48, a) * (1 - smooth(0.58, 1.0, a));
+      hipOffY = -0.10 - 0.08 * lunge;
+      hipOffZ = 0.16 * lunge;
+      hipsR = [
+        (a < 0.26 ? k(0, 0.26, 6, 8) : a < 0.50 ? k(0.26, 0.50, 8, 16) : k(0.50, 1, 16, 6)) * DEG,
+        (a < 0.26 ? k(0, 0.26, -20, 14) : a < 0.50 ? k(0.26, 0.50, 14, -40) : k(0.50, 1, -40, -20)) * DEG, 0,
+      ];
+      torsoR = [
+        (a < 0.26 ? 4 : a < 0.50 ? k(0.26, 0.50, 4, 10) : k(0.50, 1, 10, 4)) * DEG,
+        (a < 0.26 ? k(0, 0.26, 10, 24) : a < 0.50 ? k(0.26, 0.50, 24, -30) : k(0.50, 1, -30, 10)) * DEG, 0,
+      ];
+      headR = [-12 * DEG, (a < 0.26 ? -30 : 64 * lunge) * DEG, 0];
+      armL = [
+        (a < 0.26 ? k(0, 0.26, -14, 30) : a < 0.50 ? k(0.26, 0.50, 30, -84) : k(0.50, 1, -84, -14)) * DEG,
+        (a < 0.26 ? 0 : a < 0.50 ? k(0.26, 0.50, 0, 24) : k(0.50, 1, 24, 0)) * DEG,
+        (a < 0.26 ? k(0, 0.26, -14, -40) : a < 0.50 ? k(0.26, 0.50, -40, -10) : k(0.50, 1, -10, -14)) * DEG,
+      ];
+      foreL = [(a < 0.26 ? k(0, 0.26, -40, -110) : a < 0.50 ? k(0.26, 0.50, -110, -8) : k(0.50, 1, -8, -40)) * DEG, 0, 0];
+      wepL = [(a < 0.26 ? k(0, 0.26, 10, -60) : a < 0.50 ? k(0.26, 0.50, -60, -176) : k(0.50, 1, -176, 10)) * DEG, 0, 0];
+      armR = [lerp(-6, 30, lunge) * DEG, 0, lerp(18, 40, lunge) * DEG];
+      const ikL = solveLegIK2D(hipY, kneeY, lerp(0.16, 0.34, lunge), 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, -0.16, 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    } else {
+      // atkA: Right-hand reverse-grip horizontal slash (armR 10° -> -74°, chest -14° -> +30°; orig WU i)
+      const lunge = smooth(0.24, 0.48, a) * (1 - smooth(0.58, 1.0, a));
+      hipOffY = -0.10 - 0.07 * lunge;
+      hipOffZ = 0.14 * lunge;
+      hipsR = [
+        (a < 0.26 ? k(0, 0.26, 6, 8) : a < 0.50 ? k(0.26, 0.50, 8, 14) : k(0.50, 1, 14, 6)) * DEG,
+        (a < 0.26 ? k(0, 0.26, -20, -40) : a < 0.50 ? k(0.26, 0.50, -40, 16) : k(0.50, 1, 16, -20)) * DEG, 0,
+      ];
+      torsoR = [
+        (a < 0.26 ? 4 : a < 0.50 ? k(0.26, 0.50, 4, 10) : k(0.50, 1, 10, 4)) * DEG,
+        (a < 0.26 ? k(0, 0.26, 10, -14) : a < 0.50 ? k(0.26, 0.50, -14, 30) : k(0.50, 1, 30, 10)) * DEG, 0,
+      ];
+      headR = [-12 * DEG, (a < 0.26 ? 46 : -40 * lunge) * DEG, 0];
+      armR = [
+        (a < 0.26 ? k(0, 0.26, -6, 10) : a < 0.50 ? k(0.26, 0.50, 10, -74) : k(0.50, 1, -74, -6)) * DEG,
+        (a < 0.26 ? 0 : a < 0.50 ? k(0.26, 0.50, 0, -60) : k(0.50, 1, -60, 0)) * DEG,
+        (a < 0.26 ? k(0, 0.26, 18, 80) : a < 0.50 ? k(0.26, 0.50, 80, 20) : k(0.50, 1, 20, 18)) * DEG,
+      ];
+      foreR = [(a < 0.26 ? k(0, 0.26, -70, -100) : a < 0.50 ? k(0.26, 0.50, -100, -40) : k(0.50, 1, -40, -70)) * DEG, -20 * DEG, 0];
+      wepR = [(a < 0.26 ? 0 : a < 0.50 ? k(0.26, 0.50, 0, -30) : k(0.50, 1, -30, 6)) * DEG, (a < 0.26 ? 40 : -40 * lunge) * DEG, 0];
+      armL = [lerp(-14, 20, lunge) * DEG, 0, lerp(-14, -36, lunge) * DEG];
+      const ikL = solveLegIK2D(hipY, kneeY, lerp(0.16, 0.34, lunge), 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, -0.16, 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    }
+  }
+
+  pose.furlScale = furlScale;
+  pose.furlUnroll = furlUnroll;
+  pose.rootSpinY = rootSpinY;
+  pose.hipsOffset = [hipOffX, hipOffY, hipOffZ];
+  J.hips = hipsR; J.torso = torsoR; J.head = headR;
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = armL; J.foreL = foreL; J.weaponL = wepL;
+  J.armR = armR; J.foreR = foreR; J.weaponR = wepR;
+  return pose;
+}
+
+// ---- Li Guang (marksman, orig fengling LU/PU @1173276, 1174718) bespoke full-draw bow, limb bend, string vibration, IK draw & 360° backflip pose overlay ----
+function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
+  const J = pose.joints;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+  const B = MARKSMAN_BOW_SPEC;
+  const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' ? st.action : null);
+  const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
+  const phase = st.atk ?? -1;
+
+  // Ready frontier archer stance (orig LU stance)
+  let hipOffX = base.hipOffX;
+  let hipOffY = lerp(-0.02 + base.hipOffY, base.hipOffY, move);
+  let hipOffZ = 0;
+  let hipsR = [base.hipsRx, lerp(-22 * DEG, base.hipsRy, move), lerp(-2 * DEG + Math.sin(t * 0.8) * 1.2 * DEG, 0, move)];
+  let torsoR = [base.torsoRx - 2 * DEG * (1 - move), lerp(8 * DEG, base.torsoRy, move), 0];
+  let headR = [base.headRx - 2 * DEG * (1 - move), lerp(18 * DEG + base.headRy, base.headRy, move), 0];
+  let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
+
+  let armL = [-6 * DEG, 0, -22 * DEG], foreL = [-30 * DEG, 0, 0], wepL = [(-50 + Math.sin(t * 1.1) * 2) * DEG, 0, 30 * DEG];
+  let armR = [22 * DEG, 0, 14 * DEG], foreR = [-24 * DEG, 0, 0], wepR = [0, 0, 0];
+  let bowDraw = 0, bowBendDeg = 0, arrowScale = 0, rootFlipX = 0, flipOffZ = 0;
+
+  if (move <= 0.005) {
+    const ikL = solveLegIK2D(hipY, kneeY, 0.12, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.10, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    pose.action = 'idle';
+  } else {
+    // Brisk stride (orig mw/PU move): left bow-arm steady ±6°, right arm wide swing ∓34° & elbow ∓14°
+    const c = Math.cos(stride * TAU);
+    armL = [(-20 + c * 6) * DEG, 0, -14 * DEG];
+    foreL = [-50 * DEG, 0, 0];
+    wepL = [(-30 + c * 3) * DEG, 0, -20 * DEG];
+    armR = [(0 - c * 34) * DEG, 0, 12 * DEG];
+    foreR = [(-70 - c * 14) * DEG, 0, 0];
+    pose.action = 'run';
+  }
+
+  // Helper: full-draw archery evaluator (orig PU r @1174718)
+  const applyDrawShot = (p, releaseAt, maxDraw, aimMode) => {
+    const m = ramp01(p, 0, releaseAt * 0.42);
+    const x = ramp01(p, Math.min(0.90, releaseAt + 0.30), 1.0);
+    const env = m * m * (3 - 2 * m) * (1 - x * x * (3 - 2 * x));
+    const drawing = p < releaseAt;
+    if (drawing) {
+      const u = ramp01(p, releaseAt * 0.30, releaseAt * 0.95);
+      bowDraw = maxDraw * (1 - (1 - u) * (1 - u));
+      arrowScale = p > releaseAt * 0.20 ? Math.min(1, ramp01(p, releaseAt * 0.20, releaseAt * 0.30) * 1.2) : 0;
+    } else {
+      const u = (p - releaseAt) / 0.12;
+      bowDraw = u < 1 ? -0.035 * Math.sin(u * Math.PI * 2.5) * (1 - u) : 0; // exact sin(2.5πt) damped string twang!
+      arrowScale = 0;
+    }
+    bowBendDeg = (bowDraw / 0.50) * 16; // ±17.3° at 0.54, ±18.6° at 0.58, ±19.8° at 0.62!
+
+    // Sideways archery aim stance (hips -48°, head +44°, armL 88° / ult 104°)
+    const aimHipY = aimMode === 'low' ? -0.18 : aimMode === 'up' ? -0.12 : -0.08;
+    const aimArmZ = aimMode === 'up' ? -104 * DEG : -88 * DEG;
+    const aimHeadRx = aimMode === 'up' ? -24 * DEG : 0;
+    const aimTorsoRz = aimMode === 'up' ? -20 * DEG : 0;
+    const footLz = aimMode === 'low' ? 0.38 : 0.30;
+    const footRz = aimMode === 'low' ? -0.32 : -0.26;
+
+    hipOffY = lerp(hipOffY, aimHipY, env);
+    hipOffZ = lerp(0, aimMode === 'up' ? -0.04 : aimMode === 'low' ? -0.02 : 0, env);
+    hipsR = [lerp(hipsR[0], 0, env), lerp(hipsR[1], -48 * DEG, env), lerp(hipsR[2], 0, env)];
+    torsoR = [lerp(torsoR[0], -2 * DEG, env), lerp(torsoR[1], -22 * DEG, env), lerp(torsoR[2], aimTorsoRz, env)];
+    headR = [lerp(headR[0], aimHeadRx, env), lerp(headR[1], 44 * DEG, env), 0];
+    armL = [lerp(armL[0], 0, env), lerp(armL[1], -6 * DEG, env), lerp(armL[2], aimArmZ, env)];
+    foreL = [lerp(foreL[0], 0, env), 0, 0];
+    wepL = [lerp(wepL[0], 0, env), lerp(wepL[1], -90 * DEG, env), lerp(wepL[2], 0, env)];
+
+    // s1 heavy shot post-release recoil (propL -10°, armL +6°)
+    if (aimMode === 'low' && p > releaseAt) {
+      const rec = Math.sin(ramp01(p, releaseAt, releaseAt + 0.22) * Math.PI);
+      wepL[2] -= rec * 10 * DEG;
+      armL[1] += rec * 6 * DEG;
+    }
+
+    const ikL = solveLegIK2D(hipY, kneeY, lerp(0.12, footLz, env), 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, lerp(-0.10, footRz, env), 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx; thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+
+    // Right-hand 2-bone IK locking jade thumb ring onto pulled bowstring nock (orig P0 @1174718)
+    if (env > 0.02) {
+      const pL = [-spec.shoulderX, spec.shoulderY, 0];
+      const pFL = [-spec.shoulderX, spec.elbowY, 0];
+      const pWL = [-spec.shoulderX, spec.handY, 0.04];
+      const mArmL = M.pivot(pL, Q.toMat4(Q.fromEuler(armL[0], armL[1], armL[2])));
+      const mForeL = M.pivot(pFL, Q.toMat4(Q.fromEuler(foreL[0], foreL[1], foreL[2])));
+      const mWepL = M.pivot(pWL, Q.toMat4(Q.fromEuler(wepL[0], wepL[1], wepL[2])));
+      const mBow = M.mul(M.mul(mArmL, mForeL), mWepL);
+      const releaseFollow = drawing ? 0 : (0.14 + 0.24 * ramp01(p, releaseAt, releaseAt + 0.16)) * env;
+      const nockLocal = [-spec.shoulderX, spec.handY + B.string + bowDraw + releaseFollow, 0.04];
+      const nockTorso = M.project(mBow, nockLocal[0], nockLocal[1], nockLocal[2]);
+      const ik = solveRightArmIK(spec, nockTorso);
+      const blendIK = drawing ? ramp01(p, releaseAt * 0.08, releaseAt * 0.30) : env;
+      armR = [lerp(armR[0], ik.armR[0], blendIK), lerp(armR[1], ik.armR[1], blendIK), lerp(armR[2], ik.armR[2], blendIK)];
+      foreR = [lerp(foreR[0], ik.foreR[0], blendIK), 0, 0];
+    }
+  };
+
+  if (skill === 's2') {
+    // ---- Skill 2 / Dash: Full 360° Mid-Air Tucked Backflip (orig LU tuck + PU cast_s2: root rotX 360*p, r=0.7 flip arc) ----
+    pose.action = 's2';
+    const u = sp * TAU, rFlip = 0.70;
+    hipOffY = -0.16;
+    hipsR = [34 * DEG, 0, 0];
+    torsoR = [38 * DEG, 0, 0];
+    headR = [24 * DEG, 0, 0];
+    thighLRx = -66 * DEG; shinLRx = 96 * DEG;
+    thighRRx = -54 * DEG; shinRRx = 104 * DEG;
+    armL = [-40 * DEG, 0, -30 * DEG]; foreL = [-70 * DEG, 0, 0]; wepL = [-20 * DEG, 0, -30 * DEG];
+    armR = [-34 * DEG, 0, 26 * DEG]; foreR = [-90 * DEG, 0, 0];
+    rootFlipX = 360 * sp * DEG;
+    pose.liftY = rFlip * (1 - Math.cos(u)) + 0.15 * Math.sin(sp * Math.PI);
+    flipOffZ = -rFlip * Math.sin(u);
+  } else if (skill === 's1') {
+    // ---- Skill 1: Low Heavy Piercing Arrow (full draw 0.62 + recoil propL -10°; orig PU cast_s1) ----
+    pose.action = 's1';
+    applyDrawShot(sp, 0.40, 0.62, 'low');
+  } else if (skill === 'ult') {
+    // ---- Ultimate: Skyward Arrow-Rain Volley (armL 104°, head -24°, draw 0.58; orig PU cast_ult) ----
+    pose.action = 'ult';
+    applyDrawShot(sp, 0.40, 0.58, 'up');
+  } else if (phase >= 0) {
+    // ---- Normal Attack: Full-Draw Archery Shot (draw 0.54, bend ±17.3°, IK draw, string twang; orig PU attack) ----
+    pose.action = 'attack';
+    const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
+    applyDrawShot(a, 0.35, 0.54, 'aim');
+  }
+
+  pose.bowDraw = bowDraw;
+  pose.bowBendDeg = bowBendDeg;
+  pose.arrowScale = arrowScale;
+  pose.rootFlipX = rootFlipX;
+  pose.flipOffZ = flipOffZ;
+  pose.hipsOffset = [hipOffX, hipOffY, hipOffZ];
+  J.hips = hipsR; J.torso = torsoR; J.head = headR;
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = armL; J.foreL = foreL; J.weaponL = wepL;
+  J.armR = armR; J.foreR = foreR; J.weaponR = wepR;
+  return pose;
+}
+
 /** Universal 16-joint hero pose evaluator: breathing idle, knee-bend gait, attack, stunned, airborne, 1.2s death, plus r22 bespoke hero poses. */
 export function evaluateHeroPose(model, st) {
   const pose = emptyPose();
@@ -596,7 +981,7 @@ export function evaluateHeroPose(model, st) {
     if (style.twoHanded) { armLRx = armRRx; foreLRx = foreRRx; }
   }
 
-  // ---- 5b. Bespoke Hero Pose Overlays (r22: Fan Kuai tank + Wang Zhaojun mage) ----
+  // ---- 5b. Bespoke Hero Pose Overlays (r22: Fan Kuai tank + Wang Zhaojun mage; r23: Jing Ke assassin + Li Guang marksman) ----
   if (heroId === 'tank') {
     return applyTankPose(pose, spec, st, t, move, stride, br, {
       hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
@@ -605,6 +990,18 @@ export function evaluateHeroPose(model, st) {
   }
   if (heroId === 'mage') {
     return applyMagePose(pose, spec, st, t, move, stride, br, {
+      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      thighLRx, shinLRx, thighRRx, shinRRx,
+    });
+  }
+  if (heroId === 'assassin') {
+    return applyAssassinPose(pose, spec, st, t, move, stride, br, {
+      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      thighLRx, shinLRx, thighRRx, shinRRx,
+    });
+  }
+  if (heroId === 'marksman') {
+    return applyMarksmanPose(pose, spec, st, t, move, stride, br, {
       hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
       thighLRx, shinLRx, thighRRx, shinRRx,
     });
@@ -730,6 +1127,7 @@ class GLBase {
     this.projY = 1 / Math.tan(CAMERA_FOV / 2);
     this.rootMatrix = M.ident(); this.bodyMatrix = M.ident(); this.partMatrix = M.ident();
     this._rotBuf = M.ident(); this._localBuf = M.ident(); this._offBuf = M.ident();
+    this._heroRootBuf = M.ident(); this._extraBuf = M.ident();
     this._jointMats = Object.fromEntries(HERO_JOINTS.map(j => [j, new Float32Array(16)]));
     this.view = M.ident(); this.ivp = M.ident();
     this.models = new Map(); this.vp = M.ident(); this.eye = [0, 10, 10];
@@ -738,7 +1136,9 @@ class GLBase {
     let m = this.models.get(key);
     if (!m) {
       const src = build();
-      m = { ...src, hasOutline: outline, meshes: Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null])) };
+      const meshes = Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null]));
+      const extraMeshes = src.extras ? Object.fromEntries(Object.entries(src.extras).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null])) : null;
+      m = { ...src, hasOutline: outline, meshes, extraMeshes };
       m.drawCalls = Object.values(m.meshes).filter(Boolean).length;
       this.models.set(key, m);
     }
@@ -784,6 +1184,19 @@ class GLBase {
     const P = model.pivots, parents = model.parents, G = model.meshes, W = this._jointMats;
     const rot = this._rotBuf, loc = this._localBuf, off = this._offBuf;
     const ho = finalQ.hipsOffset;
+    // Apply optional bespoke root spin/backflip transforms (Jing Ke ult -120° spin, Li Guang s2 360° backflip arc)
+    let effRoot = root;
+    const spinY = targetPose.rootSpinY || 0;
+    const flipX = targetPose.rootFlipX || 0;
+    const flipZ = targetPose.flipOffZ || 0;
+    const liftY = (model.id === 'marksman' && targetPose.action === 's2') ? (targetPose.liftY || 0) : 0;
+    if (spinY || flipX || flipZ || liftY) {
+      effRoot = this._heroRootBuf;
+      effRoot.set(root);
+      if (liftY || flipZ) M.mul(effRoot, M.translate(0, liftY, flipZ, off), effRoot);
+      if (spinY) M.mul(effRoot, M.rotY(spinY, off), effRoot);
+      if (flipX) M.mul(effRoot, M.pivot([0, model.spec?.hipY ?? 0.79, 0], M.rotX(flipX, rot), off), effRoot);
+    }
     for (const j of model.joints) {
       const p = parents[j], piv = P[j];
       Q.toMat4(finalQ.quats[j], rot);
@@ -792,7 +1205,48 @@ class GLBase {
         M.mul(M.translate(ho[0], ho[1], ho[2], off), loc, loc);
       }
       if (p) M.mul(W[p], loc, W[j]);
-      else M.mul(root, loc, W[j]);
+      else M.mul(effRoot, loc, W[j]);
+    }
+    // Prepare dynamic extra sub-meshes (Jing Ke unrolling Dukang map scroll; Li Guang bending recurve bow limbs, taut bowstring & nocked arrow)
+    const extraDraws = [];
+    const EM = model.extraMeshes;
+    if (EM && model.id === 'assassin' && (targetPose.furlScale || 0) > 0.01) {
+      const s = model.spec || HERO_SPECS.assassin;
+      const fs = targetPose.furlScale, fu = clamp(targetPose.furlUnroll || 0, 0, 1);
+      const { rows: R, span: S } = ASSASSIN_SCROLL_SPEC;
+      const fBase = M.chain(W.foreL, M.translate(-s.shoulderX, s.handY - 0.02, 0.04), M.scale(fs, fs, fs));
+      if (EM.furlTop) extraDraws.push({ mesh: EM.furlTop, mat: fBase });
+      const curvePt = v => [0, -v * S, 0.05 + 0.30 * Math.sin(v * Math.PI * 0.55)];
+      const h = fu * R, idx = Math.min(R - 1, Math.floor(h)), frac = h - idx;
+      const pA = curvePt(idx / R), pB = curvePt((idx + 1) / R);
+      const curTip = [lerp(pA[0], pB[0], frac), lerp(pA[1], pB[1], frac), lerp(pA[2], pB[2], frac)];
+      for (let r = 0; r < R; r++) {
+        const rm = EM[`furlRow${r}`]; if (!rm) continue;
+        const rp = (r + 1) <= h ? curvePt((r + 1) / R) : curTip;
+        extraDraws.push({ mesh: rm, mat: M.mul(fBase, M.translate(rp[0], rp[1], rp[2])) });
+      }
+      if (EM.furlBot) extraDraws.push({ mesh: EM.furlBot, mat: M.mul(fBase, M.translate(curTip[0], curTip[1], curTip[2])) });
+    } else if (EM && model.id === 'marksman') {
+      const s = model.spec || HERO_SPECS.marksman;
+      const B = MARKSMAN_BOW_SPEC;
+      const bx = -s.shoulderX, by = s.handY, bz = 0.04;
+      const bendRad = (targetPose.bowBendDeg || 0) * DEG;
+      const draw = targetPose.bowDraw || 0;
+      const mUpLocal = M.pivot([bx, by, bz + B.limbPivotZ], M.rotX(-bendRad));
+      const mDnLocal = M.pivot([bx, by, bz - B.limbPivotZ], M.rotX(bendRad));
+      if (EM.bowUp) extraDraws.push({ mesh: EM.bowUp, mat: M.mul(W.weaponL, mUpLocal) });
+      if (EM.bowDn) extraDraws.push({ mesh: EM.bowDn, mat: M.mul(W.weaponL, mDnLocal) });
+      // Transform bent upper/lower tips and pulled nock cleanly into dynamic taut bowstring segments
+      const tipUp = M.project(mUpLocal, bx, by + B.string, bz + B.tip);
+      const tipDn = M.project(mDnLocal, bx, by + B.string, bz - B.tip);
+      const nockPt = [bx, by + B.string + draw, bz];
+      if (EM.bowStrUp) extraDraws.push({ mesh: EM.bowStrUp, mat: M.mul(W.weaponL, segmentMat(tipUp, nockPt)) });
+      if (EM.bowStrDn) extraDraws.push({ mesh: EM.bowStrDn, mat: M.mul(W.weaponL, segmentMat(tipDn, nockPt)) });
+      const aScale = targetPose.arrowScale || 0;
+      if (EM.arrow && aScale > 0.01) {
+        const mArr = M.chain(W.weaponL, M.translate(0, draw, 0), M.pivot([bx, by + B.string, bz], M.scale(aScale, aScale, aScale)));
+        extraDraws.push({ mesh: EM.arrow, mat: mArr });
+      }
     }
     let calls = 0;
     const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
@@ -807,6 +1261,10 @@ class GLBase {
         jAdd = [ba[0] + 0.14 * glowBoost, ba[1] + 0.10 * glowBoost, ba[2] + 0.04 * glowBoost];
       }
       this._draw(mj, W[j], tint, jAdd, flash, tc, teamMix);
+      calls++;
+    }
+    for (const ex of extraDraws) {
+      this._draw(ex.mesh, ex.mat, tint, add, flash, tc, teamMix);
       calls++;
     }
     // Pass 2: backface-extruded screen-constant pixel outline pass
@@ -830,6 +1288,13 @@ class GLBase {
         gl.uniformMatrix4fv(u.uM, false, W[j]);
         gl.bindVertexArray(mj.vao);
         gl.drawArrays(gl.TRIANGLES, 0, mj.count);
+        calls++;
+      }
+      for (const ex of extraDraws) {
+        if (!ex.mesh.hasOutline) continue;
+        gl.uniformMatrix4fv(u.uM, false, ex.mat);
+        gl.bindVertexArray(ex.mesh.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, ex.mesh.count);
         calls++;
       }
       gl.disable(gl.CULL_FACE); gl.cullFace(gl.BACK);
@@ -1584,6 +2049,15 @@ export class Renderer3D extends GLBase {
         if (fx.vfx === 'mage_s1_wave' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.65; }
         else if (fx.vfx === 'mage_s2_well' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.72; }
         else if (fx.vfx === 'mage_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 1.4); }
+      } else if (hid === 'assassin') {
+        if (fx.vfx === 'assassin_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.45; }
+        else if (fx.vfx === 'assassin_s2_dagger' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.52; }
+        else if (fx.vfx === 'assassin_ult_blink' || fx.vfx === 'assassin_ult_strike' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 0.95); }
+      } else if (hid === 'marksman') {
+        if (fx.vfx === 'marksman_s1_arrow' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.62; }
+        else if (fx.kind === 'cast' && fx.slot === 1) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.52; }
+        else if (fx.vfx === 'marksman_s2_land' && st.skill !== 's2') { st.skill = 's2'; st.skillT = 0.36; st.skillDur = 0.52; }
+        else if (fx.vfx === 'marksman_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 0.72); }
       }
     }
   }
@@ -1634,7 +2108,7 @@ export class Renderer3D extends GLBase {
       }
       // Pose blend progress & 2-segment damped cape chain update
       if (st.blendState.blendT < 1) st.blendState.blendT = Math.min(1, st.blendState.blendT + dt / Math.max(0.05, st.blendState.blendDur));
-      if (e.type === 'hero') st.capeAngles = stepCapeChain(st.cape, dt, e.alive ? st.move : 0, st.yawVel, this.clock + e.id, e.id * 0.9);
+      if (e.type === 'hero') st.capeAngles = stepCapeChain(st.cape, dt, e.alive ? st.move : 0, st.yawVel, this.clock + e.id, e.id * 0.9, e.heroId === 'assassin' ? 1.55 : 1.0);
       if (!e.alive && e.type !== 'tower' && e.type !== 'core') {
         st.dead += dt;
         st.fade = 1 - smooth(e.type === 'hero' ? 1.8 : .35, e.type === 'hero' ? 2.6 : .6, st.dead);
@@ -1692,8 +2166,13 @@ export class Renderer3D extends GLBase {
     const stealth = e.invisibleTimer > 0 || !!vp?.vanished, tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
     const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
-    const activeSkill = !e.alive ? null : (vp?.active && vp.kind === 'dash' && e.heroId === 'tank' ? 's1' : vp?.active && vp.kind === 'leap' && e.heroId === 'tank' ? 'ult' : st.skill);
-    const activeSkillProg = vp?.active && (activeSkill === 's1' || activeSkill === 'ult') ? vp.t : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
+    const activeSkill = !e.alive ? null : (
+      vp?.active && vp.kind === 'dash' && (e.heroId === 'tank' || e.heroId === 'assassin') ? 's1'
+      : vp?.active && vp.kind === 'leap' && e.heroId === 'tank' ? 'ult'
+      : vp?.active && vp.kind === 'roll' && e.heroId === 'marksman' ? 's2'
+      : st.skill
+    );
+    const activeSkillProg = vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 'ult' && e.heroId === 'tank') || (activeSkill === 's2' && e.heroId === 'marksman')) ? vp.t : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
     const poseInput = {
       walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, atkVariant: st.atkCount || 0,
       skill: activeSkill, skillProg: activeSkillProg, guard: e.alive && e.heroId === 'tank' && (e.shield || 0) > 0,
