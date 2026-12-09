@@ -293,8 +293,17 @@ function applyTankPose(pose, spec, st, t, move, stride, br, base) {
         (a < 0.28 ? k(0, 0.28, 16, 20) : a < 0.50 ? k(0.28, 0.50, 20, 74) : k(0.62, 1, 74, 16)) * DEG,
       ];
       foreR = [(a < 0.28 ? k(0, 0.28, -26, -50) : a < 0.50 ? k(0.28, 0.50, -50, -10) : k(0.62, 1, -10, -26)) * DEG, 0, 0];
-      wepR = [(a < 0.50 ? 54 : k(0.62, 1, 50, 58)) * DEG, (a < 0.28 ? -42 : 28) * DEG, 0];
+      wepR = [
+        (a < 0.28 ? k(0, 0.28, 58, 54) : a < 0.50 ? k(0.28, 0.50, 54, 50) : k(0.62, 1, 50, 58)) * DEG,
+        (a < 0.28 ? k(0, 0.28, 10, -42) : a < 0.50 ? k(0.28, 0.50, -42, 28) : k(0.62, 1, 28, 10)) * DEG, 0,
+      ];
       torsoR[1] += (a < 0.28 ? k(0, 0.28, 0, 12) : a < 0.55 ? k(0.28, 0.55, 12, -16) : k(0.55, 1, -16, 0)) * DEG;
+      // Keep the backhand across the forward arc as the elbow opens to the side.
+      const sweep = smooth(0.28, 0.50, a);
+      const reach = sweep * (1 - smooth(0.62, 1, a));
+      armR[1] -= 46 * DEG * reach;
+      wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
+        M.chain(M.rotY(32 * DEG), M.rotX(-12 * DEG)), reach);
       hipOffY = -0.05 - 0.09 * Math.sin(a * Math.PI);
       hipOffZ = 0.12 * smooth(0.26, 0.50, a) * (1 - smooth(0.62, 1.0, a));
     } else {
@@ -342,15 +351,15 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
   let foreR = [...MAGE_CRADLE_POSE.foreR];
   let wepR = [0, 0, 0];
   let hipOffX = base.hipOffX, hipOffY = base.hipOffY, hipOffZ = 0;
-  let hipsR = [base.hipsRx, base.hipsRy - 8 * DEG * (1 - move), Math.sin(t * 0.8) * 1.2 * DEG * (1 - move)];
-  let torsoR = [base.torsoRx + 2 * DEG * (1 - move), base.torsoRy + 6 * DEG * (1 - move), 0];
-  let headR = [base.headRx + 4 * DEG * (1 - move), base.headRy + 4 * DEG * (1 - move), -2 * DEG * (1 - move)];
+  let hipsR = [base.hipsRx, base.hipsRy + 8 * DEG * (1 - move), -Math.sin(t * 0.8) * 1.2 * DEG * (1 - move)];
+  let torsoR = [base.torsoRx + 2 * DEG * (1 - move), base.torsoRy - 6 * DEG * (1 - move), 0];
+  let headR = [base.headRx + 4 * DEG * (1 - move), base.headRy - 4 * DEG * (1 - move), 2 * DEG * (1 - move)];
   let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
   let stringGlow = 1.0 + 0.08 * Math.sin(t * 2.6);
 
   if (move > 0.005) {
     // Dignified small-step walk: steady 11° cradle lean, pipa rocks only ±1.5° ($U @1206730)
-    wepL = [(-6 + Math.sin(stride * 2 * TAU) * 1.5) * DEG, 0, 4 * DEG];
+    wepL = [(-6 + Math.sin(stride * 2 * TAU) * 1.5) * DEG, 0, -4 * DEG];
     headR[0] -= 4 * DEG * move;
     pose.action = 'run';
   } else {
@@ -377,7 +386,7 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
     torsoR = [lerp(torsoR[0], -10 * DEG, rise), Math.sin(t * 44) * 1.2 * DEG * env, 0]; // exact ±1.2° chest resonance!
     headR = [lerp(headR[0], -18 * DEG, rise), 0, 0];
     armL = [MAGE_CRADLE_POSE.armL[0] - 8 * DEG * rise, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
-    wepL = [-10 * DEG * rise, 4 * DEG * rise, 12 * DEG * rise];
+    wepL = [-10 * DEG * rise, -4 * DEG * rise, -12 * DEG * rise];
     armR = [MAGE_CRADLE_POSE.armR[0] - 6 * DEG * rise + trem * 3.5, MAGE_CRADLE_POSE.armR[1], MAGE_CRADLE_POSE.armR[2]];
     foreR = [MAGE_CRADLE_POSE.foreR[0] + trem * 8.0, MAGE_CRADLE_POSE.foreR[1] + trem * 4.0, 0];
     stringGlow = 1.0 + 2.6 * Math.min(1, sp * 3) * (0.8 + 0.2 * Math.sin(t * 44)); // peaks at 3.6x!
@@ -389,10 +398,10 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
     const push = sp < 0.24 ? 0 : sp < 0.74 ? smooth(0.24, 0.42, sp) : 1 - smooth(0.74, 1.0, sp);
     hipOffY = -0.03 * w - 0.07 * push;
     hipOffZ = -0.05 * w + 0.12 * push;
-    hipsR = [(-2 * w + 8 * push) * DEG, (-20 * w + 6 * push) * DEG, 0];
-    torsoR = [(-6 * w + 10 * push) * DEG, (-12 * w + 12 * push) * DEG, 0];
-    headR = [(2 * w - 10 * push) * DEG, (24 * w - 14 * push) * DEG, 0];
-    wepL = [(-12 * w + 42 * push) * DEG, -8 * DEG * push, (8 * w - 6 * push) * DEG]; // pipa surges to +42°!
+    hipsR = [(-2 * w + 8 * push) * DEG, (20 * w - 6 * push) * DEG, 0];
+    torsoR = [(-6 * w + 10 * push) * DEG, (12 * w - 12 * push) * DEG, 0];
+    headR = [(2 * w - 10 * push) * DEG, (-24 * w + 14 * push) * DEG, 0];
+    wepL = [(-12 * w + 42 * push) * DEG, 8 * DEG * push, (-8 * w + 6 * push) * DEG]; // pipa surges to +42°!
     armL = [MAGE_CRADLE_POSE.armL[0] + 6 * DEG * push, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
     armR = [MAGE_CRADLE_POSE.armR[0] - 10 * DEG * push, MAGE_CRADLE_POSE.armR[1] - 12 * DEG * push, MAGE_CRADLE_POSE.armR[2] + 22 * DEG * push];
     foreR = [MAGE_CRADLE_POSE.foreR[0] + 32 * DEG * push, MAGE_CRADLE_POSE.foreR[1] + 28 * DEG * push, 0];
@@ -407,10 +416,10 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
     const lift = sp < 0.30 ? 0 : sp < 0.78 ? smooth(0.30, 0.50, sp) : 1 - smooth(0.78, 1.0, sp);
     hipOffY = -0.03 * fwd - 0.02 * lift;
     hipOffZ = 0.05 * fwd - 0.07 * lift;
-    hipsR = [(4 * fwd - 6 * lift) * DEG, (-4 * fwd - 14 * lift) * DEG, 0];
-    torsoR = [(8 * fwd - 8 * lift) * DEG, (6 * fwd - 6 * lift) * DEG, 0];
-    headR = [(-4 * fwd - 12 * lift) * DEG, (-4 * fwd + 10 * lift) * DEG, 0];
-    wepL = [(20 * fwd - 16 * lift) * DEG, 6 * DEG * lift, (-6 * fwd + 16 * lift) * DEG];
+    hipsR = [(4 * fwd - 6 * lift) * DEG, (4 * fwd + 14 * lift) * DEG, 0];
+    torsoR = [(8 * fwd - 8 * lift) * DEG, (-6 * fwd + 6 * lift) * DEG, 0];
+    headR = [(-4 * fwd - 12 * lift) * DEG, (4 * fwd - 10 * lift) * DEG, 0];
+    wepL = [(20 * fwd - 16 * lift) * DEG, -6 * DEG * lift, (6 * fwd - 16 * lift) * DEG];
     armL = [MAGE_CRADLE_POSE.armL[0] - 10 * DEG * lift, MAGE_CRADLE_POSE.armL[1], MAGE_CRADLE_POSE.armL[2]];
     armR = [MAGE_CRADLE_POSE.armR[0] - 14 * DEG * lift, MAGE_CRADLE_POSE.armR[1] - 6 * DEG * fwd, MAGE_CRADLE_POSE.armR[2] + 10 * DEG * fwd];
     foreR = [MAGE_CRADLE_POSE.foreR[0] + 18 * DEG * fwd - 10 * DEG * lift, MAGE_CRADLE_POSE.foreR[1], 0];
@@ -422,9 +431,9 @@ function applyMagePose(pose, spec, st, t, move, stride, br, base) {
     const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
     const pipaPitch = a < 0.24 ? k(0, 0.24, 0, -8) : a < 0.46 ? k(0.24, 0.46, -8, 14) : k(0.46, 1.0, 14, 0);
     const pipaRoll = a < 0.24 ? k(0, 0.24, 0, 4) : a < 0.46 ? k(0.24, 0.46, 4, -4) : k(0.46, 1.0, -4, 0);
-    wepL = [pipaPitch * DEG, 0, pipaRoll * DEG];
+    wepL = [pipaPitch * DEG, 0, -pipaRoll * DEG];
     torsoR[0] += (a < 0.24 ? k(0, 0.24, 0, -2) : a < 0.46 ? k(0.24, 0.46, -2, 6) : k(0.46, 1.0, 6, 0)) * DEG;
-    torsoR[1] += (a < 0.24 ? k(0, 0.24, 0, -6) : a < 0.46 ? k(0.24, 0.46, -6, 10) : k(0.46, 1.0, 10, 0)) * DEG;
+    torsoR[1] -= (a < 0.24 ? k(0, 0.24, 0, -6) : a < 0.46 ? k(0.24, 0.46, -6, 10) : k(0.46, 1.0, 10, 0)) * DEG;
     // Right hand plucks downward across strings and sweeps outward gracefully (left arm NEVER swings overhead!)
     const pluckSweep = a < 0.24 ? k(0, 0.24, 0, -12) : a < 0.52 ? k(0.24, 0.52, -12, 16) : k(0.52, 1.0, 16, 0);
     armR[0] += pluckSweep * DEG * 0.65;
@@ -453,6 +462,17 @@ function mat3ToEulerYXZ(X, Y, Z) {
     return [rx, Math.atan2(Z[0], Z[2]), Math.atan2(X[1], Y[1])];
   }
   return [rx, Math.atan2(-X[2], X[0]), 0];
+}
+
+// Retarget a model-space weapon rotation into the animated wrist's parent frame.
+function aimWrist(hips, torso, arm, fore, wrist, target, weight) {
+  if (weight <= 0) return wrist;
+  const parent = M.chain(...[hips, torso, arm, fore].map(r => Q.toMat4(Q.fromEuler(...r))));
+  const local = M.mul(M.invert(parent), target);
+  const euler = m => mat3ToEulerYXZ(m.subarray(0, 3), m.subarray(4, 7), m.subarray(8, 11));
+  const aimed = euler(local);
+  if (weight >= 1) return aimed;
+  return euler(Q.toMat4(Q.slerp(Q.fromEuler(...wrist), Q.fromEuler(...aimed), weight)));
 }
 
 /** Analytical 2-bone 3D arm IK for Li Guang's right hand locking onto the pulled bowstring nock (orig P0 @1174718). */
@@ -665,6 +685,10 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
     const ikR = solveLegIK2D(hipY, kneeY, -0.22 * cA * (1 - rA), 0, hipOffY);
     thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
     thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    // A waist-level cut rotates around model Y. The axe head lies on local +Y.
+    const sweepYaw = lerp(65, -55, cA) * DEG;
+    wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
+      M.chain(M.rotY(sweepYaw), M.rotX(Math.PI / 2)), wA * (1 - rA));
     lockLeftHand(-0.24);
     twoHandGrip = 1;
     axeGlow = 1 + 2.4 * bellPulse(sp, 0.42, 0.30);
@@ -725,6 +749,8 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
       }
       const ikL = solveLegIK2D(hipY, kneeY, 0.24 * cA * (1 - rA), 0, hipOffY);
       thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+      wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
+        M.chain(M.rotY(lerp(-55, 45, cA) * DEG), M.rotX(Math.PI / 2)), wA * (1 - rA));
       lockLeftHand(-0.24);
     } else {
       // atkA (vertical overhead chop) & atkX (deeper heavy flame chop)
@@ -812,9 +838,9 @@ function applyAssassinPose(pose, spec, st, t, move, stride, br, base) {
   let hipOffX = base.hipOffX + Math.sin(t * 1.1) * 0.006 * (1 - move);
   let hipOffY = lerp(-0.10 + brLow * 0.006, base.hipOffY, move);
   let hipOffZ = 0;
-  let hipsR = [lerp(6 * DEG + brLow * 0.6 * DEG, 8.4 * DEG, move), lerp(-20 * DEG, base.hipsRy, move), 0];
-  let torsoR = [lerp(9 * DEG + brLow * 1.4 * DEG, 15.6 * DEG, move), lerp(16 * DEG, base.torsoRy, move), 0];
-  let headR = [lerp(-12 * DEG - brLow * 0.8 * DEG, -13 * DEG, move), lerp(8 * DEG + Math.sin(t * 0.7) * 2.5 * DEG, base.headRy, move), 0];
+  let hipsR = [lerp(6 * DEG + brLow * 0.6 * DEG, 8.4 * DEG, move), lerp(20 * DEG, base.hipsRy, move), 0];
+  let torsoR = [lerp(9 * DEG + brLow * 1.4 * DEG, 15.6 * DEG, move), lerp(-16 * DEG, base.torsoRy, move), 0];
+  let headR = [lerp(-12 * DEG - brLow * 0.8 * DEG, -13 * DEG, move), lerp(-8 * DEG - Math.sin(t * 0.7) * 2.5 * DEG, base.headRy, move), 0];
   let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
 
   let armL = [-14 * DEG, 0, -14 * DEG], foreL = [-40 * DEG, 10 * DEG, 0], wepL = [10 * DEG, 0, 0];
@@ -956,6 +982,18 @@ function applyAssassinPose(pose, spec, st, t, move, stride, br, base) {
     }
   }
 
+  if (phase >= 0 || skill) {
+    // WU combat keys use +X for the left shoulder. The arms already use -X.
+    hipsR[1] *= -1;
+    torsoR[1] *= -1;
+    headR[1] *= -1;
+    if (skill === 's2') {
+      // The thrown offhand blade points along local -Z.
+      wepL = aimWrist(hipsR, torsoR, armL, foreL, wepL, M.rotX(Math.PI),
+        smooth(0.30, 0.52, sp));
+    }
+  }
+
   pose.furlScale = furlScale;
   pose.furlUnroll = furlUnroll;
   pose.rootSpinY = rootSpinY;
@@ -981,9 +1019,9 @@ function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
   let hipOffX = base.hipOffX;
   let hipOffY = lerp(-0.02 + base.hipOffY, base.hipOffY, move);
   let hipOffZ = 0;
-  let hipsR = [base.hipsRx, lerp(-22 * DEG, base.hipsRy, move), lerp(-2 * DEG + Math.sin(t * 0.8) * 1.2 * DEG, 0, move)];
-  let torsoR = [base.torsoRx - 2 * DEG * (1 - move), lerp(8 * DEG, base.torsoRy, move), 0];
-  let headR = [base.headRx - 2 * DEG * (1 - move), lerp(18 * DEG + base.headRy, base.headRy, move), 0];
+  let hipsR = [base.hipsRx, lerp(22 * DEG, base.hipsRy, move), lerp(2 * DEG - Math.sin(t * 0.8) * 1.2 * DEG, 0, move)];
+  let torsoR = [base.torsoRx - 2 * DEG * (1 - move), lerp(-8 * DEG, base.torsoRy, move), -(1 - move) * DEG];
+  let headR = [base.headRx - 2 * DEG * (1 - move), lerp(-18 * DEG + base.headRy, base.headRy, move), 0];
   let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
 
   let armL = [-6 * DEG, 0, -22 * DEG], foreL = [-30 * DEG, 0, 0], wepL = [(-50 + Math.sin(t * 1.1) * 2) * DEG, 0, 30 * DEG];
@@ -1023,19 +1061,20 @@ function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
     }
     bowBendDeg = (bowDraw / 0.50) * 16; // ±17.3° at 0.54, ±18.6° at 0.58, ±19.8° at 0.62!
 
-    // Sideways archery aim stance (hips -48°, head +44°, armL 88° / ult 104°)
+    // The bow arm extends along -X. Mirror the pelvis, spine/chest and neck/head
+    // together so that the arrow points along model +Z at full draw.
     const aimHipY = aimMode === 'low' ? -0.18 : aimMode === 'up' ? -0.12 : -0.08;
     const aimArmZ = aimMode === 'up' ? -104 * DEG : -88 * DEG;
-    const aimHeadRx = aimMode === 'up' ? -24 * DEG : 0;
-    const aimTorsoRz = aimMode === 'up' ? -20 * DEG : 0;
+    const aimHeadRx = aimMode === 'up' ? -34 * DEG : 0;
+    const aimTorsoRz = aimMode === 'up' ? -32 * DEG : 0;
     const footLz = aimMode === 'low' ? 0.38 : 0.30;
     const footRz = aimMode === 'low' ? -0.32 : -0.26;
 
     hipOffY = lerp(hipOffY, aimHipY, env);
     hipOffZ = lerp(0, aimMode === 'up' ? -0.04 : aimMode === 'low' ? -0.02 : 0, env);
-    hipsR = [lerp(hipsR[0], 0, env), lerp(hipsR[1], -48 * DEG, env), lerp(hipsR[2], 0, env)];
-    torsoR = [lerp(torsoR[0], -2 * DEG, env), lerp(torsoR[1], -22 * DEG, env), lerp(torsoR[2], aimTorsoRz, env)];
-    headR = [lerp(headR[0], aimHeadRx, env), lerp(headR[1], 44 * DEG, env), 0];
+    hipsR = [lerp(hipsR[0], 0, env), lerp(hipsR[1], 48 * DEG, env), lerp(hipsR[2], 0, env)];
+    torsoR = [lerp(torsoR[0], (aimMode === 'low' ? 2 : -2) * DEG, env), lerp(torsoR[1], 38 * DEG, env), lerp(torsoR[2], aimTorsoRz, env)];
+    headR = [lerp(headR[0], aimHeadRx, env), lerp(headR[1], -80 * DEG, env), aimMode === 'up' ? 8 * DEG * env : 0];
     armL = [lerp(armL[0], 0, env), lerp(armL[1], -6 * DEG, env), lerp(armL[2], aimArmZ, env)];
     foreL = [lerp(foreL[0], 0, env), 0, 0];
     wepL = [lerp(wepL[0], 0, env), lerp(wepL[1], -90 * DEG, env), lerp(wepL[2], 0, env)];
@@ -1043,8 +1082,8 @@ function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
     // s1 heavy shot post-release recoil (propL -10°, armL +6°)
     if (aimMode === 'low' && p > releaseAt) {
       const rec = Math.sin(ramp01(p, releaseAt, releaseAt + 0.22) * Math.PI);
-      wepL[2] -= rec * 10 * DEG;
-      armL[1] += rec * 6 * DEG;
+      wepL[2] += rec * 10 * DEG;
+      armL[1] -= rec * 6 * DEG;
     }
 
     const ikL = solveLegIK2D(hipY, kneeY, lerp(0.12, footLz, env), 0, hipOffY);

@@ -204,11 +204,11 @@ test('r23 Jing Ke bespoke poses: 24° stealth sprint, low crouch idle, atkA/atkB
   assert.equal(HERO_GAIT.assassin.drop, 0.12);
   assert.equal(HERO_GAIT.assassin.lift, 0.30);
 
-  // Idle: low crouch (-0.10) + hip twist (-20°), furl hidden
+  // Idle: low crouch (-0.10) + hip twist (+20°), furl hidden
   const idle = evaluateHeroPose(jk, { move: 0, atk: -1, t: 0 });
   assert.equal(idle.action, 'idle');
   assert.ok(Math.abs(idle.hipsOffset[1] - (-0.10)) < 0.015, `idle hipsOffset Y ${idle.hipsOffset[1].toFixed(3)} (~-0.10)`);
-  assert.ok(Math.abs(idle.joints.hips[1] / DEG - (-20)) < 2, `idle hip twist ${(idle.joints.hips[1] / DEG).toFixed(1)}° (~-20°)`);
+  assert.ok(Math.abs(idle.joints.hips[1] / DEG - 20) < 2, `idle hip twist ${(idle.joints.hips[1] / DEG).toFixed(1)}° (~+20°)`);
   assert.equal(idle.furlScale, 0, 'Dukang scroll hidden in idle');
 
   // Stealth sprint: total forward lean 24°, left arm swings ±16° (~32°), right dagger arm steady ∓5° (~10°)
@@ -222,13 +222,13 @@ test('r23 Jing Ke bespoke poses: 24° stealth sprint, low crouch idle, atkA/atkB
   assert.ok(armLSwing >= 28 && armLSwing <= 36, `left arm sprint swing ${armLSwing.toFixed(1)}° (~32° = ±16°)`);
   assert.ok(armRSwing >= 8 && armRSwing <= 12, `right dagger arm steady ${armRSwing.toFixed(1)}° (~10° = ∓5°)`);
 
-  // Dual-stage normal attack combo: atkA (armR 10° -> -74°, torsoY -14° -> +30°) vs atkB (armL 30° -> -84°, wepL -> -176°)
+  // Dual-stage normal attack combo: atkA (armR 10° -> -74°, torsoY +14° -> -30°) vs atkB (armL 30° -> -84°, wepL -> -176°)
   const atkAWind = evaluateHeroPose(jk, { move: 0, atk: 0.22, atkKind: 'atkA', t: 0 });
   const atkASlash = evaluateHeroPose(jk, { move: 0, atk: 0.57, atkKind: 'atkA', t: 0 });
   assert.equal(atkAWind.action, 'attack');
   assert.ok(atkAWind.joints.armR[0] / DEG >= 5, `atkA windup armR ${(atkAWind.joints.armR[0] / DEG).toFixed(1)}° (~+10°)`);
   assert.ok(atkASlash.joints.armR[0] / DEG <= -68, `atkA slash armR ${(atkASlash.joints.armR[0] / DEG).toFixed(1)}° (~-74°)`);
-  assert.ok(atkAWind.joints.torso[1] / DEG <= -10 && atkASlash.joints.torso[1] / DEG >= 25, 'atkA chest twists -14° -> +30°');
+  assert.ok(atkAWind.joints.torso[1] / DEG >= 10 && atkASlash.joints.torso[1] / DEG <= -25, 'atkA chest twists +14° -> -30°');
 
   const atkBWind = evaluateHeroPose(jk, { move: 0, atk: 0.22, atkKind: 'atkB', t: 0 });
   const atkBCut = evaluateHeroPose(jk, { move: 0, atk: 0.57, atkKind: 'atkB', t: 0 });
@@ -242,7 +242,7 @@ test('r23 Jing Ke bespoke poses: 24° stealth sprint, low crouch idle, atkA/atkB
   assert.ok(s1.hipsOffset[1] <= -0.22 && (s1.joints.hips[0] + s1.joints.torso[0]) / DEG >= 58, 's1 skims low to ground');
   const s2 = evaluateHeroPose(jk, { move: 0, atk: -1, skill: 's2', skillProg: 0.55, t: 0 });
   assert.equal(s2.action, 's2');
-  assert.ok(s2.joints.armL[0] / DEG <= -75 && s2.joints.torso[1] / DEG >= 24, 's2 spreads arm to throw 3 daggers');
+  assert.ok(s2.joints.armL[0] / DEG <= -75 && s2.joints.torso[1] / DEG <= -24, 's2 spreads arm to throw 3 daggers');
 
   // ult Dukang map unroll (0.07..0.30 unroll, 0.55..0.77 roll back) + -120° self-spin
   const ultStart = evaluateHeroPose(jk, { move: 0, atk: -1, skill: 'ult', skillProg: 0.05, t: 0 });
@@ -273,11 +273,11 @@ test('r23 Li Guang bespoke poses: stride, full-draw bow bend/twang/IK lock, s1 0
   assert.ok(drawArmSwing >= 64 && drawArmSwing <= 72, `right draw-arm swing ${drawArmSwing.toFixed(1)}° (~68° = ∓34°)`);
   assert.ok(drawElbSwing >= 24 && drawElbSwing <= 32, `right elbow swing ${drawElbSwing.toFixed(1)}° (~28° = ∓14°)`);
 
-  // Normal attack full-draw: sideways hips -48°, head +44°, armL 88°, bowDraw ~0.54, bowBend ~17.3°, arrow visible, right hand IK locked to nock!
+  // Normal attack full-draw: sideways hips +48°, head/neck -80°, armL 88°, bowDraw ~0.54, bowBend ~17.3°, arrow visible, right hand IK locked to nock!
   const drawFull = evaluateHeroPose(lg, { move: 0, atk: 0.42, t: 0 }); // a ≈ 0.323 (near releaseAt=0.35 full draw)
   assert.equal(drawFull.action, 'attack');
-  assert.ok(Math.abs(drawFull.joints.hips[1] / DEG - (-48)) < 3, `sideways hips ${(drawFull.joints.hips[1] / DEG).toFixed(1)}° (~-48°)`);
-  assert.ok(Math.abs(drawFull.joints.head[1] / DEG - 44) < 3, `head lookback ${(drawFull.joints.head[1] / DEG).toFixed(1)}° (~+44°)`);
+  assert.ok(Math.abs(drawFull.joints.hips[1] / DEG - 48) < 3, `sideways hips ${(drawFull.joints.hips[1] / DEG).toFixed(1)}° (~+48°)`);
+  assert.ok(Math.abs(drawFull.joints.head[1] / DEG + 80) < 3, `head lookback ${(drawFull.joints.head[1] / DEG).toFixed(1)}° (~-80°)`);
   assert.ok(Math.abs(Math.abs(drawFull.joints.armL[2] / DEG) - 88) < 3, `left bow arm raise ${Math.abs(drawFull.joints.armL[2] / DEG).toFixed(1)}° (~88°)`);
   assert.ok(drawFull.bowDraw >= 0.50 && drawFull.bowDraw <= 0.56, `full draw nock pull ${drawFull.bowDraw.toFixed(3)} (~0.54)`);
   assert.ok(drawFull.bowBendDeg >= 16.5 && drawFull.bowBendDeg <= 18.0, `bow limb bend ${drawFull.bowBendDeg.toFixed(2)}° (~17.3°)`);
@@ -303,13 +303,13 @@ test('r23 Li Guang bespoke poses: stride, full-draw bow bend/twang/IK lock, s1 0
   assert.ok(s1Draw.bowDraw >= 0.60 && s1Draw.bowDraw <= 0.63, `s1 heavy draw ${s1Draw.bowDraw.toFixed(3)} (~0.62)`);
   assert.ok(s1Draw.bowBendDeg >= 19.0 && s1Draw.bowBendDeg <= 20.5, `s1 bow bend ${s1Draw.bowBendDeg.toFixed(2)}° (~19.8°)`);
   assert.ok(s1Draw.hipsOffset[1] <= -0.16, `s1 crouches low (${s1Draw.hipsOffset[1].toFixed(3)})`);
-  assert.ok(s1Rec.joints.weaponL[2] / DEG <= -8, `s1 bow recoils ${(s1Rec.joints.weaponL[2] / DEG).toFixed(1)}° (~-10°)`);
+  assert.ok(s1Rec.joints.weaponL[2] / DEG >= 8, `s1 bow recoils ${(s1Rec.joints.weaponL[2] / DEG).toFixed(1)}° (~+10°)`);
 
-  // ult skyward volley: armL ~104°, head ~-24°, draw ~0.58
+  // ult skyward volley: armL ~104°, head/neck ~-34°, draw ~0.58
   const ult = evaluateHeroPose(lg, { move: 0, atk: -1, skill: 'ult', skillProg: 0.38, t: 0 });
   assert.equal(ult.action, 'ult');
   assert.ok(Math.abs(Math.abs(ult.joints.armL[2] / DEG) - 104) < 3, `ult skyward armL ${Math.abs(ult.joints.armL[2] / DEG).toFixed(1)}° (~104°)`);
-  assert.ok(Math.abs(ult.joints.head[0] / DEG - (-24)) < 3, `ult skyward head ${(ult.joints.head[0] / DEG).toFixed(1)}° (~-24°)`);
+  assert.ok(Math.abs(ult.joints.head[0] / DEG + 34) < 3, `ult skyward head ${(ult.joints.head[0] / DEG).toFixed(1)}° (~-34°)`);
   assert.ok(ult.bowDraw >= 0.56 && ult.bowDraw <= 0.59, `ult full draw ${ult.bowDraw.toFixed(3)} (~0.58)`);
 
   // s2 360° mid-air tucked backflip
