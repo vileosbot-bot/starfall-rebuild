@@ -1,6 +1,7 @@
 // WebGL2 3D renderer for Starfall. Same public interface as the Canvas2D Renderer in
 // render.js (see CONTRACT.md), so app.js can fall back to it when WebGL2 is unavailable.
 // All geometry, textures and shaders are generated procedurally at start-up.
+import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
@@ -79,7 +80,7 @@ export function solveLegIK2D(hipY, kneeY, targetZ, targetY, hipOffsetY = 0) {
   return { thighRx, shinRx, kneeFlex, footY, footZ };
 }
 /** 2-segment angular-velocity damped cape/ribbon follower (cape1 & cape2 follow cape0 with lag; windBoost > 1 enables Jing Ke high-wind 80° scarf). */
-export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0, windBoost = 1.0) {
+function stepSimpleCape(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0, windBoost = 1.0) {
   const h = clamp(dt || 0, 0, 0.05);
   const wb = clamp(windBoost || 1.0, 0.5, 1.8);
   const max1 = wb > 1.1 ? 1.25 : 0.85;
@@ -107,7 +108,25 @@ export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0, wi
   }
   return { cape0: [rx0, 0, rz0], cape1: [cs.rx1, 0, cs.rz1], cape2: [cs.rx2, 0, cs.rz2] };
 }
-export function newCapeState() { return { rx1: 0.08, vx1: 0, rz1: 0, vz1: 0, rx2: 0.06, vx2: 0, rz2: 0, vz2: 0 }; }
+function newSimpleCape() { return { rx1: 0.08, vx1: 0, rz1: 0, vz1: 0, rx2: 0.06, vx2: 0, rz2: 0, vz2: 0 }; }
+
+// Legacy callers supply speed/yaw without a posed skeleton. Move a synthetic
+// anchor and report the segment inclination in the original Euler-array shape.
+const follower = clothRig([[0,0,0],[0,-.24,0],[0,-.48,0],[0,-.72,0]],5,.88,8,70,2.4);
+follower.carry = 0;
+export function newCapeState() { return {}; }
+export function stepCapeChain(cs, dt, move = 0, yawVel = 0, t = 0, phase = 0, windBoost = 1) {
+  const frame = cs.frame ??= M.ident();
+  frame[14] += move * clamp(dt,0,1/24) * .65;
+  frame[12] += yawVel * clamp(dt,0,1/24) * .04;
+  solveCloth(cs, follower, frame, dt, t, phase, move, windBoost, []);
+  const angles = {};
+  for (let i=0; i<3; i++) {
+    const a = cs.p[i], b = cs.p[i+1];
+    angles['cape'+i] = [Math.atan2(a[2]-b[2], a[1]-b[1]), 0, Math.atan2(b[0]-a[0], a[1]-b[1])];
+  }
+  return angles;
+}
 
 function emptyPose() {
   const joints = {};
@@ -1446,8 +1465,8 @@ export function groundY(x, y) {
   return h;
 }
 
-const MESH_UNIFORMS = ['uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
-const OUTLINE_UNIFORMS = ['uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
+const MESH_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
+const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
 // Shared GL plumbing for the battlefield renderer and the hero-select stage.
@@ -1486,12 +1505,21 @@ class GLBase {
     gl.uniform4f(P.u.uTint, 1, 1, 1, 1); gl.uniform3f(P.u.uAdd, 0, 0, 0);
     gl.uniform3f(P.u.uTeamCol, 0.25, 0.56, 1.0); gl.uniform1f(P.u.uTeamMix, 0.0); gl.uniform1f(P.u.uFlash, 0.0);
   }
-  _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0) {
-    if (!m) return; const gl = this.gl, u = this.meshP.u;
-    gl.uniformMatrix4fv(u.uM, false, matrix); gl.uniform4fv(u.uTint, tint || WHITE); gl.uniform3fv(u.uAdd, add || ZERO);
-    gl.uniform1f(u.uFlash, flash || 0); gl.uniform1f(u.uTeamMix, teamMix || 0);
+  _meshMaterial(tint, add, flash, teamCol, teamMix) {
+    const gl = this.gl, u = this.meshP.u;
+    gl.uniform4fv(u.uTint, tint || WHITE);
+    gl.uniform3fv(u.uAdd, add || ZERO);
+    gl.uniform1f(u.uFlash, flash || 0);
+    gl.uniform1f(u.uTeamMix, teamMix || 0);
     if (teamCol) gl.uniform3f(u.uTeamCol, teamCol[0], teamCol[1], teamCol[2]);
-    gl.bindVertexArray(m.vao); gl.drawArrays(gl.TRIANGLES, 0, m.count);
+  }
+  _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0, materialBound = false) {
+    if (!m) return;
+    const gl = this.gl;
+    if (!materialBound) this._meshMaterial(tint, add, flash, teamCol, teamMix);
+    gl.uniformMatrix4fv(this.meshP.u.uM, false, matrix);
+    gl.bindVertexArray(m.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, m.count);
   }
   _drawJoint(meshObj, body, pivot, rotation, tint, add) {
     const part = M.pivot(pivot, rotation, this.partMatrix);
@@ -1543,6 +1571,38 @@ class GLBase {
       if (p) M.mul(W[p], loc, W[j]);
       else M.mul(effRoot, loc, W[j]);
     }
+    const cloth = st.cloth;
+    const scale = Math.hypot(root[0],root[1],root[2]);
+    const step = (rig, frame, index) => {
+      const state = cloth[index] ??= {};
+      const spheres = clothSpheres(rig, W, scale, state.spheres ??= []);
+      return solveCloth(state, rig, frame, st.clothDt, st.t, st.phase || 0, st.move || 0, 1, spheres, index);
+    };
+    let palette;
+    if (cloth) {
+      const anchor = model.id === 'tank' ? W.hips : W.torso;
+      const main = step(CAPES[model.id], anchor, 0);
+      palette = cloth.palette ??= new Float32Array(16 * model.cloth.slots);
+      palette.set(anchor);
+      for (let i=0; i<3; i++) {
+        W['cape'+i].set(main[i]);
+        palette.set(main[i],16*(i+1));
+      }
+      let offset = 64;
+      for (const [i, rig] of model.cloth.rigs.entries()) {
+        palette.set(W[rig.parent], offset);
+        offset += 16;
+        for (const mat of step(rig,W[rig.parent],i+1)) {
+          palette.set(mat, offset);
+          offset += 16;
+        }
+      }
+    }
+    const uploadCloth = u => {
+      this.gl.uniform1i(u.uClothActive, !!cloth);
+      if (cloth) this.gl.uniformMatrix4fv(u['uCloth[0]'], false, palette);
+    };
+    if (this.meshP) uploadCloth(this.meshP.u);
     // Prepare dynamic extra sub-meshes (Jing Ke unrolling Dukang map scroll; Li Guang bending recurve bow limbs, taut bowstring & nocked arrow)
     const extraDraws = [];
     const EM = model.extraMeshes;
@@ -1587,39 +1647,24 @@ class GLBase {
       // Cheng Yaojin dynamic flexible multi-segment helmet plume (plume0/1/2) & red axe tassel (tassel0/1)
       const s = model.spec || HERO_SPECS.fighter;
       const A = FIGHTER_AXE_SPEC;
-      const tNow = st.t || 0;
-      const mv = clamp(st.move || 0, 0, 1);
-      const whip = targetPose.plumeWhip || 0;
-      const ca = st.capeAngles || { cape0: [0.08, 0, 0], cape1: [0.08, 0, 0], cape2: [0.06, 0, 0] };
-      // 3-segment helmet plume chained from plumePivot on W.head with wind + movement + spin lag
-      const p0Rx = -0.18 - mv * 0.24 - whip * 0.26 + Math.sin(tNow * 3.1) * 0.07;
-      const p0Rz = (ca.cape1?.[2] || 0) * 0.85 + Math.sin(tNow * 2.3) * 0.06;
-      const mP0 = M.chain(W.head, M.translate(A.plumePivot[0], A.plumePivot[1], A.plumePivot[2]), M.rotX(p0Rx), M.rotZ(p0Rz));
-      const p1Rx = -0.22 - mv * 0.22 - whip * 0.24 + Math.sin(tNow * 3.1 - 0.9) * 0.11;
-      const p1Rz = (ca.cape2?.[2] || 0) * 1.05 + Math.sin(tNow * 2.3 - 0.8) * 0.09;
-      const mP1 = M.chain(mP0, M.translate(0, 0.15, -0.06), M.rotX(p1Rx), M.rotZ(p1Rz));
-      const p2Rx = -0.20 - mv * 0.18 - whip * 0.22 + Math.sin(tNow * 3.1 - 1.8) * 0.14;
-      const p2Rz = (ca.cape2?.[2] || 0) * 1.15 + Math.sin(tNow * 2.3 - 1.6) * 0.12;
-      const mP2 = M.chain(mP1, M.translate(0, -0.02, -0.15), M.rotX(p2Rx), M.rotZ(p2Rz));
-      if (EM.plume0) extraDraws.push({ mesh: EM.plume0, mat: mP0 });
-      if (EM.plume1) extraDraws.push({ mesh: EM.plume1, mat: mP1 });
-      if (EM.plume2) extraDraws.push({ mesh: EM.plume2, mat: mP2 });
-      // 2-segment flexible red axe tassel chained from axe collar on W.weaponR
-      const ts = targetPose.tasselSwing || 0;
-      const t0Rx = 0.14 + ts * 0.32 + Math.sin(tNow * 3.6 + 0.5) * 0.09;
-      const t0Rz = (ca.cape1?.[2] || 0) * 0.65 + Math.cos(tNow * 2.9) * 0.08 + (targetPose.action === 'ult' ? -0.55 : 0);
-      const mT0 = M.chain(W.weaponR, M.translate(s.shoulderX, s.handY + A.tasselY, 0.04), M.rotX(t0Rx), M.rotZ(t0Rz));
-      const t1Rx = 0.12 + ts * 0.28 + Math.sin(tNow * 3.6 - 0.6) * 0.13;
-      const t1Rz = t0Rz * 0.8 + Math.cos(tNow * 2.9 - 0.7) * 0.11;
-      const mT1 = M.chain(mT0, M.translate(0, -0.15, 0), M.rotX(t1Rx), M.rotZ(t1Rz));
-      if (EM.tassel0) extraDraws.push({ mesh: EM.tassel0, mat: mT0 });
-      if (EM.tassel1) extraDraws.push({ mesh: EM.tassel1, mat: mT1 });
+      for (const [name, rig, base] of [
+        ['plume', plumeRig, M.mul(W.head, M.translate(...A.plumePivot))],
+        ['tassel', tasselRig, M.mul(W.weaponR, M.translate(s.shoulderX,s.handY+A.tasselY,.04))],
+      ]) {
+        const index = model.cloth.rigs.length + (name === 'plume' ? 1 : 2);
+        const mats = cloth && step(rig, base, index);
+        for (let i=0; i<rig.points.length-1; i++) {
+          const mat = M.mul(mats ? mats[i] : base, M.translate(...rig.points[i]));
+          extraDraws.push({mesh: EM[name+i], mat});
+        }
+      }
     }
     let calls = 0;
     const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
     // Optional warm golden bloom on Wang Zhaojun's pipa strings during pluck / ult tremolo (stringGlow up to 3.6x)
     const glowBoost = targetPose.stringGlow > 1.08 ? clamp((targetPose.stringGlow - 1.0) / 2.6, 0, 1) : 0;
-    // Pass 1: shaded cel/material pass
+    // All shaded hero submeshes share the same material uniforms, except the glowing pipa.
+    if (this.meshP) this._meshMaterial(tint,add,flash,tc,teamMix);
     for (const j of model.joints) {
       const mj = G[j]; if (!mj) continue;
       let jAdd = add;
@@ -1627,17 +1672,20 @@ class GLBase {
         const ba = add || ZERO;
         jAdd = [ba[0] + 0.14 * glowBoost, ba[1] + 0.10 * glowBoost, ba[2] + 0.04 * glowBoost];
       }
-      this._draw(mj, W[j], tint, jAdd, flash, tc, teamMix);
+      if (this.meshP && jAdd !== add) this.gl.uniform3fv(this.meshP.u.uAdd, jAdd);
+      this._draw(mj, W[j], tint, jAdd, flash, tc, teamMix, true);
+      if (this.meshP && jAdd !== add) this.gl.uniform3fv(this.meshP.u.uAdd, add || ZERO);
       calls++;
     }
     for (const ex of extraDraws) {
-      this._draw(ex.mesh, ex.mat, tint, add, flash, tc, teamMix);
+      this._draw(ex.mesh, ex.mat, tint, add, flash, tc, teamMix, true);
       calls++;
     }
     // Pass 2: backface-extruded screen-constant pixel outline pass
     if (allowOutline && this.outlineEnabled && this.outlinePx > 0.001 && model.hasOutline) {
       const gl = this.gl, O = this.outlineP, u = O.u;
       gl.useProgram(O.p);
+      uploadCloth(u);
       gl.uniformMatrix4fv(u.uVP, false, this.vp);
       gl.uniform2f(u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.uniform1f(u.uProjY, this.projY);
@@ -1665,7 +1713,7 @@ class GLBase {
         calls++;
       }
       gl.disable(gl.CULL_FACE); gl.cullFace(gl.BACK);
-      this._useMesh(0);
+      gl.useProgram(this.meshP.p);
     }
     return calls;
   }
@@ -2387,7 +2435,7 @@ export class Renderer3D extends GLBase {
 
     // units
     this._useMesh(0);
-    for (const e of units) { const st = this.state.get(e.id); if (!st || st.hidden) continue; calls += this._unit(e, st, p, T, fa); }
+    for (const e of units) { const st = this.state.get(e.id); if (!st || st.hidden) continue; calls += this._unit(e, st, p, T, fa, dt, quality); }
     // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -2440,7 +2488,7 @@ export class Renderer3D extends GLBase {
         x: rx, y: ry, atk: -1, atkCount: 0, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
         lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0,
         skill: null, skillT: 0, skillDur: 0.6,
-        cape: newCapeState(), capeAngles: null,
+        cape: null,
         blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
       };
       this.state.set(e.id, st);
@@ -2479,7 +2527,6 @@ export class Renderer3D extends GLBase {
       }
       // Pose blend progress & 2-segment damped cape chain update
       if (st.blendState.blendT < 1) st.blendState.blendT = Math.min(1, st.blendState.blendT + dt / Math.max(0.05, st.blendState.blendDur));
-      if (e.type === 'hero') st.capeAngles = stepCapeChain(st.cape, dt, e.alive ? st.move : 0, st.yawVel, this.clock + e.id, e.id * 0.9, e.heroId === 'assassin' ? 1.55 : 1.0);
       if (!e.alive && e.type !== 'tower' && e.type !== 'core') {
         st.dead += dt;
         st.fade = 1 - smooth(e.type === 'hero' ? 1.8 : .35, e.type === 'hero' ? 2.6 : .6, st.dead);
@@ -2497,7 +2544,7 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
-  _unit(e, st, p, T, fa) {
+  _unit(e, st, p, T, fa, dt = 0, quality = 'high') {
     const isHero = e.type === 'hero';
     const heroFlash = isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
     const hit = !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
@@ -2549,6 +2596,11 @@ export class Renderer3D extends GLBase {
     const activeSkillProg = fighterSpinning ? clamp((spinAura ? spinAura.age : (T % 3)) / 3, 0, 1)
       : vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 's2' && (e.heroId === 'fighter' || e.heroId === 'marksman')) || (activeSkill === 'ult' && e.heroId === 'tank')) ? vp.t
       : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
+    if (isHero) {
+      if (quality === 'low') st.cape = null;
+      else if (!st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime) st.cape = newCapeState();
+      st.lastClothTime = T;
+    }
     const poseInput = {
       walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, atkVariant: st.atkCount || 0,
       skill: activeSkill, skillProg: activeSkillProg, spinAge: spinAura ? spinAura.age : (fighterSpinning ? (T % 3) : undefined),
@@ -2556,7 +2608,9 @@ export class Renderer3D extends GLBase {
       t: T + e.id,
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
-      capeAngles: st.capeAngles, blendState: st.blendState,
+      cloth: st.cape, clothDt: dt, phase: e.id * .9,
+      capeAngles: quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
+      blendState: st.blendState,
     };
     const calls = this._drawModel(model, root, poseInput, tint, hit, heroFlash, hex(teamHex), teamMix, !stealth);
     if (isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
@@ -3149,8 +3203,7 @@ export class HeroStage extends GLBase {
     const stageScale = (model.worldScale || 1.6) * 0.72;
     const sh = this.getShowcaseState(T);
     if (this.stageBlend.blendT < 1) this.stageBlend.blendT = Math.min(1, this.stageBlend.blendT + dt / Math.max(0.05, this.stageBlend.blendDur));
-    const capeAngles = stepCapeChain(this.stageCape, dt, 0, sh.yawVel, T, 0.3, this.heroId === 'assassin' ? 1.55 : 1.0);
-    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, capeAngles, blendState: this.stageBlend });
+    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, cloth: this.stageCape, clothDt: dt, phase: .3, blendState: this.stageBlend });
     gl.bindVertexArray(null);
   }
 }
