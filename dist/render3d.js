@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -26,7 +26,8 @@ export const GAIT_DEFAULTS = {
 export const HERO_GAIT = {
   // Fan Kuai heavy gait y3 (index.html@1188521): stride 2.9, stance 0.44, lift 0.22, bob 0.07, drop 0.08, sway 0.06, width 0.22
   tank:     { ...GAIT_DEFAULTS, stride: 2.9,  stance: 0.44, lift: 0.22, bob: 0.070, drop: 0.08,  lean: 10 * DEG, sway: 0.060, twist: 7 * DEG,  arm: 12 * DEG, armLScale: 0.42, elbow: 40 * DEG, stepWidth: 0.22 },
-  fighter:  { ...GAIT_DEFAULTS, stride: 2.75, stance: 0.38, lift: 0.25, bob: 0.058, drop: 0.075, lean: 14 * DEG, sway: 0.048, twist: 12 * DEG, arm: 34 * DEG, armLScale: 0.75, elbow: 65 * DEG },
+  // Cheng Yaojin hearty heavy stride dw (index.html@1155351): stride 2.75, stance 0.40, bob 0.055, lean 14°, twist 12°, carry axe on right shoulder
+  fighter:  { ...GAIT_DEFAULTS, stride: 2.75, stance: 0.40, lift: 0.26, bob: 0.055, drop: 0.070, lean: 14 * DEG, sway: 0.050, twist: 12 * DEG, arm: 34 * DEG, armLScale: 1.0, elbow: 56 * DEG, stepWidth: 0.16 },
   // Wang Zhaojun dignified gait bw (index.html@1204633): stride 2.1, stance 0.42, lift 0.14, bob 0.028, drop 0.03, lean 11°, twist 4°, sway 0.02
   mage:     { ...GAIT_DEFAULTS, stride: 2.1,  stance: 0.42, lift: 0.14, bob: 0.028, drop: 0.03,  lean: 11 * DEG, sway: 0.020, twist: 4 * DEG,  arm: 6 * DEG,  armLScale: 0.0,  elbow: 62 * DEG, stepWidth: 0.10 },
   // Li Guang brisk frontier stride mw (index.html@1173179): stride 2.8, lean 14°, left bow-arm ±6°, right arm ∓34°
@@ -37,7 +38,7 @@ export const HERO_GAIT = {
 // Per-hero smoothstep SLERP transition durations (0.05s..0.20s; original class of @1323392).
 export const HERO_POSE_BLEND = {
   tank:     { default: 0.16, attack: 0.10, s1: 0.08, s2: 0.10, ult: 0.08, guard: 0.14, stunned: 0.10, airborne: 0.08, dead: 0.06 },
-  fighter:  { default: 0.15, attack: 0.10, stunned: 0.09, airborne: 0.08, dead: 0.10 },
+  fighter:  { default: 0.13, attack: 0.07, s1: 0.08, s2: 0.07, ult: 0.14, stunned: 0.09, airborne: 0.08, dead: 0.05 },
   mage:     { default: 0.14, attack: 0.08, s1: 0.07, s2: 0.08, ult: 0.08, stunned: 0.10, airborne: 0.08, dead: 0.06 },
   marksman: { default: 0.13, attack: 0.06, s1: 0.07, s2: 0.05, ult: 0.07, stunned: 0.09, airborne: 0.07, dead: 0.05 },
   assassin: { default: 0.12, attack: 0.06, s1: 0.06, s2: 0.07, ult: 0.08, stunned: 0.08, airborne: 0.06, dead: 0.05 },
@@ -489,6 +490,296 @@ function solveRightArmIK(spec, targetInTorso, pole = [0.55, 0.35, -0.75]) {
   const Z = [zx / zl, zy / zl, zz / zl];
   const X = [Y[1] * Z[2] - Y[2] * Z[1], Y[2] * Z[0] - Y[0] * Z[2], Y[0] * Z[1] - Y[1] * Z[0]];
   return { armR: mat3ToEulerYXZ(X, Y, Z), foreR: [-elbowBend, 0, 0] };
+}
+
+/** Analytical 2-bone 3D arm IK for Cheng Yaojin's left hand genuinely gripping the Xuanhua axe shaft (orig P0 @1158767). */
+function solveLeftArmIK(spec, targetInTorso, pole = [-0.55, -0.35, -0.65]) {
+  const S = [-spec.shoulderX, spec.shoulderY, 0];
+  const L1 = Math.max(0.08, spec.shoulderY - spec.elbowY);
+  const L2 = Math.max(0.08, spec.elbowY - spec.handY);
+  const vx = targetInTorso[0] - S[0], vy = targetInTorso[1] - S[1], vz = targetInTorso[2] - S[2];
+  const rawD = Math.hypot(vx, vy, vz) || 1e-4;
+  const d = clamp(rawD, 0.12, (L1 + L2) * 0.992);
+  const dx = vx / rawD, dy = vy / rawD, dz = vz / rawD;
+  const cosElb = clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1);
+  const elbowBend = Math.PI - Math.acos(cosElb);
+  const cosA = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+  const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+  const dotP = pole[0] * dx + pole[1] * dy + pole[2] * dz;
+  let px = pole[0] - dx * dotP, py = pole[1] - dy * dotP, pz = pole[2] - dz * dotP;
+  let pl = Math.hypot(px, py, pz);
+  if (pl < 1e-4) { px = -1; py = 0; pz = 0; pl = 1; }
+  px /= pl; py /= pl; pz /= pl;
+  const ex = S[0] + dx * (L1 * cosA) + px * (L1 * sinA);
+  const ey = S[1] + dy * (L1 * cosA) + py * (L1 * sinA);
+  const ez = S[2] + dz * (L1 * cosA) + pz * (L1 * sinA);
+  const ux = (ex - S[0]) / L1, uy = (ey - S[1]) / L1, uz = (ez - S[2]) / L1;
+  const fx = (targetInTorso[0] - ex) / L2, fy = (targetInTorso[1] - ey) / L2, fz = (targetInTorso[2] - ez) / L2;
+  const Y = [-ux, -uy, -uz];
+  const df = fx * Y[0] + fy * Y[1] + fz * Y[2];
+  let zx = fx - Y[0] * df, zy = fy - Y[1] * df, zz = fz - Y[2] * df;
+  let zl = Math.hypot(zx, zy, zz);
+  if (zl < 1e-4) {
+    zx = Y[2]; zy = 0; zz = -Y[0]; zl = Math.hypot(zx, zy, zz) || 1;
+  }
+  const Z = [zx / zl, zy / zl, zz / zl];
+  const X = [Y[1] * Z[2] - Y[2] * Z[1], Y[2] * Z[0] - Y[0] * Z[2], Y[0] * Z[1] - Y[1] * Z[0]];
+  return { armL: mat3ToEulerYXZ(X, Y, Z), foreL: [-elbowBend, 0, 0] };
+}
+
+// ---- Cheng Yaojin (fighter, orig chijin TU/AU @1155517, 1158767) bespoke pose overlay ----
+// Idle: prop axe butt near ground with both hands resting on shaft + breathing (preserves base breath symmetry) + periodic heft.
+// Run: carry Xuanhua axe over right shoulder (elbow bent, left arm swinging freely, steady low-bob stride).
+// Attacks: two-handed combo (atkA vertical chop, atkB backhand horizontal cleave, atkX heavy slam) with left-hand 2-bone IK locked on shaft.
+// Skills: s1 wide horizontal windup slash, s2 forward leap-lunge cleave, ult two-handed horizontal axe high-speed spin (2.4 rev/s).
+function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
+  const J = pose.joints;
+  const hipY = spec.hipY, kneeY = spec.kneeY;
+  const A = FIGHTER_AXE_SPEC;
+  const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' || st.action === 'spin' ? (st.action === 'spin' ? 'ult' : st.action) : null);
+  const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
+  const phase = st.atk ?? -1;
+  const variant = st.atkVariant ?? 0;
+
+  let hipOffX = base.hipOffX, hipOffY = base.hipOffY, hipOffZ = 0;
+  let hipsR = [base.hipsRx, base.hipsRy, 0];
+  let torsoR = [base.torsoRx, base.torsoRy, 0];
+  let headR = [base.headRx, base.headRy, 0];
+  let thighLRx = base.thighLRx, shinLRx = base.shinLRx;
+  let thighRRx = base.thighRRx, shinRRx = base.shinRRx;
+
+  const lerp3 = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)];
+
+  // Compute left-hand target point on the Xuanhua axe shaft in torso coordinates given right-arm + weaponR angles
+  const axePointInTorso = (aR, fR, wR, localY) => {
+    const mA = M.pivot([spec.shoulderX, spec.shoulderY, 0], Q.toMat4(Q.fromEuler(aR[0], aR[1], aR[2])));
+    const mF = M.pivot([spec.shoulderX, spec.elbowY, 0], Q.toMat4(Q.fromEuler(fR[0], fR[1], fR[2])));
+    const mW = M.pivot([spec.shoulderX, spec.handY, 0.04], Q.toMat4(Q.fromEuler(wR[0], wR[1], wR[2])));
+    return M.project(M.mul(M.mul(mA, mF), mW), spec.shoulderX, spec.handY + localY, 0.04);
+  };
+
+  // ---- Idle baseline: Prop axe upright in front-right (拄斧: butt grounded near y~0.14, clear of face & dual brass mirrors, both hands resting on shaft) ----
+  const heftCycle = ((t * 0.28) % 1 + 1) % 1;
+  const heft = bellPulse(heftCycle, 0.5, 0.07);
+  const idleArmR = [-8 * DEG - heft * 4 * DEG, -18 * DEG, -10 * DEG + br * 1.2 * DEG];
+  const idleForeR = [-16 * DEG - heft * 3 * DEG, 0, 0];
+  const idleWepR = [24 * DEG + heft * 4 * DEG + Math.sin(t * 1.3) * 1.0 * DEG, 0, 12 * DEG];
+  // Left hand rests steadily on the upper-mid axe shaft (localY = +0.22) during idle
+  const idleGripL = axePointInTorso(idleArmR, idleForeR, idleWepR, 0.22);
+  const idleIKL = solveLeftArmIK(spec, idleGripL, [-0.65, -0.25, -0.70]);
+  const idleArmL = idleIKL.armL;
+  const idleForeL = idleIKL.foreL;
+
+  // ---- Run baseline: Carry axe over right shoulder (扛斧于右肩奔跑: axe head rests up & back over right shoulder, left arm swings freely) ----
+  const sw = Math.sin(stride * TAU);
+  const bounce = Math.sin(stride * 2 * TAU) * 2.5 * DEG;
+  const runArmR = [-52 * DEG, -14 * DEG, 18 * DEG];
+  const runForeR = [-86 * DEG, 8 * DEG, 0];
+  const runWepR = [68 * DEG + bounce, 6 * DEG, -10 * DEG];
+  const runArmL = [-sw * 34 * DEG, 0, -14 * DEG];
+  const runForeL = [-(56 * DEG * (0.65 + 0.35 * Math.max(0, -sw))), 0, 0];
+
+  let armR = lerp3(idleArmR, runArmR, move);
+  let foreR = lerp3(idleForeR, runForeR, move);
+  let wepR = lerp3(idleWepR, runWepR, move);
+  let armL = lerp3(idleArmL, runArmL, move);
+  let foreL = lerp3(idleForeL, runForeL, move);
+  let wepL = [0, 0, 0];
+  let twoHandGrip = move < 0.25 ? 1 : 0; // 1 = left hand grips shaft via IK
+  let gripLocalY = A.gripLY;
+  let rootSpinY = 0;
+  let axeGlow = 1.0 + 0.12 * Math.sin(t * 3);
+  let plumeWhip = move * 0.45;
+  let tasselSwing = move * 0.35;
+
+  if (move > 0.12 && !skill && phase < 0) {
+    pose.action = 'run';
+    // Hearty warrior shoulder-carry counter-roll (orig AU move @1159450)
+    const roll = Math.cos(stride * TAU);
+    torsoR[2] += roll * 3 * DEG * move;
+    headR[2] -= roll * 2 * DEG * move;
+  } else {
+    pose.action = 'idle';
+  }
+
+  // Helper to apply two-handed axe pose with exact left-hand 2-bone IK gripping shaft
+  const lockLeftHand = (yOff = A.gripLY, pole = [-0.55, -0.35, -0.65]) => {
+    const tgt = axePointInTorso(armR, foreR, wepR, yOff);
+    const ik = solveLeftArmIK(spec, tgt, pole);
+    armL = ik.armL;
+    foreL = ik.foreL;
+    pose.gripLPos = tgt;
+  };
+
+  if (skill === 'ult') {
+    // ---- Ultimate: Two-Handed Horizontal Axe High-Speed Spin (双手平抡斧高速自旋 2.4 rev/s, orig TU/AU spin @1158767) ----
+    pose.action = 'ult';
+    const spinT = st.spinAge ?? (sp * 3.0);
+    const revs = spinT < 0.15 ? (spinT * spinT / 0.3) * 2.4 : (spinT - 0.075) * 2.4;
+    rootSpinY = -revs * TAU;
+    hipOffY = -0.12;
+    hipsR = [4 * DEG, 0, 0];
+    torsoR = [-6 * DEG, 0, Math.sin(spinT * 9) * 4 * DEG];
+    headR = [6 * DEG, 0, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, 0.10, 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.10, 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+    thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    // Extend Xuanhua axe horizontally outward in sweeping plane, both hands gripping shaft tightly in front of chest
+    armR = [-54 * DEG, -24 * DEG, -10 * DEG];
+    foreR = [-42 * DEG, 0, 0];
+    wepR = [94 * DEG, 0, -88 * DEG];
+    lockLeftHand(-0.24, [-0.65, -0.25, -0.75]);
+    twoHandGrip = 1;
+    axeGlow = 2.6;
+    plumeWhip = 1.4;
+    tasselSwing = 1.5;
+  } else if (skill === 's1') {
+    // ---- Skill 1 (拦腰一斧): Wide Horizontal Waist-Level Cleave (orig TU.s1 @1156780) ----
+    pose.action = 's1';
+    const wA = smooth(0, 0.24, sp), cA = smooth(0.24, 0.56, sp), rA = smooth(0.68, 1.0, sp);
+    const windAR = [-54 * DEG, -18 * DEG, -8 * DEG], windFR = [-42 * DEG, 0, 0], windWR = [94 * DEG, 18 * DEG, -88 * DEG];
+    const cutAR = [-54 * DEG, -30 * DEG, -14 * DEG], cutFR = [-40 * DEG, 0, 0], cutWR = [94 * DEG, -122 * DEG, -88 * DEG];
+    if (sp < 0.24) {
+      hipOffY = lerp(0, -0.14, wA);
+      hipsR = [lerp(0, 4 * DEG, wA), lerp(0, -32 * DEG, wA), 0];
+      torsoR = [lerp(0, -4 * DEG, wA), lerp(0, -28 * DEG, wA), 0];
+      headR = [0, lerp(0, 48 * DEG, wA), 0];
+      armR = lerp3(idleArmR, windAR, wA); foreR = lerp3(idleForeR, windFR, wA); wepR = lerp3(idleWepR, windWR, wA);
+    } else if (sp < 0.68) {
+      hipOffY = lerp(-0.14, -0.18, cA);
+      hipOffZ = lerp(-0.04, 0.16, cA);
+      hipsR = [lerp(4 * DEG, 10 * DEG, cA), lerp(-32 * DEG, 34 * DEG, cA), 0];
+      torsoR = [lerp(-4 * DEG, 8 * DEG, cA), lerp(-28 * DEG, 32 * DEG, cA), 0];
+      headR = [lerp(0, -6 * DEG, cA), lerp(48 * DEG, -46 * DEG, cA), 0];
+      armR = lerp3(windAR, cutAR, cA); foreR = lerp3(windFR, cutFR, cA); wepR = lerp3(windWR, cutWR, cA);
+    } else {
+      hipOffY = lerp(-0.18, 0, rA);
+      hipOffZ = lerp(0.16, 0, rA);
+      hipsR = [lerp(10 * DEG, 0, rA), lerp(34 * DEG, 0, rA), 0];
+      torsoR = [lerp(8 * DEG, 0, rA), lerp(32 * DEG, 0, rA), 0];
+      headR = [lerp(-6 * DEG, 0, rA), lerp(-46 * DEG, 0, rA), 0];
+      armR = lerp3(cutAR, idleArmR, rA); foreR = lerp3(cutFR, idleForeR, rA); wepR = lerp3(cutWR, idleWepR, rA);
+    }
+    const ikL = solveLegIK2D(hipY, kneeY, 0.28 * cA * (1 - rA), 0, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.22 * cA * (1 - rA), 0, hipOffY);
+    thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+    thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+    lockLeftHand(-0.24);
+    twoHandGrip = 1;
+    axeGlow = 1 + 2.4 * bellPulse(sp, 0.42, 0.30);
+    plumeWhip = 0.85;
+    tasselSwing = 1.1;
+  } else if (skill === 's2') {
+    // ---- Skill 2 (暴跳劈砍): Forward Dash-Lunge Two-Handed Cleave (orig TU.dash @1157400) ----
+    pose.action = 's2';
+    const dIn = smooth(0, 0.20, sp), dOut = smooth(0.75, 1.0, sp), w = dIn * (1 - dOut);
+    hipOffY = -0.18 * w;
+    hipOffZ = 0.12 * w;
+    hipsR = [30 * DEG * w, -12 * DEG * w, 0];
+    torsoR = [12 * DEG * w, 8 * DEG * w, 0];
+    headR = [-22 * DEG * w, 4 * DEG * w, 0];
+    const ikL = solveLegIK2D(hipY, kneeY, 0.38 * w, 0.04 * w, hipOffY);
+    const ikR = solveLegIK2D(hipY, kneeY, -0.36 * w, 0.18 * w, hipOffY);
+    thighLRx = lerp(thighLRx, ikL.thighRx, w); shinLRx = lerp(shinLRx, ikL.shinRx, w);
+    thighRRx = lerp(thighRRx, ikR.thighRx, w); shinRRx = lerp(shinRRx, ikR.shinRx, w);
+    armR = lerp3(armR, [-74 * DEG, -24 * DEG, -14 * DEG], w);
+    foreR = lerp3(foreR, [-26 * DEG, 0, 0], w);
+    wepR = lerp3(wepR, [168 * DEG, 0, -10 * DEG], w);
+    lockLeftHand(-0.24);
+    twoHandGrip = 1;
+    axeGlow = 2.4;
+    plumeWhip = 1.1;
+    tasselSwing = 1.2;
+  } else if (phase >= 0) {
+    // ---- Normal Attack Combo: Two-Handed Axe Chop (atkA vertical) / Backhand Horizontal Cleave (atkB) / Heavy Slam (atkX) ----
+    pose.action = 'attack';
+    const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
+    const isHoriz = (variant % 3) === 1;
+    const isHeavy = (variant % 3) === 2;
+    if (isHoriz) {
+      // atkB: Backhand horizontal cleave (左低蓄力 -> 暴力横劈)
+      const wA = smooth(0, 0.28, a), cA = smooth(0.28, 0.58, a), rA = smooth(0.58, 1.0, a);
+      const windAR = [-56 * DEG, -28 * DEG, -14 * DEG], windFR = [-40 * DEG, 0, 0], windWR = [94 * DEG, -118 * DEG, -88 * DEG];
+      const cutAR = [-54 * DEG, -20 * DEG, -8 * DEG], cutFR = [-42 * DEG, 0, 0], cutWR = [94 * DEG, 16 * DEG, -88 * DEG];
+      if (a < 0.28) {
+        hipOffY = lerp(0, -0.12, wA);
+        hipsR = [lerp(0, 6 * DEG, wA), lerp(0, 24 * DEG, wA), 0];
+        torsoR = [lerp(0, 6 * DEG, wA), lerp(0, 22 * DEG, wA), 0];
+        headR = [0, lerp(0, -28 * DEG, wA), 0];
+        armR = lerp3(idleArmR, windAR, wA); foreR = lerp3(idleForeR, windFR, wA); wepR = lerp3(idleWepR, windWR, wA);
+      } else if (a < 0.58) {
+        hipOffY = lerp(-0.12, -0.06, cA);
+        hipOffZ = lerp(-0.04, 0.12, cA);
+        hipsR = [lerp(6 * DEG, -4 * DEG, cA), lerp(24 * DEG, -24 * DEG, cA), 0];
+        torsoR = [lerp(6 * DEG, -8 * DEG, cA), lerp(22 * DEG, -26 * DEG, cA), 0];
+        headR = [lerp(0, 6 * DEG, cA), lerp(-28 * DEG, 32 * DEG, cA), 0];
+        armR = lerp3(windAR, cutAR, cA); foreR = lerp3(windFR, cutFR, cA); wepR = lerp3(windWR, cutWR, cA);
+      } else {
+        hipOffY = lerp(-0.06, 0, rA);
+        hipOffZ = lerp(0.12, 0, rA);
+        hipsR = [lerp(-4 * DEG, 0, rA), lerp(-24 * DEG, 0, rA), 0];
+        torsoR = [lerp(-8 * DEG, 0, rA), lerp(-26 * DEG, 0, rA), 0];
+        headR = [lerp(6 * DEG, 0, rA), lerp(32 * DEG, 0, rA), 0];
+        armR = lerp3(cutAR, idleArmR, rA); foreR = lerp3(cutFR, idleForeR, rA); wepR = lerp3(cutWR, idleWepR, rA);
+      }
+      const ikL = solveLegIK2D(hipY, kneeY, 0.24 * cA * (1 - rA), 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+      lockLeftHand(-0.24);
+    } else {
+      // atkA (vertical overhead chop) & atkX (deeper heavy flame chop)
+      const wA = smooth(0, 0.28, a), cA = smooth(0.28, 0.56, a), rA = smooth(0.56, 1.0, a);
+      const liftDeg = isHeavy ? -144 : -132;
+      const slamDrop = isHeavy ? -0.20 : -0.14;
+      const windAR = [liftDeg * DEG, -22 * DEG, -14 * DEG], windFR = [-26 * DEG, 0, 0], windWR = [160 * DEG, 0, 8 * DEG];
+      const cutAR = [(isHeavy ? -42 : -48) * DEG, -24 * DEG, -14 * DEG], cutFR = [-24 * DEG, 0, 0], cutWR = [(isHeavy ? 196 : 186) * DEG, 0, -6 * DEG];
+      if (a < 0.28) {
+        hipOffY = lerp(0, -0.06, wA);
+        hipsR = [lerp(0, -4 * DEG, wA), lerp(0, -22 * DEG, wA), 0];
+        torsoR = [lerp(0, (isHeavy ? -14 : -9) * DEG, wA), lerp(0, -18 * DEG, wA), 0];
+        headR = [lerp(0, 4 * DEG, wA), lerp(0, 26 * DEG, wA), 0];
+        armR = lerp3(idleArmR, windAR, wA); foreR = lerp3(idleForeR, windFR, wA); wepR = lerp3(idleWepR, windWR, wA);
+      } else if (a < 0.56) {
+        hipOffY = lerp(-0.06, slamDrop, cA);
+        hipOffZ = lerp(-0.05, 0.14, cA);
+        hipsR = [lerp(-4 * DEG, (isHeavy ? 16 : 12) * DEG, cA), lerp(-22 * DEG, 16 * DEG, cA), 0];
+        torsoR = [lerp(-9 * DEG, (isHeavy ? 16 : 12) * DEG, cA), lerp(-18 * DEG, 14 * DEG, cA), 0];
+        headR = [lerp(4 * DEG, -10 * DEG, cA), lerp(26 * DEG, -16 * DEG, cA), 0];
+        armR = lerp3(windAR, cutAR, cA); foreR = lerp3(windFR, cutFR, cA); wepR = lerp3(windWR, cutWR, cA);
+      } else {
+        hipOffY = lerp(slamDrop, 0, rA);
+        hipOffZ = lerp(0.14, 0, rA);
+        hipsR = [lerp(12 * DEG, 0, rA), lerp(16 * DEG, 0, rA), 0];
+        torsoR = [lerp(12 * DEG, 0, rA), lerp(14 * DEG, 0, rA), 0];
+        headR = [lerp(-10 * DEG, 0, rA), lerp(-16 * DEG, 0, rA), 0];
+        armR = lerp3(cutAR, idleArmR, rA); foreR = lerp3(cutFR, idleForeR, rA); wepR = lerp3(cutWR, idleWepR, rA);
+      }
+      const ikL = solveLegIK2D(hipY, kneeY, 0.28 * cA * (1 - rA), 0, hipOffY);
+      const ikR = solveLegIK2D(hipY, kneeY, -0.12 * cA * (1 - rA), 0, hipOffY);
+      thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
+      thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
+      lockLeftHand(-0.24);
+    }
+    twoHandGrip = 1;
+    axeGlow = 1 + (isHeavy ? 3.0 : 1.4) * bellPulse(a, 0.38, 0.22);
+    plumeWhip = 0.75;
+    tasselSwing = 0.95;
+  } else if (twoHandGrip) {
+    pose.gripLPos = idleGripL;
+  }
+
+  pose.rootSpinY = rootSpinY;
+  pose.axeGlow = axeGlow;
+  pose.twoHandGrip = twoHandGrip;
+  pose.plumeWhip = plumeWhip;
+  pose.tasselSwing = tasselSwing;
+  pose.hipsOffset = [hipOffX, hipOffY, hipOffZ];
+  J.hips = hipsR; J.torso = torsoR; J.head = headR;
+  J.thighL = [thighLRx, 0, 0]; J.shinL = [shinLRx, 0, 0];
+  J.thighR = [thighRRx, 0, 0]; J.shinR = [shinRRx, 0, 0];
+  J.armL = armL; J.foreL = foreL; J.weaponL = wepL;
+  J.armR = armR; J.foreR = foreR; J.weaponR = wepR;
+  return pose;
 }
 
 /** Build affine 4x4 matrix mapping local unit cylinder (0,0,0)->(0,1,0) onto world/model segment p0->p1 (zero VBO upload for dynamic bowstring). */
@@ -988,6 +1279,12 @@ export function evaluateHeroPose(model, st) {
       thighLRx, shinLRx, thighRRx, shinRRx,
     });
   }
+  if (heroId === 'fighter') {
+    return applyFighterPose(pose, spec, st, t, move, stride, br, {
+      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      thighLRx, shinLRx, thighRRx, shinRRx,
+    });
+  }
   if (heroId === 'mage') {
     return applyMagePose(pose, spec, st, t, move, stride, br, {
       hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
@@ -1247,6 +1544,37 @@ class GLBase {
         const mArr = M.chain(W.weaponL, M.translate(0, draw, 0), M.pivot([bx, by + B.string, bz], M.scale(aScale, aScale, aScale)));
         extraDraws.push({ mesh: EM.arrow, mat: mArr });
       }
+    } else if (EM && model.id === 'fighter') {
+      // Cheng Yaojin dynamic flexible multi-segment helmet plume (plume0/1/2) & red axe tassel (tassel0/1)
+      const s = model.spec || HERO_SPECS.fighter;
+      const A = FIGHTER_AXE_SPEC;
+      const tNow = st.t || 0;
+      const mv = clamp(st.move || 0, 0, 1);
+      const whip = targetPose.plumeWhip || 0;
+      const ca = st.capeAngles || { cape0: [0.08, 0, 0], cape1: [0.08, 0, 0], cape2: [0.06, 0, 0] };
+      // 3-segment helmet plume chained from plumePivot on W.head with wind + movement + spin lag
+      const p0Rx = -0.18 - mv * 0.24 - whip * 0.26 + Math.sin(tNow * 3.1) * 0.07;
+      const p0Rz = (ca.cape1?.[2] || 0) * 0.85 + Math.sin(tNow * 2.3) * 0.06;
+      const mP0 = M.chain(W.head, M.translate(A.plumePivot[0], A.plumePivot[1], A.plumePivot[2]), M.rotX(p0Rx), M.rotZ(p0Rz));
+      const p1Rx = -0.22 - mv * 0.22 - whip * 0.24 + Math.sin(tNow * 3.1 - 0.9) * 0.11;
+      const p1Rz = (ca.cape2?.[2] || 0) * 1.05 + Math.sin(tNow * 2.3 - 0.8) * 0.09;
+      const mP1 = M.chain(mP0, M.translate(0, 0.15, -0.06), M.rotX(p1Rx), M.rotZ(p1Rz));
+      const p2Rx = -0.20 - mv * 0.18 - whip * 0.22 + Math.sin(tNow * 3.1 - 1.8) * 0.14;
+      const p2Rz = (ca.cape2?.[2] || 0) * 1.15 + Math.sin(tNow * 2.3 - 1.6) * 0.12;
+      const mP2 = M.chain(mP1, M.translate(0, -0.02, -0.15), M.rotX(p2Rx), M.rotZ(p2Rz));
+      if (EM.plume0) extraDraws.push({ mesh: EM.plume0, mat: mP0 });
+      if (EM.plume1) extraDraws.push({ mesh: EM.plume1, mat: mP1 });
+      if (EM.plume2) extraDraws.push({ mesh: EM.plume2, mat: mP2 });
+      // 2-segment flexible red axe tassel chained from axe collar on W.weaponR
+      const ts = targetPose.tasselSwing || 0;
+      const t0Rx = 0.14 + ts * 0.32 + Math.sin(tNow * 3.6 + 0.5) * 0.09;
+      const t0Rz = (ca.cape1?.[2] || 0) * 0.65 + Math.cos(tNow * 2.9) * 0.08 + (targetPose.action === 'ult' ? -0.55 : 0);
+      const mT0 = M.chain(W.weaponR, M.translate(s.shoulderX, s.handY + A.tasselY, 0.04), M.rotX(t0Rx), M.rotZ(t0Rz));
+      const t1Rx = 0.12 + ts * 0.28 + Math.sin(tNow * 3.6 - 0.6) * 0.13;
+      const t1Rz = t0Rz * 0.8 + Math.cos(tNow * 2.9 - 0.7) * 0.11;
+      const mT1 = M.chain(mT0, M.translate(0, -0.15, 0), M.rotX(t1Rx), M.rotZ(t1Rz));
+      if (EM.tassel0) extraDraws.push({ mesh: EM.tassel0, mat: mT0 });
+      if (EM.tassel1) extraDraws.push({ mesh: EM.tassel1, mat: mT1 });
     }
     let calls = 0;
     const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
@@ -2045,6 +2373,10 @@ export class Renderer3D extends GLBase {
         if (fx.vfx === 'tank_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.55; }
         else if (fx.vfx === 'tank_s2_burst' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.65; }
         else if (fx.vfx === 'tank_ult_leap' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = 0.85; }
+      } else if (hid === 'fighter') {
+        if (fx.vfx === 'fighter_s1_slash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.58; }
+        else if (fx.vfx === 'fighter_s2_dash' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.48; }
+        else if (fx.vfx === 'fighter_ult_tick' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 1.2); }
       } else if (hid === 'mage') {
         if (fx.vfx === 'mage_s1_wave' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.65; }
         else if (fx.vfx === 'mage_s2_well' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.72; }
@@ -2154,7 +2486,8 @@ export class Renderer3D extends GLBase {
     const sink = e.alive ? 0 : (1 - st.fade) * (isRig16 ? .45 : .9);
     const root = M.translate(vx, st.gy + lift - sink, vy, this.rootMatrix), part = this.partMatrix;
     const spinAura = isHero && e.heroId === 'fighter' && e.alive ? this.vfx.spinAuras.get(e.id) : null;
-    const spinExtra = spinAura ? spinAura.age * (spinAura.haloSpeed || 12) : (isHero && e.heroId === 'fighter' && e.alive && (e._spinUntil || 0) > this.time ? T * 12 : 0);
+    const fighterSpinning = !!(isHero && e.heroId === 'fighter' && e.alive && (spinAura || (e._spinUntil || 0) > this.time));
+    const spinExtra = !isRig16 && fighterSpinning ? (spinAura ? spinAura.age * (spinAura.haloSpeed || 12) : T * 12) : 0;
     M.mul(root, M.rotY(Math.PI / 2 - st.yaw - spinExtra, part), root);
     if (spinExtra) M.mul(root, M.rotX(.12, part), root);
     if (fall > 0) {
@@ -2167,15 +2500,20 @@ export class Renderer3D extends GLBase {
     const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
     const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
     const activeSkill = !e.alive ? null : (
-      vp?.active && vp.kind === 'dash' && (e.heroId === 'tank' || e.heroId === 'assassin') ? 's1'
+      fighterSpinning ? 'ult'
+      : vp?.active && vp.kind === 'dash' && (e.heroId === 'tank' || e.heroId === 'assassin') ? 's1'
+      : vp?.active && vp.kind === 'dash' && e.heroId === 'fighter' ? 's2'
       : vp?.active && vp.kind === 'leap' && e.heroId === 'tank' ? 'ult'
       : vp?.active && vp.kind === 'roll' && e.heroId === 'marksman' ? 's2'
       : st.skill
     );
-    const activeSkillProg = vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 'ult' && e.heroId === 'tank') || (activeSkill === 's2' && e.heroId === 'marksman')) ? vp.t : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
+    const activeSkillProg = fighterSpinning ? clamp((spinAura ? spinAura.age : (T % 3)) / 3, 0, 1)
+      : vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 's2' && (e.heroId === 'fighter' || e.heroId === 'marksman')) || (activeSkill === 'ult' && e.heroId === 'tank')) ? vp.t
+      : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
     const poseInput = {
       walk: st.walk, stride: st.stride, move: e.alive ? st.move : 0, atk: e.alive ? st.atk : -1, atkVariant: st.atkCount || 0,
-      skill: activeSkill, skillProg: activeSkillProg, guard: e.alive && e.heroId === 'tank' && (e.shield || 0) > 0,
+      skill: activeSkill, skillProg: activeSkillProg, spinAge: spinAura ? spinAura.age : (fighterSpinning ? (T % 3) : undefined),
+      guard: e.alive && e.heroId === 'tank' && (e.shield || 0) > 0,
       t: T + e.id,
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
@@ -2655,7 +2993,60 @@ export class Renderer3D extends GLBase {
 }
 const IDENT = M.ident(), HIT_ADD = new Float32Array([.28, .26, .22]), STEALTH = new Float32Array([.5, .58, .9, 1]), VANISH_TINT = new Float32Array([.18, .16, .34, 1]);
 
-// Hero-select stage: one hero standing on a slate-and-gold round pedestal.
+// Per-hero 3D showcase stage presets: bespoke facing stance + rotating action showcase (aligned with orig gB @1352105).
+export const HERO_STAGE_PRESETS = {
+  tank: {
+    baseYaw: -0.22, swayAmp: 0.28, idleSpan: 3.2, cycleDur: 5.0, stanceGuard: true,
+    actions: [
+      { kind: 'attack', variant: 0 },
+      { kind: 'skill', skill: 's2' },
+      { kind: 'attack', variant: 2 },
+    ],
+  },
+  fighter: {
+    baseYaw: -0.16, swayAmp: 0.30, idleSpan: 3.2, cycleDur: 5.0,
+    actions: [
+      { kind: 'attack', variant: 0 },
+      { kind: 'attack', variant: 1 },
+      { kind: 'skill', skill: 's1' },
+    ],
+  },
+  mage: {
+    baseYaw: -0.28, swayAmp: 0.24, idleSpan: 3.2, cycleDur: 5.2,
+    actions: [
+      { kind: 'attack', variant: 0 },
+      { kind: 'skill', skill: 's1' },
+      { kind: 'skill', skill: 'ult' },
+    ],
+  },
+  marksman: {
+    baseYaw: 0.36, swayAmp: 0.24, idleSpan: 3.2, cycleDur: 5.0,
+    actions: [
+      { kind: 'attack', variant: 0 },
+      { kind: 'skill', skill: 's1' },
+      { kind: 'skill', skill: 'ult' },
+    ],
+  },
+  assassin: {
+    baseYaw: -0.34, swayAmp: 0.28, idleSpan: 3.2, cycleDur: 5.2,
+    actions: [
+      { kind: 'attack', variant: 0 },
+      { kind: 'attack', variant: 1 },
+      { kind: 'skill', skill: 'ult' },
+    ],
+  },
+};
+
+// Per-hero offscreen 3D bust portrait cameras (aligned with orig fB @1348101, N8/xB @1355722, 1357185).
+export const HERO_PORTRAIT_CAMERA = {
+  tank:     { drop: 0.28, dist: 3.85, yaw: -16 * DEG, x:  0.04, fov: 25, bgTop: '#243140', bgBot: '#0d131f', rim: '#d9a441', pose: { guard: true, t: 1.3 } },
+  fighter:  { drop: 0.24, dist: 3.45, yaw: -14 * DEG, x: -0.02, fov: 25, bgTop: '#4a2020', bgBot: '#140b10', rim: '#e2a13a', pose: { t: 1.3 } },
+  mage:     { drop: 0.22, dist: 3.10, yaw: -20 * DEG, x:  0.03, fov: 24, bgTop: '#4e1830', bgBot: '#120a1a', rim: '#f0c060', pose: { t: 1.3 } },
+  marksman: { drop: 0.22, dist: 3.25, yaw:  24 * DEG, x:  0.04, fov: 25, bgTop: '#1b3a40', bgBot: '#0a161c', rim: '#c99a45', pose: { t: 1.3 } },
+  assassin: { drop: 0.22, dist: 3.10, yaw: -24 * DEG, x:  0.00, fov: 24, bgTop: '#2a223e', bgBot: '#0c0a16', rim: '#9fc2c8', pose: { atk: 0.16, atkVariant: 0, t: 1.3 } },
+};
+
+// Hero-select stage: one hero standing on a slate-and-gold round pedestal with per-hero showcase stances & rotating actions.
 export class HeroStage extends GLBase {
   constructor(canvas) {
     super(canvas, { alpha: true, premultipliedAlpha: false });
@@ -2669,10 +3060,39 @@ export class HeroStage extends GLBase {
     for (let i=0;i<32;i++) shadow.tri(center,edge(i*TAU/32),edge((i+1)*TAU/32),up,up,up,dark,clear,clear);
     this.footShadow=mesh(this.gl,shadow);
     this.pedestal = mesh(this.gl, g); this.heroId = 'fighter'; this.accent=hex(HERO_COLOR.fighter,1); this.clock = 0;
+    this.actionIndex = 0;
     this.stageCape = newCapeState();
     this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
   }
-  setHero(id) { if (id !== this.heroId) { this.heroId = id; this.accent=hex(HERO_COLOR[id] || HERO_COLOR.fighter,1); this.stageCape = newCapeState(); this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 }; } }
+  setHero(id) {
+    if (id !== this.heroId) {
+      this.heroId = id;
+      this.accent = hex(HERO_COLOR[id] || HERO_COLOR.fighter, 1);
+      this.clock = 0;
+      this.actionIndex = 0;
+      this.stageCape = newCapeState();
+      this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
+    }
+  }
+  getShowcaseState(T = this.clock) {
+    const preset = HERO_STAGE_PRESETS[this.heroId] || HERO_STAGE_PRESETS.fighter;
+    const cycleIdx = Math.floor(Math.max(0, T) / preset.cycleDur);
+    const localT = ((T % preset.cycleDur) + preset.cycleDur) % preset.cycleDur;
+    const actSpec = preset.actions[(cycleIdx + this.actionIndex) % preset.actions.length];
+    const inAction = localT > preset.idleSpan;
+    const actProg = inAction ? clamp((localT - preset.idleSpan) / Math.max(0.2, preset.cycleDur - preset.idleSpan), 0, 1) : -1;
+    const poseSt = {
+      walk: 0, stride: 0, move: 0, t: T,
+      atk: inAction && actSpec.kind === 'attack' ? actProg : -1,
+      atkVariant: actSpec.variant ?? 0,
+      skill: inAction && actSpec.kind === 'skill' ? actSpec.skill : null,
+      skillProg: inAction && actSpec.kind === 'skill' ? actProg : 0,
+      guard: !inAction && !!preset.stanceGuard,
+    };
+    const yaw = preset.baseYaw + Math.sin(T * 0.5) * preset.swayAmp;
+    const yawVel = Math.cos(T * 0.5) * preset.swayAmp * 0.5;
+    return { preset, actSpec, inAction, actProg, poseSt, yaw, yawVel };
+  }
   draw(dt = 1 / 60) {
     const gl = this.gl, c = this.canvas, w = Math.max(1, Math.round(c.clientWidth * Math.min(devicePixelRatio || 1, 2))), h = Math.max(1, Math.round(c.clientHeight * Math.min(devicePixelRatio || 1, 2)));
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -2686,13 +3106,114 @@ export class HeroStage extends GLBase {
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     this._useMesh(1); this._draw(this.footShadow,IDENT);
     gl.depthMask(true); gl.disable(gl.BLEND); this._useMesh(0);
-    const cycle = T % 4.2, atk = cycle > 3.2 ? (cycle - 3.2) / 1.0 : -1;
     const model = this._hero(this.heroId, 'blue');
     const stageScale = (model.worldScale || 1.6) * 0.72;
-    const yawVel = Math.cos(T * .5) * .225;
+    const sh = this.getShowcaseState(T);
     if (this.stageBlend.blendT < 1) this.stageBlend.blendT = Math.min(1, this.stageBlend.blendT + dt / Math.max(0.05, this.stageBlend.blendDur));
-    const capeAngles = stepCapeChain(this.stageCape, dt, 0, yawVel, T, 0.3);
-    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(Math.sin(T * .5) * .45 + .2), M.scale(stageScale)), { walk: 0, stride: 0, move: 0, atk, t: T, capeAngles, blendState: this.stageBlend });
+    const capeAngles = stepCapeChain(this.stageCape, dt, 0, sh.yawVel, T, 0.3, this.heroId === 'assassin' ? 1.55 : 1.0);
+    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, capeAngles, blendState: this.stageBlend });
     gl.bindVertexArray(null);
   }
+}
+
+// Offscreen WebGL2 3D bust portrait generator (same-source as HeroStage & 3D battle models; aligned with orig N8/xB @1355722, 1357185).
+const _portrait3DCache = new Map();
+class PortraitStage extends GLBase {
+  constructor(canvas) {
+    super(canvas, { alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true });
+    this.clock = 1.3;
+    this.outlinePx = 1.65;
+  }
+  renderBust(heroId, size = 192) {
+    const id = HERO_PORTRAIT_CAMERA[heroId] ? heroId : 'fighter';
+    const cam = HERO_PORTRAIT_CAMERA[id];
+    const gl = this.gl;
+    if (this.canvas.width !== size || this.canvas.height !== size) {
+      this.canvas.width = size;
+      this.canvas.height = size;
+    }
+    const model = this._hero(id, 'blue');
+    const spec = model.spec || HERO_SPECS[id] || HERO_SPECS.fighter;
+    const ws = model.worldScale || 1.6;
+    const headY = (spec.headBaseY + spec.headH * 0.54) * ws;
+    const targetY = headY - cam.drop;
+    const proj = M.perspective((cam.fov || 25) * DEG, 1, 0.2, 24);
+    this.projY = proj[5];
+    this.eye = [cam.x, targetY + 0.14, cam.dist];
+    this.vp = M.mul(proj, M.lookAt(this.eye, [cam.x, targetY, 0]), new Float32Array(16));
+    gl.viewport(0, 0, size, size);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    this._useMesh(0);
+    const capeAngles = { cape0: [0.10, 0, 0.04], cape1: [0.12, 0, 0.06], cape2: [0.10, 0, 0.05] };
+    const poseSt = { walk: 0, stride: 0, move: 0, atk: -1, t: 1.3, capeAngles, ...cam.pose };
+    this._drawModel(model, M.chain(M.rotY(cam.yaw), M.scale(ws)), poseSt);
+    gl.bindVertexArray(null);
+    gl.finish();
+
+    // Composite crisp 3D bust onto styled radial backdrop + subtle vignette (same format as data URL img src)
+    const comp = document.createElement('canvas');
+    comp.width = size;
+    comp.height = size;
+    const ctx = comp.getContext('2d');
+    const bg = ctx.createRadialGradient(size * 0.5, size * 0.34, size * 0.06, size * 0.5, size * 0.5, size * 0.72);
+    bg.addColorStop(0, cam.bgTop);
+    bg.addColorStop(1, cam.bgBot);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+    const halo = ctx.createRadialGradient(size * 0.5, size * 0.38, size * 0.05, size * 0.5, size * 0.38, size * 0.46);
+    halo.addColorStop(0, cam.rim + '38');
+    halo.addColorStop(1, cam.rim + '00');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(this.canvas, 0, 0, size, size);
+    const fade = ctx.createLinearGradient(0, size * 0.68, 0, size);
+    fade.addColorStop(0, 'rgba(8,14,27,0)');
+    fade.addColorStop(1, 'rgba(8,14,27,0.68)');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, size, size);
+    return comp.toDataURL('image/png');
+  }
+  dispose() {
+    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+}
+
+/** Render & cache WebGL2 3D same-source portraits for requested hero IDs in a single short-lived context (zero context leak). */
+export function renderHeroPortraits(heroIds = Object.keys(HERO_PORTRAIT_CAMERA), size = 192) {
+  if (typeof document === 'undefined' || !webgl2Available()) return null;
+  const out = {};
+  const missing = [];
+  for (const id of heroIds) {
+    const key = `${id}:${size}`;
+    if (_portrait3DCache.has(key)) out[id] = _portrait3DCache.get(key);
+    else missing.push(id);
+  }
+  if (!missing.length) return out;
+  let stage = null;
+  try {
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    stage = new PortraitStage(c);
+    for (const id of missing) {
+      const url = stage.renderBust(id, size);
+      if (url && url.startsWith('data:image/png')) {
+        _portrait3DCache.set(`${id}:${size}`, url);
+        out[id] = url;
+      }
+    }
+    return Object.keys(out).length ? out : null;
+  } catch {
+    return Object.keys(out).length ? out : null;
+  } finally {
+    try { stage?.dispose(); } catch {}
+  }
+}
+
+export function renderHeroPortrait(heroId, size = 192) {
+  const res = renderHeroPortraits([heroId], size);
+  return res?.[heroId] || null;
 }

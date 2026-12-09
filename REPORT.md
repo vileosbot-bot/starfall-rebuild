@@ -1,99 +1,133 @@
-# 星陨打磨第 23 轮报告：反馈 5 人物精细程度——国风特色双星重塑（荆轲 + 李广）
+# 星陨打磨第 24 轮报告：反馈 5 收口——程咬金精修 + 头像/2D/3D 三端同源与全量验收
 
-- **轮次**：第 23 轮（新周期第 3 轮；`request-id: starfall-polish-r23-jingke-liguang-20261208-01`）
-- **分支 / 基线**：`polish-r23`（基线 `main fe14e41`）
-- **状态**：已完成（总管本地直跑收尾：反重力 Bot1 账号 04:02 起资格被锁，第 10 位工人启动 6 秒即死，见 `HANDOVER.md` 总管注；收尾的基线重生成、更新后复验、10 英雄帧耗、REPORT 补齐均由总管直接跑测试完成，未改源码）
-- **范围**：仅改 `dist/models3d.js`、`dist/render3d.js`、`dist/render.js`、`tests/character-heroes23.test.mjs` 与视觉基线 `tests/visual-baseline/*.png`；不改 `dist/sim.js`、`dist/vfx.js`、`dist/portraits.js`、`tests/visual.test.mjs` 阈值。
+- **轮次**：第 24 轮（新周期第 4 轮，反馈 5 人物精细程度收口轮；`request-id: starfall-polish-r24-chengyaojin-portraits-20261209-01`）
+- **分支 / 基线**：`polish-r24`（基线 `main e088f45`，第 23 轮已合并）
+- **状态**：已完成（全部改动、5 套回归、视觉基线更新前后复验、4 场景可读性抽帧与 10 英雄 4 视口帧耗探针均在本会话亲自实跑确认）
+- **范围**：仅改 `dist/models3d.js`、`dist/render3d.js`、`dist/render.js`、`dist/portraits.js`、`dist/app.js`（仅头像接入处 11 行）、`tests/character-heroes24.test.mjs`、视觉基线 `tests/visual-baseline/*.png`、`REPORT.md`、`HANDOVER.md`；未改 `dist/sim.js`、`dist/vfx.js`、`tests/visual.test.mjs` 阈值，未改任何伤害/冷却/射程/半径/持续时间/命中判定与结算时序，未重做技能 VFX。
 
 ---
 
 ## 一、改动清单与原版出处
 
-### 1. 荆轲（`assassin`，原版 `yeque`）
-- **原版出处**：元数据 `Se.yeque`（`game-only.js@47713, 49766` / `index.html@52704, 54757`）；色表 `me`（`index.html@1209216`）；骨架 `GU`（`index.html@1209588`）；建模 `VU`（`index.html@1209654`）；步态 `ww`（`index.html@1218100`）；姿态 `WU`（`index.html@1218192`）；动画 `jU`（`index.html@1220602`）。
-- **体块与骨架（`dist/models3d.js` `HERO_SPECS.assassin`）**：对齐 `GU`——半肩宽 `0.275`、髋半宽 `0.11`、`jawTaper=0.98`、`height=1.94`、`headH=0.48`（头身比 **`1:4.042`**，腿占比 **`39.7%`**），`defScale=1.242` → 世界高 **`3.181`**（与原版 `3.18` 吻合），接地 `minY=0.0000`，主骨架顶点 `14,418` + 动态展卷子网格 `600`（`furlTop` + 5 排 `furlRow0..4` + `furlBot`），阵营局部着色顶点 `480`，全部 6 材质齐全（`cloth/skin/leather/metal/crystal/fur`）。
-- **配色与去错配（`ASSASSIN_PALETTE`、`assassin(team)`）**：
-  - 彻底移除西幻尖顶紫兜帽、黑色蒙面巾、刚性 6 面短双尾与对称发光荧光紫双匕（`#b48cff`）。
-  - 完整对齐色表 `me`：近黑墨紫劲装 `#242030/#4a3f66/#18141f`、暗紫腰带 `#4a3a78/#2c2248`（带 `team:1`）、素白蘸墨长巾 `#ece8de→#1a1626`、深褐皮束腕/绑腿 `#3e2e26/#6a5040`（束腕带 `team:1`）、朱褐漆督亢图卷筒 `#5a2a1e/#34160f` + 青铜双盖 `#a8843c` + `team:1` 装饰环、古绢图卷 `#e8dfc6` 绘墨线 `#1a1626`、淬药青钢主匕 `#9fc2c8` + 寒白亮刃 `#d8f4f2`（`glow:0.25, MAT.crystal, line:0`）、素钢副匕 `#b8bcc4`。
-  - 配饰：① 束发露面（冷峻狭目 `eyeH:0.034, slant:8°, browTilt:16°`、白布束顶发髻与双尾、4 缕额前碎发）；② 颈后不对称超长素白蘸墨长巾（主尾经 `cape0/1/2` 拖至 `z=-0.90` 带燕尾缺口 + 副尾 `z=-0.56`，强风阻尼链 `windBoost=1.55 / maxAngle≈80°`）；③ 背后 `-52°` 斜挎朱褐漆青铜盖督亢图卷筒 + 腰后 3 枚暗器飞刀；④ 不对称双匕（右手 `weaponR` 反握青钢淬药长主匕 `bladeLen=0.42` + 青铜环首，左手 `weaponL` 素钢短副匕 `bladeLen=0.28`）。
-- **姿态动画与技能感知（`dist/render3d.js` `applyAssassinPose`、`_ingestHeroSkills`、`_drawHero16`）**：
-  - 步态 `HERO_GAIT.assassin`：`stride:3.0, lean:24°`（全场最伏低）、`drop:0.12, lift:0.30`，左臂前摆 `±16°`、右持匕臂稳控 `∓5°`。
-  - 待机：低重心半蹲（`hipsOffset.y = -0.10`、胯扭 `-20°`）+ `0.6×` 微呼吸。
-  - 双段普攻连招：`atkA` 右手反手横削（`armR +10°→-74°, torsoY -14°→+30°`）与 `atkB` 左副匕反切（`armL +30°→-84°, weaponL -176°`），彻底取代旧单段 `stab`。
-  - 技能姿态：`s1`（`assassin_s1_dash`）贴地疾刺、`s2`（`assassin_s2_dagger`）展臂甩掷三匕、`ult`（`assassin_ult_blink/strike`）弹出古绢墨绘督亢图卷轴（`furlScale` 显现、`furlUnroll` 于 `0.07..0.30` 渐进展开、`0.55..0.77` 收卷）+ 自身旋身 `-120°`。
-- **2D 降级同步（`dist/render.js`）**：去掉旧浅灰紫 `#695177`、兜帽与面罩，改为束发白布髻 + 素白蘸墨长巾 + 背后朱褐督亢图卷筒 + 不对称青钢/素钢双匕。
+### 1. 程咬金（`fighter`，原版 `chijin`）精修
+- **原版只读出处（本轮亲自核实，仅作只读分析，零原版资源入库）**：
+  - 英雄元数据与外观口径：`Se.chijin`（`orig-ref/game-only.js @41348`，`look @43333`）
+  - 色表 `ne`（`orig-ref/index.html @1143717`）：`red:#cc3a26`、`redDark:#8a2018`、`redLight:#e9613a`、`ironLight:#7c767a`、`ironDark:#2c2729`、`brass:#e2a13a`、`brassDark:#9a6722`、`steel:#c8ccd4`、`steelDark:#676b76`、`beard:#7a2e1c`、`beardHi:#a94a28`、`skin:#d99e72`、`robe:#9a6a3c`、`robeDark:#6c4628`、`leather:#3b2a25`、`leatherDark:#221816`、`shaft:#5a2c22`、`edge:#ffb057`
+  - 骨架 `kU` 与武器尺度 `Co`（`orig-ref/index.html @1144017`）：`hipX:0.15, shoulderX:0.34, clavX:0.11`、`fw=1.24`、`Co={head:1.34, butt:-0.52}`（斧全长 `1.86`）
+  - 建模 `SU`（`orig-ref/index.html @1144109`）、步态 `dw`（`@1155351`）、姿态 `TU`（`@1155517`）、动画 `AU`（`@1158767`）
+- **体块与骨架（`dist/models3d.js` `HERO_SPECS.fighter`、`FIGHTER_AXE_SPEC`）**：
+  - 对齐 `kU`：半肩宽 `0.34`、髋半宽 `0.15`、`jawTaper=1.10`、`height=2.01`、`headH=0.51`（头身比 **`1:3.941`**，腿占比 **`38.8%`**），`defScale=1.34`、`sizeMult=0.97` → 战场世界高 **`3.4435`**（严格保持全场第二高：樊哙 `3.7985` > 程咬金 `3.4435` > 王昭君 `3.27` ≈ 李广 `3.26` > 荆轲 `3.18`）；接地 `minY=0.0000`；主骨架顶点 `19,572` + 柔性链子网格 `1,908`（`plume0/1/2` 468+468+288 + `tassel0/1` 396+288）；阵营局部着色顶点 `588`；全部 6 材质齐全（`cloth/skin/leather/metal/crystal/fur`）。
+- **配色与去错配（`FIGHTER_PALETTE`、`fighter(team)`）**：
+  - **彻底去掉“黄金圣斗士”观感**：躯干主色由旧亮金 `#e0a63c` + 亮黄胸甲 `#f1c257` 改为**玄铁重甲 `#2c2729/#7c767a`**（`lathe` + 复用 `scallopArmor` 层叠铁甲）配**赭褐内袍 `#9a6a3c/#6c4628`**；亮黄铜 `#e2a13a/#9a6722` 严格限定在胸前两面立体圆护、兽面腰带扣、盔箍/顶饰、肩甲细边与斧头铜饰上（背部胸甲零亮金）。
+  - 完整对齐色表 `ne`：朱红披风/红缨/战裙 `#cc3a26/#8a2018/#e9613a`、赤褐络腮短髯 `#7a2e1c/#a94a28`、深褐斧柄 `#5a2c22`、银钢宣花斧刃 `#c8ccd4/#676b76` + **炙橙亮刃边 `#ffb057`（`glow:0.14`, `MAT.crystal`, `line:0`）**；前后燕尾战裙衬边、上臂战带、披风下摆嵌 `team:1` 阵营色。
+- **配饰（逐项对齐 `SU`）**：
+  - ① **圆铁盔**：玄铁盔顶 + 黄铜额箍与正面圆泡 + **双侧立体铁护颊板** + **脑后铁护颈板** + 顶部 **3 节柔性红缨链（`extras.plume0/1/2`）**，彻底移除旧版两颗刚性红球。
+  - ② **咧嘴露齿豪笑五官 + 9 簇赤褐络腮短髯与翘八字须**：`buildHead(..., { mouthW:1.75, smile:1.0, open:0.85, noseScale:1.28, browTilt:5° })` 露齿大笑，配合 9 簇沿下颌排布的赤褐短络腮胡与左右翘八字须（彻底移除旧 1 颗褐色椭球胡须）。
+  - ③ **胸前两面立体黄铜圆护 + 多片战裙**：胸前左右两面凸起 `lathe` 护心镜与立体铜边环（非贴片）；腰部改由双侧双层玄铁札甲裙片（`scallopArmor` + 铜边）+ 前后燕尾朱红战裙（`ribbonStrip` + `team:1` 衬边）+ 右髋朱红腰结长带组成，取代旧 4 片硬纸板。
+  - ④ **八卦宣花宽刃双斧（全长 `1.86`）**：双面宽刃倒角 `extrude` + 炙橙亮刃边 + 双面八卦黄铜圆泡与 6 卦铆钉 + 斧颈下方 **2 节柔性红斧缨（`extras.tassel0/1`）**。
+- **姿态动画与技能感知（`dist/render3d.js` `applyFighterPose`、`solveLeftArmIK`、`_ingestHeroSkills`、`_drawHero16`）**：
+  - 步态 `HERO_GAIT.fighter`（对齐 `dw`）：**扛斧于右肩奔跑**（右臂屈肘将宣花斧扛于右肩上方，斧刃随步微颠 `±2.5°`，左臂自然前摆；沉稳重步 `stride:2.75, bob:0.055, lean:14°, twist:12°`）。
+  - 待机：**拄斧**（斧柄底端接近触地立于右前侧、双手经 `solveLeftArmIK` 搭握斧柄，严格保留 `2.1 rad/s` 胸/胯/头呼吸对称性并叠加周期微掂斧）。
+  - 普攻连招：**双手握柄劈砍连招**（`atkA` 竖劈大抡劈、`atkB` 反手横劈、`atkX` 强化重劈），全程由 3D 双骨解析 IK `solveLeftArmIK` 将左手精准锁在斧柄副握点（实测误差 `0.04m`）。
+  - 技能姿态：`s1`（`fighter_s1_slash` 蓄力宽斩）、`s2`（`fighter_s2_dash` 前倾猛扑劈砍）、`ult`（`fighter_ult_tick` / `spinAura` **双手平抡斧高速自旋**——双斧水平展开、双手紧握斧柄、全身以 `2.4 圈/秒`（前 `0.15s` 平滑加速）自旋 + 脊柱 `±4°` 摇摆，与既有 `VfxController` 旋风特效无缝衔接）。
+  - 柔性链驱动：`_drawHero16` 随移动/转向/风场/自旋实时驱动 `plume0/1/2` 红缨链与 `tassel0/1` 斧缨链。
+- **2D 降级同步（`dist/render.js`）**：同步玄铁重甲 `#2c2729/#7c767a`、胸前两面黄铜圆护、**红缨圆铁盔+护颊板**（彻底去掉光头扎髻）、咧嘴豪笑与赤褐络腮须、宣花斧炙橙刃边与红斧缨。
 
-### 2. 李广（`marksman`，原版 `fengling`）
-- **原版出处**：元数据 `Se.fengling`（`game-only.js@45556, 47618` / `index.html@50547, 52609`）；色表 `jt`（`index.html@1161183`）；骨架 `RU`（`index.html@1161697`）；建模 `CU`（`index.html@1161820`）；步态 `mw`（`index.html@1173179`）；姿态 `LU`（`index.html@1173276`）；动画 `PU`（`index.html@1174718`）。
-- **体块与骨架（`dist/models3d.js` `HERO_SPECS.marksman`）**：对齐“猿臂”高瘦骨架 `RU`——半肩宽 `0.31`、髋半宽 `0.125`、特长双臂 `elbowY=1.05 / wristY=0.76 / handY=0.67`（臂长 `0.70`，较标准 `+0.08`）、`height=1.985`、`headH=0.495`（头身比 **`1:4.010`**，腿占比 **`39.8%`**），`defScale=1.245` → 世界高 **`3.262`**（与原版 `3.26` 吻合），含双鹖尾 `bboxWH=3.584 < 樊哙 4.372`，接地 `minY=0.0000`，主骨架顶点 `18,552` + 动态角弓/弓弦/羽箭子网格 `1,314`（`bowUp/bowDn/bowStrUp/bowStrDn/arrow`），阵营局部着色顶点 `498`，全部 6 材质齐全。
-- **配色与去错配（`MARKSMAN_PALETTE`、`marksman(team)`）**：
-  - 彻底移除丸子头、单根纯白锥形短羽、亮金头箍、对称双圆肩甲、后背箭箙与 9 段木方块单弧静态弓。
-  - 完整对齐色表 `jt`：苍青汉戎服 `#2f6f78/#1d4a52`、玄灰裤 `#2b3940`、米白绑腿/披风里衬 `#b9ae92/#e9e2cf`、熟皮轻甲 `#8a6238/#5a3e22` + 暗铁鳞片 `#59616b/#8f98a3`、黄铜饰件 `#c99a45`、霜鬓灰发 `#2a2a2e/#6a6a70`、漆黑武冠 `#1c1b20`、虎斑双鹖尾 `#a07242/#2a1c12`、黑漆角弓 `#3a2a22` + 象牙骨梢 `#e8dcc0` + 朱红丝缠把 `#b0342a`、白玉扳指 `#e6efe0`、白羽箭 `#f4f1e8`（袖箍/披风下摆/箭杆带 `team:1`）。
-  - 配饰：① 鬓角微霜 + 短颌须与小八字胡；② 漆黑汉武冠 + 双铜铆钉 + 双根 `0.60` 长虎斑条纹鹖尾羽（含象牙骨羽轴与铜插筒）；③ 熟皮札甲胸甲 + 暗铁鳞片护心甲 + **不对称左肩熟皮铁鳞双层轻甲**（复用 `scallopArmor`）+ 轻皮毛领边（复用 `furRing`）+ 双分短披风（复用 `ribbonStrip`）；④ 左长护臂（`0.24`）配右短护腕（`0.10`）+ **右手拇指白玉扳指**（`MAT.crystal`）；⑤ **右腰后皮箭箙**（插 7 支白羽箭）+ 左腰环首刀；⑥ **黑漆反曲角弓**（朱红丝把挂 `weaponL`，可弯双曲弓臂 + 象牙骨梢 + 双段真弓弦 + 搭弦白羽箭挂 `extras`）。
-- **姿态动画与技能感知（`dist/render3d.js` `applyMarksmanPose`、`solveRightArmIK`、`segmentMat`、`_ingestHeroSkills`、`_drawHero16`）**：
-  - 步态 `HERO_GAIT.marksman`：`stride:2.8, lean:14°`，左持弓臂稳摆 `±6°`，右拉弦臂大摆 `∓34°`/屈肘 `∓14°`。
-  - **真拉满弓系统**：侧身开弓（胯 `-48°`、头回望 `+44°`、左臂 `88°`）、拉弦 `bowDraw` 后撤 `0.54..0.62`、双弓臂真实弯曲 `±17.3°..±19.8°`、3D 2-bone 解析 IK（`solveRightArmIK`）驱动右手玉扳指精准扣弦（实测误差 `<0.08m`）、搭弦羽箭显现、撒放后弓弦阻尼回弹震颤 `sin(2.5πt)`（零动态 VBO 上传，由 `segmentMat` 仿射拉伸两段弦）。
-  - 技能姿态：`s1`（`marksman_s1_arrow`）伏低（`-0.18`）重箭拉满 `0.62`（弓弯 `±19.8°`）+ 撒放后坐力（`weaponL -10°`）；`ult`（`marksman_ult_wave`）仰天 `armL 104° / head -24°` 齐射（拉满 `0.58`）；`s2`（`cast slot:1` / `marksman_s2_land`）整套 `360°` 空中团身后空翻（`rootFlipX 360*p` + `r=0.7` 翻跃弧，峰值 `1.55m`）。
-- **2D 降级同步（`dist/render.js`）**：去掉旧草绿 `#587f53` 与单羽木弓，同步苍青戎服 `#2f6f78`、霜鬓胡须、双鹖尾黑漆汉武冠、不对称左肩甲、右腰白羽箭箙与黑漆反曲角弓。
+### 2. 头像与选人台三端同源收口
+- **原版只读出处（本轮亲自核实）**：头像专属机位 `fB`（`orig-ref/index.html @1348101`）、选人 3D 展示台 `gB`（`@1352105`）、WebGL 离屏 3D 头像管线 `N8/xB`（`@1355722, 1357185`）。
+- **首选路线完整落地（WebGL2 离屏 3D 头像 + `HeroStage` 5 英雄专属预览站姿与轮播动作）**：
+  - `dist/render3d.js` 新增 `HERO_STAGE_PRESETS` 与 `HeroStage.getShowcaseState()`：5 英雄各自拥有能看清面部与标志配饰的专属预览朝向/站姿，以及 3 段轮播展示动作（樊哙举盾/劈砍/震盾、程咬金拄斧/竖劈/横劈/宽斩、王昭君抱琴/拨弦/送音/轮指、李广持弓/满弓/重射/仰射、荆轲低姿持匕/反手双斩/展督亢图卷）。
+  - `dist/render3d.js` 新增 `HERO_PORTRAIT_CAMERA` 与 `renderHeroPortraits(heroIds, size)`：单次短生命周期 WebGL2 离屏 `PortraitStage` 渲染 5 英雄升级后的 3D 半身胸像（带屏幕恒定像素描边与专属背景径向光晕），缓存为 `192×192` 高清 PNG Data URL（实测每张 81–89KB）并立即调用 `WEBGL_lose_context` 释放上下文（零上下文泄漏）。
+  - `dist/app.js`（仅头像接入处 11 行改动）：首次调用 `portrait()` 时在 WebGL2 可用且非 `?renderer=2d` 模式下按需生成并写入 5 英雄 3D 头像缓存，选人卡片、战斗底栏血条头像、队友条、击杀播报、计分板全部共享字节完全一致的 3D 同源头像；`?renderer=2d` 或无 WebGL2 自动降级 `dist/portraits.js`。
+- **保底路线同步落地（`dist/portraits.js` 降级 SVG 全面同源重绘）**：
+  - `PORTRAIT_CAST` 与 `bodyTank/Fighter/Mage/Marksman/Assassin` 全部对齐 5 英雄 3D `*_PALETTE` 与标志配饰，**彻底去除角盔/冰晶冠/紫兜帽/光头穿帮**：
+    - 樊哙：无盔赤红抹额 + 戟张怒发 + 玄铁札甲 + 黑漆双弧大盾 + 汉剑；
+    - 程咬金：红缨圆铁盔 + 护颊板 + 咧嘴露齿豪笑与赤褐短须 + 玄铁甲 + 双面黄铜圆护 + 八卦宣花斧炙橙刃边与红斧缨；
+    - 王昭君：绛红斗篷 + 雪白毛领与雪白毛帽箍 + 眉心朱红花钿 + 赤金步摇垂珠 + 月白曲裾深衣 + 抱梨形四弦琵琶；
+    - 李广：苍青汉戎服 + 漆黑汉武冠与双根虎斑鹖尾羽 + 鬓角微霜与短须 + 不对称左肩皮鳞轻甲 + 右腰白羽箭箙 + 黑漆反曲角弓骨梢红缠把与白玉扳指；
+    - 荆轲：束发露面白布发带与碎发（无兜帽无面罩） + 近黑墨紫劲装 + 素白渐变蘸墨长巾 + 背后朱褐督亢图卷筒 + 右青钢寒刃主匕与左素钢副匕。
 
 ---
 
 ## 二、回归结果（全部在本会话亲自实跑确认）
 
 ### 1. 静态语法检查与角色回归测试
-- `npm run check`：**13/13 `dist/*.js` 语法检查通过**（exit 0）。
-- `node --test --test-concurrency=1 tests/character-base.test.mjs`：**6/6 通过**（含 WebGL2 描边着色器编译与 5 英雄实渲染零报错）。
-- `node --test --test-concurrency=1 tests/character-heroes22.test.mjs`：**5/5 通过**（樊哙与王昭君零退化）。
-- `node --test --test-concurrency=1 tests/character-heroes23.test.mjs`：**5/5 通过**（荆轲/李广几何去错配、原版骨架区间、专属姿态/展卷/真拉满弓 IK 扣弦/360° 翻跃、3D/2D 同源性全绿）。
+| 套件 | 命令 | 结果 | 耗时 | 要点 |
+| --- | --- | --- | ---: | --- |
+| 语法检查 | `npm run check` | **13/13 PASS** | <1s | 全 13 个 `dist/*.js` 语法通过 |
+| 角色底座回归 | `node --test --test-concurrency=1 tests/character-base.test.mjs` | **6/6 PASS** | 36.1s | 描边、阵营通道、6 材质、体型梯度、姿态库、WebGL2 实渲染零退化 |
+| r22 双星回归 | `node --test --test-concurrency=1 tests/character-heroes22.test.mjs` | **5/5 PASS** | 0.38s | 樊哙与王昭君零退化 |
+| r23 双星回归 | `node --test --test-concurrency=1 tests/character-heroes23.test.mjs` | **5/5 PASS** | 0.31s | 荆轲与李广零退化 |
+| r24 程咬金+三端同源 | `node --test --test-concurrency=1 tests/character-heroes24.test.mjs` | **5/5 PASS** | 48.8s | 程咬金几何去错配/原版骨架区间/双铜圆护/柔性红缨与斧缨/双手 IK 姿态/ult 自旋 + 3D/2D/SVG 与 WebGL2 离屏 3D 头像同源 + HeroStage 5 英雄轮播 + 战斗 10 英雄零报错 |
 
-### 2. 视觉回归 4 档视口验证（`tests/visual.test.mjs`，零阈值改动，更新前后对比）
-- 更新前漂移（第 9 位工人实测，记于 `HANDOVER.md` 19:03:45Z）：`title 0.011/0.00%`、`select 0/0.00%`、`spawn 0.4/0.35%`、`river 0/0.00%`、`dead 0.372/0.34%`；`selection layout` 4 档视口 PASS。
-- 更新：`UPDATE_VISUAL=1 node --test --test-concurrency=1 tests/visual.test.mjs`，**8/8 通过**（703 秒），5 张基线全部重写；重生成后仅 `spawn.png` 与 `title.png` 与 `fe14e41` 基线字节不同，`select`/`river`/`dead` 重生成后与旧基线字节一致。
-- 更新后复验（无 `UPDATE_VISUAL`，**8/8 通过**，708 秒）：`title 0.002/0.00%`、`select 0/0.00%`、`spawn 0.126/0.06%`、`river 0/0.00%`、`dead 0/0.00%`；`selection layout` 4 档视口 PASS。零阈值改动。
-- 注：`spawn` 更新后复验仍有 `0.126/0.06%` 残余、`dead` 更新前单次测得 `0.372` 而重生成后复验为 `0`——同一代码、同一基线两次运行亦有此量级抖动，系场景内时变河道波光相位所致，非回归、不作为改动依据；阈值（`mean<6` 且 `changed<5%`）余量充足。
+### 2. 视觉回归 4 档视口验证（`tests/visual.test.mjs`，零阈值改动，阈值 `mean<6` 且 `changed<5%`）
+| 场景 | 更新前漂移（`mean / changed%`） | 基线字节变化（`e088f45 → 本轮`） | 更新后复验（`mean / changed%`） | 变化原因说明 |
+| --- | ---: | ---: | ---: | --- |
+| `title` | `0.015 / 0.00%` | `237,804 → 237,813 B` | `0.045 / 0.00%` | 标题页无英雄与头像，仅星空微相位编码差 |
+| `select` | `4.075 / 3.73%` | `352,097 → 358,018 B` | `0 / 0.00%` | 5 英雄卡片升级为 WebGL2 离屏 3D 头像 + 程咬金重塑上台 |
+| `spawn` | `1.247 / 1.23%` | `520,517 → 520,309 B` | `0 / 0.00%` | 程咬金 3D 重塑 + 底部血条/右上角队友 3D 头像 |
+| `river` | `0.905 / 0.89%` | `641,271 → 640,940 B` | `0 / 0.00%` | 底部血条王昭君与右上角队友 3D 头像 |
+| `dead` | `0.630 / 0.55%` | `502,875 → 502,112 B` | `0 / 0.00%` | 击杀横幅 3D 头像 + 程咬金倒地模型 |
 
-### 3. 10 英雄同屏 4 档视口帧耗与 drawCalls 实测（SwiftShader WebGL2，r21/r22 同口径，总管本地直跑）
-- 方法：`startFrozen` 推进到 12 秒（小兵已出兵）后把蓝 5 + 红 5 全部 10 名英雄聚集至玩家视野内，等相机稳定后描边开/关各跑 14 帧，取后 12 帧 `Renderer3D.stats.frameMs` 中位数 + `drawCalls`；**on/off 采样之间不调用 `advance()`**（实测 `advance()` 会改场景并把 `outlineEnabled` 重置回 true，导致 v1 探针 on/off 读数相同、单位数漂移，该版数据作废）；每视口独立跑两轮。
-- 第 1 轮 / 第 2 轮（中位 `frameMs` / `drawCalls` / 视野单位数，零页面/WebGL 报错）：
+- 完整三轮实跑结果（均零阈值改动）：
+  - 更新前：`8/8 PASS`（720s）；
+  - 基线重生成 `UPDATE_VISUAL=1`：`8/8 PASS`（697s）；
+  - 更新后复验：`8/8 PASS`（727s）；4 档视口 `selection layout` / `title layout` / `kill banner` / `killfeed` / `announce` / `settings` 与 `?renderer=2d` Canvas2D 降级全通过。
+
+### 3. 4 场景可读性与头像三端同源抽帧留证（`/tmp/r24-evidence/*.png`，本会话逐张人工读图核验）
+| 场景 | 抽帧文件 | 实测指标与目视核验结论 |
+| --- | --- | --- |
+| 1. 战场默认俯视角 + 血条头像 | `/tmp/r24-evidence/scene1-default-hud.png`（520 KB） | 45.00° 俯视角、英雄占屏高 `0.100`；底部血条程咬金头像与右上角 4 队友头像全部为 `data:image/png` 3D 离屏头像，与选人界面字节完全一致；程咬金朱红披风+红缨铁盔与樊哙黑漆大盾、荆轲白蘸墨长巾一眼可分。 |
+| 2. 团战 10 英雄同屏 | `/tmp/r24-evidence/scene2-teamfight-10heroes.png`（685 KB） | 5 蓝+5 红聚集于中路河道，`drawCalls=203`（零报错）；5 英雄体型梯度（樊哙最高最壮 > 程咬金 > 王昭君 ≈ 李广 > 荆轲）与各自标志剪影（红氅白毛领、黑漆双弧盾、双鹖尾角弓、白蘸墨长巾、红缨铁盔双斧）清晰不糊团。 |
+| 3. 镜像对局队伍色识别 | `/tmp/r24-evidence/scene3-mirror-teamcolor.png`（710 KB） | 蓝红 5 组同英雄面对面同屏全部可见（10/10 英雄、`drawCalls=375`、零报错）；脚下蓝/红光环 + 血条 + 模型局部 `team:1` 阵营饰带（盾纹/战裙边/披风下摆/绶带/上臂战带）清晰区分敌我，同时保留各英雄本色辨识度。 |
+| 4. 选人近景与选人头像 | `/tmp/r24-evidence/scene4-select.png`（358 KB） | 左侧 5 张英雄卡片均为 WebGL2 3D 同源 PNG 头像（81.8–88.8 KB/张，樊哙赤红抹额怒发、程咬金红缨铁盔豪笑赤褐髯、王昭君白毛帽箍花钿、李广漆黑武冠双鹖尾、荆轲束发露面）；中央 `HeroStage` 程咬金玄铁重甲+胸前两面立体黄铜圆护+红缨铁盔+宣花斧与左侧头像及局内血条 100% 为同一人。 |
+
+### 4. 10 英雄同屏 4 档视口帧耗与 drawCalls 实测（SwiftShader WebGL2，复用 r23 §二.3 方法）
+- 方法：`startFrozen` 推进到 12 秒（小兵已出兵）后将蓝 5 + 红 5 全部 10 名英雄聚集在玩家周围（`r ≤ 3.6m`，全员存活进入蓝方视野），先稳定 6 帧相机后固定场景，描边开/关各连续跑 14 帧取后 12 帧 `Renderer3D.stats.frameMs` 中位数 + `drawCalls`；**on/off 采样之间绝不调用 `advance()`**；每视口独立跑 2 轮。
 
 | 视口 | 分辨率 | 描边开启中位 `frameMs`（轮 1 / 轮 2） | 描边开启 `drawCalls` | 描边关闭中位 `frameMs`（轮 1 / 轮 2） | 描边关闭 `drawCalls` | 视野单位数 | 报错 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 桌面标准 | `1280×720` | `2.0 / 1.6 ms` | `227` | `1.8 / 2.0 ms` | `146` | `19` | `0` |
-| 半高清 | `960×540` | `1.6 / 3.1 ms` | `227` | `1.8 / 1.7 ms` | `146` | `19` | `0` |
-| 移动竖屏 | `390×844` | `3.5 / 1.4 ms` | `189` | `1.4 / 1.1 ms` | `108` | `10` | `0` |
-| 移动矮横屏 | `844×390` | `1.5 / 1.6 ms` | `228` | `1.5 / 1.4 ms` | `147` | `19` | `0` |
+| 桌面标准 | `1280×720` | `1.20 / 1.60 ms` | `409` | `1.00 / 1.75 ms` | `237` | `24` | `0` |
+| 半高清 | `960×540` | `1.90 / 1.60 ms` | `409` | `1.30 / 2.70 ms` | `237` | `24` | `0` |
+| 移动竖屏 | `390×844` | `1.95 / 1.45 ms` | `371` | `3.05 / 0.85 ms` | `199` | `15` | `0` |
+| 移动矮横屏 | `844×390` | `1.35 / 1.60 ms` | `410` | `1.85 / 1.15 ms` | `238` | `24` | `0` |
 
-- 结论：描边双 pass 正常工作（开启比关闭多约 80 次 drawCalls），`drawCalls` 两轮完全稳定；中位耗时典型值 `1.4–2.0 ms`，与 r21/r22 的 `1.1–2.0 ms` 量级一致；但同一视口两轮中位会在 `1.4–3.5 ms` 间跳动（峰值第 1 轮在竖屏、第 2 轮在半高清，随视口移动），系共享虚拟机上 SwiftShader 计时抖动，非视口回归、无新增报错。
-- `?renderer=2d` 降级与 HeroStage 3D 近景：2D 降级已含在 `visual.test.mjs` 更新与复验两轮内（8/8 通过）；HeroStage 近景由 `character-heroes23.test.mjs` 5/5 实渲染覆盖（荆轲/李广零报错、零穿模）。
+- **与 r21–r23 同口径对比说明**：
+  - 描边开启中位提交耗时 **`1.20–1.95 ms`**，与 r23 典型值（`1.4–2.0 ms`）持平，程咬金新模型面数与柔性链未引起帧耗抬升，完全可接受；全部 8 轮 `0` 报错。
+  - `drawCalls` 开启/关闭差值为 `+172`（`409` vs `237`），高于 r23 的 `+81`（`227` vs `146`），原因明确透明：① 本轮探针将全部 10 名英雄聚拢至玩家 `r ≤ 3.6m` 内确保 10 人全部通过视野判定并同屏渲染（视野单位 `24`，r23 为 `19` 约 5 英雄入镜），10 名英雄各约 17.2 个描边子网格即贡献约 `172` 次描边 drawCalls；② 程咬金新增 5 个柔性链子网格（`plume0/1/2` + `tassel0/1`），每名程咬金增加 `+5` 着色 + `+5` 描边 = `+10` drawCalls（镜像对局 `+20`）。
 
 ---
 
 ## 三、未做 / 风险
-1. **全量 `npm test` 交由 GitHub Actions CI**：按简报要求本地只做与本轮改动强相关的语法、角色单元、视觉基线、4 档视口与帧率探针，未在低内存虚拟机上死等 `sim.test.mjs`/`ai-behavior.test.mjs`/`audio-music.test.mjs` 等未触碰模块的全量套件。
-2. **程咬金与头像留待第 24 轮**：本轮严守范围，未改动程咬金（`fighter`）与 `dist/portraits.js`（头像仍为旧图，第 24 轮三端收口统一更新）。
-3. **反重力账号资格被锁（本轮新卡点）**：04:02 起 Bot1 谷歌账号 `agy usage` 与 `agy --conversation` 均报 403 `PERMISSION_DENIED: Verify your account to continue.`（`retryable:false`），第 10 位工人启动 6 秒即死；本轮收尾改走总管本地直跑，未等反重力。后续反重力 UI 活须等卫勒在浏览器里验证一次 Bot1 谷歌账号后才能派；总管已于 04:06 向星陨旁聊报此卡点。详见 `HANDOVER.md` 总管注与 `hidden_files/r23-agy10.log`。
-4. **帧耗中位值存在 SwiftShader 抖动**：同一视口两轮中位在 `1.4–3.5 ms` 间跳动，峰值随视口移动（见 §二.3）；低端真机帧率仍须卫勒实玩验收，不以 SwiftShader 单次读数为准。
-5. **`Renderer3D.stats.frameMs` 口径**：与 r21/r22 一致，仅统计主线程 `draw()` 内 JS + WebGL2 命令提交耗时，不含 SwiftShader 异步光栅化时间；如低端设备需降负载，已有 `renderer.outlineEnabled = false` 开关兜底。
-6. **视觉基线抖动**：同一代码、同一基线两次运行亦有 `0.1–0.4` mean 量级抖动（时变河道波光相位），更新后复验 `spawn 0.126/0.06%` 属此类抖动，非回归；阈值余量充足。
+
+1. **全量 `npm test` 交由 GitHub Actions CI**：按简报要求本地跑齐与本轮相关的语法、4 套角色回归、视觉回归更新前/中/后三轮、4 场景可读性与 10 英雄帧耗探针，未在低内存虚拟机上跑 `sim.test.mjs`/`ai-behavior.test.mjs`/`audio-music.test.mjs` 等未触碰模块。
+2. **SwiftShader 帧耗抖动与口径说明**：`Renderer3D.stats.frameMs` 仅统计主线程 `draw()` 内 JS 与 WebGL2 命令提交耗时，不含 GPU/SwiftShader 异步光栅化耗时；同视口两轮间存在 SwiftShader 虚拟机计时抖动（如移动竖屏描边关闭第 1 轮出现单次 `3.05 ms` 而第 2 轮 `0.85 ms`），真机帧率仍需实机验收；已有 `renderer.outlineEnabled = false` 开关可在低端设备一键降负载。
+3. **头像离屏管线已落地，降级 SVG 亦已同步兜底**：在支持 WebGL2 且非 `?renderer=2d` 环境下使用 3D 离屏高清 PNG 头像；在 `?renderer=2d` 或 WebGL2 受限环境下无缝回退至已同源重绘的 `dist/portraits.js` SVG，两路均无旧版穿帮。
+4. **选人界面与血条头像证据图位置**：4 张验证截帧位于 `/tmp/r24-evidence/`（未写入仓库免污染 `git status`），且更新后的 `tests/visual-baseline/select.png` 与 `tests/visual-baseline/spawn.png` 亦直接沉淀了选人界面与战斗血条 3D 头像终态画面。
 
 ---
 
-## 四、对第 24 轮的接口说明
-1. **新增可复用程序化雕刻原语（`dist/models3d.js`）**：荆轲督亢图卷展卷系统（`furlTop` + 5 排 `furlRow0..4` + `furlBot`，`furlScale`/`furlUnroll`）、李广真拉满弓系统（3D 2-bone 解析 IK `solveRightArmIK`、`segmentMat` 双段弓弦仿射拉伸、零动态 VBO 上传）、不对称配饰原语（`scallopArmor` 双层轻甲、`furRing` 毛领边、`ribbonStrip` 双分短披风）；步态 `HERO_GAIT.assassin`（`stride:3.0, lean:24°`）与 `HERO_GAIT.marksman`（`stride:2.8, lean:14°`）。
-2. **第 24 轮任务**：程咬金（`fighter`）重塑 + `dist/portraits.js` 三端收口（头像统一更新）；可复用本轮的 2D/3D 同源同步做法（`dist/render.js` 配色与武器同步）与 §二.3 的帧耗探针方法（`advance()` 不可在 on/off 采样之间调用，见 §二.3 方法注）。
-3. **合并注意**：本地 main 已前进到 `dc58f3b`（PR #47 自动部署工作流已合并），本轮基线仍为 `fe14e41`——合并时由总管处理 rebase/合并，工人不要动。
-4. **反重力前置条件**：第 24 轮 UI 活开工前须先确认 Bot1 账号验证已恢复（`agy usage` 能返回额度）；未恢复则改走 Codex 或总管本地直跑。
+## 四、对第 25 轮的接口说明
+
+1. **本轮新增可复用原语与接口**：
+   - `dist/models3d.js`：`FIGHTER_PALETTE`（对齐原版 `ne`）、`FIGHTER_AXE_SPEC`（宣花斧 `buttY/headY/tipY/gripLY/tasselY` 与头盔红缨枢轴 `plumePivot`）；5 英雄柔性链子网格约定（`model.extras` 在 `finalizeHero` 中统一支持 `applyTeamChannel` 并在 `GLBase._model` 自动编译为带描边的 `extraMeshes`）。
+   - `dist/render3d.js`：`solveLeftArmIK(spec, targetInTorso, pole)`（与 r23 `solveRightArmIK` 对称的 3D 双骨解析左臂 IK）、`HERO_STAGE_PRESETS`（5 英雄展示台专属站姿与轮播动作配置）、`HeroStage.prototype.getShowcaseState(T)`、`HERO_PORTRAIT_CAMERA`（5 英雄 3D 离屏胸像机位配置）、`renderHeroPortraits(heroIds, size)` 与 `renderHeroPortrait(heroId, size)`（短生命周期离屏 WebGL2 渲染并释放上下文，带缓存）。
+   - `dist/portraits.js`：`PORTRAIT_CAST`（与 5 英雄 3D `*_PALETTE` 对齐的降级色表）及全量重绘后的 `portraitSVG` / `portraitURL`（保留原有导出签名）。
+2. **反馈 5 正式收口**：第 21–24 轮已完成共享 16 段骨架/描边/材质底座升级、5 名英雄（樊哙、王昭君、荆轲、李广、程咬金）全部 3D 精修与 2D 同步、以及选人台/选人卡片/血条头像三端同源收口；第 25 轮起可直接转向下一阶段打磨任务，无需再返工角色建模或三端头像一致性。
 
 ---
 
 ## 五、自测核对表
-| # | 检查项 | 简报依据 | 结果 |
-| --- | --- | --- | --- |
-| 1. 荆轲/李广几何与原版骨架 | 简报 §二.1–2 | 荆轲世界高 `3.181`（原版 `3.18`）、李广 `3.262`（原版 `3.26`），头身比 `1:4.042`/`1:4.010`，接地 `minY=0.0000`，6 材质齐全 | **PASS** |
-| 2. 配色去错配 | 简报 §二.1–2 | 荆轲去西幻紫兜帽/荧光紫双匕、李广去丸子头/亮金头箍/对称双圆肩甲，色表与原版 `me`/`jt` 对齐 | **PASS** |
-| 3. 专属姿态与技能感知 | 简报 §二.1–2 / §三.2 | `character-heroes23.test.mjs` 5/5 通过：展卷、真拉满弓 IK 扣弦（误差 `<0.08m`）、360° 翻跃、双段普攻连招全绿 | **PASS** |
-| 4. 静态检查与角色回归 | 简报 §三.1 | `npm run check` 13/13、`character-base` 6/6、`heroes22` 5/5、`heroes23` 5/5（总管独立重跑确认，非直接采信工人自报） | **PASS** |
-| 5. 视觉基线与 4 档视口 | 简报 §三.3 | 更新前记录 `spawn 0.4/0.35%` 等全套数值；`UPDATE_VISUAL=1` 重生成 5 张基线（零阈值改动）；更新后 `visual regression` 全场景 `≤0.126/0.06%` + 4 档视口 `selection layout` 全通过 | **PASS** |
-| 6. 10 英雄同屏帧率 | 简报 §三.4 | 4 视口描边开启中位提交耗时典型 `1.4–2.0 ms`（两轮复测，抖动峰值 `3.5 ms` 已披露）、`0` 报错，描边双 pass 正常（+约 80 drawCalls） | **PASS** |
-| 7. 3D/2D 一致性抽查 | 简报 §三.5 | `dist/render.js` 同步配色与武器，`?renderer=2d` 随 `visual.test.mjs` 两轮 8/8 通过，HeroStage 近景由角色测试实渲染覆盖 | **PASS** |
-| 8. 禁区核查 | 简报 §四 | `git status` 仅改 `dist/models3d.js`、`dist/render.js`、`dist/render3d.js`、`tests/character-heroes23.test.mjs`、`tests/visual-baseline/*.png`、`REPORT.md`、`HANDOVER.md`；未改 `sim.js`/`vfx.js`/`portraits.js`/`visual.test.mjs`；未提交/未 push/未动 main/未公开部署 | **PASS** |
+
+| # | 检查项 | 简报依据 | 实测结果 | 判定 |
+| --- | --- | --- | --- | --- |
+| 1 | 程咬金体块与骨架 | 简报 §二.1 | 世界高 `3.4435`（原版 `3.44`，严格第二高：樊哙 `3.7985` > 程咬金 `3.4435` > 王昭君 `3.27` ≈ 李广 `3.26` > 荆轲 `3.18`），半肩宽 `0.34`，髋半宽 `0.15`，头身比 `1:3.941`，腿占比 `38.8%`，接地 `minY=0.0000`，6 材质齐全 | **PASS** |
+| 2 | 程咬金配色去错配与配饰 | 简报 §二.2–3 | 玄铁重甲 `#2c2729/#7c767a`（背部零亮金）+ 胸前两面立体黄铜圆护 `#e2a13a` + 护颊/护颈圆铁盔 + 3 节柔性红缨 `plume0/1/2`（零刚性红球）+ 咧嘴露齿豪笑（`mouthW:1.75, smile:1, open:0.85`）+ 9 簇赤褐短须与翘八字须 + 多片战裙 + 1.86m 宣花斧炙橙刃边 `#ffb057` 与 2 节柔性红斧缨 `tassel0/1` | **PASS** |
+| 3 | 程咬金专属姿态与 2D 同步 | 简报 §二.4 | 扛斧于右肩奔跑、待机拄斧、双手握柄 `atkA/atkB/atkX` 连招（左手 IK 误差 `0.04m`）、`s1/s2` 前摇收势、`ult` 双手平抡斧 `2.4 rev/s` 高速自旋；`dist/render.js` 同步红缨铁盔、双铜圆护与红斧缨 | **PASS** |
+| 4 | 头像与选人台三端同源收口 | 简报 §三 | 首选 WebGL2 离屏 3D 头像 `renderHeroPortraits` 接入选人卡片与血条/队友/击杀播报（字节一致）+ `HeroStage` 5 英雄专属预览站姿与轮播动作；保底 `dist/portraits.js` 5 英雄 SVG 全量重绘去角盔/冰晶冠/紫兜帽/光头穿帮 | **PASS** |
+| 5 | 静态与角色回归 | 简报 §五.1–2 | `npm run check` 13/13、`character-base` 6/6、`heroes22` 5/5、`heroes23` 5/5、`heroes24` 5/5 全绿 | **PASS** |
+| 6 | 视觉回归更新前后对比 | 简报 §五.3–4 | 零阈值改动；更新前 8/8（记录全套漂移）→ `UPDATE_VISUAL=1` 8/8 → 更新后复验 8/8（`select/spawn/river/dead` 全 `0/0.00%`，`title 0.045/0.00%`）；含 4 档视口与 `?renderer=2d` 降级 | **PASS** |
+| 7 | 4 场景可读性与 10 英雄帧耗 | 简报 §四 | 4 场景抽帧人工读图与数值核验通过；4 档视口 2 轮复测（on/off 间无 `advance()`），描边开启中位 `1.20–1.95 ms`、`0` 报错，drawCalls 与抖动已如实披露 | **PASS** |
+| 8 | 禁区核查 | 简报 §八 | `git status` 仅含 `dist/models3d.js`、`dist/render3d.js`、`dist/render.js`、`dist/portraits.js`、`dist/app.js`（仅头像接入处）、`tests/character-heroes24.test.mjs`、`tests/visual-baseline/*.png`、`REPORT.md`、`HANDOVER.md`；未改 `sim.js`/`vfx.js`/`visual.test.mjs`；未提交/未 push/未动 main/未公开部署/未引入原版美术资源 | **PASS** |
+
+DONE — 第 24 轮全部开发、回归、基线更新复验、4 场景可读性抽帧与 10 英雄 4 视口性能探针已完成，REPORT.md 已写完终版。

@@ -1,7 +1,7 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
 import { canFullscreen, enterLandscape } from './display.js';
 import { Renderer } from './render.js';
-import { Renderer3D, HeroStage, webgl2Available } from './render3d.js';
+import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName } from './audio.js';
@@ -59,7 +59,14 @@ let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, result
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, toastTimer, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
-const portrait = (id,cls='') => `<img class="${cls}" src="${portraits[id]}" alt="${escape(getHero(id).name)}" draggable="false">`;
+let portraits3DAttempted = false;
+function ensurePortraits3D(){
+  if(portraits3DAttempted||query.get('renderer')==='2d'||!webgl2Available())return;
+  portraits3DAttempted=true;
+  const rendered=renderHeroPortraits(HEROES.map(h=>h.id),192);
+  if(rendered)for(const [id,url] of Object.entries(rendered))if(url)portraits[id]=url;
+}
+const portrait = (id,cls='') => { ensurePortraits3D(); return `<img class="${cls}" src="${portraits[id]}" alt="${escape(getHero(id).name)}" draggable="false">`; };
 const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
