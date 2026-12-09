@@ -1,41 +1,32 @@
-# HANDOVER — 第 23 轮（国风特色双星重塑：荆轲 + 李广）
+# HANDOVER — 第 24 轮（程咬金精修 + 头像/选人台三端同源收口）
 
-- request-id: `starfall-polish-r23-jingke-liguang-20261208-01`
-- 分支: `polish-r23`（基线 main `fe14e41`）
-- 更新时间 (UTC): `2026-12-08T20:52:00Z`
-- 状态: `DONE`（总管本地直跑收尾：基线重生成 + 更新后复验 + 10 英雄帧耗两轮实测 + REPORT §一–§五完整落盘，全部完成）
+- **request-id**：`starfall-polish-r24-chengyaojin-portraits-20261209-01`
+- **分支 / 基线**：`polish-r24`（基线 `main e088f45`）
+- **更新时间**：2026-12-08 23:54Z
+- **当前状态**：DONE（第 24 轮全部目标完成，终版 `REPORT.md` 已落盘）
 
 ## 已完成
-- `dist/models3d.js`、`dist/render.js`、`dist/render3d.js`、`tests/character-heroes23.test.mjs` 全部落盘。
-- 实跑通过：`npm run check`（13/13）、`tests/character-base.test.mjs`（6/6）、`tests/character-heroes22.test.mjs`（5/5）、`tests/character-heroes23.test.mjs`（5/5）——总管已独立重跑确认。
-- 实跑基线更新前 `visual regression` + `selection layout`（4 档视口）全部通过，记录真实更新前漂移：
-  - `title`: `0.011 / 0.00%`
-  - `select`（程咬金）: `0 / 0.00%`
-  - `spawn`（3D 泉水含荆轲+李广）: `0.4 / 0.35%`
-  - `river`（王昭君施法）: `0 / 0.00%`
-  - `dead`: `0.372 / 0.34%`
-  - `selection layout`（4 档视口）: PASS
-- `UPDATE_VISUAL=1` 重生成全部 5 张基线图（`visual.test.mjs` 8/8 通过，703 秒）；重生成后仅 `spawn.png` 与 `title.png` 与 `fe14e41` 基线字节不同。
-- 更新后复验（无 `UPDATE_VISUAL`，`visual.test.mjs` 8/8 通过，708 秒）：`title 0.002/0.00%`、`select 0/0.00%`、`spawn 0.126/0.06%`、`river 0/0.00%`、`dead 0/0.00%`；`selection layout` 4 档视口 PASS。
-- 10 英雄同屏 4 档视口帧耗实测两轮（`/tmp/r23-frame-probe.mjs`，结果见 `hidden_files/r23-frame-probe.json` 与 `r23-frame-probe-2.json`）：描边开启中位 `1.4–2.0 ms` 典型值（抖动峰值 `3.5 ms`，随视口移动）、`drawCalls` 开启 `189–228` / 关闭 `108–147`、零报错；`?renderer=2d` 随 visual 两轮 8/8 通过，HeroStage 近景由角色测试实渲染覆盖。
-- 终版 `REPORT.md` §一–§五完整落盘。
+- 程咬金 3D 精修（`dist/models3d.js` + `dist/render3d.js`）：玄铁重甲 + 双面立体黄铜圆护 + 护颊/护颈圆铁盔与 3 节柔性红缨 `plume0/1/2`（去刚性红球）+ 咧嘴露齿豪笑与 9 簇赤褐短须/翘八字须 + 多片战裙 + 1.86m 八卦宣花斧炙橙刃边与 2 节柔性红斧缨 `tassel0/1`；扛斧于右肩奔跑、待机拄斧、双手握柄劈砍连招（`solveLeftArmIK` 误差 `0.04m`）、`s1/s2` 与 `ult` 平抡斧 `2.4 rev/s` 高速自旋
+- 2D 降级同步（`dist/render.js`）：同步红缨铁盔、双铜圆护、玄铁甲、豪笑赤褐髯与宣花斧炙橙刃边/红斧缨
+- 三端同源头像与选人台收口：`HeroStage` 5 英雄专属预览站姿与轮播动作 + WebGL2 离屏 3D 头像 `renderHeroPortraits`（`dist/render3d.js`）+ `dist/app.js` 仅头像接入处 11 行接入 + `dist/portraits.js` 5 英雄降级 SVG 全量同源重绘（去除角盔/冰晶冠/紫兜帽/光头穿帮）
+- 全部回归实跑通过：
+  - `npm run check` **13/13 PASS**
+  - `tests/character-base.test.mjs` **6/6 PASS**（36.1s）
+  - `tests/character-heroes22.test.mjs` **5/5 PASS**（0.38s）
+  - `tests/character-heroes23.test.mjs` **5/5 PASS**（0.31s）
+  - `tests/character-heroes24.test.mjs` **5/5 PASS**（48.8s）
+  - `tests/visual.test.mjs`（零阈值改动）：更新前 **8/8 PASS**（`title 0.015/0.00%`、`select 4.075/3.73%`、`spawn 1.247/1.23%`、`river 0.905/0.89%`、`dead 0.630/0.55%`）→ `UPDATE_VISUAL=1` **8/8 PASS** → 更新后复验 **8/8 PASS**（`select/spawn/river/dead` 全 `0/0.00%`，`title 0.045/0.00%`）
+- 4 场景可读性抽帧（`/tmp/r24-evidence/*.png` 逐张核验通过）+ 10 英雄同屏 4 视口帧耗探针（2 轮/视口，on/off 间未调 `advance()`）：描边开启中位 **`1.20–1.95 ms`**、`drawCalls 371–410`（关闭 `199–238`）、**`0` 报错**
+- 禁区核查通过：仅修改允许文件，未改 `sim.js`/`vfx.js`/`visual.test.mjs`，未提交/未 push/未动 main
 
 ## 进行中
-- 无，全部完成，待总管合并。
+- 无
 
 ## 下一步
-- 总管：提交 + 推 `origin/polish-r23` → 开 PR → CI 三任务全绿 → 合并 → `rounds_completed` 记 3。
+- 等待总管审阅 `REPORT.md` 并走合并与 CI 全量验证
 
 ## 关键数字
-- 荆轲：`worldH=3.181`, `ratio=4.042`, `verts=14418+600`, `teamV=480`
-- 李广：`worldH=3.262`, `ratio=4.010`, `verts=18552+1314`, `teamV=498`, `bboxWH=3.584`
-- 更新前视觉漂移：`title 0.011/0.00%`, `select 0/0.00%`, `spawn 0.4/0.35%`, `river 0/0.00%`, `dead 0.372/0.34%`
-- 更新后复验：`title 0.002/0.00%`, `select 0/0.00%`, `spawn 0.126/0.06%`, `river 0/0.00%`, `dead 0/0.00%`
-- 10 英雄帧耗（两轮）：描边开启中位 `1.4–2.0 ms` 典型值（抖动峰值 `3.5 ms`）、`drawCalls` 开启 `189–228`，零报错
+- 程咬金 3D：世界高 `3.4435`（第二高）、头身比 `1:3.941`、腿占比 `38.8%`、接地 `0.0000`、顶点 `19,572 + 1,908 extras`、阵营色 `588`、6 材质齐全
+- 回归：`13/13` + `6/6` + `5/5` + `5/5` + `5/5` + 视觉三轮 `8/8`；10 英雄 4 视口描边开启中位 `1.20–1.95 ms`、`0` 报错
 
-## REPORT 完成情况
-- §一–§五完整落盘。
-
-## 总管注（2026-12-09 04:06 CST，第 10 位工人启动即死）
-- 反重力 Bot1 账号 04:02 起被谷歌资格检查拦住：`agy usage` 两次报错（`Eligibility check failed` / `PERMISSION_DENIED (code 403): Verify your account to continue.`），第 10 位工人 `agy --conversation` 启动 6 秒即死，日志原文：`error: Verification Required / AGY_ERROR: {"short_error":"PERMISSION_DENIED (code 403): Verify your account to continue.","status":"PERMISSION_DENIED","error_code":403,"code_kind":"http","retryable":false,"error_id":"1599d013-6d64-4f4d-82bb-c4a4094c9ae3-145"}`（见 `hidden_files/r23-agy10.log`，exit 3）。token 文件仍可刷新，quota/eligibility 端点 403——不是掉登录，是账号需在浏览器里验证。
-- 本轮剩余收尾（基线重生成、更新后复验、10 英雄帧耗、REPORT 补齐）改走总管本地测试直跑，不再等反重力；后续反重力 UI 活须等 Bot1 账号验证恢复后才能派。已于 04:06 向星陨旁聊报此新卡点（登录/验证类，按循环第 8 步立即报）。
+DONE — 第 24 轮全部交付完成，终版 REPORT.md 已完整写入工作区根目录。

@@ -13,7 +13,7 @@ const PALETTE = {
 };
 const HERO_STYLE = {
   tank: { cloth: '#7a4e30', light: '#7c8898', metal: '#d9a441', dark: '#343b46', hair: '#221c1c', skin: '#d9a67c', lacquer: '#1b181d', red: '#a8302a', steel: '#c9d2da' },
-  fighter: { cloth: '#aa463e', light: '#e89970', metal: '#d8c49c', dark: '#572e31', hair: '#512e28', skin: '#dca37a' },
+  fighter: { cloth: '#cc3a26', light: '#7c767a', metal: '#e2a13a', dark: '#2c2729', hair: '#7a2e1c', skin: '#d99e72', redDark: '#8a2018', redLight: '#e9613a', steel: '#c8ccd4', edge: '#ffb057', shaft: '#5a2c22', robe: '#9a6a3c' },
   mage: { cloth: '#aa2448', light: '#f3ede0', metal: '#f0c060', dark: '#701737', hair: '#1c1a22', skin: '#f6d5c2', fur: '#faf7f0', trim: '#2f5d7c', wood: '#e2c08a', woodDeep: '#7c4a26' },
   marksman: { cloth: '#2f6f78', light: '#e9e2cf', metal: '#c99a45', dark: '#1d4a52', hair: '#2a2a2e', hairHi: '#6a6a70', skin: '#d9a47e', cap: '#1c1b20', pheasant: '#a07242', pheasantTip: '#2a1c12', leather: '#8a6238', lacquer: '#3a2a22', bone: '#e8dcc0', silk: '#b0342a', jade: '#e6efe0' },
   assassin: { cloth: '#242030', light: '#ece8de', metal: '#9fc2c8', dark: '#18141f', hair: '#18161c', skin: '#e2b690', sash: '#4a3a78', ink: '#1a1626', tube: '#5a2a1e', bronze: '#a8843c', edge: '#d8f4f2', plain: '#b8bcc4' },
@@ -419,9 +419,37 @@ export class Renderer {
       polygon(c,[[.46,-1.26],[.56,-1.26],[.74,-2.32],[.69,-2.44],[.62,-2.32]],s.steel,'#7c8894',.025);
       line(c,[[.51,-1.28],[.68,-2.36]],'#eef3f8',.025);
     }else if(id==='fighter'){
-      polygon(c,[[-.24,-1.95],[-.18,-1.7],[.14,-1.61],[.25,-1.84],[.02,-1.93]],'#63402c');
-      polygon(c,[[-.44,-1.67],[-.24,-1.65],[-.41,-1.12],[-.65,-1.18]],s.metal);
-      line(c,[[.43,-.63],[.7,-2.43]],'#6d5137',.13);polygon(c,[[.64,-2.34],[.22,-2.52],[.2,-2.07],[.58,-2.03],[.77,-1.99],[1.16,-2.09],[1.13,-2.55],[.77,-2.36]],s.metal);line(c,[[.23,-2.49],[.2,-2.08]],'#f9edcc',.06);line(c,[[1.13,-2.53],[1.16,-2.1]],'#f9edcc',.06);
+      // Cheng Yaojin: Xuan-Tie dark iron cuirass + dual 3D brass round chest mirrors + round iron helmet with cheek guards & flowing red plume + wide toothy grin & reddish-brown beard + Xuanhua double axe with blazing orange edge & red tassel (NO bareheaded topknot!)
+      // Xuan-Tie dark-iron cuirass + dual brass chest roundels (护心镜) + multi-plate war-skirt with team trim
+      polygon(c,[[-.34,-1.64],[.28,-1.65],[.38,-.94],[-.35,-.96]],s.dark,s.light,.03);
+      ellipse(c,-.12,-1.34,.11,.11,s.metal,'#ffd67a',.028);
+      ellipse(c,.13,-1.34,.11,.11,s.metal,'#ffd67a',.028);
+      polygon(c,[[-.22,-.82],[.18,-.82],[.22,-.36],[-.26,-.38]],s.cloth,team.main,.04);
+      // Wide toothy grin + reddish-brown beard & curled mustache
+      polygon(c,[[-.24,-1.93],[-.18,-1.68],[.15,-1.60],[.25,-1.83],[.02,-1.91]],s.hair);
+      line(c,[[-.15,-1.84],[.02,-1.81],[.19,-1.84]],'#3a181c',.06);
+      line(c,[[-.12,-1.84],[.16,-1.84]],'#f7f2e6',.035);
+      // Round Xuan-Tie iron helmet + brass brow band + cheek guards + flowing multi-strand crimson plume
+      polygon(c,[[-.29,-2.08],[-.26,-2.32],[-.08,-2.44],[.14,-2.42],[.29,-2.28],[.31,-2.08]],s.dark,s.light,.03);
+      line(c,[[-.29,-2.10],[.01,-2.15],[.30,-2.09]],s.metal,.065);
+      ellipse(c,.06,-2.22,.05,.05,s.metal);
+      polygon(c,[[-.30,-2.08],[-.20,-2.08],[-.23,-1.82],[-.31,-1.88]],s.dark,s.light,.022);
+      polygon(c,[[.20,-2.08],[.30,-2.08],[.29,-1.88],[.21,-1.84]],s.dark,s.light,.022);
+      // Brass top finial + flowing flexible red plume (NOT rigid balls)
+      polygon(c,[[-.05,-2.42],[.07,-2.42],[.05,-2.52],[-.03,-2.52]],s.metal);
+      line(c,[[.01,-2.52],[-.18,-2.66],[-.46,-2.54]],s.redLight,.10);
+      line(c,[[.01,-2.52],[-.24,-2.58],[-.50,-2.42]],s.cloth,.075);
+      // Xuan-Tie layered pauldron with thin brass trim
+      polygon(c,[[-.46,-1.67],[-.22,-1.65],[-.40,-1.14],[-.64,-1.20]],s.dark,s.metal,.035);
+      // Bagua Xuanhua wide double-bladed axe + blazing orange glowing edges + brass boss + red axe tassel
+      line(c,[[.42,-.58],[.70,-2.46]],s.shaft,.11);
+      polygon(c,[[.63,-2.34],[.20,-2.54],[.18,-2.06],[.58,-2.02],[.77,-1.98],[1.18,-2.08],[1.15,-2.56],[.77,-2.36]],s.steel,'#676b76',.03);
+      line(c,[[.21,-2.51],[.18,-2.07]],s.edge,.065);
+      line(c,[[1.15,-2.54],[1.18,-2.09]],s.edge,.065);
+      ellipse(c,.68,-2.24,.09,.09,s.metal,'#ffd67a',.025);
+      // Flowing red axe tassel hanging below axe collar
+      line(c,[[.64,-1.98],[.54,-1.72],[.44,-1.52]],s.redLight,.075);
+      line(c,[[.64,-1.98],[.60,-1.70],[.54,-1.48]],s.cloth,.055);
     }else if(id==='mage'){
       // Wang Zhaojun: snow-white fur collar & hat brim + double black chignon + gold buyao + huadian + cradled pear Pipa (NO crystal staff!)
       polygon(c,[[-.24,-2.16],[-.28,-1.84],[-.40,-1.12],[-.20,-1.24],[-.10,-1.90]],s.hair);
