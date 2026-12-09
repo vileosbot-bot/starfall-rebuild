@@ -339,6 +339,12 @@ export function mesh(gl, geo, { outline = false } = {}) {
   gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, strideBytes, 12);
   gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, strideBytes, 24);
   gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, strideBytes, 40);
+  if (geo.clothWeights) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, geo.clothWeights, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, 0, 0);
+  }
   let outBuf = null;
   if (outline) {
     const outNormals = computeOutlineNormals(data, VERTEX_STRIDE);
@@ -362,12 +368,24 @@ export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
 }
 
 // ---- shaders ---------------------------------------------------------------
+// Zero is the rigid joint. Positive weights interpolate adjacent cloth links.
+const clothSkin = `
+layout(location=5) in float aCloth;
+uniform mat4 uCloth[24];
+uniform bool uClothActive;
+mat4 posedMatrix() {
+  if (!uClothActive || aCloth < 1.0) return uM;
+  int i = int(aCloth) - 1;
+  float f = fract(aCloth);
+  return (1.0-f)*uCloth[i] + f*uCloth[i+1];
+}`;
 export const MESH_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
 uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
-void main(){ vec4 w = uM * vec4(aPos, 1.0); // Grass stores local bend weight above the lit material range.
+${clothSkin}
+void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0); // Grass stores local bend weight above the lit material range.
   w.x += max(aCol.a - 2.0, 0.0) * sin(uTime * 1.8 + w.x * .5 + w.z * .4) * .08;
-  vL = aPos; vW = w.xyz; vN = mat3(uM) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
 const finishColor = `
 uniform vec2 uViewport;
@@ -432,14 +450,16 @@ export const OUTLINE_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat; layout(location=4) in vec3 aOutNrm;
 uniform mat4 uVP, uM; uniform mediump vec2 uViewport; uniform float uProjY; uniform float uOutlinePx;
 out vec3 vW; out vec4 vC; out float vTeam;
+${clothSkin}
 void main(){
   if (aMat.z <= 0.001 || uOutlinePx <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); vW = vec3(0.0); vC = vec4(0.0); vTeam = 0.0; return; }
-  vec4 wPos = uM * vec4(aPos, 1.0);
+  mat4 posed = posedMatrix();
+  vec4 wPos = posed * vec4(aPos, 1.0);
   vec4 clip = uVP * wPos;
   float depth = clamp(clip.w, 1.5, 65.0);
   float worldPerPx = (2.0 * depth) / max(uProjY * uViewport.y, 1.0);
   float width = min(uOutlinePx * aMat.z * worldPerPx, 0.14);
-  vec3 nW = normalize(mat3(uM) * aOutNrm);
+  vec3 nW = normalize(mat3(posed) * aOutNrm);
   wPos.xyz += nW * width;
   vW = wPos.xyz; vC = aCol; vTeam = aMat.y;
   gl_Position = uVP * wPos;
