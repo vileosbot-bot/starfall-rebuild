@@ -2814,94 +2814,235 @@ export const HERO_BUILDERS = { fighter, tank, mage, marksman, assassin };
 
 // ---- minions ---------------------------------------------------------------
 export function minion(variant, team) {
-  const g = newGroups(), armor = '#7f90a6', dark = '#566579', tc = TEAM[team] || TEAM.neutral, big = variant === 'super';
-  g.body.color(armor,-.4).cyl(.32,big ? .45 : .39,.66,8,0,.51,0)
-    .color(tc).box(.28,.45,.045,0,.48,.31).color('#b49a69',-.4).cyl(.34,.34,.075,8,0,.54,0,{caps:false})
-    .color('#d8b48e').sphere(.37,.33,.36,0,HEAD_Y-.02,0,8,5)
+  const g = newGroups(), armor = '#7a8cb0', dark = '#505c7a', tc = TEAM[team] || TEAM.neutral, big = variant === 'super';
+  g.body.color(armor,-.4).cyl(.32,big ? .53 : variant === 'ranged' ? .31 : .39,.66,8,0,.51,0)
+    .color(tc).box(.28,.45,.045,0,.48,.31).color('#b49a69',-.4).cyl(.34,.34,.075,8,0,.54,0,{caps:false});
+  g.body.color(dark).cyl(.18,.16,.23,8,0,1.14,0);
+  g.head.color('#454d62').sphere(.37,.33,.36,0,HEAD_Y-.02,0,8,5)
     .color(armor,-.55).sphere(.447,.447,.447,0,HEAD_Y+.025,0,8,5,0,.59)
-    .color(tc).cyl(.439,.45,.065,8,0,1.54,0,{caps:false})
-    .color(tc).sphere(.065,.14,.18,0,2.08,-.04,6,3);
+    .color(tc).cyl(.439,.45,.065,8,0,1.54,0,{caps:false});
+  g.head.color('#c9a45a').box(.48,.055,.08,0,1.58,.32)
+    .color(tc,.45).box(.28,.07,.045,0,1.50,.35);
+  if (variant === 'ranged') {
+    g.head.color(tc,.65).crystal(.17,.46,5,0,1.86,0);
+    g.body.color(tc).box(.31,.48,.045,0,.40,-.29);
+    plate(g.body.color(tc), [[-.19,.9],[.19,.9],[.16,.43],[0,.31],[-.16,.43]], .03, M.translate(0,0,.32));
+  } else {
+    g.head.color(tc).sphere(.09,.18,.24,0,1.99,-.05,8,4);
+  }
   for (const side of [-1,1]) {
     const arm = side<0 ? g.armL : g.armR, leg=side<0 ? g.legL : g.legR;
     arm.color(dark).cyl(.105,.125,.53,6,side*SHOULDER_X,.60,0)
       .color(big?'#e2b64e':armor,-.4).sphere(.18,.14,.18,side*SHOULDER_X,1.13,0,8,4,0,.6);
+    arm.color('#98a8c8').cyl(big ? .28 : .16, big ? .25 : .18, .14, 8, side*SHOULDER_X,1.07,0);
+    leg.color(armor).box(.21,.24,.08,side*.17,.12,.105);
     leg.color(dark).cyl(.12,.14,.40,6,side*.17,.12,0,{caps:false}).color('#39414e').box(.25,.16,.34,side*.17,0,.04);
   }
-  const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(1.0));
+  const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(variant === 'ranged' ? 2.12 : 1.67));
   if (variant === 'ranged') {
     g.armR.color('#7a5a36').at(m).cyl(.04, .04, 1.5, 6, 0, -.5, 0).color('#dfe6ee').cyl(.07, 0, .3, 6, 0, 1.0, 0).at(null); // javelin
     g.body.color('#6d4c2e').at(M.chain(M.translate(-.2, .75, -.34), M.rotZ(-.3))).cyl(.1, .1, .55, 6).at(null);
   } else if (big) {
     g.armR.color('#5a4632').at(m).cyl(.055, .055, 1.5, 6, 0, -.4, 0).color('#c9ced6').box(.46, .32, .32, 0, 1.0, 0).color('#e2b64e').box(.5, .08, .36, 0, 1.12, 0).at(null); // hammer
     cape(g, tc, null, .8, .9);
+    g.body.color('#c9a45a').cyl(.037,.032,1.45,6,.26,.85,-.30);
+    plate(g.body.color(tc), [[0,0],[.51,-.04],[.37,-.19],[.49,-.29],[0,-.24]], .025, M.translate(.26,2.26,-.30));
   } else {
     g.armR.color('#5a4632').at(m).cyl(.045, .045, .2, 6, 0, -.1, 0).color('#e2b64e').box(.26, .05, .08, 0, .1, 0).color('#dfe6ee').at(null);
     plate(g.armR, [[-.07, .15], [.07, .15], [.06, .85], [0, 1.0], [-.06, .85]], .035, m);
-    const hl = hand(-1); // round shield
-    g.armL.color(tc).at(M.chain(M.translate(hl[0] - .1, hl[1] + .15, hl[2] + .18), M.rotX(Math.PI / 2))).cyl(.36, .36, .06, 8).color('#e2b64e',-.5).cyl(.12,.06,.09,6,0,.06,0).at(null);
+    const hl = hand(-1); // Raised brass rim and a diamond boss on the faction field.
+    g.armL.color(tc).at(M.chain(M.translate(hl[0] - .1, hl[1] + .15, hl[2] + .18), M.rotX(Math.PI / 2))).cyl(.36, .36, .06, 10).color('#e2b64e',-.5).ring(.29,.36,10,0,.065,0).cyl(.14,.065,.09,4,0,.068,0).at(null);
   }
-  return { groups: g, pivots: PIVOTS, height: 2.3, style: { attack: variant === 'ranged' ? 'stab' : 'swing', armBase: -.5 } };
+  return { groups: g, pivots: PIVOTS, height: 2.3, variant };
 }
-export function siegeCart(team) { // wheeled ballista-cannon; groups: body + 2 wheel sets
-  const body = new Geo(), wheels = new Geo(), tc = TEAM[team] || TEAM.neutral;
-  body.color('#6d5236').box(1.2, .36, 1.9, 0, .42, 0).color('#8a6a45').box(1.0, .12, 1.7, 0, .78, 0).color(tc).box(1.26, .12, .3, 0, .5, .7).box(1.26, .12, .3, 0, .5, -.7);
-  body.color('#59626e').at(M.chain(M.translate(0, 1.05, .1), M.rotX(Math.PI / 2 - .35))).cyl(.3, .22, 1.5, 10).color('#2a2f38').cyl(.17, .17, .05, 10, 0, 1.47, 0).at(null);
-  body.color('#e2b64e').at(M.chain(M.translate(0, 1.05, .1), M.rotX(Math.PI / 2 - .35))).cyl(.33, .33, .14, 10, 0, .1, 0).cyl(.27, .27, .1, 10, 0, 1.2, 0).at(null);
-  for (const [x, z] of [[-.68, .6], [.68, .6], [-.68, -.6], [.68, -.6]]) wheels.color('#4a3826').at(M.chain(M.translate(x, .42, z), M.rotZ(Math.PI / 2))).cyl(.42, .42, .14, 10, 0, -.07, 0).color('#c9a04a').cyl(.12, .12, .2, 6, 0, -.1, 0).at(null);
-  return { groups: { body, wheels }, pivots: { body: [0, 0, 0], wheels: [0, 0, 0] }, height: 1.6, style: { cart: true } };
+export function siegeCart(team) {
+  const body = new Geo(), wheels = new Geo(), slide = new Geo(), tc = TEAM[team] || TEAM.neutral;
+  body.color('#624735').box(1.1,.35,1.8,0,.42,0)
+    .color('#98704a').box(1.19,.13,1.85,0,.74,0)
+    .color(tc).box(1.22,.32,.25,0,.57,.62).box(1.22,.32,.25,0,.57,-.62)
+    .color('#505c7a').box(.29,.17,1.74,0,.90,0);
+  for (const side of [-1,1]) {
+    tube(body.color('#c9a45a'), [[0,1,.54],[side*.52,1.13,.40],[side*.82,1.12,-.12]], [.13,.10,.055]);
+    tube(body.color('#e2d5ad'), [[side*.82,1.12,-.12],[0,1.10,-.52]], .022);
+    for (const z of [-.58,.58]) {
+      const axle = M.chain(M.translate(side*.63,.42,z), M.rotZ(Math.PI/2));
+      wheels.at(axle).color('#454d62').cyl(.42,.42,.15,12,0,-.075,0)
+        .color('#ac8050').cyl(.32,.32,.16,12,0,-.08,0)
+        .color('#c9a45a').cyl(.12,.12,.21,6,0,-.105,0).at(null);
+    }
+  }
+  tube(slide.color('#ecd1a6'), [[0,1.12,-.72],[0,1.12,.91]], .052);
+  tube(slide.color('#aabbd4'), [[0,1.12,.83],[0,1.12,1.27]], [.145,.008], {seg:4});
+  return { groups:{body,wheels,slide}, pivots:{body:[0,0,0],wheels:[0,0,0],slide:[0,1.1,0]}, height:1.3, variant:'siege' };
 }
 
 // ---- jungle monsters ---------------------------------------------------------
-// Four-legged beasts share groups body/head/legs (legs: FL, FR, BL, BR) + optional wings.
-function beast(o) {
-  const g = { body: new Geo(), head: new Geo(), legFL: new Geo(), legFR: new Geo(), legBL: new Geo(), legBR: new Geo() };
-  const L = o.len, W = o.wid, H = o.hgt, legH = o.leg;
-  g.body.color(o.fur).sphere(W, H, L, 0, legH + H * .8, 0, 10, 7).color(o.back).sphere(W * .82, H * .7, L * .86, 0, legH + H * 1.15, -L * .05, 10, 5, 0, .55);
-  g.body.color(o.fur2).at(M.chain(M.translate(0, legH + H, -L * .95), M.rotX(-2.2))).cyl(.1 * o.s, .03, .6 * o.s, 6).at(null); // tail
-  if (o.spikes) for (let i = 0; i < 4; i++) g.body.color(o.spikes).cyl(.14 * o.s, 0, .4 * o.s, 5, 0, legH + H * 1.6, L * (.5 - i * .33));
-  const hy = legH + H * 1.05, hz = L * .95;
-  g.head.color(o.fur).sphere(W * .72, H * .78, W * .78, 0, hy, hz, 10, 6).color(o.fur2).sphere(W * .4, H * .36, W * .4, 0, hy - H * .25, hz + W * .55, 8, 5);
-  for (const s of [-1, 1]) {
-    g.head.color('#16131a').sphere(.07 * o.s, .09 * o.s, .05 * o.s, s * W * .36, hy + H * .12, hz + W * .62, 6, 4).color(hex(o.eye || '#ffd15a', .8)).sphere(.03 * o.s, .03 * o.s, .02 * o.s, s * W * .36, hy + H * .14, hz + W * .67, 5, 3);
-    g.head.color(o.fur2).at(M.chain(M.translate(s * W * .5, hy + H * .6, hz - .05), M.rotZ(-s * .5))).cyl(.12 * o.s, 0, .34 * o.s, 5).at(null); // ears
-    if (o.horn) g.head.color(o.horn).at(M.chain(M.translate(s * W * .4, hy + H * .55, hz + .1), M.rotZ(-s * .7), M.rotX(.4))).cyl(.09 * o.s, 0, .7 * o.s, 5).at(null);
+// Body proportions and silhouettes are authored for the battlefield camera.
+const QUADRUPEDS = {
+  mossback:    { width:.50, length:.73, depth:.36, hip:.39, neck:.13, paw:.16, fur:'#54402f', dark:'#382f29', mantle:'#769049', light:'#ded3ab' },
+  frost_golem: { width:.47, length:.88, depth:.40, hip:1.02, neck:.73, paw:.11, fur:'#36508e', dark:'#333c68', mantle:'#829fcb', light:'#a9f1ff' },
+  ember_golem: { width:.76, length:1.0, depth:.55, hip:.65, neck:.24, paw:.24, fur:'#7a3a2a', dark:'#482b2d', mantle:'#53383a', light:'#ffb34e' },
+  abyss_drake: { width:.65, length:1.30, depth:.49, hip:.71, neck:.84, paw:.19, fur:'#456780', dark:'#2b405a', mantle:'#4c989c', light:'#c0e9db' }
+};
+function quadruped(variant) {
+  const {width:w,length:l,depth:d,hip,neck,paw,fur,dark,mantle,light} = QUADRUPEDS[variant];
+  const body = new Geo(), head = new Geo(), groups = {body,head}, pivots = {body:[0,0,0]};
+  const shoulder = hip+d*.47, hy = shoulder+neck, hz = l*1.13;
+  body.color(fur).sphere(w,d,l,0,shoulder,0,12,7)
+    .color(mantle).sphere(w*.92,d*.72,l*.86,0,shoulder+d*.46,-l*.1,10,6);
+  tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*.83],[0,hy,hz]], [w*.78,w*.56,w*.41]);
+  pivots.head = [0,hy,hz-.1];
+  head.color(fur).sphere(w*.67,d*.71,w*.78,0,hy,hz)
+    .color(dark).sphere(w*.47,d*.36,w*.67,0,hy-d*.18,hz+w*.55);
+  for (const side of [-1,1]) {
+    head.color(light,.4).sphere(.053,.047,.065,side*w*.55,hy+.025,hz+w*.38,7,4);
+    head.color(dark).sphere(w*.22,d*.33,.09,side*w*.49,hy+d*.54,hz-.09,7,5);
+    for (const front of [true,false]) {
+      const x=side*w*.65, z=l*(front?.56:-.56);
+      const name=(front?'legF':'legB')+(side<0?'L':'R'), leg=groups[name]=new Geo();
+      pivots[name]=[x,hip,z];
+      tube(leg.color(fur), [[x,hip+.05,z],[x,hip*.54,z+(front?-.09:.13)],[x,.10,z]], [paw*1.24,paw*.83,paw*.65]);
+      leg.color(dark).cyl(paw,paw*.85,.12,7,x,0,z+.035);
+      if (variant==='ember_golem') for(const toe of [-1,0,1])
+        leg.color(light).sphere(.032,.032,.082,x+toe*.085,.041,z+paw*.90,6,4);
+    }
+    if (variant==='frost_golem') {
+      const base=[side*.16,hy+.18,hz], fork=[side*.41,hy+.48,hz-.09];
+      tube(head.color(light,.35),[base,fork,[side*.60,hy+.78,hz-.25]], [.084,.059,.012],{seg:5});
+      tube(head,[fork,[side*.48,hy+.71,hz+.18]], [.054,.008],{seg:5});
+    } else if (variant==='mossback') {
+      head.color(light).sphere(.08,.09,.23,side*w*.48,hy+.09,hz+.12,7,4);
+      for (let i=0;i<3;i++) {
+        body.color(i%2?'#8da155':'#627e46').sphere(.18,.13,.22,side*.22,shoulder+d*.93,-.40+i*.28,7,4);
+      }
+    } else if (variant==='abyss_drake') {
+      tube(head.color(light), [[side*.2,hy+.16,hz],[side*.39,hy+.47,hz-.31]], [.11,.008],{seg:5});
+      head.color(mantle).tri([side*.28,hy+.1,hz],[side*.69,hy+.30,hz-.41],[side*.31,hy-.15,hz-.19]);
+      const key=side<0?'wingL':'wingR', wing=groups[key]=new Geo();
+      const root=pivots[key]=[side*.35,shoulder+.26,.2];
+      let tip=[side*1.83,shoulder+.73,.13];
+      for (const [x,z] of [[1.50,-.52],[1.13,-.78],[.62,-.85]]) {
+        const edge=[side*x,shoulder+.22,z];
+        wing.color(mantle).tri(root,tip,edge);
+        tube(wing.color(dark),[tip,edge],[.047,.019],{seg:5});
+        tip=edge;
+      }
+    }
   }
-  const P = {};
-  for (const [name, sx, sz] of [['legFL', -1, 1], ['legFR', 1, 1], ['legBL', -1, -1], ['legBR', 1, -1]]) {
-    g[name].color(o.fur2).cyl(.13 * o.s, .16 * o.s, legH + .1, 6, sx * W * .62, 0, sz * L * .55).color('#2c2420').box(.3 * o.s, .1 * o.s, .34 * o.s, sx * W * .62, 0, sz * L * .55 + .04);
-    P[name] = [sx * W * .62, legH + .1, sz * L * .55];
+  if (variant==='ember_golem') {
+    body.color(dark).cyl(.40,.33,.21,9,0,shoulder+d*.85,.18)
+      .color('#f86c32',.65).cyl(.29,.25,.065,9,0,shoulder+d*.85+.20,.18);
+    for(const x of [-.14,.04,.18]) body.color(light,.72).crystal(.093,.29-Math.abs(x)*.5,5,x,shoulder+d*.85+.25,.18);
   }
-  if (o.wings) for (const s of [-1, 1]) {
-    const w = g[s < 0 ? 'wingL' : 'wingR'] = new Geo(); P[s < 0 ? 'wingL' : 'wingR'] = [s * W * .5, legH + H * 1.5, 0];
-    w.color(o.wings); const bx = s * W * .5, by = legH + H * 1.5, sp = o.span;
-    w.tri([bx, by, L * .5], [bx + s * sp, by + sp * .25, L * .2], [bx, by, -L * .5]).tri([bx + s * sp, by + sp * .25, L * .2], [bx + s * sp * .8, by + sp * .1, -L * .8], [bx, by, -L * .5]);
-    w.color(o.wings2 || o.fur2).tri([bx, by + .02, L * .5], [bx + s * sp * 1.02, by + sp * .27, L * .22], [bx + s * sp * .5, by + sp * .16, L * .42]);
+  if (variant==='abyss_drake') {
+    tube(body.color(fur),[[0,shoulder,-.87],[.07,.65,-1.55],[.27,.45,-2.16],[.60,.52,-2.63]], [.31,.22,.12,.018]);
+    for(let i=0;i<5;i++) body.color(light).crystal(.11,.33-i*.03,5,0,shoulder+d*(1.1-i*.09),.55-i*.30);
+  } else {
+    body.color(dark).sphere(.15,.14,.22,0,shoulder,-l,8,5);
   }
-  P.body = [0, 0, 0]; P.head = [0, hy, hz - W * .5];
-  return { groups: g, pivots: P, height: legH + H * 2.1, style: { beast: true } };
+  return {groups,pivots,variant,height:Math.max(hy+(variant==='frost_golem'?.78:d), shoulder+d*.85+(variant==='ember_golem'?.54:0))};
 }
-function golem(o) { // upright bulky guardian reusing the humanoid rig
-  const g = newGroups();
-  body(g, { skin: o.rock, torso: o.rock, torso2: o.rock2, belt: o.glow, chest: o.rock2, arm: o.rock2, glove: o.rock, leg: o.rock2, boot: o.rock, shoulder: o.rock, bulk: 1.3 });
-  g.head.color(o.rock).sphere(.4, .36, .38, 0, HEAD_Y - .12, 0, 8, 5);
-  for (const s of [-1, 1]) g.head.color(hex(o.glow, 1)).sphere(.07, .05, .04, s * .15, HEAD_Y - .1, .35, 6, 3);
-  g.body.color(hex(o.glow, .9)).at(M.translate(0, .9, .33)).crystal(.14, .34, 4).at(null);
-  for (const s of [-1, 1]) (s < 0 ? g.armL : g.armR).color(o.rock).sphere(.24, .26, .24, s * SHOULDER_X * 1.3, .55, .02, 7, 5);
-  if (o.antlers) for (const s of [-1, 1]) { g.head.color(o.antlers).at(M.chain(M.translate(s * .25, HEAD_Y + .15, 0), M.rotZ(-s * .6))).cyl(.06, .03, .6, 5).at(M.chain(M.translate(s * .5, HEAD_Y + .5, 0), M.rotZ(-s * 1.3))).cyl(.045, 0, .35, 5).at(M.chain(M.translate(s * .42, HEAD_Y + .42, 0), M.rotZ(s * .2))).cyl(.045, 0, .35, 5).at(null); }
-  if (o.crown) g.head.color(hex(o.crown, .7)).at(M.translate(0, HEAD_Y + .3, 0)).crystal(.22, .6, 5).at(null);
-  if (o.spines) for (let i = 0; i < 3; i++) g.body.color(hex(o.glow, .6)).at(M.chain(M.translate(0, 1.0 - i * .22, -.34), M.rotX(-1.9))).cyl(.1, 0, .36, 4).at(null);
-  return { groups: g, pivots: PIVOTS, height: 2.2, style: { attack: 'swing', armBase: -.25, twoHanded: true } };
+
+function moth() {
+  const body=new Geo(), head=new Geo(), groups={body,head}, y=.85;
+  const pivots={body:[0,0,0],head:[0,y,.23]};
+  body.color('#e8e0c8').sphere(.18,.17,.27,0,y,.07);
+  for(let i=0;i<3;i++) body.color(i%2?'#7e627c':'#baa5b0').sphere(.15-i*.026,.14-i*.018,.17,0,y-i*.038,-.18-i*.17,8,5);
+  head.color('#f6edd7').sphere(.155,.15,.15,0,y+.05,.30);
+  for(const side of [-1,1]) {
+    head.color('#365164').sphere(.054,.069,.052,side*.115,y+.07,.39,7,4);
+    tube(head.color('#796781'), [[side*.08,y+.16,.33],[side*.19,y+.33,.46],[side*.28,y+.37,.53]], [.028,.021,.007],{seg:5});
+    for(const hind of [false,true]) {
+      const key=(hind?'hind':'wing')+(side<0?'L':'R'), wing=groups[key]=new Geo();
+      const z=hind?-.18:.13, span=hind?.73:.92, base=pivots[key]=[side*.11,y,z];
+      const tip=[side*span,y+.26,z+(hind?-.50:.40)], corner=[side*span*.81,y+.14,z-.27];
+      wing.color(hind?'#9981ab':'#d7c6cb').tri(base,tip,corner);
+      tube(wing.color('#766183'),[base,tip,corner],[.029,.023,.012],{seg:5});
+      wing.color('#93eada',.55).sphere(.115,.024,.073,side*span*.73,y+.16,z+.01,8,4);
+    }
+  }
+  return {groups,pivots,variant:'glimwing',height:1.25};
+}
+
+function colossus() {
+  const g=newGroups(), stone='#5c5174', edge='#9a86a8', gold='#ffd76a';
+  body(g,{skin:stone,torso:stone,torso2:'#423b58',chest:edge,arm:'#493e5c',glove:stone,leg:stone,boot:edge,shoulder:edge,bulk:1.35});
+  g.body.color(gold,.8).crystal(.19,.42,6,0,.80,.40);
+  g.body.color('#be9657').at(M.chain(M.translate(0,1.04,.46),M.rotX(Math.PI*.43))).ring(.23,.28,12).at(null);
+  g.head.color(stone).crystal(.36,.57,6,0,1.32,0).color(gold,.65).box(.26,.06,.06,0,1.62,.27);
+  g.head.color(gold,.45).at(M.chain(M.translate(0,1.90,-.22),M.rotX(1.12))).ring(.34,.39,12).at(null);
+  for(const side of [-1,1]) {
+    const arm=side<0?g.armL:g.armR;
+    g.body.color(edge).crystal(.13,.22,5,side*.39,.36,.10);
+    arm.color(edge).crystal(.31,.36,5,side*.62,1.06,0)
+      .color(stone).box(.39,.34,.43,side*.63,.39,.04)
+      .color(gold,.45).box(.30,.05,.05,side*.63,.52,.26);
+  }
+  return {groups:g,pivots:PIVOTS,height:2.28,variant:'star_colossus'};
 }
 export const MONSTER_BUILDERS = {
-  mossback: () => beast({ s: 1, len: .62, wid: .46, hgt: .36, leg: .26, fur: '#8a6442', fur2: '#6a4a30', back: '#5f8f3a', eye: '#ffd15a' }),
-  glimwing: () => beast({ s: .8, len: .42, wid: .3, hgt: .28, leg: .2, fur: '#9a7350', fur2: '#70523a', back: '#c9a56a', wings: hex('#e8d49a', .25), wings2: '#b98c4e', span: .9, eye: '#9ff5ff' }),
-  frost_golem: () => golem({ rock: '#b9d4ea', rock2: '#7fa3c8', glow: '#7fe3ff', antlers: '#e9f4ff' }),
-  ember_golem: () => golem({ rock: '#8a4a36', rock2: '#5e2f25', glow: '#ff8a3c', spines: true }),
-  abyss_drake: () => beast({ s: 1.5, len: 1.25, wid: .62, hgt: .5, leg: .4, fur: '#3f6f8f', fur2: '#2c4f6a', back: '#57a6c4', spikes: '#c8f1ff', horn: '#e8f4ff', wings: hex('#3f86a8', .1), wings2: '#2a5670', span: 1.9, eye: '#ffe07a' }),
-  star_colossus: () => golem({ rock: '#6a5a8e', rock2: '#463a66', glow: '#ffd76a', crown: '#ffd76a' })
+  mossback:()=>quadruped('mossback'), glimwing:moth, frost_golem:()=>quadruped('frost_golem'),
+  ember_golem:()=>quadruped('ember_golem'), abyss_drake:()=>quadruped('abyss_drake'), star_colossus:colossus
 };
 // world-space scale so small camps are ~half a hero and the bosses tower over one
 export const MONSTER_SCALE = { mossback: 1.0, glimwing: .95, frost_golem: .92, ember_golem: .92, abyss_drake: 1.25, star_colossus: 1.75 };
+
+const MINION_SCALES = { melee:.62, ranged:.62, super:.82, siege:.95 };
+export function fieldUnitScale(type, variant) {
+  return type === 'monster' ? MONSTER_SCALE[variant] || 1 : MINION_SCALES[variant] || .62;
+}
+export function buildFieldUnit(type, variant, team) {
+  if (type === 'monster') return (MONSTER_BUILDERS[variant] || MONSTER_BUILDERS.mossback)();
+  return variant === 'siege' ? siegeCart(team) : minion(variant || 'melee', team);
+}
+
+// Opposite legs swing symmetrically. Follow the lowest toe so their rigid soles
+// remain in contact at full stride, including the long-legged stag.
+function groundLift(angle, hip, toe) {
+  return toe * Math.abs(Math.sin(angle)) - hip * (1 - Math.cos(angle));
+}
+
+// Joint angles in radians. Both renderers rotate the same mesh around the same pivot.
+const BEAST_GAIT = {
+  mossback:    { stride:.38, reach:.16, nod:.28 },
+  frost_golem: { stride:.54, reach:.28, nod:.48 },
+  ember_golem: { stride:.32, reach:.38, nod:.56 },
+  abyss_drake: { stride:.25, reach:.23, nod:.34 },
+  glimwing:    { stride:0,   reach:.16, nod:.15 }
+};
+export function fieldUnitPose(variant, {walk, move, atk, t}) {
+  const step = Math.sin(walk) * move, strike = atk >= 0 ? Math.sin(Math.PI * atk) : 0;
+  if (variant === 'siege') return { slide:-.30 * strike };
+  const gait = BEAST_GAIT[variant];
+  if (gait) {
+    const moth = variant === 'glimwing', stride = step*gait.stride;
+    const flap = moth ? .18 + .66*Math.sin(t*16) : .12 + .27*Math.sin(t*3);
+    const hind = .12 + .48*Math.sin(t*16-.43);
+    const beast = QUADRUPEDS[variant];
+    const lift = moth ? .07*Math.sin(t*4) : groundLift(stride, beast.hip, .035 + beast.paw*Math.sin(2*TAU/7));
+    return { lift, reach:gait.reach*strike,
+      head:gait.nod*strike + .035*Math.sin(t*2), legFL:stride, legBR:stride,
+      legFR:-stride, legBL:-stride, wingL:-flap, wingR:flap, hindL:-hind, hindR:hind };
+  }
+  const heavy = variant === 'star_colossus' || variant === 'super';
+  const stride = step*(heavy ? .35 : variant === 'ranged' ? .52 : .67);
+  const windup = atk >= 0 ? Math.sin(Math.PI*Math.min(1,atk/.38)) : 0;
+  const arm = -.46 + .34*stride - (variant === 'ranged' ? 1.17*strike : 1.83*windup+.56*strike);
+  return { lift:groundLift(stride, HIP, variant === 'star_colossus' ? .12 : .21),
+    legL:stride, legR:-stride, armR:arm,
+    armL:variant === 'melee' ? -.52-.12*stride : variant === 'star_colossus' ? arm*.80 : -.22-.45*stride,
+    head:.035*step, cape:.10+.29*move+.05*Math.sin(t*3) };
+}
+
+// Writes the part-to-model transform into a caller-owned matrix.
+export function fieldPartMatrix(name, pivot, pose, out) {
+  if (name === 'slide') return M.translate(0,0,pose.slide,out);
+  if (!pose[name]) return M.ident(out);
+  if (name.startsWith('wing') || name.startsWith('hind')) M.rotZ(pose[name],out);
+  else M.rotX(pose[name],out);
+  return M.pivot(pivot,out,out);
+}
+
 
 // ---- structures --------------------------------------------------------------
 export function tower(team, tier) {

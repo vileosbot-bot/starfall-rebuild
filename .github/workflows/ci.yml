@@ -47,7 +47,7 @@ jobs:
           files=()
           for test_file in tests/*.test.mjs; do
             case "$test_file" in
-              tests/camera-shake.test.mjs|tests/passive-detail.test.mjs|tests/sim.test.mjs|tests/touch.test.mjs|tests/visual.test.mjs)
+              tests/camera-shake.test.mjs|tests/character-base.test.mjs|tests/character-heroes24.test.mjs|tests/passive-detail.test.mjs|tests/sim.test.mjs|tests/touch.test.mjs|tests/visual.test.mjs)
                 ;;
               *)
                 files+=("$test_file")
@@ -133,12 +133,14 @@ jobs:
           echo 'Chinese-capable fonts (fc-list :lang=zh):'
           fc-list :lang=zh | tee "$RUNNER_TEMP/chinese-fonts.txt"
           test -s "$RUNNER_TEMP/chinese-fonts.txt"
-      - name: Run five browser tests sequentially
+      - name: Run browser tests sequentially
         id: tests
         shell: bash
         run: |
           node --test --test-concurrency=1 --test-reporter=tap \
             tests/camera-shake.test.mjs \
+            tests/character-base.test.mjs \
+            tests/character-heroes24.test.mjs \
             tests/passive-detail.test.mjs \
             tests/sim.test.mjs \
             tests/touch.test.mjs \
