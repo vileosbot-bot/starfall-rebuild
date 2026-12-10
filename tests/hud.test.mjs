@@ -19,9 +19,9 @@ test('audit: four items carry the original names and prices, ids and effects unt
   assert.deepEqual(ITEMS.find(i => i.id === 'sunchaser_bow').stats, { attackSpeedPct: .35, critChance: .15, moveSpeed: .25 });
 });
 
-test('audit: every hero starts with 50 gold', () => {
+test('audit: every hero starts with 300 gold', () => {
   const w = quiet();
-  for (const h of w.entities.filter(e => e.type === 'hero')) { assert.equal(h.gold, 50); assert.equal(h.goldEarned, 50); }
+  for (const h of w.entities.filter(e => e.type === 'hero')) { assert.equal(h.gold, 300); assert.equal(h.goldEarned, 300); }
 });
 
 test('audit: hero base stats and per-level growth match the original table', () => {

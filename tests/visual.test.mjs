@@ -98,7 +98,9 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const hud = await page.evaluate(() => ({ time: document.querySelector('#match-time').textContent, wave: document.querySelector('#wave-time').textContent, objective: document.querySelector('#objective').textContent, gold: document.querySelector('#gold').textContent, stats: document.querySelector('.hc-stats').textContent, hp: document.querySelector('#health-text').textContent,
       locked: [...document.querySelectorAll('.sk-skill')].map(b => [b.dataset.skill, b.classList.contains('locked'), getComputedStyle(b.querySelector('.sk-lock')).display]), border: getComputedStyle(document.querySelector('#flash .sk-face')).borderTopColor, round: getComputedStyle(document.querySelector('#flash .sk-face')).borderTopLeftRadius }));
     assert.equal(hud.time, '00:02'); assert.equal(hud.wave, '8秒'); assert.equal(hud.objective, '当前目标小兵 8 秒后出发，先去上路一塔等着');
-    assert.match(hud.gold, /^5\d$/, 'starts from 50 gold'); assert.match(hud.stats, /程咬金.*物攻 172.*护甲 104.*魔抗 55.*移速 6\.3/); assert.equal(hud.hp, '3450/3450');
+    assert.equal(hud.gold, '50', '300 starting gold minus 250 for auto-bought boots');
+    assert.match(hud.stats, /程咬金.*物攻 172.*护甲 104.*魔抗 55.*移速 6\.8/);
+    assert.equal(hud.hp, '3450/3450');
     assert.deepEqual(hud.locked.sort(), [['0', false, 'none'], ['1', true, 'block'], ['2', true, 'block']], 'E and R show the padlock at level 1');
     assert.equal(hud.border, 'rgb(226, 182, 78)'); assert.equal(hud.round, '50%');
 
@@ -126,7 +128,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     }));
     assert.equal(mageHud.label, '法强', 'mage bottom status card switches primary offense label to 法强');
     assert.equal(mageHud.value, mageHud.ap, 'mage bottom status card value matches p.ap');
-    assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 5\.5/);
+    assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 6\.0/);
     const river = await analyse(page, await baseline('river'));
     assert.ok(river.water > .12, `bright blue water (${river.water})`); assert.ok(river.green > .12, `grass and tall-grass blades (${river.green})`);
     const mageEquipped = await page.evaluate(() => {

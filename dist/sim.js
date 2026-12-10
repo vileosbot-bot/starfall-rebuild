@@ -2535,7 +2535,7 @@ const ANNOUNCE_LABELS = {
   penta_kill: '五杀·星陨降临', killing_spree: '星芒乍现', unstoppable: '星火燎原', legendary: '星陨传说',
 };
 const XP_SHARES = [1, .7, .52, .42, .36];
-const START_GOLD = 50; // original value; the Pro baseline started every hero at 300
+const START_GOLD = 300; // orig-ref/game-only.js: va.startGold
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const point = (x, y) => ({ x, y });
@@ -3949,7 +3949,7 @@ export class World {
         const breached = l.own.type === 'core' || l.own.tier === 3;
         let count = l.attackingHeroes ? l.attackingHeroes + Number(breached) : Number(l.threatMinions >= 3);
         if (breached && l.attackingHeroes >= 2) count = 5;
-        if (brain.phase === 'lane') count = Number(!heroes.some(h => h.lane === l.lane && distance(h,l.own) < 24 && !this._covering(h,h)));
+        if (brain.phase === 'lane') count = Number(!heroes.some(h => h.lane === l.lane && distance(h,l.own) < 24));
         count -= heroes.filter(h => h.isPlayer && !this.options.demo && distance(h,l.own) < 18).length;
         const bots = heroes.filter(h => (!h.isPlayer || this.options.demo) && !assigned.has(h) &&
           (brain.phase !== 'lane' || h.lane === 'jungle' || h.lane === l.lane) && (breached || distance(h,l.own) <= 70));
@@ -4030,10 +4030,12 @@ export class World {
     }
     if (mode === 'lane' && profile.harass < .3) anchor = Math.min(anchor,total/2+3);
     if (mode === 'push' && this._teams[h.team].aliveFoes > 1) {
-      const pushers = this.entities.filter(e => e.alive && e.team === h.team && e._task === 'push' && e._taskLane === lane);
+      const pushers = this.entities.filter(e => e.alive && e.team === h.team && e._task === 'push' && e._taskLane === lane &&
+        (!e.isPlayer || this.options.demo || distance(h,e) <= 16));
       if (sense.close.length+1 < Math.min(3,pushers.length)) anchor = Math.min(anchor,foeP-foe.range-9);
     }
-    if (this._towerCover(h,foe).unsafe) anchor = Math.min(anchor,foeP-foe.range-2);
+    const cover = sense.foeStruct === foe ? this._towerCover(h,foe) : null;
+    if (cover ? cover.tankHp <= 450 || foe.targetId === h.id : !state.atFoeStruct) anchor = Math.min(anchor,foeP-foe.range-2);
     anchor = Math.max(ownP-4,anchor);
     // Our first wave starts at the fountain. Wait behind it until it passes the outer tower.
     if (this.wave === 1 && mode === 'lane' && Number.isFinite(allyFront) && allyFront < ownP)
@@ -4052,7 +4054,7 @@ export class World {
   }
   _towerCover(h, tower) {
     const minions = this._near(tower.x, tower.y, tower.range + 2).filter(e =>
-      e.team === h.team && e.type === 'minion' && distance(tower, e) <= tower.range + e.radius);
+      e.team === h.team && e.type === 'minion' && e.alive && distance(h,e) <= 14 && distance(tower, e) <= tower.range + e.radius);
     const tankHp = minions.reduce((sum, e) => sum + e.hp, 0);
     return { tankers: minions.length, tankHp, unsafe: tankHp < 450 || tower.targetId === h.id };
   }
@@ -4091,7 +4093,7 @@ export class World {
     const seen = new Map(visible.map(e => [e.id,h._seen?.get(e.id) ?? this.time]));
     h._seen = seen;
     const visibleFoes = visible.filter(e => this.time-seen.get(e.id)+1e-8 >= profile.reaction);
-    const foesAll = visible.filter(e => distance(h,e)<=15), foes = visibleFoes.filter(e => distance(h,e)<=15);
+    const foes = visibleFoes.filter(e => distance(h,e)<=15);
     const minions = near.filter(e => e.team === OTHER[h.team] && e.type === 'minion' && e.visibleTo[h.team] && distance(h,e)<=13);
     const alliedMinions = near.filter(e => e.team === h.team && e.type === 'minion' && distance(h,e)<=14);
     const memory = this._teams[h.team].sight;
@@ -4130,16 +4132,22 @@ export class World {
       return enemy<=1 ? 9 : Math.min(9,Math.sqrt(strength(alliedPower,h.team,alliedMinions)/enemy));
     };
     const adv = advantageAt(h);
-    const danger = foesAll.reduce((sum,e) => distance(h,e)<=this._threatReach(e,h)+1.5 ?
+    const danger = foes.reduce((sum,e) => distance(h,e)<=this._threatReach(e,h)+1.5 ?
       sum+botOutput(e,2,h,memory.get(e.id)?.readyAt,this.time) : sum,0) / Math.max(1,h.hp+h.shield);
-    if (foesAll.length && ((danger>=.8 && adv<1.2) || adv<.7)) h._respectUntil = this.time+1.6;
+    if (foes.length && ((danger>=.8 && adv<1.2) || adv<.7)) h._respectUntil = this.time+1.6;
     const poker = foes.find(e => e.targetId === h.id);
     if (poker) { h._poker = poker.id; h._pokedUntil = this.time+1.5; }
     const dt = Math.max(.05,this.time-(h._senseAt ?? this.time));
     h._dmgRate = .55*(h._dmgRate || 0)+.45*Math.max(0,(h._senseHp ?? h.hp)-h.hp)/dt;
     if (h._dmgRate<1) h._dmgRate = 0;
     h._senseHp = h.hp; h._senseAt = this.time;
-    return { foes, foesAll, visibleFoes, allies, friends, advantageAt, close: friends.filter(e => distance(h,e)<=10),
+    let foeStruct = null, foeStructDistance = 22;
+    for (const building of this._buildings) {
+      if (!building.alive || building.team === h.team) continue;
+      const d = distance(h,building);
+      if (d < foeStructDistance) { foeStruct = building; foeStructDistance = d; }
+    }
+    return { foeStruct, foes, visibleFoes, allies, friends, advantageAt, close: friends.filter(e => distance(h,e)<=10),
       adv, danger, minions, alliedMinions, aggro: minions.filter(e => distance(h,e)<=8).length,
       outnumbered: !alliedMinions.length && minions.length>=3 };
   }
@@ -4151,7 +4159,7 @@ export class World {
   }
   _combat(h, sense, profile) {
     const { friends } = sense, style = STYLE[h.heroId], brain = this._teams[h.team];
-    if (!sense.foes.length || h._respectUntil > this.time && !h._forceFight) return;
+    if (!sense.foes.length) return;
     const focus = brain.focusUntil > this.time ? brain.focusId : null;
     let best, bestScore = -Infinity;
     for (const target of sense.foes) {
@@ -4196,21 +4204,22 @@ export class World {
     const pressed = sense.foes.some(e => e.targetId === h.id) || this.time-h.lastHitTime < 1.2;
     const start = this.time-h._tradeEnd < 3 ? h._tradeStart : this.time;
     const fightBack = pressed && adv >= .95+(this.time-start)*.05;
-    if (!commit && !(inRange && (adv >= 1.08*shaken || fightBack))) return;
+    const press = adv >= 1.08*shaken && !(h._respectUntil > this.time);
+    if (!commit && !(inRange && (press || fightBack))) return;
     const cover = this._covering(h,stand,.3);
     if (cover && !this._diveOk(h,best,cover,adv,profile) &&
         !(h.range >= 4 && inRange && !this._covering(h,h,.3))) return;
     h._trading = !commit;
-    if (!commit && fightBack) { h._tradeStart = start; h._tradeEnd = this.time; }
+    if (!commit && !press && fightBack) { h._tradeStart = start; h._tradeEnd = this.time; }
     return best;
   }
   _thinkHero(h, difficulty) {
     const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
     const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
-    const sense = this._sense(h, profile), { foesAll, adv, danger } = sense;
-    const tower = this._covering(h, h, h.radius);
-    const threatened = foesAll.some(e => distance(e, h) < 12);
-    const underAttack = foesAll.some(e => e.targetId === h.id && distance(e, h) < 9);
+    const sense = this._sense(h, profile), { foes, adv, danger } = sense;
+    const tower = sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range+.4 ? sense.foeStruct : null;
+    const threatened = foes.some(e => distance(e, h) < 12);
+    const underAttack = foes.some(e => e.targetId === h.id && distance(e, h) < 9);
     const disengage = () => { h.targetId = null; h._attackOrder = false; };
     h._kite = false; h._anchor = null; h._forceFight = null;
     if (profile.idleRate && !threatened && !tower && !h._dmgRate) {
@@ -4282,16 +4291,17 @@ export class World {
       disengage(); this._stop(h); return;
     }
     if (hp >= .92 && mp >= .8 && distance(h, base) <= MAP.fountainRadius) h._retreating = false;
-    const safeHeal = !foesAll.some(e => distance(h,e)<=10) && !tower;
-    if (safeHeal && hp < .5 && this.time - h._lastCombat > 3 && h.healCooldown <= 0) this._healAbility(h);
+    const safeHeal = !foes.some(e => distance(h,e)<=10) && !tower;
+    const healReady = safeHeal && this.time - h._lastCombat > 3 && h.healCooldown <= 0;
+    if (healReady && !h._restore && hp < .5) this._healAbility(h);
     const needsRecall = hp < style.recall || mp < .12 && hp < .75 || hp < .55 && mp < .2;
-    if (needsRecall && (hp < .2 || !h._restore) && !h._forceFight &&
+    if (needsRecall && (hp < .2 || !h._restore && !healReady) && !h._forceFight &&
         !(h._fightUntil > this.time && adv >= 1.3 && hp >= style.flee)) h._retreating = true;
     if (h._retreating) {
       disengage();
-      const recall = !foesAll.some(e => distance(h,e)<=14) && !tower && !h._dmgRate &&
+      const recall = !foes.some(e => distance(h,e)<=14) && !tower && !h._dmgRate &&
         !sense.minions.some(e => e.targetId === h.id || distance(h,e)<=7);
-      if (distance(h,base)>26 && recall && this._recall(h,2,'#89cfff').ok) return;
+      if (distance(h,base)>=26 && recall && this._recall(h,2,'#89cfff').ok) return;
       const safe = distance(h,base)<26 ? base : this._safeSpot(h,sense);
       this._setGoal(h,safe.x,safe.y);
       return;
@@ -4359,7 +4369,7 @@ export class World {
       ['mage','marksman'].includes(a.heroId) && distance(h,a)<13);
     const clear = mode !== 'lane' || !state.foeHeroes || adv >= 1.3 || state.threatMinions > 0;
     const building = state.foe;
-    const siege = distance(h,building)-building.radius <= h.range+6 && this._validTarget(h,building) &&
+    const siege = sense.foeStruct === building && distance(h,building)-building.radius <= h.range+6 && this._validTarget(h,building) &&
       !this._towerCover(h,building).unsafe && (!sense.foes.length || adv >= .95);
     if (gap > 17 && !siege) { this._setGoal(h,anchor.x,anchor.y); return; }
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
