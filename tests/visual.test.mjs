@@ -150,6 +150,9 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(dead.shown, true); assert.match(dead.text, /你已阵亡\d+秒后复活击杀者 敌方 王昭君 法师 Lv\.\d+阵亡期间仍会获得金币，可先打开商店选购装备/);
     assert.equal(dead.bannerShown, true); assert.match(dead.banner, /敌方王昭君 击杀了你/); assert.equal(dead.faces, 2, 'both portraits in the banner'); assert.match(dead.bg, /rgba?\(216, 53, 44/, 'red banner');
     assert.match(dead.filter, /grayscale/); assert.equal(dead.cluster, true, 'skill buttons greyed out');
+    // The baseline shows the sticky death banner after the wall-clock announcements expire.
+    await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden' });
+    await page.locator('#killfeed .feed-row').first().waitFor({ state: 'hidden' });
     // central battlefield area only (the minimap and HUD keep their colours)
     const deadShot = await analyse(page, await baseline('dead'), { x: 300, y: 130, w: 360, h: 280 });
     // 河道波光在 grayscale(.92) 下稳态约 0.039 蓝色像素；water 阈值放宽到 0.05，“已灰化”仍由 grey > .2 和 green < .01 保证。
