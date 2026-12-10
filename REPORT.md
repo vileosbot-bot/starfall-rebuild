@@ -125,5 +125,7 @@ KU 的石甲分层做成折面的旋制胸甲，盾换为宽面尖底盾，铁�
 扩展 tests/character-field-units.test.mjs，覆盖网格坐标与颜色、两个视图的生产入口、两队投影着色面积、接地与局部后坐、四个独立足位、Verlet 链根固定与旗尖偏移、火焰枢轴和六种野怪的轮廓范围。
 本地 npm run check 通过，14 个 dist JavaScript 文件语法检查退出码 0。PR CI 的 check、logic、browser 均待总管开 PR 后运行；角色全套、visual 和帧耗探针按本轮口径留给 CI。视觉阈值及五张基线沿用上轮，当前没有 CI 差值。
 
+总管追加：[PR #54](https://github.com/vileosbot-bot/starfall-rebuild/pull/54) [CI 运行 48484496098](https://github.com/vileosbot-bot/starfall-rebuild/actions/runs/48484496098)（cf006cb）：check、logic、browser 三任务全部 success。browser 成功即含 visual 五张基线对比与帧耗探针通过，无漂移失败。帧耗具体毫秒数须下 CI 日志（需仓库管理员权限），公开接口只认 job 级结论，未硬取。
+
 ## 五、收尾与待办
 四兵、六怪、回归用例、可复拍的截图入口及两幅默认镜头截图已落盘。改动位于 dist/models3d.js、dist/render3d.js、dist/render.js、tests/character-field-units.test.mjs、tests/tools-shots.mjs、docs/shots/r29-minions-{3d,2d}.png 与本轮交接、报告。sim.js 沿用原值：近战 0.5、远程 0.45、超级 0.9、攻城 0.8。工人工作到此结束，总管负责提交与 PR。请在 §四追加三项 CI 链接、帧耗结果与视觉漂移归因。
