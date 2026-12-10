@@ -3056,11 +3056,11 @@ export const MONSTER_BUILDERS = {
   ember_golem:()=>quadruped('ember_golem'), abyss_drake:()=>quadruped('abyss_drake'), star_colossus:colossus
 };
 // world-space scale so small camps are ~half a hero and the bosses tower over one
-export const MONSTER_SCALE = { mossback: 1.0, glimwing: .95, frost_golem: .92, ember_golem: .92, abyss_drake: 1.25, star_colossus: 1.75 };
+export const MONSTER_SCALE = { mossback: 1.781, glimwing: 1.526, frost_golem: 1.697, ember_golem: 1.798, abyss_drake: 2.031, star_colossus: 3.585 };
 
-const MINION_SCALES = { melee:.62, ranged:.62, super:.96, siege:.95 };
+const MINION_SCALES = { melee:.806, ranged:.79, super:1.08, siege:1.24 };
 export function fieldUnitScale(type, variant) {
-  return type === 'monster' ? MONSTER_SCALE[variant] || 1 : MINION_SCALES[variant] || .62;
+  return type === 'monster' ? MONSTER_SCALE[variant] || 1 : MINION_SCALES[variant] || MINION_SCALES.melee;
 }
 export function buildFieldUnit(type, variant, team) {
   if (type === 'monster') return (MONSTER_BUILDERS[variant] || MONSTER_BUILDERS.mossback)();

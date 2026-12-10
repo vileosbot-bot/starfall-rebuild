@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { M, VERTEX_STRIDE, TAU } from '../dist/glkit.js';
-import { buildFieldUnit, fieldPartMatrix, standardPose, fieldUnitPose, fieldUnitScale } from '../dist/models3d.js';
+import {
+  buildFieldUnit, fieldPartMatrix, standardPose, fieldUnitPose, fieldUnitScale,
+  HERO_SPECS, computeHeroWorldScale,
+} from '../dist/models3d.js';
+import { World } from '../dist/sim.js';
 import { Renderer } from '../dist/render.js';
 import { Renderer3D } from '../dist/render3d.js';
 
@@ -212,4 +216,39 @@ test('Second-pass monster shapes extend the distinguishing parts on the shared m
   assert.ok(extent(bear.body,0)[1]>.83);
   assert.ok(extent(badger.head,2)[1]>1.28);
   assert.ok(extent(giant.armR,0)[1]>.88 && extent(giant.armL,0)[0]<-.88);
+});
+
+test('R31 combat heights relative to Wang Zhaojun and proposed proportional contact radii', () => {
+  const heroHeight = computeHeroWorldScale(HERO_SPECS.mage).worldHeight;
+  const world = new World({ noBots: true, noSpawns: true, seed: 31 });
+  // Expected world height, hero ratio, pre-review scale and proposed simulation radius.
+  const cases = [
+    ['melee', 1.733, .530, .62, .650],
+    ['ranged', 1.556, .476, .62, .573],
+    ['super', 2.765, .846, .96, 1.013],
+    ['siege', 1.637, .501, .95, 1.044],
+    ['mossback', 1.869, .571, 1, 1.603],
+    ['glimwing', 1.907, .583, .95, .964],
+    ['frost_golem', 4.612, 1.411, .92, 2.398],
+    ['ember_golem', 3.445, 1.054, .92, 2.541],
+    ['abyss_drake', 5.720, 1.749, 1.25, 3.250],
+    ['star_colossus', 8.174, 2.500, 1.75, 4.917],
+  ];
+  for (const [variant, expectedHeight, ratio, oldScale, proposedRadius] of cases) {
+    const type = kind(variant);
+    const model = buildFieldUnit(type, variant, 'blue');
+    const scale = fieldUnitScale(type, variant);
+    const height = (variant === 'ranged' ? extent(model.groups.head, 1)[1] : model.height) * scale;
+    assert.ok(Math.abs(height - expectedHeight) < .001, variant + ' world height');
+    assert.ok(Math.abs(height / heroHeight - ratio) < .002, variant + ' hero ratio');
+    if (variant === 'super') assert.ok(height < .85 * heroHeight);
+    if (variant === 'ranged') assert.ok(extent(model.groups.flame, 1)[1] * scale < 2.06);
+    if (type === 'minion') world._spawnMinion({ team: 'blue', lane: 'mid', variant, x: 0, y: 0 });
+    else world._spawnCamp(world._camps.find(camp => camp.variant === variant));
+    // Until separately approved, live radii are the input to the proposal.
+    const entity = world.entities.at(-1);
+    assert.equal(entity.variant, variant);
+    assert.ok(Math.abs(entity.radius * scale / oldScale - proposedRadius) < .0006,
+      variant + ' proportional radius proposal');
+  }
 });
