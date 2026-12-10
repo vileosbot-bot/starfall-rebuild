@@ -14,7 +14,7 @@ export function auditMatch(seed, mode) {
   const count = name => { events[name] = (events[name] ?? 0) + 1; };
   const phases = {};
   const teams = new Map();
-  let openingTravel = 0, orders = 0;
+  let openingTravel = 0, openingMoveSamples = 0, orders = 0;
   const waitingForWave = new Set(bots.filter(h => h.lane !== 'jungle'));
   let waveSamples = 0, maxWaveLead = 0;
   for (let frame = 0; frame < 12001 && !w.winner; frame++) {
@@ -65,7 +65,10 @@ export function auditMatch(seed, mode) {
         }
       }
       if (!h.alive) { Object.assign(r, { leave: null, retreat: null, recalling: false, returned: false, action: null }); continue; }
-      if (!w.wave && h.lane !== 'jungle') openingTravel = Math.max(openingTravel,distance(h,r.start));
+      if (!w.wave && h.lane !== 'jungle') {
+        openingTravel = Math.max(openingTravel,distance(h,r.start));
+        if (h.moveTarget || h.moving) openingMoveSamples++;
+      }
       if (h._leaveTower && h._leaveTower !== r.leave) {
         const cover = w._towerCover(h,h._leaveTower);
         r.exitReason = !cover.tankers ? 'Empty' : cover.tankHp < 450 ? 'Low' : 'Focus';
@@ -107,7 +110,7 @@ export function auditMatch(seed, mode) {
   }
   assert.ok(w.time >= 600, 'match ended before ten minutes');
   return { seed, mode, bots: bots.length, seconds: +w.time.toFixed(2),
-    difficulties: ['blue','red'].map(team => w._botDifficulty(team)), orders, openingTravel, waveSamples, maxWaveLead: +maxWaveLead.toFixed(2), phases, events };
+    difficulties: ['blue','red'].map(team => w._botDifficulty(team)), orders, openingTravel, openingMoveSamples, waveSamples, maxWaveLead: +maxWaveLead.toFixed(2), phases, events };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

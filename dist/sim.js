@@ -3157,18 +3157,17 @@ export class World {
     const desired = { x, y }, radius = Math.min(h.radius, .7);
     if (terrainFree(x, y, radius) && structuresClear(desired, desired, h.radius, this._buildings)) return desired;
 
-    // Include the straight-line landing, then look for a closer walkable node
-    // beside the obstructed endpoint. Never exceed range or move backwards.
-    const along = this._dashEnd(h, x, y, 5, true);
-    let best = distance(along, h) > .001 ? along : null;
-    let bestError = best ? distance(best, desired) : Infinity;
+    // Flash snaps a blocked destination to the nearest legal navigation node.
+    let best = null, bestError = Infinity;
     const grid = getNavigation(), forwardX = Math.cos(angle), forwardY = Math.sin(angle);
     const firstX = grid.origin + Math.ceil((h.x - 5 - grid.origin) / grid.cell) * grid.cell;
     const firstY = grid.origin + Math.ceil((h.y - 5 - grid.origin) / grid.cell) * grid.cell;
     for (let px = firstX; px <= h.x + 5; px += grid.cell) {
       for (let py = firstY; py <= h.y + 5; py += grid.cell) {
         const dx = px - h.x, dy = py - h.y, error = Math.hypot(px - x, py - y);
-        if (error >= bestError || dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
+        // On an exact tie, favor progress along x, like the joystick axis fallback.
+        if (error > bestError || (error === bestError && (px - best.x) * forwardX <= 0)) continue;
+        if (dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
         if (terrainFree(px, py, radius) && structuresClear({ x: px, y: py }, { x: px, y: py }, h.radius, this._buildings)) { best = { x: px, y: py }; bestError = error; }
       }
     }
