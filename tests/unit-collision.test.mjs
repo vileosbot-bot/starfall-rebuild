@@ -62,3 +62,21 @@ test('destroyed tower immediately releases its footprint to walking units', () =
   for (let i = 0; i < 25; i++) w.step(.05);
   assert.ok(h.x > b.x);
 });
+
+test('held diagonal stick skirts the allied core after flashing from behind a teammate', () => {
+  const w = new World({ heroId: 'fighter', seed: 1122 }), h = w.player;
+  const core = w.entities.find(e => e.type === 'core' && e.team === h.team);
+  const ally = w.entities.find(e => e.team === h.team && e.heroId === 'marksman');
+  for (let i = 0; i < 15; i++) w.step(1/30);
+  w.input = { x: Math.SQRT1_2, y: -Math.SQRT1_2 };
+  for (let i = 0; i < 25; i++) w.step(1/30);
+  assert.ok(Math.abs(distance(h, ally) - contact(h, ally)) < 1e-6);
+  assert.ok(w.command({ type: 'flash' }).ok);
+  const landingX = h.x;
+  for (let i = 0; i < 12; i++) {
+    w.step(1/30);
+    assert.ok(distance(h, core) >= h.radius + core.radius);
+    assert.ok(distance(h, ally) >= contact(h, ally) - 1e-7);
+  }
+  assert.ok(h.x - landingX > .4, 'continuous input carries the hero around the core');
+});

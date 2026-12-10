@@ -2623,15 +2623,18 @@ function bodyWeight(e) {
   if (e.type === 'minion') return e.variant === 'siege' || e.variant === 'super' ? 2 : 1;
   return e.variant === 'abyss_drake' || e.variant === 'star_colossus' ? 0 : 3;
 }
-function structuresClear(a, b, radius, buildings) {
+function blockingStructure(a, b, radius, buildings) {
   for (const tower of buildings) {
     if (!tower.alive) continue;
     const r = radius + tower.radius;
     if (tower.x + r < Math.min(a.x, b.x) || tower.x - r > Math.max(a.x, b.x) ||
         tower.y + r < Math.min(a.y, b.y) || tower.y - r > Math.max(a.y, b.y)) continue;
-    if (segmentDistance(tower, a, b) < r) return false;
+    if (segmentDistance(tower, a, b) < r) return tower;
   }
-  return true;
+  return null;
+}
+function structuresClear(a, b, radius, buildings) {
+  return !blockingStructure(a, b, radius, buildings);
 }
 function clearLine(a, b, r, buildings, bodyRadius) {
   if (!structuresClear(a, b, bodyRadius, buildings)) return false;
@@ -3044,7 +3047,19 @@ export class World {
     const dx = x*scale, dy = y*scale;
     const startX = e.x, startY = e.y;
     if (this._walk(e, dx, dy, false) === null && dx && dy) {
-      if (this._walk(e, dx, 0, false) === null) this._walk(e, 0, dy, false);
+      if (this._walk(e, dx, 0, false) === null && this._walk(e, 0, dy, false) === null) {
+        // Both axis steps can point inside a round building. Follow its rim
+        // with the stick; on a centred approach keep the x-first preference.
+        const b = blockingStructure(e, { x: e.x + dx, y: e.y + dy }, e.radius, this._buildings);
+        const radius = b && distance(e, b);
+        if (radius > 0) {
+          const tx = (b.y - e.y) / radius, ty = (e.x - b.x) / radius;
+          const along = dx * tx + dy * ty;
+          const side = Math.abs(along) > 1e-8 ? Math.sign(along) : Math.sign(dx * tx);
+          const stride = side * Math.hypot(dx, dy);
+          this._walk(e, tx * stride, ty * stride, false);
+        }
+      }
     }
     e.facing = Math.atan2(y, x); e.moving = e.x !== startX || e.y !== startY;
   }
