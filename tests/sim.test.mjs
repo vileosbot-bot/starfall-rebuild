@@ -18,7 +18,7 @@ test('complete initial roster and exact map structure', () => {
   assert.equal(w.entities.filter(e => e.type === 'core').length, 2);
   assert.equal(MAP.walls.length, 24); assert.equal(MAP.bushes.length, 22); assert.equal(MAP.camps.length, 14);
   assert.deepEqual(MAP.cores.blue, { x: -47, y: 47 });
-  assert.equal(w.player.name, '王昭君'); assert.equal(w.player.gold, 50);
+  assert.equal(w.player.name, '王昭君'); assert.equal(w.player.gold, 300);
 });
 
 test('all five passive descriptions and mechanic values match the original roster', () => {
@@ -185,7 +185,8 @@ test('retreating bot observes the same recall cooldown after interruption', () =
 test('dead hero cannot cast, move, heal or flash, but can buy and respawns', () => {
   const w = fixture(), h = w.player; w._kill(h, null);
   for (const command of [{ type: 'cast', slot: 0 }, { type: 'move', x: 0, y: 0 }, { type: 'heal' }, { type: 'flash', x: 0, y: 0 }]) assert.equal(w.command(command).ok, false);
-  assert.equal(w.command({ type: 'purchase', itemId: 'boots' }).ok, false); // 50 starting gold cannot afford 250
+  h.gold = 50;
+  assert.equal(w.command({ type: 'purchase', itemId: 'boots' }).ok, false);
   h.gold = 250; assert.equal(w.command({ type: 'purchase', itemId: 'boots' }).ok, true);
   h.gold = 5000; assert.equal(w.command({ type: 'purchase', itemId: 'guardian_plate' }).ok, true); assert.equal(h.hp, 0);
   advance(w, 7.6); assert.equal(h.alive, true); assert.equal(h.hp, h.maxHp);
@@ -575,19 +576,19 @@ test('monster XP includes the killer and living allies within twelve units', () 
   assert.equal(killer.xp, 77 * .7);
   assert.equal(near.xp, killer.xp);
   for (const h of [far, dead, rival]) assert.equal(h.xp, 0);
-  assert.equal(killer.gold, 104);
-  assert.equal(near.gold, 50);
+  assert.equal(killer.gold, 354);
+  assert.equal(near.gold, 300);
 });
 
 test('passive income starts at ten seconds and pays whole gold with fractional carry', () => {
   const w = fixture(), h = w.player;
   advance(w, 9.9);
-  assert.equal(h.gold, 50);
+  assert.equal(h.gold, 300);
   advance(w, .7);
-  assert.equal(h.gold, 52);
+  assert.equal(h.gold, 302);
   advance(w, .2);
-  assert.equal(h.gold, 53);
-  assert.equal(h.goldEarned, 53);
+  assert.equal(h.gold, 303);
+  assert.equal(h.goldEarned, 303);
 });
 
 test('tower bolts switch to a recent attacker unless the current hero is still attacking allies', () => {

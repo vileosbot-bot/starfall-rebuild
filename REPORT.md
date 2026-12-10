@@ -207,6 +207,17 @@ node --test --test-name-pattern='^(449 tanker HP|tower cover only|E1 anchor|reac
 
 最终工作区执行 `npm run check` 通过（退出码 0）。PR CI 尚待总管开 PR 后核对 check、logic、browser 三项结果。character-* 全套、visual、帧耗按 CI 验收，视觉基线漂移亦以 CI 为准。
 
+### PR #55 开局经济断言返工
+
+已核对 run 48541707531 的两份 TAP。logic 有 1 项失败，browser 有 5 项失败。
+- logic #84：十名英雄出生时余额和累计金币均为 300，已同步用例名和两处断言。单文件 `node --test tests/hud.test.mjs` 通过 15/15。
+- browser #18：阵容用例在首次步进前读取玩家，出生余额改为 300。 定点 `complete initial roster` 通过 1/1。
+- browser #34：显式给阵亡英雄 50 金币，同一双草鞋在余额 50 时购买失败，补至 250 时成功。 定点 `dead hero cannot` 通过 1/1。
+- browser #61：苔背獾表项 gold=54，击杀分支给击杀者全额赏金，因此击杀者 300+54=354，附近队友仍为 300。两人均获 77×0.7 经验。 定点 `monster XP includes` 通过 1/1。
+- browser #62：测试关闭自动购买。9.9 秒余额 300；10 秒起按每秒 3.9 累积小数，只发整数，10.6 秒和 10.8 秒已发 2 和 3，余额依次 302、303，累计金币 303。 定点 `passive income starts` 通过 1/1。
+- browser #74：修前定点复现程咬金 HUD 断言失败。seed 1122 冻结在 2 秒时读取到 `autoBuy=true`、装备 `["boots"]`、移速 6.8、HUD 金币文本 `50`。默认出装首件草鞋价格 250、移速 +0.5，重算时加到基础移速 6.3 上。2 秒尚无被动收入，因此余额精确断言为 50。同一用例稍后的王昭君也在首次自动购买后读取 HUD，移速断言同步按 5.5+0.5=6.0 修正。
+- browser #74（总管 21:07 独立复验，第 7 位工人死于换机、复跑未完成）：visual regression 单测 1/1 通过（约 158 秒；title 0.019/0.00%、select 0.687/0.65%、spawn 2.963/2.26%、river 1.471/1.67%、dead 1.318/0.82%，均在 mean<6、bad<5% 容限内）；`npm run check` 退出 0。六项返工全部闭合，待 PR CI 重跑。
+
 ## 五、收尾与待办
 
 本轮将开局金币从 50 修正为 300，并按原版修正撤塔与 E1 的兵线判断、感知与接战反应窗、对线期派守占位、安全治疗时的回城抑制。新增的单文件审计脚本也是十分钟走位回归的依赖，提交时须包含 `scripts/audit-ai-match.mjs`。
