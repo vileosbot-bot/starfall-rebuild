@@ -129,3 +129,88 @@ KU 的石甲分层做成折面的旋制胸甲，盾换为宽面尖底盾，铁�
 
 ## 五、收尾与待办
 四兵、六怪、回归用例、可复拍的截图入口及两幅默认镜头截图已落盘。改动位于 dist/models3d.js、dist/render3d.js、dist/render.js、tests/character-field-units.test.mjs、tests/tools-shots.mjs、docs/shots/r29-minions-{3d,2d}.png 与本轮交接、报告。sim.js 沿用原值：近战 0.5、远程 0.45、超级 0.9、攻城 0.8。工人工作到此结束，总管负责提交与 PR。请在 §四追加三项 CI 链接、帧耗结果与视觉漂移归因。
+
+# 第 30 轮 · AI 实战与开局金币（基线 7a9afae）
+
+已核对 orig-ref/game-only.js 的 va.startGold（字符 3108）。十名英雄共用出生常量，改为 300；回归走 World.command 购买草鞋，余 50。首次 npm run check 通过。
+
+## 一、原版、实现与整局基线
+
+基线逐局记录（默认难度；时间单位秒，事件为状态切入次数）：
+
+- `{"seed":301,"mode":"idle","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":0,"openingTravel":0,"phases":{"lane":0,"mid":270,"late":519},"events":{"push_mid":13,"other":1803,"atAnchor":1540,"ember_golem":9,"trade":123,"assist":77,"poke":49,"resumeLane":32,"leaveLow":14,"exit":38,"push_top":12,"push_bot":12,"leaveEmpty":28,"engage":127,"recallHome":21,"fleeLow":34,"leaveFocus":9,"backToLane":21,"mossback":4,"frost_golem":2,"glimwing":10,"gank":4,"squad_top":4,"epic_abyss_drake":2,"turtle_true":3,"squad_bot":4,"abyss_drake":9,"epic_star_colossus":1,"star_colossus":6,"kite":1}}`
+
+- `{"seed":302,"mode":"walk","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":54,"openingTravel":0,"phases":{"lane":0,"mid":234,"late":570},"events":{"push_mid":13,"other":1411,"atAnchor":1073,"ember_golem":5,"poke":46,"resumeLane":33,"trade":136,"leaveFocus":6,"push_bot":11,"leaveLow":19,"exit":35,"push_top":9,"mossback":13,"assist":97,"engage":164,"frost_golem":3,"glimwing":10,"leaveEmpty":20,"fleeLow":25,"recallHome":16,"backToLane":16,"gank":13,"epic_abyss_drake":4,"abyss_drake":12,"squad_bot":7,"squad_top":7,"kite":3,"epic_star_colossus":2,"star_colossus":5,"turtle_true":5}}`
+
+- `{"seed":303,"mode":"idle","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":0,"openingTravel":0,"phases":{"lane":0,"mid":214,"late":570},"events":{"push_mid":11,"other":1333,"atAnchor":1011,"ember_golem":11,"trade":137,"assist":89,"poke":32,"resumeLane":15,"leaveLow":12,"exit":29,"push_bot":7,"mossback":9,"engage":141,"fleeLow":30,"recallHome":23,"glimwing":7,"backToLane":23,"frost_golem":1,"push_top":8,"leaveFocus":20,"kite":2,"gank":7,"leaveEmpty":17,"epic_abyss_drake":5,"squad_bot":6,"squad_top":5,"abyss_drake":38,"turtle_true":2,"epic_star_colossus":3,"star_colossus":3}}`
+
+- `{"seed":301,"mode":"walk","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":64,"openingTravel":0,"phases":{"lane":0,"mid":250,"late":495},"events":{"push_mid":12,"other":1496,"atAnchor":1229,"ember_golem":8,"trade":110,"assist":80,"poke":29,"resumeLane":21,"leaveLow":12,"exit":25,"push_top":9,"push_bot":13,"leaveEmpty":19,"engage":140,"mossback":11,"recallHome":18,"backToLane":17,"glimwing":6,"fleeLow":24,"frost_golem":5,"leaveFocus":4,"gank":3,"epic_abyss_drake":4,"abyss_drake":24,"squad_bot":8,"turtle_true":4,"squad_top":2,"epic_star_colossus":1,"star_colossus":4}}`
+
+- `{"seed":302,"mode":"idle","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":0,"openingTravel":0,"phases":{"lane":0,"mid":244,"late":570},"events":{"push_mid":7,"other":1090,"atAnchor":905,"ember_golem":4,"trade":116,"poke":41,"resumeLane":36,"leaveLow":7,"exit":24,"push_top":8,"leaveEmpty":20,"mossback":5,"push_bot":5,"assist":45,"glimwing":9,"recallHome":11,"backToLane":10,"frost_golem":2,"engage":63,"fleeLow":13,"gank":1,"leaveFocus":6,"kite":3,"squad_top":9,"epic_abyss_drake":3,"abyss_drake":3,"squad_bot":1,"epic_star_colossus":1}}`
+
+- `{"seed":303,"mode":"walk","bots":9,"seconds":600.05,"difficulties":["normal","normal"],"orders":59,"openingTravel":0,"phases":{"lane":0,"mid":270,"late":570},"events":{"push_mid":7,"other":1436,"atAnchor":1135,"ember_golem":3,"trade":152,"assist":70,"poke":48,"leaveLow":17,"exit":25,"push_bot":4,"resumeLane":30,"fleeLow":46,"mossback":12,"push_top":5,"recallHome":21,"leaveEmpty":12,"glimwing":3,"backToLane":21,"frost_golem":7,"engage":142,"leaveFocus":16,"gank":8,"kite":2,"epic_abyss_drake":3,"abyss_drake":8,"turtle_true":3,"squad_bot":4,"squad_top":9,"epic_star_colossus":2,"star_colossus":7}}`
+
+三种子各跑挂机、脚本走位，共六局。每局十英雄、两队都有机器人，玩家占一个席位；默认蓝红均 normal。每 0.05 秒调用 World.step，脚本通过玩家正常 move 命令每 8 秒换点。下表次数范围均为单局最小至最大值。源码定位用原版主脚本字符偏移；orig-ref/game-only.js 只截到前 593000 字符，AI 正文实查同目录 index.html 内联脚本。
+
+| 项 | 原版规则与出处 | 修改前本地实现 | 六局观察与基线结论 |
+|---|---|---|---|
+| 开局站位 | E1（1809867）按己方前沿站位 | 本地第一波从泉水出，未出兵时等在出生点，出兵后限制锚点 | **一致**。六局出兵前线上机器人最大位移均为 0 |
+| 撤塔 | TV.sense / survive（1829285 / 1836861）只数英雄 14 内且进塔射程加自身半径的友兵，少于 450 血或被点名时离塔 | _towerCover 漏了英雄感知距离，入口以英雄半径代替原版 0.4 边距 | **不一致**。每局观察到无兵撤塔 12–28 次、低兵血 7–19 次；三类撤塔合计有 24–38 次穿过射程+3。并非每次启动都走完 |
+| 锚点算法 | E1 以前沿中点/站位、塔后 1.5、防守威胁、同路 35% 平滑定点；本路敌建筑在感知内时要求兵血严格大于 450，远处看 atFoeStruct；lV 只计附近人类推手 | 中点、防守、平滑已有；近远塔共用全塔兵血，恰好 450 也放行，远处挂机玩家也算推手 | **不一致**。每局 905–1540 次进入距锚点 1.25 内；能站稳，塔前上限仍算错 |
+| 战斗压过锚点 | TV.combat（1842703）：优势和击杀窗口允许投入，畏惧只限制主动压制，受击且优势达 .95 加耗时项可还手 | _combat 在畏惧时提前返回，连可结束的战斗与受击还手都截掉；感知中的危险还抢在反应窗口前生效 | **不一致**。并非只会推线：每局投入 63–164、换血 110–152，骚扰后直接回到线任务 15–36 次。错误发生在应接战的分支 |
+| 团队路态 | yV.refreshLanes / refreshPhase / choosePushLane / assign（1816356 起）：2×英雄+.35×前六兵+近期建筑受击，记忆 18 秒；对线期本路已有友方英雄在建筑 24 内即有人守 | 威胁量、阶段、主推评分和集结均有；占位判定额外排除位于敌塔范围的队友 | **不一致**（派守边界）。六局均有三阶段、集结及守家；进 mid 在 214–270 秒，进 late 在 495–570 秒。仅凭阶段切换无法检出多派守将 |
+| 残血与回城 | TV.survive / sustain（1836861 / 1839796）：逃跑锁 1.4 秒，回城还考虑治疗是否可用、是否交战；出泉血蓝 .92/.8 | 已有低血撤逃、读条与返线；安全且治疗就绪时，对低蓝但血量尚高的英雄仍可能误发回城 | **不一致**（治疗就绪边界）。每局进入低血逃跑 13–46 次、完成读条回泉 11–23 次、回泉后重回线上 10–23 次 |
+| 打野、打龙、支援 | dV / hV / fV / l6，yV.refreshEpic（1814482 / 1815343 / 1812943 / 1813652 / 约1821150）：龙需两人均级 5，巨灵三人均级 8，未开打时等人 | 清营、gank、支援、史诗指令俱在；hV 中队友当前血量更高则等待，与本地比较方向一致 | **一致**（本轮核对的开龙门槛与正常出勤）。每局 gank 1–13、支援 45–97、派打巨龙 2–5，确有英雄将巨龙设为目标 3–38 次；不等同击杀数 |
+| 难度分档 | zk / WG（1792431）：简单蓝 novice 红 easy；困难蓝 hard 红 normal | BOT 四档字段与 WG 的三个菜单映射吻合 | **一致**。六局蓝红均 normal；非默认档按源码与定点用例核对，未跑非默认整局 |
+
+## 二、改动与出处
+
+金币沿用上一位工人已落盘的 va.startGold 改动。下列 AI 修正均据上述原版内联主脚本，保留本地第一波出泉等待。
+
+- 撤塔与 E1：修正 14 感知、22 内最近建筑、0.4 入塔边距、450 与 451 的锚点分界、远塔路态和人类推手的 16 距离。开局、449/450 撤塔、35% 跟随及两个新边界用例共 5 项通过。
+- TV.sense / combat：附近敌人通过难度反应窗后才触发危险、撤退与畏惧；可击杀目标或合格反打能压过锚点，主动压制仍受畏惧限制。反应、撤退锁、畏惧与反打定点 3 项通过。
+- yV.assign：移除对 24 范围守线者所在敌塔掩护的额外判断；21 范围有人不增援，25 范围派守。修正旧用例的初始站位，使要求增援的场景确实空线。路态定点 3 项通过。
+- TV.sustain：能安全治疗时抑制非危急回城；26 距离边界走读条。泉水出门、低蓝治疗和打龙决策定点 3 项通过。hV 实码检查的是附近队友当前 HP 更高则自己等候；分析 §1.11 的“血量最低者先开”写反，已按正文复核。
+
+## 三、同种子实战重放
+
+逐帧记录；每行在该局结束后写入。撤塔三列按启动原因计已退到射程+3外的次数；“实退”要求低血逃跑期间向当时安全目标实际缩短距离超过 1。“龙指令/攻龙”分别统计团队开始派打巨龙和英雄切入以龙为目标。首波超前量为第一段兵线上的正向最大超出距离，0 表示观测期间始终在前排兵之后。
+
+|种子/输入|英雄AI|秒|有效移动令|出兵前位移/首波超前|中/后期秒|撤出无兵/低兵血/点名|到锚/投入/换血/骚扰后归线|实退/回泉/再上线|守家/派守/集结/龙指令/攻龙/gank/支援|
+|---|---:|---:|---:|---|---|---|---|---|---|
+|301/idle|9|600.05|0|0/0|270/570|12/16/0|1293/97/157/27|18/19/18|0/65/11/4/16/3/63|
+|302/walk|9|600.05|57|0/0|270/570|18/7/2|914/109/160/23|23/18/18|3/62/13/3/16/6/98|
+|303/idle|9|600.05|0|0/0|270/498|13/11/2|1174/141/119/15|28/20/20|2/59/9/4/16/7/82|
+|301/walk|9|600.05|65|0/0|270/570|15/9/1|1075/135/140/30|15/15/15|3/62/16/5/6/6/96|
+|302/idle|9|600.05|0|0/0|270/570|21/12/1|1158/73/125/29|23/21/21|0/70/12/2/18/7/72|
+|303/walk|9|600.05|61|0/0|270/570|15/16/0|1150/164/165/18|27/23/22|3/69/11/4/11/8/106|
+
+303/demo（双方 normal，十英雄全 AI，玩家移动令 0）：600.05 秒内，出兵前位移与首波超前均为 0；接战 116 次、换血 139 次、骚扰后归线 41 次，分别有 17/9/1 次因无兵/低兵血/点名撤出塔圈至射程 + 3 外，19 次回泉后均再上线；另见 6 次 gank、88 次支援、2 次巨龙指令和 7 次转为以巨龙为目标。
+
+## 四、回归与基线
+
+本地用单文件定点复现，8 项通过、0 失败。复现命令：
+
+```sh
+node --test --test-name-pattern='^(449 tanker HP|tower cover only|E1 anchor|reaction restarts|respect persists|lane assignment counts|a safe low-mana|all ten heroes)' tests/ai-behavior.test.mjs
+```
+
+| 定点 | 本次复现结果 |
+|---|---|
+| 撤塔 / E1（3 项） | 449 兵血触发撤出，450 可留塔直到被点名；感知距离 14 计入抗塔兵，14.01 排除。近塔锚点在 450 仍限位，451 才放行；远塔跟随团队路态。 |
+| TV.sense / combat（2 项） | 丢失视野后重新计时，normal 在 0.28 秒前不锁敌、到窗锁敌，另三档也通过。畏惧期间可收残血敌人；同为 1.10 优势时，敌人转火自己后可反打。 |
+| yV.assign（1 项） | 受威胁的己方建筑旁，已有同路队友距建筑 21，即使队友在敌塔覆盖范围也不增派；移到 25 后派守。 |
+| TV.sustain（1 项） | 安全处英雄 70% 血、10% 蓝，治疗就绪时留场；治疗进入冷却后启动 5 秒回城。 |
+| 开局经济（1 项） | 十名英雄均以 300 金币出生，玩家通过购买指令买到 250 金币的草鞋，余 50。 |
+
+§一记录修改前六局，§三记录修改后相同种子与输入的六局及一局 demo。303/walk 中有 12 次按点名归类的撤塔启动，记录到的点名撤出为 0；该局 31 次实际撤出均来自无兵或低兵血。303/demo 另有 1 次点名撤出。当前记录能区分启动与越线，无法据此判明每次未越线的原因。
+
+最终工作区执行 `npm run check` 通过（退出码 0）。PR CI 尚待总管开 PR 后核对 check、logic、browser 三项结果。character-* 全套、visual、帧耗按 CI 验收，视觉基线漂移亦以 CI 为准。
+
+## 五、收尾与待办
+
+本轮将开局金币从 50 修正为 300，并按原版修正撤塔与 E1 的兵线判断、感知与接战反应窗、对线期派守占位、安全治疗时的回城抑制。新增的单文件审计脚本也是十分钟走位回归的依赖，提交时须包含 `scripts/audit-ai-match.mjs`。
+
+三种子 × 挂机/走位的六局均在首波观测段等兵，之后都出现了离开锚点接战、换血、骚扰后归线、撤塔、残血实际后撤、回泉返线、集结、gank 与支援。零输入的十 AI 对局也出现这些行为。是否还给人“一直跟在小兵后边”的观感、接战与拉扯时机是否自然，仍待卫勒实玩验收；非默认难度仅验反应窗与映射。
+
+总管开 PR 后核对三项 CI 结论，再独立复核实局行为。合并且 main 全套 CI 通过后，由总管核对自动部署的线上 SHA，再通知卫勒。

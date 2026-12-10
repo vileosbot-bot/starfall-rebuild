@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World, MAP } from '../dist/sim.js';
+import { auditMatch } from '../scripts/audit-ai-match.mjs';
 
 const advance = (w, seconds) => { for (let i = 0; i < seconds * 20; i++) w.step(.05); };
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -83,6 +84,7 @@ test('flee lock lasts 1.4s and shaken raises the poke threshold for four seconds
   const { w, h } = scene(), e = w.entities.find(e => e.type === 'hero' && e.team === 'red');
   Object.assign(h, { x: 0, y: 0, hp: .1 * h.maxHp, flashCooldown: 90 });
   Object.assign(e, { x: 2, y: 0 }); e.visibleTo.blue = true; w._buildGrid();
+  h._seen = new Map([[e.id,-1]]);
   w._thinkHero(h, 'normal'); assert.equal(h._fleeUntil, 1.4); h.hp = h.maxHp;
   e.hp = 1; w.time = 1.39; w._thinkHero(h, 'normal'); assert.equal(h.targetId, null);
   w.time = 1.41; h._respectUntil = 0; w._thinkHero(h, 'normal'); assert.equal(h.targetId, e.id);
@@ -102,6 +104,7 @@ test('fountain departure needs both 92% health and 80% mana', () => {
 test('team phases, loss of two heroes and six-second threat assignment', () => {
   const { w, t } = scene(), enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red');
   const own = w.entities.find(e => e.type === 'tower' && e.team === 'blue' && e.lane === 'mid' && e.tier === 1);
+  Object.assign(w.player, MAP.fountains.blue); // Leave mid unoccupied for the six-second assignment.
   Object.assign(enemy, { x: own.x + 5, y: own.y }); enemy.visibleTo.blue = true;
   for (const [time, phase] of [[269,'lane'],[270,'mid'],[570,'late']]) {
     w.time = time; w._teamTick(); assert.equal(w._teams.blue.phase, phase);
@@ -170,7 +173,7 @@ test('two tankers permit the alternative dive only with 1.8 advantage and over h
   assert.equal(w._diveOk(h, enemy, t, 1.8, profile), true);
 });
 
-test('respect persists after danger clears and blocks fighting until expiry', () => {
+test('respect persists but permits a kill window or retaliation before expiry', () => {
   const { w, h } = scene();
   const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red');
   Object.assign(h, { x: 0, y: 0 });
@@ -181,7 +184,14 @@ test('respect persists after danger clears and blocks fighting until expiry', ()
   Object.assign(enemy, { hp: 1, ad: 1 });
   const safe = w._sense(h, { reaction: 0 });
   assert.ok(safe.adv > 1.2);
-  assert.equal(w._combat(h, safe, { aggression: 1, dive: true }), undefined);
+  assert.equal(w._combat(h, safe, { aggression: 1, dive: true }), enemy);
+  enemy.hp = enemy.maxHp;
+  const trading = { foes: [enemy], friends: [], adv: 1.10 };
+  assert.equal(w._combat(h,trading,{ aggression: 1, dive: true }), undefined);
+  enemy.targetId = h.id;
+  assert.equal(w._combat(h,trading,{ aggression: 1, dive: true }), enemy);
+  assert.equal(h._trading,true);
+  enemy.targetId = null;
   w.time = 1.6;
   assert.equal(w._combat(h, safe, { aggression: 1, dive: true }), enemy);
 });
@@ -286,4 +296,115 @@ test('teams remember a two-hero tower threat, expire it and advance phases on to
   w.time = 189; w._teamTick(); assert.equal(brain.phase,'mid');
   towers.slice(1,5).forEach(e => { e.alive = false; });
   w.time = 456; w._teamTick(); assert.equal(brain.phase,'late');
+});
+
+test('all ten heroes spawn with 300 gold and the player can buy opening boots', () => {
+  const w = new World();
+  const heroes = w.entities.filter(e => e.type === 'hero');
+  assert.equal(heroes.length, 10);
+  for (const hero of heroes) assert.equal(hero.gold, 300);
+  assert.ok(w.command({ type: 'purchase', itemId: 'boots' }).ok);
+  assert.deepEqual(w.player.items, ['boots']);
+  assert.equal(w.player.gold, 50);
+});
+
+test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
+  const { seconds, bots, orders, openingTravel, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
+  assert.equal(bots, 9);
+  assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
+  assert.equal(openingTravel, 0);
+  assert.ok(waveSamples > 0 && maxWaveLead === 0);
+  assert.ok(events.advantagePushOrders > 0);
+  assert.equal(events.wrongTeamOrder ?? 0,0);
+  assert.ok(events.exitEmpty > 0 && events.exitLow > 0, 'leave the tower by range + 3');
+  assert.ok(events.atAnchor > 0 && events.resumeLane > 0, 'settle and resume lane after harassment');
+  assert.ok(events.engage > 0 && events.trade > 0, 'take fights away from the lane anchor');
+  assert.ok(events.retreated > 0 && events.recallHome > 0 && events.backToLane > 0);
+  assert.ok(events.epic_abyss_drake > 0 && events.abyss_drake > 0, 'assign and attack the drake');
+});
+
+test('tower cover only counts living tankers within the hero perception radius', () => {
+  const { w, h, t } = scene();
+  Object.assign(h, { x: t.x - t.range, y: t.y });
+  w._spawnMinion({ x: h.x+14.01, y: t.y, team: h.team, lane: 'mid', variant: 'melee' });
+  const m = w.entities.at(-1);
+  w._buildGrid();
+  assert.equal(w._towerCover(h,t).tankers, 0);
+  m.x = h.x+14;
+  assert.equal(w._towerCover(h,t).tankHp, m.hp);
+});
+
+test('E1 anchor requires over 450 local tanker HP, remote anchors use lane pressure', () => {
+  const { w,h,t } = scene();
+  w._teamTick(); w.wave = 2;
+  const state = { ...w._teams.blue.lanes.mid, atFoeStruct: true };
+  state.allyFront = state.foeP+4;
+  const sense = { foes: [], close: [], adv: 2, foeStruct: t };
+  w._spawnMinion({ x: t.x-2, y: t.y, team: h.team, lane: 'mid', variant: 'melee' });
+  const m = w.entities.at(-1); w._buildGrid();
+  const anchor = () => {
+    h._anchorLane = null;
+    w._laneAnchor(h,state,'lane',sense,{ harass: .55 });
+    return h._anchorP;
+  };
+  m.hp = 450;
+  assert.equal(anchor(),state.foeP-t.range-2);
+  m.hp++;
+  assert.ok(anchor() > state.foeP-t.range-2);
+  sense.foeStruct = null; m.hp = 1;
+  assert.ok(anchor() > state.foeP-t.range-2);
+  state.atFoeStruct = false;
+  assert.equal(anchor(),state.foeP-t.range-2);
+});
+
+test('lane assignment counts an allied laner within 24 even under enemy tower cover', () => {
+  const {w,h,t} = scene();
+  w._teamTick();
+  const own = w._teams.blue.lanes.mid.own;
+  Object.assign(h,{ x: own.x+21, y: own.y });
+  Object.assign(t,{ x: h.x+2, y: h.y });
+  const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red');
+  Object.assign(enemy,{ x: own.x+4, y: own.y }); enemy.visibleTo.blue = true;
+  w.time = 60; w._buildGrid(); w._teamTick();
+  assert.ok(w._teams.blue.lanes.mid.threat >= 2);
+  assert.ok(w._covering(h,h));
+  assert.equal(w.entities.some(e => e.team === 'blue' && e._defendLane === 'mid'),false);
+  h.x = own.x+25; w.time += .8; w._teamTick();
+  assert.ok(w.entities.some(e => e.team === 'blue' && e._defendLane === 'mid'));
+});
+
+test('a safe low-mana hero can stay when heal is ready, then recall when it is unavailable', () => {
+  const {w,h} = scene();
+  Object.assign(h,{ x: 0, y: 0, hp: .7*h.maxHp, mp: .1*h.maxMp });
+  w._buildGrid(); w._thinkHero(h,'normal');
+  assert.equal(h.recallTimer,0);
+  h.healCooldown = 10; w._thinkHero(h,'normal');
+  assert.equal(h.recallTimer,5);
+});
+
+test('drake call needs two healthy allies averaging level five and waits for the higher-HP opener', () => {
+  const w = new World({demo:true, noBots:true, noSpawns:true});
+  const camp = w._camps.find(c => c.variant === 'abyss_drake');
+  w._spawnCamp(camp);
+  const dragon = w.getEntity(camp.members[0]);
+  const heroes = w.entities.filter(e => e.type === 'hero' && e.team === 'blue').slice(0,2);
+  const [a,b] = heroes;
+  for (const h of heroes) Object.assign(h,{x:camp.x+2,y:camp.y,level:4});
+  b.level = 5;
+  w.time = 140; w._teamTick();
+  const brain = w._teams.blue;
+  const evaluate = roster => {
+    w.time += 5;
+    w._refreshEpic(brain,roster,[],1,{teamwork:.7});
+  };
+  evaluate(heroes);
+  assert.ok(!brain.epic);
+  b.level = 6;
+  evaluate([a]); assert.ok(!brain.epic);
+  evaluate(heroes); assert.equal(brain.epic,dragon);
+  a.hp = a.maxHp*.6; b.hp = b.maxHp;
+  assert.ok(a.hp < b.hp);
+  a._task = b._task = 'epic'; w._buildGrid();
+  w._thinkHero(a,'normal'); assert.equal(a.targetId,null);
+  w._thinkHero(b,'normal'); assert.equal(b.targetId,dragon.id);
 });
