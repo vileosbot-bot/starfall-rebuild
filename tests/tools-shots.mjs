@@ -29,7 +29,8 @@ try {
   await shot('10-phone-squarish', { view: { width: 720, height: 680, touch: true }, start: { heroId: 'fighter', seconds: 2 } });
   await shot('11-canvas2d-fallback', { view: { query: '?renderer=2d' }, start: { heroId: 'fighter', seconds: 2 } });
   for (const mode of ['3d','2d']) {
-    await shot('r29-minions-'+mode,{view:{query:mode==='2d'?'?renderer=2d':''},
+    const rounds = want.has('r29-minions-'+mode) ? ['r29','r31'] : ['r31'];
+    for (const round of rounds) await shot(round+'-minions-'+mode,{view:{query:mode==='2d'?'?renderer=2d':''},
       start:{heroId:'mage'},pre:page=>page.evaluate(() => {
         const app=window.__starfall,w=app.world;
         Object.assign(w.player,{x:0,y:2.7});
@@ -39,6 +40,25 @@ try {
             w.entities.at(-1).facing=team==='blue' ? .92 : 2.25;
           });
         }
+        app.advance(0,2);
+      })});
+    await shot('r31-monsters-'+mode,{view:{query:mode==='2d'?'?renderer=2d':''},
+      start:{heroId:'mage'},pre:page=>page.evaluate(() => {
+        const app=window.__starfall,w=app.world;
+        Object.assign(w.player,{x:0,y:2.7});
+        const camps=[
+          ['abyss_drake',-8,3], ['frost_golem',-2.5,-1.5],
+          ['ember_golem',2.5,-1.5], ['star_colossus',8,3],
+          ['mossback',-3,5], ['glimwing',3,5],
+        ];
+        const eventCount=w.events.length;
+        for (const [variant,x,y] of camps) {
+          const camp=w._camps.find(c=>c.variant===variant);
+          w._spawnCamp({...camp,x,y,count:1,members:[]});
+          w.entities.at(-1).facing=.55;
+        }
+        // The staged spawns happen together; keep their banners off the lineup.
+        w.events.length=eventCount;
         app.advance(0,2);
       })});
   }
