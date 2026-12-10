@@ -3,7 +3,22 @@
 // pointerIds. The joystick must keep its finger while other fingers tap the buttons.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { World } from '../dist/sim.js';
 import { serveDist, launch, openGame } from './browser-harness.mjs';
+
+test('flash from behind an ally snaps a blocked destination to the nearby legal node', () => {
+  const w = new World({ heroId: 'fighter', seed: 1122 }), h = w.player;
+  const core = w.entities.find(e => e.type === 'core' && e.team === h.team);
+  for (let i = 0; i < 15; i++) w.step(1/30);
+  w.input = { x: Math.SQRT1_2, y: -Math.SQRT1_2 };
+  for (let i = 0; i < 26; i++) w.step(1/30);
+  const aimX = h.x + 5*w.input.x, aimY = h.y + 5*w.input.y;
+  assert.ok(Math.hypot(aimX-core.x, aimY-core.y) < h.radius + core.radius);
+  assert.ok(w.command({ type: 'flash' }).ok);
+  // The two nearest clear grid nodes are mirror images. Direct input favors x on a tie.
+  assert.deepEqual([h.x, h.y], [-48.75, 50]);
+  assert.ok(Math.hypot(h.x-core.x, h.y-core.y) >= h.radius + core.radius);
+});
 
 test('multi-touch: joystick held + skill/flash/heal/recall taps work together', async t => {
   const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
@@ -27,7 +42,15 @@ test('multi-touch: joystick held + skill/flash/heal/recall taps work together', 
     await page.evaluate(async () => {
       await window.__starfall.start({ heroId: 'fighter', seed: 1122 });
       const w = window.__starfall.world, original = w.command.bind(w); window.__cmds = [];
-      w.command = c => { const r = original(c); window.__cmds.push(`${c.type}${c.slot ?? ''}:${r.ok ? 'ok' : 'no'}`); return r; };
+      // Keep the held-stick, full-range flash on the open mid lane.
+      Object.assign(w.player, { x: -8, y: 8 });
+      w.command = c => {
+        const { x, y } = w.player;
+        const r = original(c);
+        if (c.type === 'flash' && r.ok) window.__jump = { x: w.player.x - x, y: w.player.y - y };
+        window.__cmds.push(`${c.type}${c.slot ?? ''}:${r.ok ? 'ok' : 'no'}`);
+        return r;
+      };
     });
     // touch-action must be none on every touch control so the browser never steals the gesture
     const actions = await page.evaluate(() => ['#joystick', '#flash', '#heal', '#recall', '#attack-button', '.sk-skill[data-skill="0"]', '#battlefield', '#minimap'].map(s => getComputedStyle(document.querySelector(s)).touchAction));
@@ -44,14 +67,13 @@ test('multi-touch: joystick held + skill/flash/heal/recall taps work together', 
     assert.match(held.knob, /translate\((?!0(\.0)?px,0(\.0)?px)/, 'knob is offset');
 
     // 2. finger B taps Flash while A is still down: it must fire at once, along the held direction
-    const flashBefore = await state();
     await tap(B, await centre('#flash'));
     const flashed = await state();
     assert.ok(flashed.flash > 100, `flash went on cooldown (${flashed.flash})`);
     assert.ok(flashed.cmds.includes('flash:ok'));
-    const jump = Math.hypot(flashed.x - flashBefore.x, flashed.y - flashBefore.y);
-    assert.ok(jump > 3.5, `flash displaced the hero by ${jump.toFixed(2)}`);
-    assert.ok(flashed.x > flashBefore.x && flashed.y < flashBefore.y, 'flash followed the joystick direction');
+    const jump = await page.evaluate(() => window.__jump);
+    assert.ok(Math.abs(Math.hypot(jump.x, jump.y) - 5) < 1e-8, 'flash travels its full range');
+    assert.ok(jump.x > 0 && jump.y < 0, 'flash followed the joystick direction');
     assert.equal(flashed.stick, held.stick, 'joystick kept its pointer during the tap');
     await waitSim(.4);
     const afterFlash = await state();

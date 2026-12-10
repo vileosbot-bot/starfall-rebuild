@@ -2948,81 +2948,89 @@ export class World {
     const gale = e.heroId === 'marksman' && e._passiveUntil > this.time && e._passiveStacks >= 5 ? .1 : 0;
     return e.speed * (1 - slow) * (1 + haste + gale);
   }
-  // Clip a walking segment at first contact. A unit spawned inside another
-  // body may still move outward. Dashes keep their own hit/landing rules.
-  _bodyContact(e, dx, dy) {
-    const lengthSq = dx * dx + dy * dy;
-    let fraction = 1, blocker = null;
-    for (const b of this.entities) {
-      if (b === e || !hasBody(b)) continue;
-      const r = (e.radius + b.radius) * BODY_SCALE;
-      const x = e.x - b.x, y = e.y - b.y;
-      if (Math.abs(x) > r + Math.abs(dx) || Math.abs(y) > r + Math.abs(dy)) continue;
-      const approach = -(x * dx + y * dy);
-      if (approach <= 0) continue;
-      const gap = x*x + y*y - r*r;
-      const disc = approach*approach - lengthSq*gap;
-      if (disc <= 0) continue;
-      const at = Math.max(0, gap / (approach + Math.sqrt(disc)));
-      if (at < fraction) { fraction = at; blocker = b; }
-    }
-    return { fraction, blocker };
-  }
   _offset(e, dx, dy) {
     const end = { x: e.x + dx, y: e.y + dy };
     if (!terrainFree(end.x, end.y, Math.min(.72, e.radius)) ||
         !structuresClear(e, end, e.radius, this._buildings)) return false;
     e.x = end.x; e.y = end.y; return true;
   }
-  _walk(e, dx, dy, steer) {
-    const { fraction, blocker } = this._bodyContact(e, dx, dy);
-    // null signals a static obstacle, for the joystick's axis fallback.
-    if (!this._offset(e, dx*fraction, dy*fraction)) return null;
-    if (!blocker) return true;
-    // Slide along the contact tangent, keeping the current lane waypoint.
-    const nx = e.x - blocker.x, ny = e.y - blocker.y, d = Math.hypot(nx, ny);
-    if (d < 1e-8) return false;
-    const tx = -ny/d, ty = nx/d;
-    let slide = dx*tx + dy*ty;
-    if (steer && e.moveTarget && distance(e.moveTarget, blocker) > (e.radius + blocker.radius)*BODY_SCALE) {
-      const stride = Math.hypot(dx, dy);
-      if (Math.abs(slide) < stride*.65) slide = (slide < -1e-8 ? -1 : 1)*stride*.65;
+  _walk(e, dx, dy, direct = false) {
+    if (this._offset(e, dx, dy)) return true;
+    // Project onto the static obstacle tangent. Every fallback uses the
+    // same clearance checks; only a full step can consume a path waypoint.
+    const end = { x: e.x + dx, y: e.y + dy };
+    const building = blockingStructure(e, end, e.radius, this._buildings);
+    let tx = 0, ty = 0;
+    if (building) {
+      tx = building.y - e.y; ty = e.x - building.x;
+    } else {
+      let nearest = Math.min(.72, e.radius);
+      for (const { wall, left, right, top, bottom } of wallBounds) {
+        if (end.x + nearest < left || end.x - nearest > right ||
+            end.y + nearest < top || end.y - nearest > bottom) continue;
+        for (let i = 0; i < wall.length; i++) {
+          const a = wall[i], b = wall[(i + 1) % wall.length];
+          const gap = segmentDistance(end, a, b);
+          if (gap >= nearest) continue;
+          nearest = gap; tx = b.x - a.x; ty = b.y - a.y;
+        }
+      }
     }
-    slide *= 1 - fraction;
-    if (Math.abs(slide) > 1e-8) {
-      const scale = this._bodyContact(e, tx*slide, ty*slide).fraction;
-      this._offset(e, tx*slide*scale, ty*slide*scale);
+    if (direct && building && dx && dy) {
+      if (this._offset(e, dx, 0) || this._offset(e, 0, dy)) return false;
+      // A centred diagonal stick still steers around a round structure.
+      const length = Math.hypot(tx, ty);
+      if (length) {
+        const along = dx*tx + dy*ty;
+        const side = Math.abs(along) > 1e-8*length ? Math.sign(along) : Math.sign(dx*tx);
+        const stride = side*Math.hypot(dx, dy)/length;
+        this._offset(e, tx*stride, ty*stride);
+      }
+      return false;
     }
+    const lengthSq = tx*tx + ty*ty;
+    const along = lengthSq && (dx*tx + dy*ty) / lengthSq;
+    if (Math.abs(along) > 1e-9 && this._offset(e, tx*along, ty*along)) return false;
+    if (dx && dy && !this._offset(e, dx, 0)) this._offset(e, 0, dy);
     return false;
   }
   _separateBodies() {
-    const bodies = this.entities.filter(hasBody);
-    // Sweep along x. Repeat only when a spawn, landing or pull left overlap.
-    const largest = bodies.reduce((r, e) => Math.max(r, e.radius), 0);
-    for (let pass = 0; pass < 12; pass++) {
-      bodies.sort((a, b) => a.x - b.x || a.id - b.id);
-      let moved = false;
-      for (let i = 0; i < bodies.length; i++) {
-        const a = bodies[i];
-        for (let j = i+1; j < bodies.length; j++) {
-          const b = bodies[j], dx = a.x-b.x, dy = a.y-b.y;
-          if (-dx > (a.radius+largest)*BODY_SCALE) break;
-          const r = (a.radius+b.radius)*BODY_SCALE;
-          if (dx*dx+dy*dy >= (r-1e-7)**2) continue;
-          const wa = bodyWeight(a), wb = bodyWeight(b);
-          if (!wa && !wb) continue;
-          const d = Math.hypot(dx, dy), overlap = r-d;
-          const angle = Math.min(a.id,b.id)*2.399963 + Math.max(a.id,b.id);
-          const nx = d ? dx/d : Math.cos(angle), ny = d ? dy/d : Math.sin(angle);
-          const share = !wa ? 0 : !wb ? 1 : wb/(wa+wb);
-          const first = share > 0 && this._offset(a, nx*overlap*share, ny*overlap*share);
-          const rest = first ? 1-share : 1;
-          const second = wb && rest > 0 && this._offset(b, -nx*overlap*rest, -ny*overlap*rest);
-          if (!second && wa && rest > 0 && this._offset(a, nx*overlap*rest, ny*overlap*rest)) moved = true;
-          if (first || second) moved = true;
+    const bodies = this.entities.filter(hasBody).sort((a, b) => a.x - b.x || a.id - b.id);
+    let largest = 0;
+    for (const e of bodies) {
+      e._pushX = 0; e._pushY = 0;
+      largest = Math.max(largest, e.radius);
+    }
+    for (let i = 0; i < bodies.length; i++) {
+      const first = bodies[i];
+      for (let j = i + 1; j < bodies.length; j++) {
+        const second = bodies[j];
+        if (second.x - first.x >= (first.radius + largest)*BODY_SCALE) break;
+        const a = first.id < second.id ? first : second;
+        const b = a === first ? second : first;
+        let dx = a.x - b.x, dy = a.y - b.y;
+        const contact = (a.radius + b.radius)*BODY_SCALE, squared = dx*dx + dy*dy;
+        if (squared >= contact*contact) continue;
+        const wa = bodyWeight(a), wb = bodyWeight(b);
+        if (!wa && !wb) continue;
+        let dist = Math.sqrt(squared);
+        if (dist < 1e-4) {
+          const angle = (a.id*2.399963 + b.id) % (2*Math.PI);
+          dx = Math.cos(angle); dy = Math.sin(angle); dist = 1;
         }
+        const scale = (contact - dist)*.5 / dist;
+        const shareA = !wa ? 0 : !wb ? 1 : wb/(wa+wb);
+        const shareB = !wb ? 0 : !wa ? 1 : wa/(wa+wb);
+        a._pushX += dx*scale*shareA; a._pushY += dy*scale*shareA;
+        b._pushX -= dx*scale*shareB; b._pushY -= dy*scale*shareB;
       }
-      if (!moved) break;
+    }
+    for (const e of bodies) {
+      const dx = e._pushX, dy = e._pushY;
+      if (!dx && !dy) continue;
+      e._pushX = 0; e._pushY = 0;
+      const scale = Math.min(1, .12 / Math.hypot(dx, dy));
+      this._walk(e, dx*scale, dy*scale);
     }
   }
   _move(e, dt) {
@@ -3033,10 +3041,10 @@ export class World {
     const speed = this._moveSpeed(e);
     const step = speed * dt;
     const next = dist <= step + .08 ? goal : { x: e.x + dx / dist * step, y: e.y + dy / dist * step };
-    if (!structuresClear(e, next, e.radius, this._buildings)) { this._stop(e); return; }
     const startX = e.x, startY = e.y;
-    const arrived = this._walk(e, next.x-e.x, next.y-e.y, true);
+    const arrived = this._walk(e, next.x-e.x, next.y-e.y);
     e.facing = Math.atan2(dy, dx); e.moving = e.x !== startX || e.y !== startY;
+    if (!arrived && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
     if (arrived && dist <= step + .08) {
       e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e);
     }
@@ -3046,21 +3054,7 @@ export class World {
     const scale = this._moveSpeed(e)*dt / Math.max(1, len);
     const dx = x*scale, dy = y*scale;
     const startX = e.x, startY = e.y;
-    if (this._walk(e, dx, dy, false) === null && dx && dy) {
-      if (this._walk(e, dx, 0, false) === null && this._walk(e, 0, dy, false) === null) {
-        // Both axis steps can point inside a round building. Follow its rim
-        // with the stick; on a centred approach keep the x-first preference.
-        const b = blockingStructure(e, { x: e.x + dx, y: e.y + dy }, e.radius, this._buildings);
-        const radius = b && distance(e, b);
-        if (radius > 0) {
-          const tx = (b.y - e.y) / radius, ty = (e.x - b.x) / radius;
-          const along = dx * tx + dy * ty;
-          const side = Math.abs(along) > 1e-8 ? Math.sign(along) : Math.sign(dx * tx);
-          const stride = side * Math.hypot(dx, dy);
-          this._walk(e, tx * stride, ty * stride, false);
-        }
-      }
-    }
+    this._walk(e, dx, dy, true);
     e.facing = Math.atan2(y, x); e.moving = e.x !== startX || e.y !== startY;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
@@ -3163,18 +3157,17 @@ export class World {
     const desired = { x, y }, radius = Math.min(h.radius, .7);
     if (terrainFree(x, y, radius) && structuresClear(desired, desired, h.radius, this._buildings)) return desired;
 
-    // Include the straight-line landing, then look for a closer walkable node
-    // beside the obstructed endpoint. Never exceed range or move backwards.
-    const along = this._dashEnd(h, x, y, 5, true);
-    let best = distance(along, h) > .001 ? along : null;
-    let bestError = best ? distance(best, desired) : Infinity;
+    // Flash snaps a blocked destination to the nearest legal navigation node.
+    let best = null, bestError = Infinity;
     const grid = getNavigation(), forwardX = Math.cos(angle), forwardY = Math.sin(angle);
     const firstX = grid.origin + Math.ceil((h.x - 5 - grid.origin) / grid.cell) * grid.cell;
     const firstY = grid.origin + Math.ceil((h.y - 5 - grid.origin) / grid.cell) * grid.cell;
     for (let px = firstX; px <= h.x + 5; px += grid.cell) {
       for (let py = firstY; py <= h.y + 5; py += grid.cell) {
         const dx = px - h.x, dy = py - h.y, error = Math.hypot(px - x, py - y);
-        if (error >= bestError || dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
+        // On an exact tie, favor progress along x, like the joystick axis fallback.
+        if (error > bestError || (error === bestError && (px - best.x) * forwardX <= 0)) continue;
+        if (dx * forwardX + dy * forwardY <= 1e-6 || Math.hypot(dx, dy) > 5) continue;
         if (terrainFree(px, py, radius) && structuresClear({ x: px, y: py }, { x: px, y: py }, h.radius, this._buildings)) { best = { x: px, y: py }; bestError = error; }
       }
     }

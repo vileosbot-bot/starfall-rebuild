@@ -255,7 +255,12 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
   assert.ok(rangedApproaches >= 5 && rangedStops/rangedApproaches > .75, 'ranged farmers stop at attack range');
   assert.ok(retreats > 0, 'low-health heroes move toward safety');
   assert.ok(pokers.size >= 2 && releases >= 2, 'multiple heroes harass and then release their targets');
-  assert.ok(kites > 0 && new Set(styles.map(s => s[2])).size >= 3, 'ranged kiting and distinct action sequences occur');
+  assert.ok(kites > 0, 'ranged heroes kite in combat');
+  for (const h of heroes) {
+    const actions = records.get(h).actions;
+    assert.ok(actions.has('farm') && actions.has('trade'), h.heroId + ' farms and trades');
+    if (actions.has('kite')) assert.ok(h.range >= 4, h.heroId + ' needs ranged attacks to kite');
+  }
 });
 
 test('same-lane anchor follows 35% of a small wave change and yields space to a ranged harasser', () => {
@@ -309,10 +314,10 @@ test('all ten heroes spawn with 300 gold and the player can buy opening boots', 
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  const { seconds, bots, orders, openingTravel, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
-  assert.equal(openingTravel, 0);
+  assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');
   assert.ok(waveSamples > 0 && maxWaveLead === 0);
   assert.ok(events.advantagePushOrders > 0);
   assert.equal(events.wrongTeamOrder ?? 0,0);
