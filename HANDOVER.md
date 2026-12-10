@@ -1,8 +1,9 @@
-# 星陨 R27 工人 6 终版交接 · 2026-12-09 23:42:01 UTC
-状态：工人交付完成，polish-r27 / b5a427b，请求 starfall-polish-r27-handover-20261210-0720。
-已完成：核对三处渲染改动、12 个原版偏移、英雄展示入口及专项测试；双端共用模型、比例、动作、枢轴。
-已完成：将含三项 Chromium 实绘用例的两个角色测试文件分入已有 browser 任务。本地 npm run check 通过（14 个文件，退出码 0）。
-报告：REPORT.md 五节已填写；§四记有本地结果和 CI 待验状态，§五列明总管接手事项。
-下一步：总管提交时带上未跟踪的 tests/character-field-units.test.mjs 以及 .github/workflows/ci.yml 的分组调整，开 PR 后记录 check、logic、browser 结果及运行链接。
-关键数字：10 类、14 个外观、42 组投影；visual 沿用原阈值和五张基线。漂移待 CI 定性。
+# 第 28 轮返工 · 第 3 位工人 · 2026-12-10 03:50 UTC
+状态：工作树返工与本地验收完成。
+已完成：dist/sim.js 增加摇杆双分轴受建筑阻挡时的切向步；tests/unit-collision.test.mjs 增加泉水射手身后闪现绕水晶用例。
+已完成：对照确认角色站位及小地图标记变化，按原场景顺序只更新 tests/visual-baseline/dead.png，其余四张哈希一致。
+报告：REPORT.md 第 28 轮返工节已完成；§四已列 PR #53、run 48453832689 和首次 CI 三项结论。
+验证：check 通过；unit-collision 5/5；touch 多点用例通过，整文件进程在 HUD 项期间收到 SIGTERM，单跑 HUD 通过；死亡场景新会话复验 mean=0、bad=0。
+关键数字：种子 1122，旧触控闪现后 Δx=0，修后 0.4 秒重放 Δx=2.065，阈值 >0.4。本机未复现旧死亡基线在 CI 上的 5.33%。
+下一步：总管提交并推送 polish-r28，核对新 PR CI 的 check、logic、browser。已知首次 CI 为 check 成功、logic 成功、browser 79/81。
 DONE

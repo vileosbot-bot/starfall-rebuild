@@ -2599,24 +2599,42 @@ function segmentDistance(p, a, b) {
   const t = den ? clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / den, 0, 1) : 0;
   return Math.hypot(p.x - a.x - dx * t, p.y - a.y - dy * t);
 }
+const wallBounds = MAP.walls.map(wall => ({
+  wall, left: Math.min(...wall.map(p => p.x)), right: Math.max(...wall.map(p => p.x)),
+  top: Math.min(...wall.map(p => p.y)), bottom: Math.max(...wall.map(p => p.y))
+}));
 function terrainFree(x, y, r = .58) {
   if (Math.abs(x) > MAP.bound - r || Math.abs(y) > MAP.bound - r) return false;
   const p = { x, y };
-  for (const wall of MAP.walls) {
+  for (const { wall, left, right, top, bottom } of wallBounds) {
+    if (x+r < left || x-r > right || y+r < top || y-r > bottom) continue;
     if (contains(p, wall)) return false;
     for (let i = 0; i < wall.length; i++) if (segmentDistance(p, wall[i], wall[(i + 1) % wall.length]) < r) return false;
   }
   return true;
 }
-function structuresClear(a, b, radius, buildings) {
+// Original hW uses 85% of the combat radius for mobile body contact.
+const BODY_SCALE = .85;
+function hasBody(e) {
+  return e.alive && e.type !== 'tower' && e.type !== 'core' && !e._roll;
+}
+function bodyWeight(e) {
+  if (e.type === 'hero') return 2;
+  if (e.type === 'minion') return e.variant === 'siege' || e.variant === 'super' ? 2 : 1;
+  return e.variant === 'abyss_drake' || e.variant === 'star_colossus' ? 0 : 3;
+}
+function blockingStructure(a, b, radius, buildings) {
   for (const tower of buildings) {
     if (!tower.alive) continue;
     const r = radius + tower.radius;
     if (tower.x + r < Math.min(a.x, b.x) || tower.x - r > Math.max(a.x, b.x) ||
         tower.y + r < Math.min(a.y, b.y) || tower.y - r > Math.max(a.y, b.y)) continue;
-    if (segmentDistance(tower, a, b) < r) return false;
+    if (segmentDistance(tower, a, b) < r) return tower;
   }
-  return true;
+  return null;
+}
+function structuresClear(a, b, radius, buildings) {
+  return !blockingStructure(a, b, radius, buildings);
 }
 function clearLine(a, b, r, buildings, bodyRadius) {
   if (!structuresClear(a, b, bodyRadius, buildings)) return false;
@@ -2930,6 +2948,83 @@ export class World {
     const gale = e.heroId === 'marksman' && e._passiveUntil > this.time && e._passiveStacks >= 5 ? .1 : 0;
     return e.speed * (1 - slow) * (1 + haste + gale);
   }
+  // Clip a walking segment at first contact. A unit spawned inside another
+  // body may still move outward. Dashes keep their own hit/landing rules.
+  _bodyContact(e, dx, dy) {
+    const lengthSq = dx * dx + dy * dy;
+    let fraction = 1, blocker = null;
+    for (const b of this.entities) {
+      if (b === e || !hasBody(b)) continue;
+      const r = (e.radius + b.radius) * BODY_SCALE;
+      const x = e.x - b.x, y = e.y - b.y;
+      if (Math.abs(x) > r + Math.abs(dx) || Math.abs(y) > r + Math.abs(dy)) continue;
+      const approach = -(x * dx + y * dy);
+      if (approach <= 0) continue;
+      const gap = x*x + y*y - r*r;
+      const disc = approach*approach - lengthSq*gap;
+      if (disc <= 0) continue;
+      const at = Math.max(0, gap / (approach + Math.sqrt(disc)));
+      if (at < fraction) { fraction = at; blocker = b; }
+    }
+    return { fraction, blocker };
+  }
+  _offset(e, dx, dy) {
+    const end = { x: e.x + dx, y: e.y + dy };
+    if (!terrainFree(end.x, end.y, Math.min(.72, e.radius)) ||
+        !structuresClear(e, end, e.radius, this._buildings)) return false;
+    e.x = end.x; e.y = end.y; return true;
+  }
+  _walk(e, dx, dy, steer) {
+    const { fraction, blocker } = this._bodyContact(e, dx, dy);
+    // null signals a static obstacle, for the joystick's axis fallback.
+    if (!this._offset(e, dx*fraction, dy*fraction)) return null;
+    if (!blocker) return true;
+    // Slide along the contact tangent, keeping the current lane waypoint.
+    const nx = e.x - blocker.x, ny = e.y - blocker.y, d = Math.hypot(nx, ny);
+    if (d < 1e-8) return false;
+    const tx = -ny/d, ty = nx/d;
+    let slide = dx*tx + dy*ty;
+    if (steer && e.moveTarget && distance(e.moveTarget, blocker) > (e.radius + blocker.radius)*BODY_SCALE) {
+      const stride = Math.hypot(dx, dy);
+      if (Math.abs(slide) < stride*.65) slide = (slide < -1e-8 ? -1 : 1)*stride*.65;
+    }
+    slide *= 1 - fraction;
+    if (Math.abs(slide) > 1e-8) {
+      const scale = this._bodyContact(e, tx*slide, ty*slide).fraction;
+      this._offset(e, tx*slide*scale, ty*slide*scale);
+    }
+    return false;
+  }
+  _separateBodies() {
+    const bodies = this.entities.filter(hasBody);
+    // Sweep along x. Repeat only when a spawn, landing or pull left overlap.
+    const largest = bodies.reduce((r, e) => Math.max(r, e.radius), 0);
+    for (let pass = 0; pass < 12; pass++) {
+      bodies.sort((a, b) => a.x - b.x || a.id - b.id);
+      let moved = false;
+      for (let i = 0; i < bodies.length; i++) {
+        const a = bodies[i];
+        for (let j = i+1; j < bodies.length; j++) {
+          const b = bodies[j], dx = a.x-b.x, dy = a.y-b.y;
+          if (-dx > (a.radius+largest)*BODY_SCALE) break;
+          const r = (a.radius+b.radius)*BODY_SCALE;
+          if (dx*dx+dy*dy >= (r-1e-7)**2) continue;
+          const wa = bodyWeight(a), wb = bodyWeight(b);
+          if (!wa && !wb) continue;
+          const d = Math.hypot(dx, dy), overlap = r-d;
+          const angle = Math.min(a.id,b.id)*2.399963 + Math.max(a.id,b.id);
+          const nx = d ? dx/d : Math.cos(angle), ny = d ? dy/d : Math.sin(angle);
+          const share = !wa ? 0 : !wb ? 1 : wb/(wa+wb);
+          const first = share > 0 && this._offset(a, nx*overlap*share, ny*overlap*share);
+          const rest = first ? 1-share : 1;
+          const second = wb && rest > 0 && this._offset(b, -nx*overlap*rest, -ny*overlap*rest);
+          if (!second && wa && rest > 0 && this._offset(a, nx*overlap*rest, ny*overlap*rest)) moved = true;
+          if (first || second) moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  }
   _move(e, dt) {
     if (!e.moveTarget || e.stunTimer > 0 || e.recallTimer > 0 || e._castingUntil > this.time) return;
     let goal = e._path[e._pathIndex];
@@ -2939,17 +3034,34 @@ export class World {
     const step = speed * dt;
     const next = dist <= step + .08 ? goal : { x: e.x + dx / dist * step, y: e.y + dy / dist * step };
     if (!structuresClear(e, next, e.radius, this._buildings)) { this._stop(e); return; }
-    if (dist <= step + .08) { e.x = goal.x; e.y = goal.y; e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e); }
-    else { e.x += dx / dist * step; e.y += dy / dist * step; e.facing = Math.atan2(dy, dx); e.moving = true; }
+    const startX = e.x, startY = e.y;
+    const arrived = this._walk(e, next.x-e.x, next.y-e.y, true);
+    e.facing = Math.atan2(dy, dx); e.moving = e.x !== startX || e.y !== startY;
+    if (arrived && dist <= step + .08) {
+      e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e);
+    }
   }
   _directMove(e, x, y, dt) {
     const len = Math.hypot(x, y); if (!len) return;
-    const speed = this._moveSpeed(e);
-    const dx = x / Math.max(1, len) * speed * dt, dy = y / Math.max(1, len) * speed * dt, r = Math.min(.72, e.radius);
-    if (terrainFree(e.x + dx, e.y + dy, r) && structuresClear(e, { x: e.x + dx, y: e.y + dy }, e.radius, this._buildings)) { e.x += dx; e.y += dy; }
-    else if (terrainFree(e.x + dx, e.y, r) && structuresClear(e, { x: e.x + dx, y: e.y }, e.radius, this._buildings)) e.x += dx;
-    else if (terrainFree(e.x, e.y + dy, r) && structuresClear(e, { x: e.x, y: e.y + dy }, e.radius, this._buildings)) e.y += dy;
-    e.facing = Math.atan2(y, x); e.moving = true;
+    const scale = this._moveSpeed(e)*dt / Math.max(1, len);
+    const dx = x*scale, dy = y*scale;
+    const startX = e.x, startY = e.y;
+    if (this._walk(e, dx, dy, false) === null && dx && dy) {
+      if (this._walk(e, dx, 0, false) === null && this._walk(e, 0, dy, false) === null) {
+        // Both axis steps can point inside a round building. Follow its rim
+        // with the stick; on a centred approach keep the x-first preference.
+        const b = blockingStructure(e, { x: e.x + dx, y: e.y + dy }, e.radius, this._buildings);
+        const radius = b && distance(e, b);
+        if (radius > 0) {
+          const tx = (b.y - e.y) / radius, ty = (e.x - b.x) / radius;
+          const along = dx * tx + dy * ty;
+          const side = Math.abs(along) > 1e-8 ? Math.sign(along) : Math.sign(dx * tx);
+          const stride = side * Math.hypot(dx, dy);
+          this._walk(e, tx * stride, ty * stride, false);
+        }
+      }
+    }
+    e.facing = Math.atan2(y, x); e.moving = e.x !== startX || e.y !== startY;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
     const dx = x - e.x, dy = y - e.y, length = Math.hypot(dx, dy);
@@ -4622,6 +4734,7 @@ export class World {
       }
       if (this.winner) break;
     }
+    this._separateBodies();
     this._fountainAt = (this._fountainAt || 0) - dt;
     if (this._fountainAt <= 0) {
       this._fountainAt = .5;
