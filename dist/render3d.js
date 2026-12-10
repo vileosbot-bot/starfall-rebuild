@@ -4,7 +4,7 @@
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, MONSTER_BUILDERS, MONSTER_SCALE, minion, siegeCart, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -1412,7 +1412,7 @@ export function evaluateHeroPose(model, st) {
   return pose;
 }
 
-const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, MINION_SCALE = .62, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
+const HERO_SCALE = 1.12, HERO_HEIGHT = 2.5 * HERO_SCALE, EXTENT = 72, DAIS_R = 5.6, DAIS_H = .28, EDGE = 2.6; // EDGE: the perimeter wall sits this far outside the walkable bound
 const HERO_COLOR = Object.fromEntries(HEROES.map(h => [h.id, h.color]));
 const pt = p => [p.x, p.y];
 function segDist(x, y, a, b) { const dx = b.x - a.x, dy = b.y - a.y, t = clamp(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1); return Math.hypot(x - a.x - dx * t, y - a.y - dy * t); }
@@ -1520,10 +1520,6 @@ class GLBase {
     gl.uniformMatrix4fv(this.meshP.u.uM, false, matrix);
     gl.bindVertexArray(m.vao);
     gl.drawArrays(gl.TRIANGLES, 0, m.count);
-  }
-  _drawJoint(meshObj, body, pivot, rotation, tint, add) {
-    const part = M.pivot(pivot, rotation, this.partMatrix);
-    this._draw(meshObj, M.mul(body, part, part), tint, add);
   }
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
   _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
@@ -1720,44 +1716,13 @@ class GLBase {
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
   _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
     if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline);
-    const P = model.pivots, G = model.meshes, s = model.style || {}, sw = Math.sin(st.walk) * st.move, phase = st.atk;
-    // Hold the fully wound pose, then release quickly through contact.
-    const a = s.hero && phase >= 0 ? (phase < .24 ? phase/.24*.30 : phase < .43 ? .30 : .30+.70*(phase-.43)/.57) : phase;
-    const r = this.bodyMatrix, part = this.partMatrix;
-    if (s.cart) {
-      const rec = a >= 0 ? Math.sin(a * Math.PI) * -.25 : 0; M.mul(root, M.translate(0, 0, rec, part), r);
-      this._draw(G.body, r, tint, add); this._draw(G.wheels, r, tint, add); return 2;
+    const pose = fieldUnitPose(model.variant, st);
+    const body = M.mul(root, M.translate(0, pose.lift || 0, pose.reach || 0, this.partMatrix), this.bodyMatrix);
+    for (const [name, mesh] of Object.entries(model.meshes)) {
+      if (!mesh) continue;
+      const local = fieldPartMatrix(name, model.pivots[name], pose, this.partMatrix);
+      this._draw(mesh, M.mul(body, local, local), tint, add);
     }
-    if (s.beast) {
-      const lunge = a >= 0 ? Math.sin(a * Math.PI) : 0;
-      M.mul(root, M.translate(0, Math.abs(sw) * .05, lunge * .35, part), r);
-      this._draw(G.body, r, tint, add);
-      this._drawJoint(G.head, r, P.head, M.rotX(lunge * .5 + Math.sin(st.t * 2) * .05, part), tint, add);
-      this._drawJoint(G.legFL, r, P.legFL, M.rotX(sw * .7, part), tint, add); this._drawJoint(G.legBR, r, P.legBR, M.rotX(sw * .7, part), tint, add);
-      this._drawJoint(G.legFR, r, P.legFR, M.rotX(-sw * .7, part), tint, add); this._drawJoint(G.legBL, r, P.legBL, M.rotX(-sw * .7, part), tint, add);
-      if (G.wingL) { const f = Math.sin(st.t * 9) * .55 + .15; this._drawJoint(G.wingL, r, P.wingL, M.rotZ(-f, part), tint, add); this._drawJoint(G.wingR, r, P.wingR, M.rotZ(f, part), tint, add); }
-      return model.drawCalls;
-    }
-    let aR = (s.armBase ?? 0) + sw * .22, aL = (s.armLBase ?? 0) - sw * (s.shield ? .15 : .5), twist = 0, bodyLean = st.move * .1;
-    if (s.twoHanded) aL = aR;
-    if (a >= 0) {
-      if (s.hero) bodyLean += -.10*smooth(0,.25,phase)+.37*smooth(.43,.56,phase)-.40*smooth(.56,.73,phase)+.13*smooth(.73,1,phase);
-      const k = (p0, p1, v0, v1) => lerp(v0, v1, smooth(p0, p1, a));
-      if (s.attack === 'swing') { aR = a < .32 ? k(0, .32, aR, -2.75) : a < .62 ? k(.32, .62, -2.75, -.3) : k(.62, 1, -.3, aR); twist = a < .32 ? k(0, .32, 0, -.35) : a < .62 ? k(.32, .62, -.35, .3) : k(.62, 1, .3, 0);  if (s.twoHanded) aL = aR; }
-      else if (s.attack === 'stab') { aR = a < .3 ? k(0, .3, aR, .35) : a < .55 ? k(.3, .55, .35, -1.55) : k(.55, 1, -1.55, aR); if (s.dual) aL = a < .5 ? k(.2, .5, aL, -1.5) : k(.5, 1, -1.5, aL); twist = Math.sin(a * Math.PI) * .25; }
-      else if (s.attack === 'cast') { const up = Math.sin(a * Math.PI); aR = lerp(aR, -2.3, up); aL = lerp(aL, -1.2, up * .5); }
-      else if (s.attack === 'shoot') { aL = lerp(aL, -1.57, smooth(0, .25, a) * (1 - smooth(.8, 1, a))); aR = a < .45 ? k(0, .45, aR, -1.5) : k(.45, 1, -.9, aR); twist = -.5 * Math.sin(a * Math.PI); }
-    }
-    M.mul(root, M.translate(0, Math.abs(sw) * .09 + (st.move < .05 ? Math.sin(st.t * 2.2) * .012 : 0), 0, part), r);
-    M.mul(r, M.rotY(twist, part), r);
-    M.mul(r, M.rotX(bodyLean, part), r);
-    this._draw(G.body, r, tint, add);
-    if (G.head) this._drawJoint(G.head, r, P.head, M.rotX(-bodyLean * .6 + Math.sin(st.walk * 2) * .03 * st.move, part), tint, add);
-    this._drawJoint(G.legL, r, P.legL, M.rotX(sw * .8 - bodyLean, part), tint, add);
-    this._drawJoint(G.legR, r, P.legR, M.rotX(-sw * .8 - bodyLean, part), tint, add);
-    this._drawJoint(G.armL, r, P.armL, M.rotX(aL, part), tint, add);
-    this._drawJoint(G.armR, r, P.armR, M.rotX(aR, part), tint, add);
-    if (G.cape) this._drawJoint(G.cape, r, P.cape, M.rotX(.1 + st.move * .45 + Math.sin(st.t * 3.1 + st.walk * .5) * (.04 + st.move * .06), part), tint, add);
     return model.drawCalls;
   }
   _hero(id, team = 'blue') {
@@ -2561,8 +2526,10 @@ export class Renderer3D extends GLBase {
     }
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
-    else if (e.type === 'minion') { scale = e.variant === 'super' ? .82 : e.variant === 'siege' ? .95 : MINION_SCALE; model = this._model(`minion:${e.variant}:${e.team}`, () => e.variant === 'siege' ? siegeCart(e.team) : minion(e.variant, e.team)); }
-    else { scale = MONSTER_SCALE[e.variant] || 1; model = this._model('monster:' + e.variant, MONSTER_BUILDERS[e.variant] || MONSTER_BUILDERS.mossback); }
+    else {
+      scale = fieldUnitScale(e.type, e.variant);
+      model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+    }
     const vp = isHero ? this.vfx.visualPos(e) : null;
     const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y;
     const airborneLift = isHero && e.alive && e.airborneTimer > 0 ? 4 * AIRBORNE_PEAK_Y * st.airborneProg * (1 - st.airborneProg) : 0;
@@ -3043,7 +3010,7 @@ export class Renderer3D extends GLBase {
     for (const e of units) {
       const st = this.state.get(e.id); if (!e.alive || !st || st.hidden) continue;
       const heroTop = e.type === 'hero' ? (HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT) + .35 : 0;
-      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : 2.3 * (MONSTER_SCALE[e.variant] || 1) + .3;
+      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
       const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
       const sx = Math.round(s.x), sy = Math.round(s.y);
       const frac = e.hp / (e.maxHp || 1), ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';

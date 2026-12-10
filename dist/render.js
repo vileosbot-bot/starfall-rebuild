@@ -1,3 +1,5 @@
+import { buildFieldUnit, fieldUnitScale, fieldUnitPose, fieldPartMatrix } from './models3d.js';
+import { M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -71,6 +73,56 @@ function lanePaths() {
   return Object.fromEntries(Object.keys(defaults).map(key => [key, (paths[key]?.path || paths[key] || defaults[key]).map(point)]));
 }
 
+// Bake small directional sprites on demand so the Canvas fallback can use the actual
+// articulated meshes without a GL context or issuing triangle paths every frame.
+const SPRITE_DENSITY = 24;
+function fieldSprite(model, yaw, pose) {
+  const view = M.chain(M.rotX(Math.atan2(DEPTH, HEIGHT)), M.rotY(yaw),
+    M.translate(0, pose.lift || 0, pose.reach || 0));
+  const parts = [], density = SPRITE_DENSITY;
+  let left=Infinity, right=-Infinity, top=Infinity, bottom=-Infinity;
+  for (const [name, geo] of Object.entries(model.groups)) {
+    if (!geo.count) continue;
+    const local = fieldPartMatrix(name, model.pivots[name], pose, M.ident());
+    const m = M.mul(view,local), vertices = new Float32Array(geo.count*3), b = geo.buf;
+    for (let i=0,j=0; i<geo.n; i+=VERTEX_STRIDE,j+=3) {
+      const x=b[i], y=b[i+1], z=b[i+2];
+      const sx=density*(m[0]*x+m[4]*y+m[8]*z+m[12]);
+      const sy=-density*(m[1]*x+m[5]*y+m[9]*z+m[13]);
+      vertices[j]=sx; vertices[j+1]=sy; vertices[j+2]=m[2]*x+m[6]*y+m[10]*z+m[14];
+      left=Math.min(left,sx); right=Math.max(right,sx); top=Math.min(top,sy); bottom=Math.max(bottom,sy);
+    }
+    parts.push({geo,vertices});
+  }
+  left=Math.floor(left)-1; top=Math.floor(top)-1;
+  const canvas=canvasOf(Math.ceil(right)-left+1, Math.ceil(bottom)-top+1);
+  const ctx=canvas.getContext('2d'), pixels=ctx.createImageData(canvas.width,canvas.height);
+  const depth=new Float32Array(canvas.width*canvas.height).fill(-Infinity);
+  for (const {geo,vertices:v} of parts) {
+    for (let i=0,k=0; i<v.length; i+=9,k+=3*VERTEX_STRIDE) {
+      const ax=v[i]-left, ay=v[i+1]-top, bx=v[i+3]-left, by=v[i+4]-top, cx=v[i+6]-left, cy=v[i+7]-top;
+      const det=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+      if (Math.abs(det)<.001) continue;
+      const b=geo.buf, light=.82+.18*b[k+4]+.14*Math.max(0,b[k+9]);
+      const r=b[k+6]*255*light, g=b[k+7]*255*light, blue=b[k+8]*255*light;
+      const x0=Math.floor(Math.min(ax,bx,cx)), x1=Math.ceil(Math.max(ax,bx,cx));
+      const y0=Math.floor(Math.min(ay,by,cy)), y1=Math.ceil(Math.max(ay,by,cy));
+      for (let y=y0; y<y1; y++) for (let x=x0; x<x1; x++) {
+        const dx=x+.5-ax, dy=y+.5-ay;
+        const u=(dx*(cy-ay)-dy*(cx-ax))/det, w=((bx-ax)*dy-(by-ay)*dx)/det;
+        if (u<0 || w<0 || u+w>1) continue;
+        const z=v[i+2]+u*(v[i+5]-v[i+2])+w*(v[i+8]-v[i+2]), index=y*canvas.width+x;
+        if (z<depth[index]) continue;
+        depth[index]=z;
+        const j=index*4;
+        pixels.data[j]=r; pixels.data[j+1]=g; pixels.data[j+2]=blue; pixels.data[j+3]=255;
+      }
+    }
+  }
+  ctx.putImageData(pixels,0,0);
+  return {canvas,left,top};
+}
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -79,6 +131,7 @@ export class Renderer {
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.time = 0; this.frame = 0; this.decorations = []; this.previous = new Map();
+    this.fieldModels = new Map();
     this.vfx = new VfxController(); this.lastAimType = null;
     this.paths = lanePaths(); this.bound = Number(MAP.bound || 57.5); this.worldExtent = 68;
     // One fixed cache (about 19 MB desktop, 14.5 MB narrow screens), not per-frame textures.
@@ -333,8 +386,7 @@ export class Renderer {
       if(e.recallTimer>0){const a=this.time*2;for(let i=0;i<5;i++){const t=a+i*TAU/5;ellipse(c,Math.cos(t)*.7,-.3-((this.time*.7+i*.4)%2),.025,.07,'#aeefff');}}
       return;
     }
-    if(e.type==='minion'){this._minion(c,e);return;}
-    if(e.type==='monster'){this._monster(c,e);return;}
+    if(e.type==='minion' || e.type==='monster') this._fieldUnit(c,e);
   }
 
   _tower(c,e){
@@ -525,37 +577,38 @@ export class Renderer {
     c.restore();
   }
 
-  _minion(c,e){
-    const p=PALETTE[e.team]||PALETTE.neutral,variant=e.variant||'melee';ellipse(c,.15,.08,.44,.21,'#21383b55');
-    if(variant==='siege'||variant==='super'){
-      for(const x of [-.62,.62])ellipse(c,x,.02,.2,.26,'#465659','#c2b993',.05);prism(c,[[-.58,-.5],[.58,-.5],[.58,.4],[-.58,.4]],.5,'#aab6a5','#738d87','#527278');
-      polygon(c,[[-.45,-.55],[.45,-.55],[.3,-.95],[-.22,-.93]],p.main);line(c,[[0,-.75],[.15,-1.6]],'#d8d5b1',.18);ellipse(c,.15,-1.6,.17,.09,'#384b53','#c7c3a5',.035);return;
+  _fieldUnit(c,e) {
+    const key = `${e.type}:${e.variant}:${e.team}`;
+    let entry = this.fieldModels.get(key);
+    if (!entry) {
+      entry = {model:buildFieldUnit(e.type,e.variant,e.team), sprites:new Map()};
+      this.fieldModels.set(key,entry);
     }
-    const step=Math.sin(this.time*10+hash(e.id))*.06;line(c,[[-.16,-.35],[-.17+step,-.01]],'#485652',.13);line(c,[[.17,-.35],[.17-step,-.01]],'#485652',.13);
-    polygon(c,[[-.26,-.86],[.24,-.86],[.29,-.35],[-.26,-.31]],p.main);polygon(c,[[-.26,-.86],[-.02,-.86],[.03,-.34],[-.26,-.31]],p.dark);
-    ellipse(c,0,-1,.24,.23,'#e2c79a');
-    if(variant==='ranged'){
-      polygon(c,[[-.35,-1.13],[.02,-1.55],[.32,-1.13]],p.main,p.light,.025);line(c,[[.38,-.17],[.45,-1.35]],'#b2a47e',.06);ellipse(c,.45,-1.37,.1,.14,p.light);
-    }else{
-      polygon(c,[[-.28,-1.01],[-.23,-1.27],[.08,-1.34],[.28,-1.12],[.27,-1.0]],'#c4cbb9');line(c,[[-.15,-1.13],[.2,-1.13]],'#647b80',.055);ellipse(c,-.32,-.57,.23,.32,p.dark,p.light,.035);line(c,[[.37,-.43],[.49,-1.07]],'#d8d7b5',.065);
+    const variant=entry.model.variant, old=this.previous.get(e.id);
+    const moving=old && Math.hypot(e.x-old.x,e.y-old.y)>.001;
+    const angle=Math.round((Math.PI/2-(e.facing || 0))*8/TAU);
+    const facing=(angle%8+8)%8;
+    const airborne=variant==='glimwing' || variant==='abyss_drake';
+    const speed=variant==='glimwing' ? 16 : variant==='abyss_drake' ? 3 : 8;
+    const phase=(this.time+(e.id || 0))*speed;
+    const attack=e.attackFlash>0, frame=attack ? Math.min(3,Math.floor(4*clamp(1-e.attackFlash/.24,0,1)))
+      : moving || airborne ? (Math.floor(phase*4/TAU)%4+4)%4 : 0;
+    const action=attack ? 'attack' : moving ? 'walk' : 'idle';
+    const poseKey=`${facing}:${action}:${frame}`;
+    let sprite=entry.sprites.get(poseKey);
+    if (!sprite) {
+      const cycle=(frame+.5)*TAU/4;
+      const pose=fieldUnitPose(variant,{walk:cycle,move:action==='walk'?1:0,
+        atk:attack?(frame+.5)/4:-1,t:cycle/speed});
+      sprite=fieldSprite(entry.model,facing*TAU/8,pose);
+      entry.sprites.set(poseKey,sprite);
     }
-  }
-
-  _monster(c,e){
-    const name=e.name||e.variant||'',big=/龙|主宰|暴君|dragon|boss/i.test(name),blue=/蓝|blue/i.test(name),red=/红|red/i.test(name);
-    const p=blue?PALETTE.blue:red?PALETTE.red:PALETTE.neutral;const size=big?1.7:1;
-    c.save();c.scale(size,size);ellipse(c,.3,.2,1,.5,'#263b3150');
-    if(big){
-      polygon(c,[[-.3,-1.1],[-1.8,-2.5],[-2,-1.15],[-1.15,-1.35],[-.4,-.55]],'#706b8e','#b6a0c5',.035);polygon(c,[[.3,-1.1],[1.8,-2.5],[2,-1.15],[1.15,-1.35],[.4,-.55]],'#8b7899','#c5abc6',.035);
-      polygon(c,[[-.45,-1.8],[.4,-1.8],[.7,-.6],[.3,-.15],[-.55,-.38]],'#8c8b95');polygon(c,[[-.3,-1.8],[.05,-1.8],[.15,-.25],[-.55,-.38]],'#666f84');
-      polygon(c,[[-.45,-1.8],[-.5,-2.3],[-.13,-2.65],[.36,-2.52],[.62,-2.13],[.32,-1.75]],'#b8a7ac');polygon(c,[[-.4,-2.45],[-.5,-3.02],[-.13,-2.6]],'#dfd5b4');polygon(c,[[.25,-2.54],[.56,-3.04],[.48,-2.3]],'#e5cda8');line(c,[[-.14,-2.22],[.04,-2.19]],'#aef5ff',.05);line(c,[[.26,-2.19],[.39,-2.22]],'#aef5ff',.05);
-    }else{
-      prism(c,ringPoints(.7,6),1.15,'#a6a791','#7e8d7b','#64766b');
-      for(const x of [-.76,.76]){prism(c,ringPoints(.31,5).map(([a,b])=>[a+x,b]),.72,'#a6ac96','#81917b','#637861',.15);}
-      polygon(c,[[-.42,-1.18],[-.34,-1.7],[.03,-1.91],[.42,-1.62],[.39,-1.17]],'#bcc0a1');line(c,[[-.24,-1.48],[-.07,-1.48]],p.glow,.07);line(c,[[.14,-1.48],[.31,-1.48]],p.glow,.07);
-      if(blue||red){c.save();c.translate(0,-.86);this._crystal(c,.45,.65,p);c.restore();}
-    }
-    c.restore();
+    const scale=fieldUnitScale(e.type,e.variant)/SPRITE_DENSITY;
+    this.previous.set(e.id,{x:e.x,y:e.y,barHeight:.18-sprite.top*scale});
+    const radius=e.radius || .6;
+    ellipse(c,0,0,radius*.86,radius*.42,'#21383b55');
+    c.drawImage(sprite.canvas,sprite.left*scale,sprite.top*scale,
+      sprite.canvas.width*scale,sprite.canvas.height*scale);
   }
 
   _drawAim(c,p,world,aim){
@@ -937,8 +990,8 @@ export class Renderer {
   _healthbar(c,e,isPlayer){
     if(e.type==='minion'&&e.hp>=e.maxHp)return;
     const s=this.worldToScreen(e.x,e.y),p=PALETTE[e.team]||PALETTE.neutral;
-    const hero=e.type==='hero',structure=e.type==='tower'||e.type==='core',big=/龙|主宰|暴君|dragon|boss/i.test(e.name||'');
-    const raise=e.type==='core'?5.4:e.type==='tower'?4.25:hero?2.7:big?5.5:2.2;
+    const hero=e.type==='hero',structure=e.type==='tower'||e.type==='core';
+    const raise=e.type==='core'?5.4:e.type==='tower'?4.25:hero?2.7:(this.previous.get(e.id)?.barHeight ?? 2.2);
     const w=Math.round(hero?clamp(this.scale*1.75,48,78):structure?clamp(this.scale*2,60,92):clamp(this.scale*1.2,27,50)),h=hero?6:4,sx=Math.round(s.x),x=Math.round(sx-w/2),y=Math.round(s.y-this.scale*raise);
     c.fillStyle='#172b30df';c.fillRect(x-1,y-1,w+2,h+2);c.fillStyle=isPlayer?'#b5dc6c':p.main;c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),h);
     c.fillStyle='#ffffff25';c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),Math.max(1,Math.round(h/3)));
