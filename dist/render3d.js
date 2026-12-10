@@ -4,7 +4,7 @@
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
-import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
+import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -1717,6 +1717,7 @@ class GLBase {
   _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
     if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline);
     const pose = fieldUnitPose(model.variant, st);
+    if (st.standards) pose.standards = standardPose(st.standards,st.clothDt,st.t,st.move);
     const body = M.mul(root, M.translate(0, pose.lift || 0, pose.reach || 0, this.partMatrix), this.bodyMatrix);
     for (const [name, mesh] of Object.entries(model.meshes)) {
       if (!mesh) continue;
@@ -2383,6 +2384,9 @@ export class Renderer3D extends GLBase {
       const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
       const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
       this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
+      if (e.type === 'minion' && e.alive) {
+        this._flat(fg,vx,vy,e.radius*1.32,RING,e.team === 'blue' ? [.20,.52,1,1] : [1,.16,.13,1]);
+      }
       if (e.type === 'hero' && e.alive) {
         if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, vx, vy, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, vx, vy, 1.05, BLOB, [.3, 1, .4, .22]); }
         else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, vx, vy, 1.05, RING, c); }
@@ -2575,6 +2579,7 @@ export class Renderer3D extends GLBase {
       t: T + e.id,
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
+      standards: e.variant === 'super' ? (st.standards ??= []) : null,
       cloth: st.cape, clothDt: dt, phase: e.id * .9,
       capeAngles: quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
       blendState: st.blendState,
@@ -3010,7 +3015,7 @@ export class Renderer3D extends GLBase {
     for (const e of units) {
       const st = this.state.get(e.id); if (!e.alive || !st || st.hidden) continue;
       const heroTop = e.type === 'hero' ? (HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT) + .35 : 0;
-      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'minion' ? (e.variant === 'super' ? 2.3 : e.variant === 'siege' ? 1.9 : 1.6) : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
+      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
       const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
       const sx = Math.round(s.x), sy = Math.round(s.y);
       const frac = e.hp / (e.maxHp || 1), ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';

@@ -5,7 +5,7 @@
 //   teamColor, teamBaked, style }.
 // Model space: +Y up, +Z forward, feet at y = 0.
 import { Geo, M, Q, TAU, VERTEX_STRIDE, MAT, clamp, lerp, hex, shade, rng } from './glkit.js';
-import { attachment, markCloth, clothWeights, CAPES } from './cloth3d.js';
+import { attachment, markCloth, clothWeights, clothRig, solveCloth, CAPES } from './cloth3d.js';
 const DEG = Math.PI / 180;
 
 // Shared reference arm poses so weaponL mounts (Fan Kuai shield, Wang Zhaojun pipa) lock cleanly to forearms.
@@ -2813,67 +2813,118 @@ function assassin(team) {
 export const HERO_BUILDERS = { fighter, tank, mage, marksman, assassin };
 
 // ---- minions ---------------------------------------------------------------
-export function minion(variant, team) {
-  const g = newGroups(), armor = '#7a8cb0', dark = '#505c7a', tc = TEAM[team] || TEAM.neutral, big = variant === 'super';
-  g.body.color(armor,-.4).cyl(.32,big ? .53 : variant === 'ranged' ? .31 : .39,.66,8,0,.51,0)
-    .color(tc).box(.28,.45,.045,0,.48,.31).color('#b49a69',-.4).cyl(.34,.34,.075,8,0,.54,0,{caps:false});
-  g.body.color(dark).cyl(.18,.16,.23,8,0,1.14,0);
-  g.head.color('#454d62').sphere(.37,.33,.36,0,HEAD_Y-.02,0,8,5)
-    .color(armor,-.55).sphere(.447,.447,.447,0,HEAD_Y+.025,0,8,5,0,.59)
-    .color(tc).cyl(.439,.45,.065,8,0,1.54,0,{caps:false});
-  g.head.color('#c9a45a').box(.48,.055,.08,0,1.58,.32)
-    .color(tc,.45).box(.28,.07,.045,0,1.50,.35);
-  if (variant === 'ranged') {
-    g.head.color(tc,.65).crystal(.17,.46,5,0,1.86,0);
-    g.body.color(tc).box(.31,.48,.045,0,.40,-.29);
-    plate(g.body.color(tc), [[-.19,.9],[.19,.9],[.16,.43],[0,.31],[-.16,.43]], .03, M.translate(0,0,.32));
-  } else {
-    g.head.color(tc).sphere(.09,.18,.24,0,1.99,-.05,8,4);
-  }
-  for (const side of [-1,1]) {
-    const arm = side<0 ? g.armL : g.armR, leg=side<0 ? g.legL : g.legR;
-    arm.color(dark).cyl(.105,.125,.53,6,side*SHOULDER_X,.60,0)
-      .color(big?'#e2b64e':armor,-.4).sphere(.18,.14,.18,side*SHOULDER_X,1.13,0,8,4,0,.6);
-    arm.color('#98a8c8').cyl(big ? .28 : .16, big ? .25 : .18, .14, 8, side*SHOULDER_X,1.07,0);
-    leg.color(armor).box(.21,.24,.08,side*.17,.12,.105);
-    leg.color(dark).cyl(.12,.14,.40,6,side*.17,.12,0,{caps:false}).color('#39414e').box(.25,.16,.34,side*.17,0,.04);
-  }
-  const h = hand(1), m = M.chain(M.translate(h[0], h[1], h[2]), M.rotX(variant === 'ranged' ? 2.12 : 1.67));
-  if (variant === 'ranged') {
-    g.armR.color('#7a5a36').at(m).cyl(.04, .04, 1.5, 6, 0, -.5, 0).color('#dfe6ee').cyl(.07, 0, .3, 6, 0, 1.0, 0).at(null); // javelin
-    g.body.color('#6d4c2e').at(M.chain(M.translate(-.2, .75, -.34), M.rotZ(-.3))).cyl(.1, .1, .55, 6).at(null);
-  } else if (big) {
-    g.armR.color('#5a4632').at(m).cyl(.055, .055, 1.5, 6, 0, -.4, 0).color('#c9ced6').box(.46, .32, .32, 0, 1.0, 0).color('#e2b64e').box(.5, .08, .36, 0, 1.12, 0).at(null); // hammer
-    cape(g, tc, null, .8, .9);
-    g.body.color('#c9a45a').cyl(.037,.032,1.45,6,.26,.85,-.30);
-    plate(g.body.color(tc), [[0,0],[.51,-.04],[.37,-.19],[.49,-.29],[0,-.24]], .025, M.translate(.26,2.26,-.30));
-  } else {
-    g.armR.color('#5a4632').at(m).cyl(.045, .045, .2, 6, 0, -.1, 0).color('#e2b64e').box(.26, .05, .08, 0, .1, 0).color('#dfe6ee').at(null);
-    plate(g.armR, [[-.07, .15], [.07, .15], [.06, .85], [0, 1.0], [-.06, .85]], .035, m);
-    const hl = hand(-1); // Raised brass rim and a diamond boss on the faction field.
-    g.armL.color(tc).at(M.chain(M.translate(hl[0] - .1, hl[1] + .15, hl[2] + .18), M.rotX(Math.PI / 2))).cyl(.36, .36, .06, 10).color('#e2b64e',-.5).ring(.29,.36,10,0,.065,0).cyl(.14,.065,.09,4,0,.068,0).at(null);
-  }
-  return { groups: g, pivots: PIVOTS, height: 2.3, variant };
+// Each flag has two articulated strips. Both views drive them with the R26 solver.
+const standardRigs = [-1,1].map(side => clothRig(
+  [[.29*side,2.44,-.28],[.56*side,2.49,-.40],[.84*side,2.46,-.56]],
+  10,.88,4,60,4));
+const flagPart = (side, link) => 'flag' + (side < 0 ? 'L' : 'R') + link;
+
+export function standardPose(states, dt, time, move) {
+  const transforms = {};
+  standardRigs.forEach((rig, index) => {
+    const mats = solveCloth(states[index] ??= {},rig,STANDARD_FRAME,dt,time,0,move,1,[],index);
+    mats.forEach((matrix, link) => { transforms[flagPart(index ? 1 : -1,link)] = matrix; });
+  });
+  return transforms;
 }
-export function siegeCart(team) {
-  const body = new Geo(), wheels = new Geo(), slide = new Geo(), tc = TEAM[team] || TEAM.neutral;
-  body.color('#624735').box(1.1,.35,1.8,0,.42,0)
-    .color('#98704a').box(1.19,.13,1.85,0,.74,0)
-    .color(tc).box(1.22,.32,.25,0,.57,.62).box(1.22,.32,.25,0,.57,-.62)
-    .color('#505c7a').box(.29,.17,1.74,0,.90,0);
+const STANDARD_FRAME = M.ident();
+
+function backStandards(g, tc) {
+  standardRigs.forEach((rig,index) => {
+    const side=index ? 1 : -1, root=rig.points[0];
+    tube(g.body.color('#c9a45a'), [[side*.22,.84,-.26],root], [.046,.032], {seg:6});
+    for (let i=0;i<2;i++) {
+      const a=rig.points[i], b=rig.points[i+1], cloth=g[flagPart(side,i)]=new Geo();
+      const hem=(point,drop) => [point[0],point[1]-drop,point[2]-.05];
+      cloth.color(tc).quad(a,b,hem(b,i ? .42 : .32),hem(a,i ? .32 : .29));
+      tube(cloth.color('#e2b64e'),[a,b],[.031,.024],{seg:5});
+    }
+  });
+}
+
+export function minion(variant, team) {
+  const g=newGroups(), pivots={...PIVOTS}, tc=TEAM[team] || TEAM.neutral;
+  const armor=team==='blue' ? '#e0edff' : '#ab202e', dark='#37394b';
+  const lacquer=team==='blue' ? '#205fe0' : '#dc2330';
+  const ranged=variant==='ranged', big=variant==='super';
+  const chest=big ? .62 : ranged ? .27 : .42, shoulder=ranged ? .30 : big ? .59 : .47;
+  lathe(g.body.color(lacquer),[[chest*.80,.51],[chest*.65,.68],[chest,.88],
+    [chest*.84,.91],[chest*1.08,1.09],[chest*.76,1.19]],{seg:8,smooth:false});
+  lathe(g.body.color(armor),[[chest*.82,.54],[chest*.89,.63],[chest*.71,.68]],{seg:8});
+  g.body.color(dark).cyl(.14,.13,.22,8,0,1.14,0);
+  const helm=ranged ? .30 : big ? .42 : .39;
+  lathe(g.head.color(tc),[[helm*.77,1.32],[helm,1.46],[helm*1.06,1.62],
+    [helm*.8,1.85],[helm*.42,1.95]],{seg:8,smooth:false});
+  lathe(g.head.color(armor),[[helm*1.03,1.67],[helm*.80,1.87],[helm*.42,1.97]],
+    {seg:8,smooth:false});
+  g.head.color(dark).box(helm*1.4,.09,.06,0,1.52,helm*.88);
+  if (ranged) {
+    pivots.flame=[0,1.89,0];
+    g.flame=new Geo();
+    tube(g.flame.color(tc,.78),[[0,1.89,0],[-.04,2.11,0],[.07,2.29,-.04],[.02,2.54,-.12]],
+      [.12,.21,.11,.005],{seg:7,caps:true});
+    tube(g.flame.color(team==='blue' ? '#b2ffff' : '#ffbf53',.86),
+      [[0,2.04,.14],[-.04,2.19,.16],[.09,2.39,.02],[.04,2.59,-.12]],
+      [.09,.14,.085,.008],{seg:5});
+    for (const z of [-.25,.25])
+      plate(g.body.color(tc),[[-.17,.91],[.17,.91],[.14,.42],[0,.23],[-.14,.42]],.035,M.translate(0,0,z));
+  } else {
+    g.head.color(tc).crystal(.13,.30,5,0,1.85,-.05);
+  }
   for (const side of [-1,1]) {
-    tube(body.color('#c9a45a'), [[0,1,.54],[side*.52,1.13,.40],[side*.82,1.12,-.12]], [.13,.10,.055]);
-    tube(body.color('#e2d5ad'), [[side*.82,1.12,-.12],[0,1.10,-.52]], .022);
-    for (const z of [-.58,.58]) {
-      const axle = M.chain(M.translate(side*.63,.42,z), M.rotZ(Math.PI/2));
-      wheels.at(axle).color('#454d62').cyl(.42,.42,.15,12,0,-.075,0)
-        .color('#ac8050').cyl(.32,.32,.16,12,0,-.08,0)
-        .color('#c9a45a').cyl(.12,.12,.21,6,0,-.105,0).at(null);
+    const name=side<0 ? 'armL' : 'armR', arm=g[name], leg=side<0 ? g.legL : g.legR;
+    const x=shoulder*side;
+    pivots[name]=[x,SHOULDER_Y,0];
+    arm.color(dark).cyl(.105,.125,.53,6,x,.60,0);
+    const cap=big ? .32 : ranged ? .13 : .23;
+    lathe(arm.color(armor),[[cap*.83,1.02],[cap,1.10],[cap*.89,1.21],[cap*.50,1.30]],{seg:7,x});
+    arm.color(tc).cyl(cap*.86,cap,.075,7,x,1.03,0);
+    leg.color(dark).cyl(.12,.14,.40,6,side*.17,.12,0,{caps:false})
+      .color('#434755').box(.25,.16,.34,side*.17,0,.04);
+    lathe(leg.color(armor),[[.13,.12],[.16,.28],[.14,.39]],{seg:6,x:side*.17});
+  }
+  const m=M.chain(M.translate(shoulder,.60,.04),M.rotX(ranged ? 2.12 : 1.67));
+  if (ranged) {
+    g.armR.color('#7a5a36').at(m).cyl(.04,.04,1.5,6,0,-.5,0).color('#dfe6ee').cyl(.08,0,.3,6,0,1,0).at(null);
+  } else if (big) {
+    g.armR.color('#5a4632').at(m).cyl(.07,.07,1.24,6,0,-.25,0)
+      .color(armor).box(.73,.42,.46,0,.82,0).color(tc).box(.27,.46,.50,0,.80,0).at(null);
+    backStandards(g,tc);
+  } else {
+    g.armR.color('#5a4632').at(m).cyl(.045,.045,.2,6,0,-.1,0).color('#e2b64e').box(.26,.05,.08,0,.1,0).at(null);
+    plate(g.armR.color('#dfe6ee'),[[-.07,.15],[.07,.15],[.06,.85],[0,1],[-.06,.85]],.035,m);
+    const shield=M.translate(-.48,.86,.29);
+    const outline=[[-.32,.34],[.32,.34],[.29,-.14],[0,-.44],[-.29,-.14]];
+    plate(g.armL.color(dark),outline,.07,shield);
+    plate(g.armL.color(tc),outline,.04,M.chain(shield,M.translate(0,0,.065),M.scale(.88,.88,1)));
+    g.armL.color('#e2b64e').at(M.chain(shield,M.translate(0,0,.09),M.rotX(Math.PI/2)))
+      .cyl(.146,.045,.09,4).at(null);
+  }
+  return {groups:g,pivots,height:ranged || big ? 2.56 : 2.15,variant};
+}
+
+export function siegeCart(team) {
+  const body=new Geo(), slide=new Geo(), groups={body,slide}, pivots={body:[0,0,0],slide:[0,1.1,0]};
+  const tc=TEAM[team] || TEAM.neutral;
+  lathe(body.color(tc),[[.48,.43,.55],[.60,.55,.70],[.52,.51,.82]],{seg:8,smooth:false});
+  body.color('#39394c').box(.31,.18,1.62,0,.80,0);
+  for (const side of [-1,1]) {
+    body.color(tc).box(.085,.12,1.56,side*.18,.94,0);
+    tube(body.color(tc),[[0,1,.54],[side*.53,1.17,.40],[side*.89,1.13,-.17]],[.145,.12,.057]);
+    tube(body.color('#e2d5ad'),[[side*.89,1.13,-.17],[0,1.10,-.52]],.025);
+    for (const front of [true,false]) {
+      const x=side*.44,z=front ? .46 : -.46;
+      const name=(front?'legF':'legB')+(side<0?'L':'R');
+      pivots[name]=[x,.68,z];
+      const leg=groups[name]=new Geo();
+      lathe(leg.color('#555361'),[[.16,0],[.18,.09],[.11,.17],[.105,.39],[.19,.52],[.15,.69]],
+        {seg:6,x,z,smooth:false});
+      leg.color(tc).cyl(.17,.19,.14,6,x,.39,z);
     }
   }
-  tube(slide.color('#ecd1a6'), [[0,1.12,-.72],[0,1.12,.91]], .052);
-  tube(slide.color('#aabbd4'), [[0,1.12,.83],[0,1.12,1.27]], [.145,.008], {seg:4});
-  return { groups:{body,wheels,slide}, pivots:{body:[0,0,0],wheels:[0,0,0],slide:[0,1.1,0]}, height:1.3, variant:'siege' };
+  tube(slide.color('#ecd1a6'),[[0,1.12,-.72],[0,1.12,.91]],.052);
+  tube(slide.color('#aabbd4'),[[0,1.12,.83],[0,1.12,1.27]],[.145,.008],{seg:4});
+  return {groups,pivots,height:1.32,variant:'siege'};
 }
 
 // ---- jungle monsters ---------------------------------------------------------
@@ -2887,10 +2938,14 @@ const QUADRUPEDS = {
 function quadruped(variant) {
   const {width:w,length:l,depth:d,hip,neck,paw,fur,dark,mantle,light} = QUADRUPEDS[variant];
   const body = new Geo(), head = new Geo(), groups = {body,head}, pivots = {body:[0,0,0]};
-  const shoulder = hip+d*.47, hy = shoulder+neck, hz = l*1.13;
+  const drake=variant==='abyss_drake';
+  const shoulder=hip+d*.47, hy=shoulder+neck*(drake?1.65:1), hz=l*(drake?1.37:1.13);
   body.color(fur).sphere(w,d,l,0,shoulder,0,12,7)
     .color(mantle).sphere(w*.92,d*.72,l*.86,0,shoulder+d*.46,-l*.1,10,6);
-  tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*.83],[0,hy,hz]], [w*.78,w*.56,w*.41]);
+  if (drake) {
+    tube(body.color(fur),[[0,shoulder,l*.45],[0,shoulder+.25,l*.88],[0,hy-.49,hz-.02],
+      [0,hy-.21,hz-.13],[0,hy,hz]],[.51,.39,.29,.24,.22],{seg:9});
+  } else tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*.83],[0,hy,hz]], [w*.78,w*.56,w*.41]);
   pivots.head = [0,hy,hz-.1];
   head.color(fur).sphere(w*.67,d*.71,w*.78,0,hy,hz)
     .color(dark).sphere(w*.47,d*.36,w*.67,0,hy-d*.18,hz+w*.55);
@@ -2909,15 +2964,19 @@ function quadruped(variant) {
     if (variant==='frost_golem') {
       const base=[side*.16,hy+.18,hz], fork=[side*.41,hy+.48,hz-.09];
       tube(head.color(light,.35),[base,fork,[side*.60,hy+.78,hz-.25]], [.084,.059,.012],{seg:5});
+      const tine=[side*.53,hy+.64,hz-.18];
+      tube(head,[tine,[side*.77,hy+.88,hz-.11]],[.055,.008],{seg:5});
       tube(head,[fork,[side*.48,hy+.71,hz+.18]], [.054,.008],{seg:5});
     } else if (variant==='mossback') {
-      head.color(light).sphere(.08,.09,.23,side*w*.48,hy+.09,hz+.12,7,4);
+      tube(head.color(light),[[side*.12,hy+.19,hz-.09],[side*.29,hy+.11,hz+.07],
+        [side*.26,hy+.04,hz+.27],[side*.19,hy-.03,hz+.47]],[.06,.078,.075,.025],{seg:6});
       for (let i=0;i<3;i++) {
-        body.color(i%2?'#8da155':'#627e46').sphere(.18,.13,.22,side*.22,shoulder+d*.93,-.40+i*.28,7,4);
+        body.color(i%2?'#8da155':'#627e46').sphere(.245,.14,.25,side*.22,shoulder+d*.93,-.40+i*.28,7,4);
       }
     } else if (variant==='abyss_drake') {
       tube(head.color(light), [[side*.2,hy+.16,hz],[side*.39,hy+.47,hz-.31]], [.11,.008],{seg:5});
-      head.color(mantle).tri([side*.28,hy+.1,hz],[side*.69,hy+.30,hz-.41],[side*.31,hy-.15,hz-.19]);
+      tube(head.color(light),[[side*.28,hy+.10,hz],[side*.76,hy+.34,hz-.48]],[.065,.013],{seg:5});
+      head.color(mantle).tri([side*.28,hy+.1,hz],[side*.76,hy+.34,hz-.48],[side*.31,hy-.15,hz-.19]);
       const key=side<0?'wingL':'wingR', wing=groups[key]=new Geo();
       const root=pivots[key]=[side*.35,shoulder+.26,.2];
       let tip=[side*1.83,shoulder+.73,.13];
@@ -2930,12 +2989,16 @@ function quadruped(variant) {
     }
   }
   if (variant==='ember_golem') {
+    for (const side of [-1,1]) {
+      body.color(mantle).sphere(.38,.46,.48,side*.48,shoulder+.11,.46,8,5);
+      for (let i=0;i<3;i++) body.color(dark).crystal(.12,.33,5,side*(.19+.06*i),shoulder+d*.90,.4-.20*i);
+    }
     body.color(dark).cyl(.40,.33,.21,9,0,shoulder+d*.85,.18)
       .color('#f86c32',.65).cyl(.29,.25,.065,9,0,shoulder+d*.85+.20,.18);
     for(const x of [-.14,.04,.18]) body.color(light,.72).crystal(.093,.29-Math.abs(x)*.5,5,x,shoulder+d*.85+.25,.18);
   }
   if (variant==='abyss_drake') {
-    tube(body.color(fur),[[0,shoulder,-.87],[.07,.65,-1.55],[.27,.45,-2.16],[.60,.52,-2.63]], [.31,.22,.12,.018]);
+    tube(body.color(fur),[[0,shoulder,-.87],[.07,.65,-1.55],[.27,.45,-2.16],[.61,.46,-2.62],[.79,.56,-3.00],[.81,.69,-3.37]], [.31,.22,.16,.11,.06,.012]);
     for(let i=0;i<5;i++) body.color(light).crystal(.11,.33-i*.03,5,0,shoulder+d*(1.1-i*.09),.55-i*.30);
   } else {
     body.color(dark).sphere(.15,.14,.22,0,shoulder,-l,8,5);
@@ -2956,6 +3019,10 @@ function moth() {
       const key=(hind?'hind':'wing')+(side<0?'L':'R'), wing=groups[key]=new Geo();
       const z=hind?-.18:.13, span=hind?.73:.92, base=pivots[key]=[side*.11,y,z];
       const tip=[side*span,y+.26,z+(hind?-.50:.40)], corner=[side*span*.81,y+.14,z-.27];
+      if (hind) {
+        tube(wing.color('#9981ab'),[tip,[side*.79,y+.17,-.97],[side*.69,y+.11,-1.20]],
+          [.09,.065,.008],{seg:5});
+      }
       wing.color(hind?'#9981ab':'#d7c6cb').tri(base,tip,corner);
       tube(wing.color('#766183'),[base,tip,corner],[.029,.023,.012],{seg:5});
       wing.color('#93eada',.55).sphere(.115,.024,.073,side*span*.73,y+.16,z+.01,8,4);
@@ -2969,14 +3036,18 @@ function colossus() {
   body(g,{skin:stone,torso:stone,torso2:'#423b58',chest:edge,arm:'#493e5c',glove:stone,leg:stone,boot:edge,shoulder:edge,bulk:1.35});
   g.body.color(gold,.8).crystal(.19,.42,6,0,.80,.40);
   g.body.color('#be9657').at(M.chain(M.translate(0,1.04,.46),M.rotX(Math.PI*.43))).ring(.23,.28,12).at(null);
+  g.body.color(gold,.50).at(M.chain(M.translate(0,1.04,.46),M.rotY(.77),M.rotX(1.05)))
+    .ring(.25,.29,14).at(null);
   g.head.color(stone).crystal(.36,.57,6,0,1.32,0).color(gold,.65).box(.26,.06,.06,0,1.62,.27);
   g.head.color(gold,.45).at(M.chain(M.translate(0,1.90,-.22),M.rotX(1.12))).ring(.34,.39,12).at(null);
   for(const side of [-1,1]) {
     const arm=side<0?g.armL:g.armR;
-    g.body.color(edge).crystal(.13,.22,5,side*.39,.36,.10);
+    for (const z of [-.22,.19])
+      g.body.color(edge).crystal(.15,.27,5,side*.40,.34,z);
+    arm.color(stone).box(.48,.15,.43,side*.60,1.08,0);
     arm.color(edge).crystal(.31,.36,5,side*.62,1.06,0)
-      .color(stone).box(.39,.34,.43,side*.63,.39,.04)
-      .color(gold,.45).box(.30,.05,.05,side*.63,.52,.26);
+      .color(stone).box(.52,.40,.51,side*.63,.39,.04)
+      .color(gold,.45).box(.30,.05,.05,side*.63,.52,.30);
   }
   return {groups:g,pivots:PIVOTS,height:2.28,variant:'star_colossus'};
 }
@@ -2987,7 +3058,7 @@ export const MONSTER_BUILDERS = {
 // world-space scale so small camps are ~half a hero and the bosses tower over one
 export const MONSTER_SCALE = { mossback: 1.0, glimwing: .95, frost_golem: .92, ember_golem: .92, abyss_drake: 1.25, star_colossus: 1.75 };
 
-const MINION_SCALES = { melee:.62, ranged:.62, super:.82, siege:.95 };
+const MINION_SCALES = { melee:.62, ranged:.62, super:.96, siege:.95 };
 export function fieldUnitScale(type, variant) {
   return type === 'monster' ? MONSTER_SCALE[variant] || 1 : MINION_SCALES[variant] || .62;
 }
@@ -3012,7 +3083,11 @@ const BEAST_GAIT = {
 };
 export function fieldUnitPose(variant, {walk, move, atk, t}) {
   const step = Math.sin(walk) * move, strike = atk >= 0 ? Math.sin(Math.PI * atk) : 0;
-  if (variant === 'siege') return { slide:-.30 * strike };
+  if (variant === 'siege') {
+    const stride=.28*step;
+    return {slide:-.30*strike,lift:groundLift(stride,.68,.16*Math.sin(TAU/6)),
+      legFL:stride,legBR:stride,legFR:-stride,legBL:-stride};
+  }
   const gait = BEAST_GAIT[variant];
   if (gait) {
     const moth = variant === 'glimwing', stride = step*gait.stride;
@@ -3031,11 +3106,12 @@ export function fieldUnitPose(variant, {walk, move, atk, t}) {
   return { lift:groundLift(stride, HIP, variant === 'star_colossus' ? .12 : .21),
     legL:stride, legR:-stride, armR:arm,
     armL:variant === 'melee' ? -.52-.12*stride : variant === 'star_colossus' ? arm*.80 : -.22-.45*stride,
-    head:.035*step, cape:.10+.29*move+.05*Math.sin(t*3) };
+    flame:.11*Math.sin(t*8), head:.035*step, cape:.10+.29*move+.05*Math.sin(t*3) };
 }
 
 // Writes the part-to-model transform into a caller-owned matrix.
 export function fieldPartMatrix(name, pivot, pose, out) {
+  if (pose.standards?.[name]) { out.set(pose.standards[name]); return out; }
   if (name === 'slide') return M.translate(0,0,pose.slide,out);
   if (!pose[name]) return M.ident(out);
   if (name.startsWith('wing') || name.startsWith('hind')) M.rotZ(pose[name],out);

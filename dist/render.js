@@ -1,4 +1,4 @@
-import { buildFieldUnit, fieldUnitScale, fieldUnitPose, fieldPartMatrix } from './models3d.js';
+import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
 import { M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
@@ -592,7 +592,7 @@ export class Renderer {
     const speed=variant==='glimwing' ? 16 : variant==='abyss_drake' ? 3 : 8;
     const phase=(this.time+(e.id || 0))*speed;
     const attack=e.attackFlash>0, frame=attack ? Math.min(3,Math.floor(4*clamp(1-e.attackFlash/.24,0,1)))
-      : moving || airborne ? (Math.floor(phase*4/TAU)%4+4)%4 : 0;
+      : moving || airborne || variant==='super' || variant==='ranged' ? (Math.floor(phase*4/TAU)%4+4)%4 : 0;
     const action=attack ? 'attack' : moving ? 'walk' : 'idle';
     const poseKey=`${facing}:${action}:${frame}`;
     let sprite=entry.sprites.get(poseKey);
@@ -600,6 +600,11 @@ export class Renderer {
       const cycle=(frame+.5)*TAU/4;
       const pose=fieldUnitPose(variant,{walk:cycle,move:action==='walk'?1:0,
         atk:attack?(frame+.5)/4:-1,t:cycle/speed});
+      if (variant==='super') {
+        // Warm each cached pose to the sampled wind phase with the shared solver.
+        const states=[];
+        for (let i=0;i<24;i++) pose.standards=standardPose(states,1/60,cycle/speed+(i-23)/60,action==='walk'?1:0);
+      }
       sprite=fieldSprite(entry.model,facing*TAU/8,pose);
       entry.sprites.set(poseKey,sprite);
     }
@@ -607,6 +612,8 @@ export class Renderer {
     this.previous.set(e.id,{x:e.x,y:e.y,barHeight:.18-sprite.top*scale});
     const radius=e.radius || .6;
     ellipse(c,0,0,radius*.86,radius*.42,'#21383b55');
+    if (e.type==='minion' && e.alive)
+      ellipse(c,0,0,radius*1.15,radius*1.15*DEPTH,null,TEAM[e.team],.085);
     c.drawImage(sprite.canvas,sprite.left*scale,sprite.top*scale,
       sprite.canvas.width*scale,sprite.canvas.height*scale);
   }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { M, VERTEX_STRIDE, TAU } from '../dist/glkit.js';
-import { buildFieldUnit, fieldPartMatrix, fieldUnitPose, fieldUnitScale } from '../dist/models3d.js';
+import { buildFieldUnit, fieldPartMatrix, standardPose, fieldUnitPose, fieldUnitScale } from '../dist/models3d.js';
 import { Renderer } from '../dist/render.js';
 import { Renderer3D } from '../dist/render3d.js';
 
@@ -11,8 +11,8 @@ const soldiers = ['melee', 'ranged', 'super', 'siege'];
 // and position so a shared generic body cannot pass simply by relabeling parts.
 const landmarks = [
   ['melee', 'armL', 'e2b64e', 2, .37],
-  ['ranged', 'head', '3f8cff', 1, 2.25],
-  ['super', 'body', '3f8cff', 1, 2.20],
+  ['ranged', 'flame', '3f8cff', 1, 2.25],
+  ['super', 'flagL1', '3f8cff', 1, 2.20],
   ['siege', 'slide', 'aabbd4', 2, 1.24],
   ['mossback', 'body', '8da155', 1, .96],
   ['glimwing', 'hindL', '93eada', 1, 1.01],
@@ -26,7 +26,7 @@ function rgb(buf, i) {
   return [6,7,8].map(ch => Math.round(buf[i+ch]*255).toString(16).padStart(2,'0')).join('');
 }
 
-test('R27 equipment, beast silhouettes and faction paint on the articulated meshes', () => {
+test('Field equipment, beast silhouettes and faction paint on the articulated meshes', () => {
   for (const [variant, part, color, axis, limit] of landmarks) {
     const {groups} = buildFieldUnit(kind(variant), variant, 'blue');
     const g = groups[part];
@@ -45,7 +45,10 @@ test('R27 equipment, beast silhouettes and faction paint on the articulated mesh
       for (let i=0; i<blue.n; i+=VERTEX_STRIDE) {
         const blueColor = rgb(blue.buf,i), redColor = rgb(other.buf,i);
         if (blueColor === '3f8cff') { assert.equal(redColor,'f0483e'); painted++; }
-        else if (name !== 'cape') assert.equal(redColor,blueColor);
+        else if (blueColor === 'e0edff') assert.equal(redColor,'ab202e');
+        else if (blueColor === '205fe0') assert.equal(redColor,'dc2330');
+        else if (blueColor === 'b2ffff') assert.equal(redColor,'ffbf53');
+        else assert.equal(redColor,blueColor);
         assert.deepEqual(other.buf.subarray(i,i+3), blue.buf.subarray(i,i+3));
       }
     }
@@ -75,7 +78,10 @@ test('R27 ground contact throughout the stride, hovering moth and local recoil',
   assert.ok(pose('ember_golem').reach > pose('mossback').reach);
   assert.ok(pose('frost_golem').legFL > pose('abyss_drake').legFL);
   assert.notEqual(pose('glimwing').hindL,pose('glimwing').wingL);
-  assert.deepEqual(pose('siege'),{slide:-.30});
+  const siege=pose('siege');
+  assert.equal(siege.slide,-.30);
+  assert.ok(siege.legFL>0 && siege.legFL===siege.legBR && siege.legFR===-siege.legFL);
+  assert.equal(siege.legFR,siege.legBL);
 });
 
 // Exercise both production entity dispatchers. Only replace the GL draw call
@@ -99,7 +105,8 @@ test('R27 Canvas sprites match GL part bounds, team and variant for all 14 model
     const time = phase*TAU/speed-e.id;
     soft.time = time;
     let sprite;
-    const ctx = {beginPath(){},ellipse(){},fill(){},drawImage:(...args)=>{sprite=args;}};
+    let ringColor;
+    const ctx = {beginPath(){},ellipse(){},fill(){},stroke(){ringColor=this.strokeStyle;},drawImage:(...args)=>{sprite=args;}};
     let xmin, xmax, ymin, ymax;
     const gl = Object.assign(Object.create(Renderer3D.prototype), {
       rootMatrix:M.ident(), bodyMatrix:M.ident(), partMatrix:M.ident(), time,
@@ -127,6 +134,17 @@ test('R27 Canvas sprites match GL part bounds, team and variant for all 14 model
       const digest = createHash('sha256').update(canvas.pixels).digest('hex');
       assert.ok(!poses.has(digest),variant+' turn or stride must change pixels');
       poses.add(digest);
+      if (soldiers.includes(variant)) {
+        assert.equal(ringColor,team==='blue' ? '#3f8cff' : '#f0483e');
+        let painted=0,opaque=0;
+        for (let i=0;i<canvas.pixels.length;i+=4) {
+          const [r,g,b,a]=canvas.pixels.subarray(i,i+4);
+          if (!a) continue;
+          opaque++;
+          if (team==='red' ? r>1.5*g && r>1.4*b : b>1.45*r && b>1.12*g) painted++;
+        }
+        assert.ok(painted/opaque>.19,variant+' visible team paint '+painted+'/'+opaque);
+      }
       if (yaw===0) {
         assert.ok(!images.has(digest),variant+' '+team+' duplicates a rendered model');
         images.add(digest);
@@ -134,7 +152,10 @@ test('R27 Canvas sprites match GL part bounds, team and variant for all 14 model
         assert.equal(sprite[0],canvas,'localized names reuse the same rendered frame');
       }
       xmin=ymin=Infinity; xmax=ymax=-Infinity;
-      gl._unit(e,{yaw,x:0,y:0,gy:0,walk:phase*TAU,move:moving?1:0,atk:moving?-1:phase},null,time,null);
+      const standards=[];
+      if (variant==='super') for (let i=0;i<24;i++)
+        standardPose(standards,1/60,time+e.id+(i-23)/60,moving?1:0);
+      gl._unit(e,{standards,yaw,x:0,y:0,gy:0,walk:phase*TAU,move:moving?1:0,atk:moving?-1:phase},null,time,null);
       const pixel = fieldUnitScale(e.type,variant)/24;
       for (const [error,side] of [[xmin-left,'left'],[left+w-xmax,'right'],[ymin-top,'top'],[top+h-ymax,'bottom']]) {
         assert.ok(error>=-.0001 && error<=2.01*pixel,variant+' '+side+' margin '+error);
@@ -142,4 +163,53 @@ test('R27 Canvas sprites match GL part bounds, team and variant for all 14 model
     }
   }
   assert.equal(images.size,14,'distinct visible pixels for every type and team');
+});
+
+function extent(geo, axis) {
+  let lo=Infinity,hi=-Infinity;
+  for (let i=axis;i<geo.n;i+=VERTEX_STRIDE) {
+    lo=Math.min(lo,geo.buf[i]); hi=Math.max(hi,geo.buf[i]);
+  }
+  return [lo,hi];
+}
+
+test('At combat scale shields, flame, twin standards and four planted feet give distinct profiles', () => {
+  const [shield,caster,heavy,ballista]=soldiers.map(v=>buildFieldUnit('minion',v,'blue'));
+  const width=geo=>{const [a,b]=extent(geo,0);return b-a;};
+  assert.ok(width(caster.groups.head)<.81*width(shield.groups.head));
+  assert.ok(width(shield.groups.armL)>.6);
+  assert.ok(extent(caster.groups.flame,1)[1]>2.52);
+  assert.notEqual(fieldUnitPose('ranged',{t:0}).flame,fieldUnitPose('ranged',{t:.2}).flame);
+  assert.ok(width(heavy.groups.armR)>.7);
+  assert.ok(fieldUnitScale('minion','super')*width(heavy.groups.body) >
+    1.8*fieldUnitScale('minion','melee')*width(shield.groups.body));
+  assert.deepEqual(Object.keys(ballista.groups).sort(),['body','legBL','legBR','legFL','legFR','slide']);
+  const feet=new Set();
+  for (const name of ['legFL','legFR','legBL','legBR']) {
+    const geo=ballista.groups[name];
+    assert.equal(extent(geo,1)[0],0);
+    feet.add([0,2].map(axis=>Math.sign(extent(geo,axis)[0])).join(','));
+  }
+  assert.equal(feet.size,4);
+  const states=[];
+  for (let frame=0;frame<50;frame++) standardPose(states,1/60,frame/60,1);
+  for (const [index,side] of ['L','R'].entries()) {
+    const state=states[index];
+    assert.deepEqual(state.p[0],state.rest[0]);
+    assert.ok(Math.hypot(...state.p[2].map((v,k)=>v-state.rest[2][k]))>.015);
+    assert.ok(heavy.groups['flag'+side+'0'].count && heavy.groups['flag'+side+'1'].count);
+  }
+});
+
+test('Second-pass monster shapes extend the distinguishing parts on the shared meshes', () => {
+  const monsters=v=>buildFieldUnit('monster',v,'neutral').groups;
+  const dragon=monsters('abyss_drake'), moth=monsters('glimwing'), deer=monsters('frost_golem');
+  assert.ok(extent(dragon.body,2)[0]<-3.32 && extent(dragon.head,1)[1]>2.74);
+  assert.ok(extent(moth.hindL,2)[0]<-1.18 && extent(moth.hindR,2)[0]<-1.18);
+  const antlers=extent(deer.head,0);
+  assert.ok(antlers[0]<-.76 && antlers[1]>.76);
+  const bear=monsters('ember_golem'), badger=monsters('mossback'), giant=monsters('star_colossus');
+  assert.ok(extent(bear.body,0)[1]>.83);
+  assert.ok(extent(badger.head,2)[1]>1.28);
+  assert.ok(extent(giant.armR,0)[1]>.88 && extent(giant.armL,0)[0]<-.88);
 });
