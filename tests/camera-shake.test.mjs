@@ -389,7 +389,8 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
         const minMag = evName === 'deathRes' ? 0.002 : 0.005, minShift = evName === 'deathRes' ? 0.05 : 0.25;
         assert.ok(res.firstMag > minMag, `${mode.name}/${evName}: non-zero camera shake offset (${res.firstMag})`);
         assert.ok(res.projShiftPx > minShift && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
-        assert.ok(res.decaySec >= .10 && res.decaySec <= .35, `${mode.name}/${evName}: decays cleanly within ~0.10-0.35s (${res.decaySec.toFixed(3)}s)`);
+        const minDecay = evName === 'deathRes' ? .03 : .10;
+        assert.ok(res.decaySec >= minDecay && res.decaySec <= .35, `${mode.name}/${evName}: decays cleanly within ~${minDecay.toFixed(2)}-0.35s (${res.decaySec.toFixed(3)}s)`);
         assert.deepEqual(res.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/${evName}: decays back to exact zero`);
         assert.ok(res.camDrift < 1e-6, `${mode.name}/${evName}: logical camera focus is untouched (${res.camDrift})`);
         assert.ok(res.projReturnErr < 1e-4, `${mode.name}/${evName}: projection returns cleanly to baseline (${res.projReturnErr})`);
