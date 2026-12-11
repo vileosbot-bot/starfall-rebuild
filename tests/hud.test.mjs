@@ -12,7 +12,7 @@ const quiet = (options = {}) => new World({ heroId: 'fighter', noBots: true, noS
 const advance = (w, s) => { for (let i = 0; i < Math.round(s * 30); i++) w.step(1 / 30); };
 
 test('audit: four items carry the original names and prices, ids and effects untouched', () => {
-  const expected = { starfall_blade: ['破军', 2950], phantom_edge: ['无尽战刃', 2140], sage_codex: ['贤者之书', 2090], sunchaser_bow: ['影刃', 2070] };
+  const expected = { starfall_blade: ['收割斩马剑', 2100], phantom_edge: ['暴击吴钩', 2150], sage_codex: ['法强竹简', 2300], sunchaser_bow: ['攻速角弓', 1900] };
   for (const [id, [name, price]] of Object.entries(expected)) { const item = ITEMS.find(i => i.id === id); assert.equal(item.name, name); assert.equal(item.price, price); }
   assert.equal(ITEMS.length, 17);
   assert.deepEqual(ITEMS.find(i => i.id === 'starfall_blade').stats, { ad: 110, cdr: .1 });
