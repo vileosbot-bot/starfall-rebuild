@@ -149,7 +149,7 @@ test('r24 Cheng Yaojin (fighter): worldH ~3.44, kU proportions, Xuan-Tie armor +
 });
 
 // ---- 2. Cheng Yaojin bespoke poses: shoulder-carry run, axe-propped idle, two-handed combo (left-hand IK on shaft), s1/s2, ult horizontal axe 2.4 rev/s spin ----
-test('r24 Cheng Yaojin poses: shoulder-carry run, axe-propped idle, two-handed atkA/atkB combo with left-hand IK, s1/s2 & ult horizontal axe spin', () => {
+test('r24 Cheng Yaojin poses: shoulder-carry run, TU stance-carry idle, two-handed atkA/atkB combo with left-hand IK, s1/s2 & ult horizontal axe spin', () => {
   const cyj = HERO_BUILDERS.fighter('blue');
   const s = cyj.spec, A = FIGHTER_AXE_SPEC;
   const gripErr = (pose, gY = A.gripLY) => {
@@ -170,13 +170,15 @@ test('r24 Cheng Yaojin poses: shoulder-carry run, axe-propped idle, two-handed a
   assert.ok(Math.abs(runA.joints.armL[0] - runB.joints.armL[0]) > 40 * DEG, 'Left arm swings freely while right shoulder carries axe');
   assert.ok(HERO_GAIT.fighter.stride === 2.75 && HERO_GAIT.fighter.bob <= 0.06, 'Steady heavy stride parameters aligned with dw');
 
-  // Idle: axe propped upright near ground, both hands on shaft
+  // Idle: TU stance carry (orig TU @1155517), blade clear of the face, both hands on shaft
   const idle = evaluateHeroPose(cyj, { move: 0, atk: -1, t: 1.0 });
   assert.equal(idle.action, 'idle');
-  const { err: idleErr, W: wIdle } = gripErr(idle, 0.22);
+  const { err: idleErr, W: wIdle } = gripErr(idle);
   const idleButt = M.project(wIdle.weaponR, s.shoulderX, s.handY + A.buttY, 0.04);
   const idleHead = M.project(wIdle.weaponR, s.shoulderX, s.handY + A.headY, 0.04);
-  assert.ok(idleButt[1] < 0.35 && idleHead[1] > 1.60, `Idle props axe upright near ground (buttY=${idleButt[1].toFixed(2)}, headY=${idleHead[1].toFixed(2)})`);
+  assert.ok(idleButt[1] >= 0.9 && idleButt[1] <= 1.15 &&
+    idleHead[1] >= 1.45 && idleHead[1] <= 1.75 && idleHead[0] > 1.0,
+    `Original TU stance-carry keeps axe head clear of face (buttY=${idleButt[1].toFixed(2)}, headX=${idleHead[0].toFixed(2)}, headY=${idleHead[1].toFixed(2)})`);
   assert.ok(idleErr < 0.08, `Both hands rest on axe shaft in idle (left hand IK err=${idleErr.toFixed(3)}m)`);
 
   // Two-handed attack combo: atkA (vertical chop) & atkB (horizontal cleave) differ clearly, left hand IK locks on shaft
