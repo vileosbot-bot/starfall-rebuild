@@ -3229,12 +3229,17 @@ export class World {
     const rank = h.skillLevels[slot], def = HERO_BY_ID.get(h.heroId).skills[slot];
     if (rank <= 0) return { ok: false, message: slot === 2 ? '大招在 4 级解锁' : '二技能在 2 级解锁' };
     if (h.cooldowns[slot] > 0) return { ok: false, message: `技能还有 ${Math.ceil(h.cooldowns[slot])} 秒` };
-    if (h.stunTimer > 0 || h._castingUntil > this.time) return { ok: false, message: '当前无法施放' };
+    if (h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     const cost = def.manaCosts[rank - 1]; if (h.mp < cost) return { ok: false, message: '法力不足' };
+    if (h._castingUntil > this.time) {
+      h._pendingCast = { slot, x, y, until: this.time + .6 };
+      return { ok: true, queued: true };
+    }
     if (h._roll) {
       h._roll.next = { type: 'cast', slot, x, y }; return { ok: true };
     }
     const roll = h.heroId === 'marksman' && slot === 1;
+    const lockTime = (h.heroId === 'tank' && slot === 0) || (h.heroId === 'assassin' && slot === 0) || roll ? 0 : def.castTime;
     if (roll) {
       const angle = this._mobilityAngle(h, x, y);
       x = h.x + Math.cos(angle) * def.range; y = h.y + Math.sin(angle) * def.range;
@@ -3257,7 +3262,7 @@ export class World {
     }
     h.mp -= cost; h.cooldowns[slot] = def.cooldowns[rank - 1] * (1 - h.cdr); this._cancelRecall(h);
     h._revealedUntil = this.time + 1.5;
-    h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + (roll ? 0 : Math.min(.25, def.castTime));
+    h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + lockTime;
     const castFx = this._effect('cast', h, { life: .45, color: h.color, radius: Math.max(1.5, def.radius || 1.5), slot, heroId: h.heroId, unitId: h.id, team: h.team, facing: h.facing, startX: h.x, startY: h.y, toX: aim.x, toY: aim.y, range: def.range, width: def.width || 0, angle: def.angle || 0, castType: def.castType });
     const v = name => skillValue(def, name, rank);
     const damage = v('damage') + v('adRatio') * h.ad + v('apRatio') * h.ap + v('hpRatio') * h.maxHp;
@@ -3288,7 +3293,12 @@ export class World {
       if (slot === 0) {
         for (const e of this._near(h.x, h.y, def.range + 1)) if (this._validTarget(h, e) && e.type !== 'tower' && e.type !== 'core') {
           const a = Math.atan2(e.y - h.y, e.x - h.x), delta = Math.atan2(Math.sin(a - h.facing), Math.cos(a - h.facing));
-          if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) this._skillHit(h, e, damage, 'physical', { slow: v('slow'), slowDur: v('slowDur') });
+          if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) {
+            // orig-ref/index.html Wm @1922367, UG @1788098: .25 * .4 = .1s.
+            this._pending.push({ kind: 'skill_hit', at: this.time + .1, sourceId: h.id, targetId: e.id,
+              amount: damage, dtype: 'physical', status: { slow: v('slow'), slowDur: v('slowDur') },
+              fan: { facing: h.facing, range: def.range, angle: def.angle } });
+          }
         }
         this._effect('slash', h, { radius: def.range, facing: h.facing, angle: def.angle, color: '#ffb468', life: .4, vfx: 'fighter_s1_slash', heroId: 'fighter', slot: 0, unitId: h.id, team: h.team });
       } else if (slot === 1) {
@@ -3314,7 +3324,9 @@ export class World {
         const end = { x: h.x + dx / length * def.range, y: h.y + dy / length * def.range };
         castFx.toX = end.x; castFx.toY = end.y; castFx.speed = v('speed');
         const hits = this._lineTargets(h, h, end, def.width);
-        for (const e of hits) this._skillHit(h, e, damage, 'magic');
+        for (const e of hits) this._pending.push({ kind: 'skill_hit', at: this.time + .08 + distance(h, e) / (v('speed') || 26),
+          sourceId: h.id, targetId: e.id, amount: damage, dtype: 'magic',
+          line: { x1: h.x, y1: h.y, x2: end.x, y2: end.y, width: def.width } });
         const travel = def.range / (v('speed') || 26);
         this._effect('beam', h, { toX: end.x, toY: end.y, radius: def.width, color: '#8cc4ff', life: travel, vfx: 'mage_s1_wave', heroId: 'mage', slot: 0, unitId: h.id, facing: h.facing, speed: v('speed'), hitPts: hits.map(e => ({ x: e.x, y: e.y, d: distance(h, e) })) });
       } else if (slot === 1) {
@@ -3332,7 +3344,10 @@ export class World {
         let stopHero = null;
         const hitPts = [];
         for (const e of hits) {
-          this._skillHit(h, e, damage * (e.type === 'hero' ? 1 : v('minionRatio')), 'physical', { slow: v('slow'), slowDur: v('slowDur') });
+          this._pending.push({ kind: 'skill_hit', at: this.time + .12 + distance(h, e) / (v('speed') || 32),
+            sourceId: h.id, targetId: e.id, amount: damage * (e.type === 'hero' ? 1 : v('minionRatio')), dtype: 'physical',
+            status: { slow: v('slow'), slowDur: v('slowDur') },
+            line: { x1: h.x, y1: h.y, x2: end.x, y2: end.y, width: def.width } });
           hitPts.push({ x: e.x, y: e.y, d: distance(h, e), isHero: e.type === 'hero' });
           if (e.type === 'hero') { stopHero = e; break; }
         }
@@ -3369,7 +3384,13 @@ export class World {
         for (const turn of [-v('spread'), 0, v('spread')]) {
           const a = h.facing + turn, end = { x: h.x + Math.cos(a) * def.range, y: h.y + Math.sin(a) * def.range };
           const e = this._lineTargets(h, h, end, def.width).sort((a, b) => distance(h, a) - distance(h, b))[0];
-          if (e) { this._skillHit(h, e, damage * (counts.has(e.id) ? v('repeatRatio') : 1), 'physical', { slow: v('slow'), slowDur: v('slowDur') }); counts.set(e.id, true); }
+          if (e) {
+            this._pending.push({ kind: 'skill_hit', at: this.time + .06 + distance(h, e) / speed,
+              sourceId: h.id, targetId: e.id, amount: damage * (counts.has(e.id) ? v('repeatRatio') : 1), dtype: 'physical',
+              status: { slow: v('slow'), slowDur: v('slowDur') },
+              line: { x1: h.x, y1: h.y, x2: end.x, y2: end.y, width: def.width } });
+            counts.set(e.id, true);
+          }
           const stopPt = e ? { x: e.x, y: e.y } : end;
           const travelDist = Math.max(.4, distance(h, stopPt));
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
@@ -3766,6 +3787,20 @@ export class World {
       if (job.kind === 'spawn') { this._spawnMinion(job); continue; }
       const source = this.getEntity(job.sourceId); if (!source) continue;
       if (job.kind === 'basic') { const target = this.getEntity(job.targetId); if (target?.alive) this._applyBasic(source, target, job.amount, job.dtype, job.critical); }
+      if (job.kind === 'skill_hit') {
+        const target = this.getEntity(job.targetId);
+        if (!source.alive || !target?.alive || !this._validTarget(source, target)) continue;
+        if (job.line) {
+          const { x1, y1, x2, y2, width } = job.line;
+          if (segmentDistance(target, { x: x1, y: y1 }, { x: x2, y: y2 }) > width / 2 + target.radius) continue;
+        } else if (job.fan) {
+          const { facing, range, angle } = job.fan;
+          const a = Math.atan2(target.y - source.y, target.x - source.x);
+          const delta = Math.atan2(Math.sin(a - facing), Math.cos(a - facing));
+          if (Math.abs(delta) > angle / 2 || distance(source, target) > range + target.radius) continue;
+        }
+        this._skillHit(source, target, job.amount, job.dtype, job.status || {});
+      }
       if (job.kind === 'circle') {
         this._circleDamage(source, job, job.radius, job.damage, job.dtype, job.status);
         if (job.vfx === 'mage_s2_burst') this._effect('ring', job, { team: job.team, radius: job.radius, color: '#8cc4ff', life: .55, vfx: 'mage_s2_burst', heroId: 'mage', slot: 1, unitId: source.id });
@@ -3843,6 +3878,7 @@ export class World {
     h.recallCooldown = h.recallCooldown <= dt + 1e-8 ? 0 : h.recallCooldown - dt;
     h._buyTimer -= dt; if (h._buyTimer <= 1e-8) { h._buyTimer = .5; this._autoPurchase(h); this._recalculate(h); }
     if (!h.alive) {
+      h._pendingCast = null;
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
       if (h.respawnTimer <= 0) {
         const fountain = MAP.fountains[h.team]; h.x = fountain.x; h.y = fountain.y; h.alive = true; h.hp = h.maxHp; h.mp = h.maxMp;
@@ -3853,6 +3889,14 @@ export class World {
         if (h.isPlayer) this._event('respawn', '你已复活，返回战场', h.team);
       }
       return;
+    }
+    if (h._pendingCast) {
+      const p = h._pendingCast;
+      if (this.time > p.until || h.stunTimer > 0) h._pendingCast = null;
+      else if (!(h._castingUntil > this.time) && !h._roll) {
+        h._pendingCast = null;
+        this._cast(h, p.slot, p.x, p.y);
+      }
     }
     h.hp = Math.min(h.maxHp, h.hp + (h.hpRegen + (this._blessing[h.team] > this.time ? h.maxHp * .01 : 0)) * dt);
     h.mp = Math.min(h.maxMp, h.mp + (h.manaRegen + (h._frostUntil > this.time ? h.maxMp * .015 : 0)) * dt);

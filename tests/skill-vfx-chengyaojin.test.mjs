@@ -74,6 +74,8 @@ test('Cheng Yaojin (fighter): s1 dual axe arcs + cone scorch + 14 dust + 6 tange
   // --- s1: 拦腰一斧 ---
   const hpBeforeS1 = enemy.hp;
   assert.ok(world.command({ type: 'cast', slot: 0, x: 5, y: 0 }).ok);
+  assert.equal(enemy.hp, hpBeforeS1);
+  for (let i = 0; i < 2; i++) world.step(.05);
   assert.ok(enemy.hp < hpBeforeS1, 's1 physical damage settlement preserved');
   assert.ok(enemy.slowTimer > 0 && Math.abs(enemy.slowAmount - .3) < 1e-6, 's1 30% slow preserved');
   vfx.update(world, 1 / 60, 'high', 'blue');

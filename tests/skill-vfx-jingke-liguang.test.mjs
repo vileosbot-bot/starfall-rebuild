@@ -199,7 +199,7 @@ test('Li Guang (marksman): s1 heavy arrow flight + hero hit truncation + 12 ston
   world._buildGrid();
   const hpBeforeS1 = enemy.hp;
   assert.ok(world.command({ type: 'cast', slot: 0, x: 14, y: 0 }).ok);
-  assert.ok(enemy.hp < hpBeforeS1, 's1 damage settlement unchanged');
+  assert.equal(enemy.hp, hpBeforeS1);
   vfx.update(world, 1 / 60, 'high', 'blue');
 
   assert.equal(vfx.stats.marksmanS1Casts, 1);
@@ -223,6 +223,9 @@ test('Li Guang (marksman): s1 heavy arrow flight + hero hit truncation + 12 ston
   const hitPlumes = vfx.particles.filter(p => p.kind === 'plume' && p.color === '#fbfaf4');
   assert.equal(hitPlumes.length, 3, `s1 hero hit scatters 3 white plumes (got ${hitPlumes.length})`);
   assert.ok(vfx.decals.some(d => d.kind === 'ring' && d.radius === 1.5 && d.color === '#2ee096'), 's1 hero hit emits radius 1.5 pale-cyan shock ring');
+  // Simulation settlement has its own windup; do not age the short-lived flight shape before checking it.
+  for (let i = 0; i < 6; i++) world.step(.05);
+  assert.ok(enemy.hp < hpBeforeS1, 's1 damage settlement unchanged');
 
   // --- s1 (MISS): flies full 14m and sticks slanted into ground for 0.7s ---
   world.effects.length = 0;
