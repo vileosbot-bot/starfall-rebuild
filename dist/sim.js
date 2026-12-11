@@ -3277,13 +3277,10 @@ export class World {
         this._circleDamage(h, h, def.radius, v('damage'), 'magic', { slow: v('slow'), slowDur: v('slowDur') });
         this._effect('ring', h, { radius: def.radius, color: '#e6bf73', life: .65, vfx: 'tank_s2_burst', heroId: 'tank', slot: 1, unitId: h.id, followId: h.id });
       } else {
-        const line = this._dash(h, aim.x, aim.y, def.range, true, 'tank_ult_leap'); h.invulnerableTimer = .25;
+        const line = this._dash(h, aim.x, aim.y, def.range, true, 'tank_ult_leap'); h._unstoppableUntil = this.time + v('leapTime');
         castFx.startX = line.start.x; castFx.startY = line.start.y; castFx.toX = line.end.x; castFx.toY = line.end.y;
         castFx.leapTime = v('leapTime'); castFx.zoneDur = v('zoneDur');
-        const playerWasHit = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._validTarget(h, e) && distance(e, h) <= def.radius + e.radius);
-        this._circleDamage(h, h, def.radius, damage, 'physical', { stun: v('knockup') });
-        this.hitShakes.push({ x: line.end.x, y: line.end.y, kind: 'ult', heroId: 'tank', critical: false, sourceId: h.id, targetId: playerWasHit ? this.player.id : h.id });
-        this._addZone(h, h, def.radius, v('zoneDur'), .4, 0, 'physical', { slow: v('slow'), slowDur: .6 }, 'tank', false, 0, { leapTime: v('leapTime'), startX: line.start.x, startY: line.start.y });
+        this._pending.push({ kind: 'tank_ult_land', at: this.time + v('leapTime'), sourceId: h.id, x: h.x, y: h.y, radius: def.radius, damage, knockup: v('knockup'), zoneDur: v('zoneDur'), slow: v('slow'), leapTime: v('leapTime'), startX: line.start.x, startY: line.start.y });
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
@@ -3303,10 +3300,12 @@ export class World {
         if (h.isPlayer) this.hitShakes.push({ x: line.end.x, y: line.end.y, kind: 'dash', heroId: 'fighter', amount: .08, critical: false, sourceId: h.id, targetId: h.id });
       } else {
         h._spinUntil = this.time + v('duration'); h.reductionTimer = v('duration'); h.reduction = v('reduction');
+        h.slowTimer = 0; h.slowAmount = 0;
+        h._disarmUntil = this.time + v('duration');
         castFx.duration = v('duration'); castFx.tick = v('tick');
         const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._validTarget(h, e) && distance(e, h) <= def.radius + e.radius);
         this.hitShakes.push({ x: h.x, y: h.y, kind: 'ult', heroId: 'fighter', critical: false, sourceId: h.id, targetId: playerInRange ? this.player.id : h.id });
-        this._addZone(h, h, def.radius, v('duration'), v('tick'), damage, 'physical', {}, 'spin', true);
+        this._addZone(h, h, def.radius, v('duration'), v('tick'), damage, 'physical', {}, 'spin', true, 0.1);
       }
     } else if (h.heroId === 'mage') {
       if (slot === 0) {
@@ -3355,7 +3354,7 @@ export class World {
         const hits = this._lineTargets(h, line.start, line.end, def.width);
         for (const e of hits) this._skillHit(h, e, damage, 'physical');
         const hitHero = hits.some(e => e.type === 'hero');
-        if (hitHero) h.cooldowns[slot] *= 1 - v('refund');
+        if (hitHero) h.cooldowns[slot] = Math.max(0, h.cooldowns[slot] - def.cooldowns[rank - 1] * (1 - h.cdr) * v('refund'));
         castFx.startX = line.start.x; castFx.startY = line.start.y; castFx.toX = line.end.x; castFx.toY = line.end.y;
         castFx.dashSpeed = v('dashSpeed'); castFx.refunded = hitHero;
         castFx.hitPts = hits.map(e => ({ x: e.x, y: e.y, d: distance(line.start, e), isHero: e.type === 'hero' }));
@@ -3374,12 +3373,11 @@ export class World {
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
         }
       } else {
-        h.invulnerableTimer = v('vanish'); const line = this._dash(h, chosen.x, chosen.y, def.range + 1, true, 'assassin_ult_blink');
-        castFx.startX = line.start.x; castFx.startY = line.start.y; castFx.toX = line.end.x; castFx.toY = line.end.y;
+        h.invulnerableTimer = v('vanish'); h._untargetableUntil = this.time + v('vanish');
+        this._stop(h);
+        castFx.startX = h.x; castFx.startY = h.y; castFx.toX = chosen.x; castFx.toY = chosen.y;
         castFx.targetX = chosen.x; castFx.targetY = chosen.y; castFx.targetId = chosen.id; castFx.vanish = v('vanish'); castFx.facing = h.facing;
-        this._damage(h, chosen, damage + v('missingRatio') * (chosen.maxHp - chosen.hp), 'physical', 'skill');
-        this.hitShakes.push({ x: chosen.x, y: chosen.y, kind: 'ult', heroId: 'assassin', critical: false, sourceId: h.id, targetId: chosen.id });
-        this._effect('slash', chosen, { team: h.team, radius: 2.5, life: .55, color: '#e8b7ff', facing: h.facing, vfx: 'assassin_ult_strike', heroId: 'assassin', slot: 2, unitId: h.id, startX: line.start.x, startY: line.start.y, vanish: v('vanish') });
+        this._pending.push({ kind: 'assassin_ult_strike', at: this.time + v('vanish'), sourceId: h.id, targetId: chosen.id, damage, missingRatio: v('missingRatio'), vanish: v('vanish'), startX: h.x, startY: h.y });
       }
     }
     if (this._pending.length > 256) this._pending.splice(0, this._pending.length - 256);
@@ -3395,7 +3393,7 @@ export class World {
       if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive) {
-        const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d * .5); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
+        const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
       }
     }
   }
@@ -3403,7 +3401,7 @@ export class World {
   _isEpicMonster(e) { return e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus'); }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
-    if (!e.alive) return;
+    if (!e.alive || e._unstoppableUntil > this.time || e._untargetableUntil > this.time) return;
     // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
     if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
     if (status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
@@ -3609,7 +3607,7 @@ export class World {
   }
 
   _basicAttack(source, target) {
-    if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || !this._validTarget(source, target)) return false;
+    if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time || !this._validTarget(source, target)) return false;
     if (distance(source, target) > source.range + target.radius + .12) return false;
     let attackSpeed = source.attackSpeed;
     if (source.attackBuffTimer > 0) attackSpeed *= 1 + source.attackBuff;
@@ -3627,7 +3625,7 @@ export class World {
     if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
     if ((source.type === 'tower' || source.type === 'core') && target.type === 'minion') raw *= 1.4;
     if (source.type === 'hero' && source.heroId !== 'marksman') {
-      critical = source._critUntil > this.time || this.random() < source.critChance;
+      critical = !structure && (source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance));
       if (critical) raw *= source.critDamage;
       source._critUntil = 0;
     }
@@ -3751,6 +3749,23 @@ export class World {
       if (job.kind === 'circle') {
         this._circleDamage(source, job, job.radius, job.damage, job.dtype, job.status);
         if (job.vfx === 'mage_s2_burst') this._effect('ring', job, { team: job.team, radius: job.radius, color: '#8cc4ff', life: .55, vfx: 'mage_s2_burst', heroId: 'mage', slot: 1, unitId: source.id });
+      }
+      if (job.kind === 'tank_ult_land') {
+        if (!source.alive) continue;
+        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._validTarget(source, e) && distance(e, job) <= job.radius + e.radius);
+        this._circleDamage(source, job, job.radius, job.damage, 'physical', { stun: job.knockup });
+        this.hitShakes.push({ x: job.x, y: job.y, kind: 'ult', heroId: 'tank', critical: false, sourceId: source.id, targetId: playerWasHit ? this.player.id : source.id });
+        this._addZone(source, job, job.radius, job.zoneDur, .4, 0, 'physical', { slow: job.slow, slowDur: .6 }, 'tank', false, 0, { leapTime: job.leapTime, startX: job.startX, startY: job.startY });
+      }
+      if (job.kind === 'assassin_ult_strike') {
+        const target = this.getEntity(job.targetId);
+        if (!source.alive || !target?.alive) continue;
+        const a = target.facing + Math.PI, o = target.radius + source.radius + .3;
+        this._dash(source, target.x + Math.cos(a) * o, target.y + Math.sin(a) * o, 99, true, 'assassin_ult_blink');
+        source.facing = Math.atan2(target.y - source.y, target.x - source.x);
+        this._damage(source, target, job.damage + job.missingRatio * (target.maxHp - target.hp), 'physical', 'skill');
+        this.hitShakes.push({ x: target.x, y: target.y, kind: 'ult', heroId: 'assassin', critical: false, sourceId: source.id, targetId: target.id });
+        this._effect('slash', target, { team: source.team, radius: 2.5, life: .55, color: '#e8b7ff', facing: source.facing, vfx: 'assassin_ult_strike', heroId: 'assassin', slot: 2, unitId: source.id, startX: job.startX, startY: job.startY, vanish: job.vanish });
       }
       if (job.kind === 'breath') {
         for (const e of this._near(job.x, job.y, 8.5)) if (e.type === 'hero' && e.team !== 'neutral' && e.alive) {
