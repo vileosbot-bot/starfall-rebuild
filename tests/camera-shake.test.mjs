@@ -333,15 +333,16 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
 
       // Start fresh frozen match and verify tower destroy, player death, epic monster kill and core destroy shake & decay
       await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
-      const onRun = await page.evaluate(() => {
+      const onRun = await page.evaluate(async () => {
         const s = window.__starfall, w = s.world, r = s.renderer, p = w.player;
-        const measureEvent = (triggerFn) => {
+        const measureEvent = async (triggerFn, waitMs = 0) => {
           r.resetCamera(p);
           r.panTo(p.x, p.y);
           const camBefore = { x: r.camera.x, y: r.camera.y };
           const projBefore = r.worldToScreen(p.x, p.y);
           triggerFn();
           s.hud();
+          if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
           r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
           const firstOff = r.getCameraShakeOffset();
           const projDuring = r.worldToScreen(p.x, p.y);
@@ -369,16 +370,18 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
 
         const tower = w.entities.find(e => e.type === 'tower' && e.team === 'red' && e.alive);
         p.x = tower.x - 3; p.y = tower.y; w._buildGrid();
-        const towerRes = measureEvent(() => w._kill(tower, p));
+        const towerRes = await measureEvent(() => w._kill(tower, p));
 
         p.x = 20; p.y = 24; w._buildGrid();
-        const epicRes = measureEvent(() => w._event('announce', '我方击败星陨巨灵', 'blue', { key: 'epic_slain', variant: 'star_colossus', monsterName: '星陨巨灵' }));
+        const epicRes = await measureEvent(() => w._event('announce', '我方击败星陨巨灵', 'blue', { key: 'epic_slain', variant: 'star_colossus', monsterName: '星陨巨灵' }), 1150);
 
         const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.alive);
         p.x = 0; p.y = 0; enemy.x = 2; enemy.y = 0; w._buildGrid();
-        const deathRes = measureEvent(() => w._damage(enemy, p, 99999, 'true', 'skill'));
+        const deathRes = await measureEvent(() => w._damage(enemy, p, 99999, 'true', 'skill'));
 
-        const coreRes = measureEvent(() => w._event('victory', '胜利 · 敌方水晶已摧毁', 'blue'));
+        const core = w.entities.find(e => e.type === 'core' && e.team === 'red');
+        p.x = core.x - 3; p.y = core.y; w._buildGrid();
+        const coreRes = await measureEvent(() => w._event('victory', '胜利 · 敌方水晶已摧毁', 'blue'));
         return { towerRes, epicRes, deathRes, coreRes };
       });
 
