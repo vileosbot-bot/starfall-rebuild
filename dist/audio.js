@@ -62,6 +62,40 @@ export const TRACK_CONFIG = {
 
 const LOOKAHEAD_SEC = .1;
 const ANN_VARIANT=new Set(['ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill','ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary','ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions']);
+export const ANN_VARIANT_KEYS=Object.freeze([...ANN_VARIANT]);
+export function isEnemyVariant(key,team) { return team==='red'&&ANN_VARIANT.has(key); }
+// U-05: conservative per-sound defaults, not exact original values.
+export const JITTER_BY_KEY=Object.freeze({attack:.03,hit:.03,hit_physical:.03,hit_magic:.03,hit_crit:.03,cast:.02,kill:.01,death:.01,tower:.01,ui:0,coin:0,coin_big:0,purchase:0,start:0,recall:0,victory:0,defeat:0});
+export function jitterFor(key) {
+  if(typeof key!=='string') return .02;
+  if(key.startsWith('ann_')) return 0;
+  if(Object.hasOwn(JITTER_BY_KEY,key)) return JITTER_BY_KEY[key];
+  if(key.startsWith('cast_')||key.startsWith('fx_')) return .02;
+  return .02;
+}
+export function resolvePitch(key,team,rand) {
+  const base=isEnemyVariant(key,team)?.84:1;
+  const r=Number.isFinite(rand)?Math.max(0,Math.min(1,rand)):.5;
+  return base*(1+(r*2-1)*jitterFor(key));
+}
+export function variantLevel(key,team,freq,type,level) {
+  if(!isEnemyVariant(key,team)) return level;
+  if(type==='sine'&&freq>=1000) return 0;
+  if(type==='triangle') return level*.85;
+  return level;
+}
+export const MASTER_CHAIN=Object.freeze({preGain:.8,postGain:1.13,trimGain:.5,smoothing:.03,variantPitch:.84});
+export function makeSoftClipCurve(length=4097) {
+  if(!Number.isFinite(length)||length<2) length=4097;
+  const curve=new Float32Array(length);
+  for(let s=0;s<length;s++) {
+    const i=(s/(length-1)*2-1)*2;
+    const a=Math.abs(i);
+    const o=a<=.72?a:.72+.28*Math.tanh((a-.72)/.28);
+    curve[s]=Math.sign(i)*o*.985;
+  }
+  return curve;
+}
 
 /** Map heroId + slot (0/1/2 or 's1'/'s2'/'ult') to typed cast sound key. */
 export function skillSoundName(heroId, slot) {
@@ -99,6 +133,11 @@ export class GameAudio {
     this.trackFadeDur=0;
     this.rngState=20261206;
     this.noiseBuffer=null;
+    this.jitterRandom=Math.random;
+    this.postGain=null;
+    this.trimGain=null;
+    this.waveshaper=null;
+    this.outputGain=null;
   }
   _rand() {
     this.rngState=(Math.imul(this.rngState,1664525)+1013904223)>>>0;
@@ -115,7 +154,7 @@ export class GameAudio {
         if(!AC) return false;
         this.ctx=new AC();
         this.master=this.ctx.createGain();
-        this.master.gain.value=this.muted?0:this.masterVolume*.38;
+        this.master.gain.value=MASTER_CHAIN.preGain;
         this.sfxGain=this.ctx.createGain();
         this.sfxGain.gain.value=this.sfxVolume;
         this.musicGain=this.ctx.createGain();
@@ -143,7 +182,19 @@ export class GameAudio {
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
         limiter.attack.value=.003; limiter.release.value=.2;
-        this.master.connect(limiter); limiter.connect(this.ctx.destination);
+        this.postGain=this.ctx.createGain(); this.postGain.gain.value=MASTER_CHAIN.postGain;
+        this.trimGain=this.ctx.createGain(); this.trimGain.gain.value=MASTER_CHAIN.trimGain;
+        this.outputGain=this.ctx.createGain();
+        this.outputGain.gain.value=this.muted?0:Math.max(0,Math.min(1,this.masterVolume));
+        this.master.connect(limiter); limiter.connect(this.postGain); this.postGain.connect(this.trimGain);
+        if(typeof this.ctx.createWaveShaper==='function') {
+          this.waveshaper=this.ctx.createWaveShaper();
+          this.waveshaper.curve=makeSoftClipCurve();
+          this.trimGain.connect(this.waveshaper); this.waveshaper.connect(this.outputGain);
+        } else {
+          this.trimGain.connect(this.outputGain);
+        }
+        this.outputGain.connect(this.ctx.destination);
         const length=Math.floor(this.ctx.sampleRate*.65);
         this.noiseBuffer=this.ctx.createBuffer(1,length,this.ctx.sampleRate);
         const data=this.noiseBuffer.getChannelData(0);
@@ -182,7 +233,7 @@ export class GameAudio {
   _gain() {
     if(!this.ctx) return;
     const now=this.ctx.currentTime;
-    if(this.master) this.master.gain.setTargetAtTime(this.muted?0:this.masterVolume*.38,now,.03);
+    if(this.outputGain) this.outputGain.gain.setTargetAtTime(this.muted?0:Math.max(0,Math.min(1,this.masterVolume)),now,.03);
     if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.03);
     if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.03);
   }
@@ -316,9 +367,13 @@ export class GameAudio {
     if(key==='kill'||key==='tower'||key==='fx_tank_ult_land'||isSettlement||(typeof key==='string'&&key.startsWith('ann_'))) {
       this.duck(isSettlement?.6:.65,isSettlement?.55:.24);
     }
-    const jitter=(typeof key==='string'&&key.startsWith('ann_'))?0:.02;
-    const pitch=((team==='red'&&ANN_VARIANT.has(key))?.84:1)*(1+(Math.random()*2-1)*jitter);
-    const tone=(f,d,t,v,delay=0,end=null)=>this._tone(f*pitch,d,t,v,delay,end?end*pitch:null);
+    const variant=isEnemyVariant(key,team);
+    const pitch=resolvePitch(key,team,this.jitterRandom());
+    const tone=(f,d,t,v,delay=0,end=null)=>{
+      const level=variantLevel(key,team,f,t,v);
+      if(level>0) this._tone(f*pitch,d,t,level,delay,end?end*pitch:null);
+      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delay,end?end*pitch/2:null);
+    };
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
       tone(f*2,d*.45,'sine',v*.32,delay,end?end*2:null);

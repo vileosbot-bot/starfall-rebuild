@@ -65,8 +65,8 @@ test('GAP-277/279: enemy pitch variants are whitelisted and announcements have z
     'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace',
     'ann_tower_destroyed', 'ann_epic_slain', 'ann_super_minions'
   ]);
-  assert.match(audio, /const jitter=\(typeof key==='string'&&key\.startsWith\('ann_'\)\)\?0:\.02;/);
-  assert.match(audio, /const pitch=\(\(team==='red'&&ANN_VARIANT\.has\(key\)\)\?\.84:1\)\*\(1\+\(Math\.random\(\)\*2-1\)\*jitter\);/);
+  assert.match(audio, /export function jitterFor\(key\) \{/); assert.match(audio, /if\(key\.startsWith\('ann_'\)\) return 0;/);
+  assert.match(audio, /const pitch=resolvePitch\(key,team,this\.jitterRandom\(\)\);/); assert.match(audio, /const base=isEnemyVariant\(key,team\)\?\.84:1;/);
 });
 
 test('GAP-278: compressor and volume smoothing match the specified constants', () => {

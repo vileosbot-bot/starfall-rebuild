@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { GameAudio, ANN_VARIANT_KEYS, isEnemyVariant, jitterFor, resolvePitch, variantLevel, MASTER_CHAIN, makeSoftClipCurve } from '../dist/audio.js';
+
+const near=(x,y)=>Math.abs(x-y)<1e-9;
+const approx=(x,y)=>assert.ok(near(x,y), `${x} != ${y}`);
+
+function spied() {
+  const audio=new GameAudio(), tones=[], noises=[];
+  const gainNode=()=>({gain:{value:1,setTargetAtTime(){}}});
+  audio.ctx={state:'running',currentTime:10};
+  audio.master=gainNode();
+  audio.sfxGain=gainNode();
+  audio.musicGain=gainNode();
+  audio.noiseBuffer={};
+  audio._tone=(...a)=>tones.push(a);
+  audio._noise=(...a)=>noises.push(a);
+  audio.jitterRandom=()=>.5;
+  function play(key,team) {
+    audio.last.clear();
+    tones.length=0;
+    noises.length=0;
+    audio.play(key,team);
+    return {tones:[...tones],noises:[...noises]};
+  }
+  return {audio,play};
+}
+
+const hasFreq=(tones,f)=>tones.some(a=>near(a[0],f));
+const hasTone=(tones,f,t,v)=>tones.some(a=>near(a[0],f)&&a[2]===t&&near(a[3],v));
+
+test('enemy announcement variant is restricted to the 13 frozen keys', () => {
+  assert.deepEqual(ANN_VARIANT_KEYS,[
+    'ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill',
+    'ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary',
+    'ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions',
+  ]);
+  assert.ok(Object.isFrozen(ANN_VARIANT_KEYS));
+  assert.equal(isEnemyVariant('ann_first_blood','red'),true);
+  assert.equal(isEnemyVariant('ann_first_blood','blue'),false);
+  assert.equal(isEnemyVariant('ann_match_start','red'),false);
+  assert.equal(isEnemyVariant('cast_tank_s1','red'),false);
+  assert.equal(isEnemyVariant(undefined,'red'),false);
+});
+
+test('jitter uses per-sound defaults and all announcements have zero jitter', () => {
+  for(const [key,value] of [
+    ['ann_penta_kill',0],['ann_epic_spawn',0],['attack',.03],['hit_crit',.03],
+    ['cast_mage_ult',.02],['fx_tank_ult_land',.02],['kill',.01],['ui',0],
+    ['coin_big',0],['unknown_key',.02],[undefined,.02],
+  ]) assert.equal(jitterFor(key),value, String(key));
+});
+
+test('pitch applies enemy downshift only to whitelisted announcements', () => {
+  approx(resolvePitch('ann_first_blood','red',0),.84);
+  approx(resolvePitch('ann_first_blood','red',1),.84);
+  assert.equal(resolvePitch('ann_first_blood','blue',0),1);
+  assert.equal(resolvePitch('ann_match_start','red',0),1);
+  approx(resolvePitch('hit','red',0),.97);
+  approx(resolvePitch('hit','red',1),1.03);
+  assert.equal(resolvePitch('hit','blue',.5),1);
+  assert.equal(resolvePitch('attack','red',NaN),1);
+  assert.equal(resolvePitch('attack','red',undefined),1);
+  approx(resolvePitch('attack','red',-1),.97);
+  approx(resolvePitch('attack','red',2),1.03);
+});
+
+test('enemy variant suppresses high sine layers and dims triangle tones', () => {
+  assert.equal(variantLevel('ann_first_blood','red',1318.5,'sine',.09),0);
+  approx(variantLevel('ann_first_blood','red',440,'triangle',.16),.136);
+  assert.equal(variantLevel('ann_first_blood','red',146.83,'sine',.2),.2);
+  assert.equal(variantLevel('ann_first_blood','blue',1318.5,'sine',.09),.09);
+  assert.equal(variantLevel('ann_match_start','red',1174.66,'sine',.07),.07);
+});
+
+test('play wires enemy timbre, unchanged non-variant tones and hit jitter', () => {
+  const {audio,play}=spied();
+  const blue=play('ann_first_blood','blue');
+  for(const f of [440,880,1318.5,146.83]) assert.ok(hasFreq(blue.tones,f));
+  assert.ok(!hasFreq(blue.tones,220));
+  const red=play('ann_first_blood','red');
+  assert.ok(!hasFreq(red.tones,1318.5*.84));
+  assert.ok(hasTone(red.tones,440*.84,'triangle',.16*.85));
+  assert.ok(hasTone(red.tones,440*.84/2,'sine',.16*.35));
+  assert.ok(hasTone(red.tones,146.83*.84,'sine',.2));
+  const startBlue=play('ann_match_start','blue');
+  const startRed=play('ann_match_start','red');
+  assert.ok(startBlue.tones.length>0);
+  assert.deepEqual(startRed.tones,startBlue.tones);
+  audio.jitterRandom=()=>0;
+  const hit=play('hit','red');
+  assert.ok(hit.tones.length>0);
+  approx(hit.tones[0][0],108*.97);
+});
+
+test('play samples its injected jitter random source once per playback', () => {
+  assert.equal(new GameAudio().jitterRandom,Math.random);
+  const {audio,play}=spied();
+  let calls=0;
+  audio.jitterRandom=()=>{ calls++; return .5; };
+  play('ann_first_blood','red');
+  play('hit','red');
+  assert.equal(calls,2);
+});
+
+function makeParam(value=0) {
+  return {value,targets:[],setTargetAtTime(value,now,timeConstant){
+    this.value=value;
+    this.targets.push([value,now,timeConstant]);
+  }};
+}
+
+function makeNode() {
+  return {connections:[],connect(node){this.connections.push(node); return node;}};
+}
+
+class FakeCtx {
+  constructor() {
+    this.state='running';
+    this.currentTime=1;
+    this.sampleRate=44100;
+    this.destination={};
+    this.nodes=[];
+  }
+  createGain() {
+    const node={...makeNode(),gain:makeParam(1)};
+    this.nodes.push(node);
+    return node;
+  }
+  createDynamicsCompressor() {
+    const node={...makeNode(),threshold:makeParam(),knee:makeParam(),ratio:makeParam(),attack:makeParam(),release:makeParam()};
+    this.nodes.push(node);
+    return node;
+  }
+  createWaveShaper() {
+    const node={...makeNode(),curve:null};
+    this.nodes.push(node);
+    return node;
+  }
+  createBuffer(channels,length,sampleRate) {
+    const data=Array.from({length:channels},()=>new Float32Array(length));
+    const buffer={length,sampleRate,numberOfChannels:channels,getChannelData(i){return data[i];}};
+    this.nodes.push(buffer);
+    return buffer;
+  }
+  async resume() { this.state='running'; }
+}
+
+class FakeCtxWithoutWaveShaper extends FakeCtx {
+  constructor() {
+    super();
+    this.createWaveShaper=undefined;
+  }
+}
+
+async function withFakeAudioContext(Ctx,fn) {
+  const had=Object.hasOwn(globalThis,'AudioContext');
+  const previous=globalThis.AudioContext;
+  try {
+    globalThis.AudioContext=Ctx;
+    const audio=new GameAudio();
+    assert.equal(await audio.unlock(),true);
+    await fn(audio);
+  } finally {
+    if(had) globalThis.AudioContext=previous;
+    else delete globalThis.AudioContext;
+  }
+}
+
+test('master chain constants and soft clip curve match the specified formula', () => {
+  assert.deepEqual(MASTER_CHAIN,{preGain:.8,postGain:1.13,trimGain:.5,smoothing:.03,variantPitch:.84});
+  assert.ok(Object.isFrozen(MASTER_CHAIN));
+  const curve=makeSoftClipCurve();
+  assert.ok(curve instanceof Float32Array);
+  assert.equal(curve.length,4097);
+  const edge=(.72+.28*Math.tanh((2-.72)/.28))*.985;
+  assert.equal(curve[0],Math.fround(-edge));
+  assert.equal(curve[4096],Math.fround(edge));
+  assert.ok(Math.abs(curve[0]+.985)<1e-4);
+  assert.ok(Math.abs(curve[4096]-.985)<1e-4);
+  assert.equal(curve[2048],0);
+  for(let i=1;i<curve.length;i++) assert.ok(curve[i]>=curve[i-1]);
+  assert.deepEqual([...makeSoftClipCurve(3)],[curve[0],0,curve[4096]]);
+  assert.equal(makeSoftClipCurve(NaN).length,4097);
+  assert.equal(makeSoftClipCurve(1).length,4097);
+});
+
+test('unlock wires buses through pre gain, compressor, post gain, trim, shaper and output', async () => {
+  await withFakeAudioContext(FakeCtx,audio=>{
+    assert.equal(audio.master.gain.value,.8);
+    assert.equal(audio.sfxGain.connections[0],audio.master);
+    assert.equal(audio.musicGain.connections[0],audio.master);
+    const limiter=audio.master.connections[0];
+    assert.deepEqual([limiter.threshold.value,limiter.knee.value,limiter.ratio.value,limiter.attack.value,limiter.release.value],[-9,6,8,.003,.2]);
+    assert.equal(limiter.connections[0],audio.postGain);
+    assert.equal(audio.postGain.gain.value,1.13);
+    assert.equal(audio.postGain.connections[0],audio.trimGain);
+    assert.equal(audio.trimGain.gain.value,.5);
+    assert.equal(audio.trimGain.connections[0],audio.waveshaper);
+    assert.equal(audio.waveshaper.curve.length,4097);
+    assert.equal(audio.waveshaper.connections[0],audio.outputGain);
+    assert.equal(audio.outputGain.gain.value,.8);
+    assert.equal(audio.outputGain.connections[0],audio.ctx.destination);
+  });
+});
+
+test('master volume and mute affect output gain without changing the pre gain', async () => {
+  await withFakeAudioContext(FakeCtx,audio=>{
+    audio.setVolumes({master:.7,sfx:.6,music:.4});
+    assert.equal(audio.outputGain.gain.value,.7);
+    assert.equal(audio.sfxGain.gain.value,.6);
+    assert.equal(audio.musicGain.gain.value,.4);
+    assert.equal(audio.master.gain.value,.8);
+    for(const param of [audio.outputGain.gain,audio.sfxGain.gain,audio.musicGain.gain]) {
+      assert.deepEqual(param.targets.at(-1),[param.value,1,.03]);
+    }
+    audio.setMuted(true);
+    assert.equal(audio.outputGain.gain.targets.at(-1)[0],0);
+    assert.equal(audio.master.gain.value,.8);
+    audio.setMuted(false);
+    audio.setVolumes({master:2.5});
+    assert.equal(audio.outputGain.gain.targets.at(-1)[0],1);
+    assert.equal(audio.master.gain.value,.8);
+    assert.equal(audio.master.gain.targets.length,0);
+    for(const param of [audio.outputGain.gain,audio.sfxGain.gain,audio.musicGain.gain]) {
+      assert.ok(param.targets.every(a=>a[2]===.03));
+    }
+  });
+});
+
+test('unlock bypasses the shaper when createWaveShaper is unavailable', async () => {
+  await withFakeAudioContext(FakeCtxWithoutWaveShaper,audio=>{
+    assert.equal(audio.waveshaper,null);
+    assert.equal(audio.trimGain.connections[0],audio.outputGain);
+    assert.equal(audio.outputGain.connections[0],audio.ctx.destination);
+  });
+});

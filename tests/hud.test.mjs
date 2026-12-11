@@ -236,13 +236,13 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.setVolumes({ master: .7, sfx: .6, music: .4 });
     assert.equal(await audio.unlock(), true);
 
-    assert.ok(Math.abs(audio.master.gain.value - .7 * .38) < 1e-9, 'master gain scaled by masterVolume');
+    assert.ok(Math.abs(audio.master.gain.value - .8) < 1e-9, 'master pre-gain fixed .8 (GAP-278)'); assert.ok(Math.abs(audio.outputGain.gain.value - .7) < 1e-9, 'output gain equals masterVolume');
     assert.ok(Math.abs(audio.sfxGain.gain.value - .6) < 1e-9, 'sfx bus gain equals sfxVolume');
     assert.ok(Math.abs(audio.musicGain.gain.value - .4) < 1e-9, 'music bus gain equals musicVolume');
     assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
     assert.equal(audio.musicGain.connections[0], audio.master, 'music bus routes into master gain');
     assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
-    assert.equal(created.compressors[0].connections[0], audio.ctx.destination, 'limiter routes to destination');
+    assert.equal(created.compressors[0].connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
 
     // SFX routes through sfxGain (both tone and noise)
     audio.play('attack');
@@ -285,7 +285,7 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
 
     // masterVolume = 0 silences both; legacy setVolume restores master channel
     audio.setVolumes({ master: 0, music: .5 });
-    assert.equal(audio.master.gain.value, 0);
+    assert.equal(audio.outputGain.gain.value, 0); assert.equal(audio.master.gain.value, .8);
     audio.ctx.currentTime += 5;
     const oscBeforeMasterZero = created.oscillators.length, srcBeforeMasterZero = created.sources.length;
     audio.play('cast');
@@ -296,7 +296,7 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.setVolume(.5);
     assert.equal(audio.masterVolume, .5);
     assert.equal(audio.volume, .5);
-    assert.ok(Math.abs(audio.master.gain.value - .5 * .38) < 1e-9);
+    assert.ok(Math.abs(audio.master.gain.value - .8) < 1e-9); assert.ok(Math.abs(audio.outputGain.gain.value - .5) < 1e-9);
     audio.ctx.currentTime += 5;
     audio.play('cast');
     audio.update();
