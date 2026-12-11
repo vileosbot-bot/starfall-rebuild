@@ -498,9 +498,13 @@ test('Wang Zhaojun refreshes marks on skill hits, bursts at three, and respects 
     h.cooldowns[0] = 0; h.mp = h.maxMp;
     const hp = unit.hp;
     assert.ok(w.command({ type: 'cast', slot: 0, x: 2, y: 0 }).ok);
+    assert.equal(unit.hp, hp);
+    for (let i = 0; i < 4; i++) w.step(.05);
     return hp - unit.hp;
   };
   t.hp = t.maxHp = 10000; t.mr = 0;
+  // Keep the exact-damage fixture stable across the added simulation ticks.
+  t.hpRegen = 0; t._buyTimer = Infinity;
   const base = spell(t);
   w.time += 4;
   assert.equal(spell(t), base);
@@ -510,16 +514,21 @@ test('Wang Zhaojun refreshes marks on skill hits, bursts at three, and respects 
   assert.equal(spell(t), base);
   w.time += 4;
   assert.equal(spell(t), base + 600);
-  assert.equal(t.stunTimer, .75);
+  // The impact step also decrements the freshly applied stun by .05s.
+  assert.equal(t.stunTimer + .05, .75);
+  w.entities = w.entities.filter(e => e !== t);
   for (const variant of ['abyss_drake', 'star_colossus']) {
     w._spawnCamp(w._camps.find(c => c.variant === variant));
     const epic = w.entities.at(-1);
     epic.mr = 0;
+    // Colocate inside the leash, keep combat active, and suppress unrelated attacks.
+    epic._home = { x: 2, y: 0 }; epic.targetId = h.id; epic.attackTimer = Infinity;
     for (const expected of [base, base, base + 300]) {
       w.time += 1;
       assert.equal(spell(epic), expected);
     }
     assert.equal(epic.stunTimer, 0);
+    w.entities = w.entities.filter(e => e !== epic);
   }
 });
 

@@ -21,7 +21,13 @@ test('hero skill records the target position and expires at the next step', () =
   const { world, player, enemy } = arena();
   assert.deepEqual(world.hitShakes, []);
   assert.ok(world.command({ type: 'cast', slot: 0, x: enemy.x, y: enemy.y }).ok);
-  assert.deepEqual(world.hitShakes, [hit('skill', player, enemy)]);
+  assert.deepEqual(world.hitShakes, []);
+  world.step(.05);
+  assert.deepEqual(world.hitShakes, []);
+  // Body separation runs after pending hits; capture the impact position before that step.
+  const expectedHit = hit('skill', player, enemy);
+  world.step(.05);
+  assert.deepEqual(world.hitShakes, [expectedHit]);
   world.step(1 / 30);
   assert.deepEqual(world.hitShakes, []);
 });

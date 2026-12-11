@@ -254,6 +254,9 @@ test('Wang Zhaojun: s1 advancing wave + passive 3-stack pillar, s2 shrinking hoo
       assert.ok(wave.x > x1 && wave.x < wave.toX, `s1 sonic wave advances smoothly (${x1} -> ${wave.x} -> ${wave.toX})`);
       assert.equal(wave.echo, 2, 's1 sonic wave carries 2 echo afterimages');
     }
+    // Settle each projectile after its original flight-shape checks, then ingest its hit effects.
+    for (let i = 0; i < 7; i++) world.step(.05);
+    vfx.update(world, .05, 'high', 'blue');
   }
   assert.equal(vfx.stats.magePassiveBursts, 1, '3 stacks of passive trigger resonance burst');
   assert.ok(vfx.shapes.some(s => s.kind === 'pillar' && s.color === VFX_PALETTES.mage.accent), 'passive burst creates golden sky pillar');
