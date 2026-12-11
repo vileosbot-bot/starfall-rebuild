@@ -670,7 +670,7 @@ function updateHUD(){
       renderer?.shake?.(shakeStrengthForPos(fallen,.45,0));
     }
     if(e.type==='victory'){renderer?.shake?.(.5);}
-    if(e.type==='level'){audio.play('purchase');announce(e.text);}
+    if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
   }
   consumeHitShakes();

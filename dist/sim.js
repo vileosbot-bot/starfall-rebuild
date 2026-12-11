@@ -1005,8 +1005,8 @@ export const ITEMS = [
   },
   {
     "id": "starfall_blade",
-    "name": "破军",
-    "price": 2950,
+    "name": "收割斩马剑",
+    "price": 2100,
     "category": "attack",
     "tier": 2,
     "description": "物攻 +110，冷却缩减 +10%；对半血以下单位伤害提高。",
@@ -1025,8 +1025,8 @@ export const ITEMS = [
   },
   {
     "id": "sunchaser_bow",
-    "name": "影刃",
-    "price": 2070,
+    "name": "攻速角弓",
+    "price": 1900,
     "category": "attack",
     "tier": 2,
     "description": "攻速 +35%，暴击 +15%，移速 +0.25；普攻附加法术伤害。",
@@ -1075,8 +1075,8 @@ export const ITEMS = [
   },
   {
     "id": "phantom_edge",
-    "name": "无尽战刃",
-    "price": 2140,
+    "name": "暴击吴钩",
+    "price": 2150,
     "category": "attack",
     "tier": 2,
     "description": "物攻 +60，暴击 +30%，暴击伤害 +30%。",
@@ -1142,8 +1142,8 @@ export const ITEMS = [
   },
   {
     "id": "sage_codex",
-    "name": "贤者之书",
-    "price": 2090,
+    "name": "法强竹简",
+    "price": 2300,
     "category": "magic",
     "tier": 2,
     "description": "法强 +220，总法强再提高 30%。",
@@ -2826,7 +2826,7 @@ export class World {
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
         items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
-        _think: i * .04, _buyTimer: .7, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
+        _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
         _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: this.options.noBots ? 55+i*5 : 55+this.random()*25 });
@@ -3186,7 +3186,7 @@ export class World {
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, end.x, end.y, 5, true);
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
   }
-  _purchase(h, id) {
+  _purchase(h, id, auto = false) {
     const item = ITEM_BY_ID.get(id); if (!item) return { ok: false, message: '没有这件装备' };
     let replacement = -1, price = item.price;
     if (item.category === 'boots') {
@@ -3201,8 +3201,9 @@ export class World {
     if (h.gold + 1e-7 < price) return { ok: false, message: `还差 ${Math.ceil(price - h.gold)} 金币` };
     h.gold -= price; if (replacement >= 0) h.items[replacement] = id; else h.items.push(id);
     this._recalculate(h);
-    if (h.isPlayer) this._event('purchase', `已购买 ${item.name}`, h.team, { itemId: id });
-    return { ok: true, message: `已购买 ${item.name}` };
+    const message = `${auto ? (replacement >= 0 ? '已自动升级' : '已自动购买') : '已购买'} ${item.name}`;
+    if (h.isPlayer) this._event('purchase', message, h.team, { itemId: id, auto });
+    return { ok: true, message };
   }
   _sell(h, slot) {
     if (!Number.isInteger(slot) || slot < 0 || slot >= h.items.length) return { ok: false, message: '请选择已装备的物品' };
@@ -3218,7 +3219,8 @@ export class World {
       const item = ITEM_BY_ID.get(id), boot = h.items.find(i => ITEM_BY_ID.get(i)?.category === 'boots');
       if (item.category === 'boots') { if (boot && (ITEM_BY_ID.get(boot).tier === 2 || item.tier === 1)) continue; }
       else if (h.items.includes(id)) continue;
-      this._purchase(h, id); break;
+      if (h.items.length >= 6 && !(item.category === 'boots' && boot && item.tier === 2 && ITEM_BY_ID.get(boot).tier === 1)) continue;
+      this._purchase(h, id, true); break;
     }
   }
 
@@ -3508,7 +3510,7 @@ export class World {
       h.xp -= h.xpToNext; h.level++; h.xpToNext = h.level >= 15 ? 0 : 160 + 60 * (h.level - 1);
       this._recalculate(h); if (h.alive) { h.hp += (h.maxHp - h.hp) * .2; h.mp += (h.maxMp - h.mp) * .2; } h.skillLevels = skillRanks(h.level);
       this._effect('ring', h, { radius: 2.4, life: .7, color: '#fff2a8' });
-      if (h.isPlayer) this._event('level', `等级提升 · Lv.${h.level}${h.level === 4 ? ' · 大招解锁' : ''}`, h.team);
+      this._event('level', `等级提升 · Lv.${h.level}${h.level === 4 ? ' · 大招解锁' : ''}`, h.team, { unitId: h.id, level: h.level, isPlayer: !!h.isPlayer });
     }
     if (h.level >= 15) h.xp = 0;
   }
@@ -3527,17 +3529,20 @@ export class World {
       target.deaths++; target.recallTimer = 0; target._restore = null; target.targetId = null; target._attackOrder = false;
       target.respawnTimer = Math.min(PACING.respawnMax, PACING.respawnBase + target.level * PACING.respawnPerLevel + Math.max(0, this.time - PACING.respawnLateStart) / PACING.respawnLateDivisor);
       let killer = source?.type === 'hero' && source.team !== target.team ? source : null;
-      if (!killer) { let recent = -Infinity; for (const [id, at] of target._damagers) if (this.time - at <= 10 && at > recent) { const h = this.getEntity(id); if (h && h.team !== target.team) { killer = h; recent = at; } } }
+      if (!killer) { let recent = -Infinity; for (const [id, at] of target._damagers) if (this.time - at <= 10 && at >= recent) { const h = this.getEntity(id); if (h && h.team !== target.team) { killer = h; recent = at; } } }
       const assists = [];
       for (const [id, at] of target._damagers) { const h = this.getEntity(id); if (h && h !== killer && h.team !== target.team && this.time - at <= 10) assists.push(h); }
+      let bounty = 0, first = false;
       if (killer) {
-        let bounty = clamp(220 + 60 * target._streak - 40 * target._deathStreak, 110, 520);
-        const first = !this._firstBlood; if (first) { this._firstBlood = true; bounty += 100; }
+        bounty = clamp(220 + 60 * target._streak - 40 * target._deathStreak, 110, 520);
+        first = !this._firstBlood; if (first) { this._firstBlood = true; bounty += 100; }
         killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty);
         killer._multiKill = this.time - killer._lastKill <= 10 ? killer._multiKill + 1 : 1; killer._lastKill = this.time;
         for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length); }
-        const xpHeroes = [...new Set([killer, ...assists, ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === killer.team)])];
-        for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
+      }
+      const xpHeroes = [...new Set([...(killer ? [killer, ...assists] : []), ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && (killer ? h.team === killer.team : h.team !== target.team))])];
+      for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
+      if (killer) {
         for (const h of [killer, ...assists]) if (h.heroId === 'assassin') {
           h.cooldowns[0] = h.cooldowns[1] = 0;
           if (h.alive) {
@@ -3836,7 +3841,7 @@ export class World {
     }
     h.cooldowns = h.cooldowns.map(c => Math.max(0, c - dt)); h.flashCooldown = Math.max(0, h.flashCooldown - dt); h.healCooldown = Math.max(0, h.healCooldown - dt);
     h.recallCooldown = h.recallCooldown <= dt + 1e-8 ? 0 : h.recallCooldown - dt;
-    h._buyTimer -= dt; if (h._buyTimer <= 0) { h._buyTimer = 1; this._autoPurchase(h); this._recalculate(h); }
+    h._buyTimer -= dt; if (h._buyTimer <= 1e-8) { h._buyTimer = .5; this._autoPurchase(h); this._recalculate(h); }
     if (!h.alive) {
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
       if (h.respawnTimer <= 0) {
