@@ -61,6 +61,7 @@ test('a dead contributor retains hero assist credit while a dead bystander gets 
   assert.equal(bystander.xp, 0);
   assert.equal(helper.assists, 1);
   assert.ok(helper.gold > helperGold);
-  assert.equal(helper.xp, 168 * .7);
+  // GAP-238: two tower executions each grant victim 168 XP, raising victim to Lv.2 before the kill.
+  assert.equal(helper.xp, 196 * .7);
   assert.equal(killer.xp, helper.xp);
 });
