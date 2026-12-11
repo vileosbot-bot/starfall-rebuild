@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner } from './hud.js';
+import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -599,6 +599,7 @@ function consumeHitShakes(){
   if(best>0)renderer?.shake?.(best);
   return best;
 }
+let healthTrail=null,healthTrailAt=null;
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
@@ -608,9 +609,17 @@ function updateHUD(){
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
   $('#player-level').textContent=p.level;$('#stat-offense-label').textContent=offense.label;$('#stat-ad').textContent=offense.value;$('#stat-armor').textContent=Math.round(p.armor);$('#stat-mr').textContent=Math.round(p.mr);$('#stat-speed').textContent=(Math.round(p.speed*10)/10).toFixed(1);
-  $('#health-fill').style.width=`${clamp(p.hp/p.maxHp*100,0,100)}%`;$('#mana-fill').style.width=`${clamp(p.mp/p.maxMp*100,0,100)}%`;
-  $('#health-fill').parentElement.style.setProperty('--hp-tick',`${(1000/Math.max(1000,p.maxHp)*100).toFixed(3)}%`);
-  $('#health-text').textContent=`${Math.ceil(p.hp)}/${Math.ceil(p.maxHp)}`;$('#mana-text').textContent=`${Math.floor(p.mp)}/${Math.floor(p.maxMp)}`;
+  const health=healthBarModel(p);
+  $('#health-fill').style.width=`${health.hpPct}%`;$('#mana-fill').style.width=`${clamp(p.mp/p.maxMp*100,0,100)}%`;
+  const shieldEl=$('#health-shield');shieldEl.style.left=`${health.shieldLeftPct}%`;shieldEl.style.width=`${health.shieldPct}%`;
+  $('#health-bar').style.setProperty('--hp-tick',`${health.tickPct.toFixed(3)}%`);
+  $('#health-text').textContent=health.text;$('#mana-text').textContent=`${Math.floor(p.mp)}/${Math.floor(p.maxMp)}`;
+  if(healthTrailAt!==null&&world.time<healthTrailAt)healthTrail=null;
+  const trailDt=healthTrailAt===null?0:clamp(world.time-healthTrailAt,0,.25);healthTrailAt=world.time;
+  healthTrail=stepHealthTrail(healthTrail,p.hp,p.maxHp,trailDt);
+  $('#health-trail').style.width=`${clamp(healthTrail.value/health.denom*100,0,100)}%`;
+  const healthBar=$('#health-bar');healthBar.classList.toggle('is-low',health.lowClass==='is-low');healthBar.classList.toggle('is-mid',health.lowClass==='is-mid');
+  $('#lowhp').classList.toggle('is-on',health.lowHpOn);
   $('#xp-fill').style.width=`${p.level>=15?100:clamp((p.xp||0)/(p.xpToNext||1)*100,0,100)}%`;
   const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
   $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;

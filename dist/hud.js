@@ -77,3 +77,32 @@ export function primaryOffenseStat(player) {
     ? { label: '法强', value: Math.round(player.ap || 0) }
     : { label: '物攻', value: Math.round(player?.ad || 0) };
 }
+
+export function healthBarModel(player) {
+  const hp=Math.max(0,player?.hp||0);
+  const maxHp=Math.max(1,player?.maxHp||1);
+  const shield=Math.max(0,player?.shield||0);
+  const denom=Math.max(maxHp,hp+shield);
+  const hpPct=hp/denom*100,shieldPct=shield/denom*100,shieldLeftPct=hpPct;
+  const tickPct=1000/denom*100;
+  const text=shield>0?`${Math.ceil(hp)}+${Math.ceil(shield)}/${Math.ceil(maxHp)}`:`${Math.ceil(hp)}/${Math.ceil(maxHp)}`;
+  const ratio=hp/maxHp;
+  const lowClass=ratio<.25?'is-low':ratio<.5?'is-mid':'';
+  const lowHpOn=!!player?.alive&&ratio<.25;
+  return {denom,hpPct,shieldPct,shieldLeftPct,tickPct,text,ratio,lowClass,lowHpOn};
+}
+
+// Local design values, not original parameters: original trail timing not extracted (U-02).
+// Hold for 0.35s, then catch up at maxHp * 0.5 per second.
+export const HEALTH_TRAIL_DELAY=.35;
+export const HEALTH_TRAIL_RATE=.5;
+export function stepHealthTrail(state,hp,maxHp,dt) {
+  const target=Math.max(0,hp||0);
+  if(state==null)return {value:target,hold:0};
+  if(target>=state.value)return {value:target,hold:0};
+  const wait=Math.max(0,HEALTH_TRAIL_DELAY-(state.hold||0));
+  const moveTime=Math.max(0,(dt||0)-wait);
+  const value=Math.max(target,state.value-Math.max(1,maxHp||1)*HEALTH_TRAIL_RATE*moveTime);
+  const hold=value<=target?0:Math.min(HEALTH_TRAIL_DELAY,(state.hold||0)+(dt||0));
+  return {value,hold};
+}
