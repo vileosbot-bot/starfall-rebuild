@@ -308,7 +308,7 @@ export class GameAudio {
       if(m) key=skillSoundName(m[1],m[2]);
     }
     const now=this.ctx.currentTime;
-    const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,fx_mage_ult_meteor:.07};
+    const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,coin:.06,coin_big:.15,fx_mage_ult_meteor:.07};
     if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
     this.last.set(key,now);
     const isSettlement=key==='victory'||key==='defeat';
@@ -323,6 +323,8 @@ export class GameAudio {
     };
     switch(key) {
       case 'ui': tone(640,.085,'sine',.12,0,830); break;
+      case 'coin': tone(1568,.07,'sine',.10); tone(2093,.12,'sine',.10,.05); break;
+      case 'coin_big': tone(1318,.10,'sine',.12); tone(1760,.12,'sine',.12,.06); tone(2637,.15,'sine',.12,.12); break;
       case 'start':
         [196,293.66,392,587.33].forEach((n,i)=>tone(n,.8,'triangle',.13,i*.13));
         tone(98,1.1,'sine',.22); this._noise(.28,.09,500); break;

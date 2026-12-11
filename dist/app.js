@@ -672,6 +672,7 @@ function updateHUD(){
     if(e.type==='victory'){renderer?.shake?.(.5);}
     if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
+    if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
   if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
@@ -771,13 +772,13 @@ function renderShop(){
   $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>{const r=command({type:'sell',slot:Number(b.dataset.sell)});if(r.ok){settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message);renderShop();updateHUD();}}));
   lastShopBalance=-1;updateShopMoney();
 }
-function updateShopMoney(){if(modalType!=='shop'||!world)return;lastShopBalance=Math.floor(world.player.gold);$('#shop-balance').textContent=`◈ ${lastShopBalance}`;const item=getItem(shopItemId);if(!item)return;const price=itemPrice(item),boot=world.player.items.map(getItem).find(i=>i?.category==='boots'),sameBoot=item.category==='boots'&&!!boot&&(boot.id===item.id||item.tier===1),full=world.player.items.length>=6&&!(item.category==='boots'&&boot);$('#item-price').textContent=`◈ ${price}`;$('#buy-item').disabled=sameBoot||full||world.player.gold<price;$('#buy-item').textContent=sameBoot?'已装备鞋类':full?'装备栏已满':world.player.gold<price?`还差 ${Math.ceil(price-world.player.gold)}`:'购买装备';}
+function updateShopMoney(){if(modalType!=='shop'||!world)return;lastShopBalance=Math.floor(world.player.gold);$('#shop-balance').textContent=`◈ ${lastShopBalance}`;const item=getItem(shopItemId);if(!item)return;const price=itemPrice(item),boot=world.player.items.map(getItem).find(i=>i?.category==='boots'),sameBoot=item.category==='boots'&&!!boot&&(boot.id===item.id||item.tier===1),full=world.player.items.every(Boolean)&&!(item.category==='boots'&&boot);$('#item-price').textContent=`◈ ${price}`;$('#buy-item').disabled=sameBoot||full||world.player.gold<price;$('#buy-item').textContent=sameBoot?'已装备鞋类':full?'装备栏已满':world.player.gold<price?`还差 ${Math.ceil(price-world.player.gold)}`:'购买装备';}
 $('#gold-chip').addEventListener('click',openShop);$('#shop-bag').addEventListener('click',openShop);
 
 function boardHTML(){
   if(!world)return '';
   return ['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
-    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th>击杀 / 阵亡 / 助攻</th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>`<tr><td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span><span>${escape(h.name)}${h.isPlayer?' · 你':''}${!h.alive?' †':''}</span></td><td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td><td>${h.items.length}/6</td><td>${Math.floor(h.goldEarned||h.gold)}</td></tr>`).join('')}</tbody></table>`;
+    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th>击杀 / 阵亡 / 助攻</th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>`<tr><td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span><span>${escape(h.name)}${h.isPlayer?' · 你':''}${!h.alive?' †':''}</span></td><td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td><td>${h.items.filter(Boolean).length}/6</td><td>${Math.floor(h.goldEarned||h.gold)}</td></tr>`).join('')}</tbody></table>`;
   }).join('');
 }
 function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard','<div id="board-content"></div>',{title:'双方战况',wide:'scoreboard-modal'});updateScoreboard();}

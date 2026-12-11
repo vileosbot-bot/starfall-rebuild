@@ -2824,7 +2824,7 @@ export class World {
       const hero = this._unit('hero', team, base.x + (team === 'blue' ? o[0] : o[1]), base.y + (team === 'blue' ? o[1] : o[0]), def.name);
       Object.assign(hero, { heroId: def.id, role: def.role, color: def.color, lane: def.lane, radius: def.radius,
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
-        items: [], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
+        items: [null, null, null, null, null, null], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
         _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
@@ -3197,18 +3197,18 @@ export class World {
         price -= Math.floor(previous.price * .6);
       }
     }
-    if (replacement < 0 && h.items.length >= 6) return { ok: false, message: '装备栏已满' };
+    if (replacement < 0 && h.items.every(Boolean)) return { ok: false, message: '装备栏已满' };
     if (h.gold + 1e-7 < price) return { ok: false, message: `还差 ${Math.ceil(price - h.gold)} 金币` };
-    h.gold -= price; if (replacement >= 0) h.items[replacement] = id; else h.items.push(id);
+    h.gold -= price; if (replacement >= 0) h.items[replacement] = id; else h.items[h.items.indexOf(null)] = id;
     this._recalculate(h);
     const message = `${auto ? (replacement >= 0 ? '已自动升级' : '已自动购买') : '已购买'} ${item.name}`;
     if (h.isPlayer) this._event('purchase', message, h.team, { itemId: id, auto });
     return { ok: true, message };
   }
   _sell(h, slot) {
-    if (!Number.isInteger(slot) || slot < 0 || slot >= h.items.length) return { ok: false, message: '请选择已装备的物品' };
+    if (!Number.isInteger(slot) || slot < 0 || slot > 5 || !h.items[slot]) return { ok: false, message: '请选择已装备的物品' };
     const item = ITEM_BY_ID.get(h.items[slot]), value = Math.floor(item.price * .6);
-    h.items.splice(slot, 1); h.gold += value;
+    h.items[slot] = null; h.gold += value;
     if (HERO_BY_ID.get(h.heroId).build.includes(item.id)) h.autoBuy = false;
     this._recalculate(h); this._event('sell', `已出售 ${item.name}，获得 ${value} 金币`, h.team);
     return { ok: true, message: `出售获得 ${value} 金币` };
@@ -3219,7 +3219,7 @@ export class World {
       const item = ITEM_BY_ID.get(id), boot = h.items.find(i => ITEM_BY_ID.get(i)?.category === 'boots');
       if (item.category === 'boots') { if (boot && (ITEM_BY_ID.get(boot).tier === 2 || item.tier === 1)) continue; }
       else if (h.items.includes(id)) continue;
-      if (h.items.length >= 6 && !(item.category === 'boots' && boot && item.tier === 2 && ITEM_BY_ID.get(boot).tier === 1)) continue;
+      if (h.items.every(Boolean) && !(item.category === 'boots' && boot && item.tier === 2 && ITEM_BY_ID.get(boot).tier === 1)) continue;
       this._purchase(h, id, true); break;
     }
   }
@@ -3280,7 +3280,7 @@ export class World {
         this._effect('ring', line.end, { team: h.team, color: h.color, radius: v('impactRadius'), life: .55, vfx: 'tank_s1_impact', heroId: 'tank', slot: 0, unitId: h.id, facing: h.facing, startX: line.start.x, startY: line.start.y, dashSpeed: v('dashSpeed') });
       } else if (slot === 1) {
         castFx.duration = v('duration');
-        h.shield += v('shield') + v('hpRatio') * h.maxHp; h.shieldTimer = v('duration');
+        this._addShield(h, 'tank_s2', v('shield') + v('hpRatio') * h.maxHp, v('duration'));
         this._circleDamage(h, h, def.radius, v('damage'), 'magic', { slow: v('slow'), slowDur: v('slowDur') });
         this._effect('ring', h, { radius: def.radius, color: '#e6bf73', life: .65, vfx: 'tank_s2_burst', heroId: 'tank', slot: 1, unitId: h.id, followId: h.id });
       } else {
@@ -3427,8 +3427,9 @@ export class World {
     if (!e.alive || e._unstoppableUntil > this.time || e._untargetableUntil > this.time) return;
     // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
     if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
-    if (status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
-    if (h.items?.includes('winter_scepter')) { e.slowAmount = Math.max(e.slowAmount, .2); e.slowTimer = Math.max(e.slowTimer, 1); }
+    const slowImmune = e._spinUntil > this.time;
+    if (!slowImmune && status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
+    if (!slowImmune && h.items?.includes('winter_scepter')) { e.slowAmount = Math.max(e.slowAmount, .2); e.slowTimer = Math.max(e.slowTimer, 1); }
   }
   _markResonance(h, e) {
     const v = HERO_BY_ID.get('mage').passive.values;
@@ -3476,8 +3477,19 @@ export class World {
       const resist = dtype === 'magic' ? target.mr : target.armor, pen = source ? (dtype === 'magic' ? source.magicPen || 0 : source.armorPen || 0) : 0;
       amount *= 600 / (600 + Math.max(0, resist * (1 - pen)));
     }
+    if (target._shields?.length) this._syncShield(target);
     const prevShield = target.shield;
-    const shield = Math.min(target.shield, amount); target.shield -= shield;
+    const shield = Math.min(target.shield, amount);
+    if (target._shields?.length) {
+      let remaining = shield;
+      target._shields.sort((a, b) => a.until - b.until);
+      for (const pool of target._shields) {
+        const used = Math.min(pool.amount, remaining);
+        pool.amount -= used; remaining -= used;
+        if (remaining <= 0) break;
+      }
+      this._syncShield(target);
+    } else target.shield -= shield;
     if (prevShield > 0 && target.shield <= 0 && target.heroId === 'tank') {
       this._effect('ring', target, { team: target.team, color: '#ffc44e', radius: 2.2, life: .45, vfx: 'tank_shield_break', heroId: 'tank', unitId: target.id });
     }
@@ -3517,13 +3529,30 @@ export class World {
       if (source.lifesteal > 0 && !structure) source.hp = Math.min(source.maxHp, source.hp + hpDamage * source.lifesteal);
     }
     if (target.type === 'hero' && target.alive && target.hp > 0 && target.hp / target.maxHp < .35 && target.items.includes('starweave_cloak') && this.time >= target._shieldProcAt) {
-      target.shield += 600 + target.level * 60; target.shieldTimer = Math.max(target.shieldTimer, 4); target._shieldProcAt = this.time + 60;
+      this._addShield(target, 'starweave', 600 + target.level * 60, 4); target._shieldProcAt = this.time + 60;
     }
     if (target.hp <= 0) this._kill(target, source);
     else if (!structure && reason === 'skill' && source?.heroId === 'mage') this._markResonance(source, target);
     return hpDamage;
   }
-  _earnGold(h, amount) { const value = Math.round(amount); h.gold += value; h.goldEarned += value; }
+  _addShield(h, key, amount, duration) {
+    h._shields ||= [];
+    h._shields = h._shields.filter(pool => pool.key !== key);
+    h._shields.push({ key, amount, until: this.time + duration });
+    this._syncShield(h);
+  }
+  _syncShield(h) {
+    h._shields = h._shields.filter(pool => pool.amount > 0 && pool.until > this.time);
+    h.shield = h._shields.reduce((sum, pool) => sum + pool.amount, 0);
+    h.shieldTimer = h._shields.length ? Math.max(...h._shields.map(pool => pool.until)) - this.time : 0;
+  }
+  _earnGold(h, amount, reason = null, pos = null) {
+    const value = Math.round(amount); h.gold += value; h.goldEarned += value;
+    if (value > 0 && reason) {
+      this._event('gold', '', h.team, { unitId: h.id, amount: value, reason, x: pos?.x ?? h.x, y: pos?.y ?? h.y, isPlayer: !!h.isPlayer });
+      if (h.isPlayer) this._effect('text', h, { life: .9, text: '+' + value, amount: value, color: '#ffd866', radius: .1, critical: false, dtype: 'gold', sourceId: null, targetId: h.id, createdAt: this.time });
+    }
+  }
   _gainXp(h, amount) {
     if (h.level >= 15 || amount <= 0) return;
     h.xp += amount;
@@ -3536,7 +3565,7 @@ export class World {
     if (h.level >= 15) h.xp = 0;
   }
   _kill(target, source) {
-    target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; this._stop(target);
+    target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; target._shields = []; this._stop(target);
     target._marks?.clear();
     target._shieldSlowUntil = 0;
     this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
@@ -3557,9 +3586,9 @@ export class World {
       if (killer) {
         bounty = clamp(220 + 60 * target._streak - 40 * target._deathStreak, 110, 520);
         first = !this._firstBlood; if (first) { this._firstBlood = true; bounty += 100; }
-        killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty);
+        killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty, 'kill');
         killer._multiKill = this.time - killer._lastKill <= 10 ? killer._multiKill + 1 : 1; killer._lastKill = this.time;
-        for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length); }
+        for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length, 'assist'); }
       }
       const xpHeroes = [...new Set([...(killer ? [killer, ...assists] : []), ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && (killer ? h.team === killer.team : h.team !== target.team))])];
       for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
@@ -3588,13 +3617,13 @@ export class World {
       target._streak = 0; target._deathStreak++; target._damagers.clear();
     } else if (target.type === 'minion') {
       const def = MINIONS[target.variant], killer = source?.type === 'hero' ? source : null;
-      if (killer) { killer.cs++; this._earnGold(killer, def.gold); }
+      if (killer) { killer.cs++; this._earnGold(killer, def.gold, 'lastHit'); }
       const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team !== target.team && h.team !== 'neutral');
       if (killer && !recipients.includes(killer)) recipients.push(killer);
-      for (const h of recipients) { if (h !== killer) this._earnGold(h, def.gold * .35); this._gainXp(h, def.xp * XP_SHARES[Math.min(5, recipients.length) - 1]); }
+      for (const h of recipients) { if (h !== killer) this._earnGold(h, def.gold * .35, 'share'); this._gainXp(h, def.xp * XP_SHARES[Math.min(5, recipients.length) - 1]); }
     } else if (target.type === 'tower') {
       const team = OTHER[target.team], rewards = [120, 140, 160][target.tier - 1];
-      for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0));
+      for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0), 'tower');
       this._event('tower', `${team === 'blue' ? '我方' : '敌方'}摧毁${target.name}`, team, { lane: target.lane, tier: target.tier });
       this._event('announce', '摧毁防御塔', team, {
         key: 'tower_destroyed', killerId: source?.type === 'hero' ? source.id : null,
@@ -3613,7 +3642,7 @@ export class World {
       if (camp) { camp.members = camp.members.filter(id => id !== target.id); if (!camp.members.length) camp.spawnAt = this.time + camp.respawn; }
       if (source?.type === 'hero') {
         const def = MONSTERS[target.variant];
-        this._earnGold(source, def.gold);
+        this._earnGold(source, def.gold, 'monster');
         const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === source.team && h !== source);
         recipients.push(source);
         const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
@@ -3621,7 +3650,7 @@ export class World {
         if (target.variant === 'frost_golem') { source._frostUntil = this.time + 70; this._recalculate(source); this._event('buff', `${source.name} 获得蓝色增益`, source.team); }
         if (target.variant === 'ember_golem') { source._burnUntil = this.time + 70; this._event('buff', `${source.name} 获得红色增益`, source.team); }
         if (target.variant === 'abyss_drake' || target.variant === 'star_colossus') {
-          for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
+          for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120, 'epic'); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
           if (target.variant === 'star_colossus') {
             this._blessing[source.team] = this.time + 80;
             this._applyBlessing(source.team, true);
@@ -3858,7 +3887,8 @@ export class World {
   }
   _timers(e, dt) {
     for (const key of ['attackTimer', 'attackFlash', 'stunTimer', 'slowTimer', 'hasteTimer', 'attackBuffTimer', 'reductionTimer', 'invulnerableTimer', 'invisibleTimer']) e[key] = Math.max(0, (e[key] || 0) - dt);
-    if (e.shieldTimer > 0) { e.shieldTimer -= dt; if (e.shieldTimer <= 0) e.shield = 0; }
+    if (e._shields?.length) this._syncShield(e);
+    else if (e.shieldTimer > 0) { e.shieldTimer -= dt; if (e.shieldTimer <= 0) e.shield = 0; }
     if (e._burn && e._burn.until >= this.time && e._burn.next <= this.time) {
       e._burn.next += 1; const source = this.getEntity(e._burn.sourceId); this._damage(source, e, e._burn.damage, 'true', 'burn');
     }
