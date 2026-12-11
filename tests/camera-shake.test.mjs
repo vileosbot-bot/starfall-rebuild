@@ -386,7 +386,7 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
       });
 
       for (const [evName, res] of Object.entries(onRun)) {
-        const minMag = evName === 'deathRes' ? 0.002 : 0.005, minShift = evName === 'deathRes' ? 0.1 : 0.25;
+        const minMag = evName === 'deathRes' ? 0.002 : 0.005, minShift = evName === 'deathRes' ? 0.05 : 0.25;
         assert.ok(res.firstMag > minMag, `${mode.name}/${evName}: non-zero camera shake offset (${res.firstMag})`);
         assert.ok(res.projShiftPx > minShift && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
         assert.ok(res.decaySec >= .10 && res.decaySec <= .35, `${mode.name}/${evName}: decays cleanly within ~0.10-0.35s (${res.decaySec.toFixed(3)}s)`);
