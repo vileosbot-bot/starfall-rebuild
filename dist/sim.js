@@ -3468,7 +3468,7 @@ export class World {
     if (target.type === 'hero') {
       this._cancelRecall(target); target._lastCombat = this.time;
       if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restore = null;
-      if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; }
+      if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
     }
     if (target.type === 'monster' && source) {
       target._aggroAt = this.time;
@@ -3596,7 +3596,10 @@ export class World {
         if (target.variant === 'ember_golem') { source._burnUntil = this.time + 70; this._event('buff', `${source.name} 获得红色增益`, source.team); }
         if (target.variant === 'abyss_drake' || target.variant === 'star_colossus') {
           for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
-          if (target.variant === 'star_colossus') this._blessing[source.team] = this.time + 80;
+          if (target.variant === 'star_colossus') {
+            this._blessing[source.team] = this.time + 80;
+            this._applyBlessing(source.team, true);
+          }
           this._event('monster', `${source.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, source.team);
           this._event('announce', `${source.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, source.team, {
             key: 'epic_slain', killerId: source.id, monsterName: def.name, variant: target.variant
@@ -3631,7 +3634,7 @@ export class World {
     }
     const ranged = source.range > 3;
     if (ranged) {
-      const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : 18;
+      const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : source.type === 'minion' && source.variant === 'siege' ? 14 : 18;
       const travel = Math.max(.05, distance(source, target) / speed);
       this._pending.push({ kind: 'basic', at: this.time + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical });
       this._effect('projectile', source, { toX: target.x, toY: target.y, life: travel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
@@ -3714,13 +3717,25 @@ export class World {
   _spawnMinion(job) {
     if (this.entities.filter(e => e.type === 'minion' && e.alive).length >= 420) return;
     const def = MINIONS[job.variant], minutes = this.time / 60, overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
-    const boost = this._blessing[job.team] > this.time ? 1.4 : 1;
+    const baseMaxHp = (def.hp + minutes * def.hpGrowth) * overtime, baseAd = (def.ad + minutes * def.adGrowth) * overtime;
+    const blessed = this._blessing[job.team] > this.time, boost = blessed ? 1.4 : 1;
     const e = this._unit('minion', job.team, job.x, job.y, def.name);
-    Object.assign(e, { lane: job.lane, variant: job.variant, hp: (def.hp + minutes * def.hpGrowth) * overtime * boost,
-      maxHp: (def.hp + minutes * def.hpGrowth) * overtime * boost, ad: (def.ad + minutes * def.adGrowth) * overtime * boost,
+    Object.assign(e, { lane: job.lane, variant: job.variant, hp: baseMaxHp * boost,
+      maxHp: baseMaxHp * boost, ad: baseAd * boost, _baseMaxHp: baseMaxHp, _baseAd: baseAd, _blessed: blessed,
       armor: def.armor, mr: def.armor, range: def.range, speed: def.speed, attackSpeed: def.attackSpeed, radius: def.radius,
       _think: this.random() * .15, _laneOffset: (this.random() - .5) * .8 });
     this.entities.push(e);
+  }
+  _applyBlessing(team, on) {
+    for (const e of this.entities) {
+      if (e.type !== 'minion' || !e.alive || e.team !== team || e._blessed === on) continue;
+      if (!Number.isFinite(e._baseMaxHp) || !Number.isFinite(e._baseAd)) continue;
+      const oldMaxHp = e.maxHp, boost = on ? 1.4 : 1;
+      e.maxHp = e._baseMaxHp * boost;
+      e.ad = e._baseAd * boost;
+      e.hp = on ? e.hp + (e.maxHp - oldMaxHp) : Math.min(e.hp, e.maxHp);
+      e._blessed = on;
+    }
   }
   _spawnCamp(camp) {
     const def = MONSTERS[camp.variant], minutes = this.time / 60;
@@ -4686,21 +4701,32 @@ export class World {
   }
   _tickMinion(e, dt) {
     e._think -= dt;
+    let target = this.getEntity(e.targetId);
+    if (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target)) {
+      target = null; e.targetId = null;
+    }
+    if (e.stunTimer > 0) return;
     if (e._think <= 0) {
       e._think = .25;
-      let target = this.getEntity(e.targetId);
-      if (!this._validTarget(e, target) || target.team === 'neutral' || distance(e, target) > 12) {
-        const targets = this._near(e.x, e.y, 10.5).filter(t => t.team === OTHER[e.team] && this._validTarget(e, t));
-        targets.sort((a, b) => {
-          const score = u => distance(e, u) + (u.type === 'minion' ? 0 : u.type === 'hero' ? 2 : 3);
-          return score(a) - score(b);
-        }); target = targets[0] || null; e.targetId = target?.id || null;
+      const allowHero = laneProjection(e, e.lane).distance <= 9;
+      // Cover the largest live enemy radius, including structures.
+      const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
+      const targets = this._near(e.x, e.y, 8 + maxRadius).filter(t => t.team === OTHER[e.team] &&
+        this._validTarget(e, t) && distance(e, t) - t.radius <= 8 && (allowHero || t.type !== 'hero'));
+      targets.sort((a, b) => distance(e, a) - distance(e, b));
+      const helping = targets.find(t => t.type === 'hero' && t._hitHeroAt >= this.time - 2 && t._hitHeroTeam === e.team);
+      const minion = targets.find(t => t.type === 'minion');
+      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
+      if (helping) target = helping;
+      else if (!keep || (target.type === 'hero' && minion)) {
+        target = minion || targets.find(t => t.type === 'hero') ||
+          targets.find(t => t.type === 'tower' || t.type === 'core') || null;
       }
+      e.targetId = target?.id || null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
       } else this._advanceLane(e, e.lane, 6);
     }
-    const target = this.getEntity(e.targetId);
     if (target?.alive && distance(e, target) <= e.range + target.radius) { this._basicAttack(e, target); this._stop(e); }
     if (e.stunTimer <= 0) this._move(e, dt);
   }
@@ -4788,6 +4814,14 @@ export class World {
     const dt = Math.min(delta, .05); this._advanceEffects(dt);
     if (this.winner) return;
     this.time += dt; this.nextWaveIn = Math.max(0, this.nextWave - this.time);
+    for (const team of ['blue', 'red']) {
+      if (this._blessing[team] > 0 && this._blessing[team] <= this.time) {
+        if (this.entities.some(e => e.type === 'minion' && e.alive && e.team === team && e._blessed)) {
+          this._applyBlessing(team, false);
+        }
+        this._blessing[team] = 0;
+      }
+    }
     this._buildGrid();
     if (!this.options.noSpawns) {
       if (this.time + 1e-8 >= this.nextWave) this._spawnWave();
