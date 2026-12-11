@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail } from './hud.js';
+import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -55,10 +55,11 @@ window.addEventListener('keydown',unlockAudio,{passive:true,capture:true});
 const query = new URLSearchParams(location.search);
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
 let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aimCancel=false, flashAim=false;
+let guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
-let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, toastTimer, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
+let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -73,7 +74,37 @@ let canvas = $('#battlefield');
 
 function syncObjectiveHints(){const hide=!settings.objectiveHints;$('#objective').hidden=hide;$('#hud').classList.toggle('no-objective',hide);}
 function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
-function notify(message){if(!message)return;$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),2300);}
+let toastList=[],toastSeq=0;const toastTimers=new Map();
+function notify(message,kind='info'){
+  if(!message)return;
+  toastList=pushToast(toastList,{id:++toastSeq,text:String(message),kind},Date.now());
+  renderToasts();
+}
+function renderToasts(){
+  const box=$('#toast'),live=new Set(toastList.map(t=>String(t.id)));
+  for(const node of [...box.children])if(!live.has(node.dataset.id)&&!node.classList.contains('is-leave')){clearTimeout(toastTimers.get(node.dataset.id));toastTimers.delete(node.dataset.id);node.remove();}
+  for(const t of toastList){
+    let node=box.querySelector(`[data-id="${t.id}"]`);
+    if(!node){
+      node=document.createElement('div');node.dataset.id=String(t.id);
+      node.innerHTML=`<span class="toast-ico"></span><span class="toast-text"></span>`;
+      box.appendChild(node);
+    }else box.appendChild(node);
+    node.className=`toast-item is-${t.kind}`;
+    node.querySelector('.toast-ico').textContent=TOAST_ICONS[t.kind];
+    node.querySelector('.toast-text').textContent=t.text;
+    if(t.again){node.classList.remove('is-again');void node.offsetWidth;node.classList.add('is-again');}
+    clearTimeout(toastTimers.get(String(t.id)));
+    toastTimers.set(String(t.id),setTimeout(()=>leaveToast(t.id),Math.max(0,t.expiresAt-Date.now())));
+  }
+}
+function leaveToast(id){
+  const node=$('#toast').querySelector(`[data-id="${id}"]`);
+  toastList=removeToast(toastList,id);toastTimers.delete(String(id));
+  if(!node)return;
+  node.classList.add('is-leave');
+  setTimeout(()=>node.remove(),TOAST_LEAVE_MS);
+}
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
 function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
@@ -148,7 +179,7 @@ $('#start').addEventListener('click', () => {
   const pending = enterLandscape(appRoot, window.screen.orientation, mobile);
   heroSelect();
   pending.then(locked => {
-    if (mobile && !locked) notify('请旋转手机横屏游玩');
+    if (mobile && !locked) notify('请旋转手机横屏游玩','warn');
   });
 });
 $('#back-home').addEventListener('click',()=>{clickSound();changeScreen('home');});
@@ -176,7 +207,7 @@ async function startMatch(options={}){
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
     if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
     audio.play('start');audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
-  }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。');changeScreen('selection');}
+  }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。','warn');changeScreen('selection');}
   finally{$('#loading').hidden=true;}
 }
 $('#enter-match').addEventListener('click',()=>startMatch());
@@ -207,7 +238,7 @@ function setupPlayerUI(){
 function command(cmd,{quiet=false}={}){
   if(!world||world.winner||world.paused)return {ok:false};
   const r=world.command(cmd)||{ok:true};
-  if(!r.ok&&!quiet)notify(r.message||'暂时无法执行此操作');
+  if(!r.ok&&!quiet)notify(r.message||'暂时无法执行此操作','warn');
   if(r.ok){
     if(cmd.type==='cast'){
       const heroId=world.player.heroId;
@@ -231,9 +262,9 @@ function aimAt(auto=false){
 function useSkill(slot,{instant=false}={}){
   if(!world||world.paused||world.winner||!world.player.alive)return;
   const s=getHero(world.player.heroId).skills[slot],rank=world.player.skillLevels?.[slot]??1;
-  if(!rank){notify(slot===2?'大招将在 4 级解锁':'二技能将在 2 级解锁');return;}
-  if(world.player.cooldowns[slot]>.05){notify('技能尚未冷却');return;}
-  if(world.player.mp<(s.manaCosts?.[rank-1]??s.mana)){notify('法力不足');return;}
+  if(!rank){notify(slot===2?'大招将在 4 级解锁':'二技能将在 2 级解锁','warn');return;}
+  if(world.player.cooldowns[slot]>.05){notify('技能尚未冷却','warn');return;}
+  if(world.player.mp<(s.manaCosts?.[rank-1]??s.mana)){notify('法力不足','warn');return;}
   if(s.castType==='self'||instant||aimSlot===slot){const target=aimAt(instant);command({type:'cast',slot,...target});aimSlot=null;aimCancel=false;flashAim=false;}
   else{aimSlot=slot;aimCancel=false;flashAim=false;notify(`${s.name}：点击目标位置释放，右键取消`);}
 }
@@ -272,9 +303,9 @@ $$('.sk-skill[data-skill]').forEach(btn=>{
   const slot=Number(btn.dataset.skill);
   bindPress(btn,{
     down:()=>{audio.unlock();},
-    drag:(dx,dy)=>{if(!world||!world.player.alive)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=dy<-95&&dx>45;pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
-    up:({dragged,event})=>{if(!world||modalType)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});},
-    cancel:()=>{if(aimSlot===slot){aimSlot=null;aimCancel=false;}},
+    drag:(dx,dy)=>{if(!world||!world.player.alive)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=isAimCancelDrag(dx,dy);aimDragging=true;syncAimCancel();pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
+    up:({dragged,event})=>{aimDragging=false;if(!world||modalType)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});syncAimCancel();},
+    cancel:()=>{aimDragging=false;if(aimSlot===slot){aimSlot=null;aimCancel=false;}syncAimCancel();},
     key:()=>useSkill(slot)
   });
 });
@@ -599,11 +630,30 @@ function consumeHitShakes(){
   if(best>0)renderer?.shake?.(best);
   return best;
 }
+function updateGuideArrow(){
+  const el=$('#guide-arrow');
+  const target=world&&renderer&&settings.objectiveHints?objectiveTarget(world):null;
+  if(!target){el.hidden=true;guideWasEdge=false;return;}
+  const s=renderer.worldToScreen(target.x,target.y);
+  const m=guideArrowModel({sx:s.x,sy:s.y,w:renderer.width,h:renderer.height,wasEdge:guideWasEdge});
+  if(!m){el.hidden=true;guideWasEdge=false;return;}
+  guideWasEdge=m.mode==='edge';
+  el.hidden=false;
+  el.classList.toggle('is-edge',m.mode==='edge');el.classList.toggle('is-on',m.mode==='on');
+  el.style.transform=`translate(${m.x}px,${m.y}px)`;
+  el.style.setProperty('--ga-angle',`${m.angleDeg}deg`);
+  if(m.mode==='edge')$('#guide-label').textContent=`${target.label} ${Math.round(Math.hypot(target.x-world.player.x,target.y-world.player.y))}`;
+}
+function syncAimCancel(){
+  const s=aimCancelState(aimDragging,aimSlot,aimCancel),el=$('#aim-cancel');
+  el.classList.toggle('is-on',s.visible);el.classList.toggle('is-hot',s.hot);
+}
 let healthTrail=null,healthTrailAt=null;
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
+  updateGuideArrow();syncAimCancel();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
@@ -691,7 +741,8 @@ function updateHUD(){
       for(let i=1;i<=7;i++)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.15,0)),500+i*270);
     }
     if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
-    if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
+    if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
+    if(e.type==='buff'&&e.team===p.team)notify(e.text,'good');
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
@@ -758,9 +809,9 @@ $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
   try{
     if(document.fullscreenElement){await document.exitFullscreen();return;}
-    if(!canFullscreen(appRoot)){notify('当前浏览器不支持全屏显示');return;}
+    if(!canFullscreen(appRoot)){notify('当前浏览器不支持全屏显示','warn');return;}
     await appRoot.requestFullscreen();
-  }catch{notify('全屏请求被浏览器拒绝');}
+  }catch{notify('全屏请求被浏览器拒绝','warn');}
 }
 function syncFullscreenButton(){
   const active=document.fullscreenElement===appRoot,button=$('#fullscreen-button');
@@ -788,8 +839,8 @@ function renderShop(){
   $('#shop-inventory').innerHTML='<span>当前装备</span>'+Array.from({length:6},(_,i)=>{const item=getItem(world.player.items[i]);return `<button data-sell="${i}" ${item?'':'disabled'} title="${item?escape(`出售 ${item.name}，返还 ${Math.floor(item.price*.6)} 金币`):'空装备栏'}" aria-label="${item?escape(`出售 ${item.name}`):'空装备栏'}">${item?iconSVG(item.id,{color:item.color||'#ecd79c'})+'<small>出售</small>':''}</button>`;}).join('');
   $$('[data-category]').forEach(b=>b.addEventListener('click',()=>{shopCategory=b.dataset.category;renderShop();}));
   $$('[data-item]').forEach(b=>b.addEventListener('click',()=>{shopItemId=b.dataset.item;audio.play('ui');renderShop();}));
-  $('#buy-item').addEventListener('click',()=>{const r=command({type:'purchase',itemId:shopItemId});if(r.ok){notify(r.message);renderShop();updateHUD();}});
-  $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>{const r=command({type:'sell',slot:Number(b.dataset.sell)});if(r.ok){settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message);renderShop();updateHUD();}}));
+  $('#buy-item').addEventListener('click',()=>{const r=command({type:'purchase',itemId:shopItemId});if(r.ok){notify(r.message,'good');renderShop();updateHUD();}});
+  $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>{const r=command({type:'sell',slot:Number(b.dataset.sell)});if(r.ok){settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message,'good');renderShop();updateHUD();}}));
   lastShopBalance=-1;updateShopMoney();
 }
 function updateShopMoney(){if(modalType!=='shop'||!world)return;lastShopBalance=Math.floor(world.player.gold);$('#shop-balance').textContent=`◈ ${lastShopBalance}`;const item=getItem(shopItemId);if(!item)return;const price=itemPrice(item),boot=world.player.items.map(getItem).find(i=>i?.category==='boots'),sameBoot=item.category==='boots'&&!!boot&&(boot.id===item.id||item.tier===1),full=world.player.items.filter(Boolean).length>=6&&!(item.category==='boots'&&boot);$('#item-price').textContent=`◈ ${price}`;$('#buy-item').disabled=sameBoot||full||world.player.gold<price;$('#buy-item').textContent=sameBoot?'已装备鞋类':full?'装备栏已满':world.player.gold<price?`还差 ${Math.ceil(price-world.player.gold)}`:'购买装备';}
@@ -899,6 +950,7 @@ function frame(now){
     }
     renderTime+=dt;
     if(!modalType||renderTime>.1){renderer.draw(world,{aim,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:frozen?0:renderTime,alpha,showRanges:aimSlot!==null});renderTime=0;}
+    updateGuideArrow();
     hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap($('#minimap'),world,renderer);hudTime=0;}
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
