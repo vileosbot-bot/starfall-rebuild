@@ -3399,10 +3399,13 @@ export class World {
       }
     }
   }
+  // orig-ref/index.html iS @1902619: epic monsters reject non-slow crowd control.
+  _isEpicMonster(e) { return e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus'); }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
     if (!e.alive) return;
-    if (status.stun) e.stunTimer = Math.max(e.stunTimer, status.stun);
+    // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
+    if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
     if (status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
     if (h.items?.includes('winter_scepter')) { e.slowAmount = Math.max(e.slowAmount, .2); e.slowTimer = Math.max(e.slowTimer, 1); }
   }
@@ -3416,7 +3419,8 @@ export class World {
       return;
     }
     e._marks.delete(h.id);
-    if (e.variant !== 'abyss_drake' && e.variant !== 'star_colossus') e.stunTimer = Math.max(e.stunTimer, v.stun);
+    // orig-ref/index.html iS @1902619: use the same epic immunity predicate for resonance.
+    if (!this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, v.stun);
     const damage = e.maxHp * v.hpRatio;
     this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
     this._effect('ring', e, { team: h.team, color: '#ffd98a', radius: 2.3, life: .6, vfx: 'mage_passive_burst', heroId: 'mage', unitId: e.id, sourceId: h.id });
@@ -3468,7 +3472,19 @@ export class World {
       if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restore = null;
       if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; }
     }
-    if (target.type === 'monster' && source) { target.targetId = source.id; target._aggroAt = this.time; }
+    if (target.type === 'monster' && source) {
+      target._aggroAt = this.time;
+      // orig-ref/index.html DW @1886925: only live, non-neutral attackers wake idle camp members.
+      if (source.alive && source.team !== 'neutral') {
+        const camp = this._camps.find(c => c.id === target.campId);
+        for (const id of camp?.members ?? []) {
+          const m = this.getEntity(id);
+          if (m?.alive && !m.targetId && !m._returning) { m.targetId = source.id; m._aggroAt = this.time; }
+        }
+        // orig-ref/index.html zW @1887000: retain a live target; retarget on a hit only if it is gone.
+        if (!target._returning && !this.getEntity(target.targetId)?.alive) target.targetId = source.id;
+      }
+    }
     if (source?.type === 'hero') source._lastCombat = this.time;
     const hitType = critical ? 'crit' : dtype === 'magic' ? 'magic' : 'physical';
     const dirAngle = source ? Math.atan2(target.y - source.y, target.x - source.x) : 0;
@@ -3714,7 +3730,8 @@ export class World {
       const e = this._unit('monster', 'neutral', camp.x + (camp.count > 1 ? (i ? 1 : -1) : 0), camp.y, def.name);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
         ad: def.ad + minutes * def.adGrowth, armor: def.armor, mr: def.mr, attackSpeed: def.attackSpeed, range: def.range, speed: def.speed,
-        radius: def.radius, _home: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: this.time + 4, _returning: false });
+        // orig-ref/index.html zW @1887000: special timing begins in combat, not at spawn.
+        radius: def.radius, _home: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
       camp.members.push(e.id); this.entities.push(e);
     }
     if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') {
@@ -4701,24 +4718,37 @@ export class World {
     if (e.type === 'core' && this.time - e.lastHitTime > PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
   }
   _tickMonster(e, dt) {
+    // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
+    if (e._breathUntil > this.time) { e.facing = e._breathFacing; return; }
     let target = this.getEntity(e.targetId);
     if (target && (!target.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
     if (e._returning) {
+      // orig-ref/index.html zW @1887000: leaving combat resets the drake's first-breath timer.
+      if (e.variant === 'abyss_drake') e._specialAt = -1;
       e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .2 * dt); this._setGoal(e, e._home.x, e._home.y);
       if (distance(e, e._home) < .7 && e.hp >= e.maxHp) { this._stop(e); e._returning = false; }
       this._move(e, dt); return;
     }
-    if (!target) {
-      e._think -= dt;
-      if (e._think <= 0) { e._think = .5; target = this._near(e.x, e.y, 2.5).find(t => t.type === 'hero' && t.alive && this._validTarget(e, t)); if (target) e.targetId = target.id; }
+    // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
+    if (!target || !target.alive) {
+      // orig-ref/index.html zW @1887000: idle drakes have no active special timer.
+      if (e.variant === 'abyss_drake') e._specialAt = -1;
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .025 * dt); return;
     }
-    if (!target || !target.alive) { e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .025 * dt); return; }
-    if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else { this._stop(e); this._basicAttack(e, target); }
+    // orig-ref/index.html zW @1887000: start the four-second timer on the first combat tick.
+    if (e.variant === 'abyss_drake' && e._specialAt < 0) e._specialAt = this.time + 4;
+    // orig-ref/index.html PW @1886399 and zW @1887000: resolve breath before normal combat.
     if (e.variant === 'abyss_drake' && this.time >= e._specialAt && distance(e, target) < 8) {
       e._specialAt = this.time + 12; const facing = Math.atan2(target.y - e.y, target.x - e.x);
+      // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
+      e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
+      this._stop(e);
       this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true });
       for (let i = 0; i < 4; i++) this._pending.push({ kind: 'breath', at: this.time + .9 + i * .2, sourceId: e.id, x: e.x, y: e.y, facing, damage: e.ad * 3 / 4 });
+      return;
     }
+    // orig-ref/index.html zW @1887000: ordinary attacks and chase run only outside breath.
+    if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else { this._stop(e); this._basicAttack(e, target); }
     if (e.stunTimer <= 0) this._move(e, dt);
   }
   _updateVisibility() {
