@@ -2938,7 +2938,9 @@ export class World {
     if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
     if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
     e.moveTarget = { x, y };
-    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius)); e._pathIndex = 0;
+    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
+    if (!e._path.length) e._path = [{ x, y }];
+    e._pathIndex = 0;
   }
   _stop(e) { e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
   _moveSpeed(e) {
@@ -3043,19 +3045,21 @@ export class World {
     const next = dist <= step + .08 ? goal : { x: e.x + dx / dist * step, y: e.y + dy / dist * step };
     const startX = e.x, startY = e.y;
     const arrived = this._walk(e, next.x-e.x, next.y-e.y);
-    e.facing = Math.atan2(dy, dx); e.moving = e.x !== startX || e.y !== startY;
+    if (Math.hypot(e.x-startX, e.y-startY) > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
+    e.moving = e.x !== startX || e.y !== startY;
     if (!arrived && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
     if (arrived && dist <= step + .08) {
       e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e);
     }
   }
   _directMove(e, x, y, dt) {
-    const len = Math.hypot(x, y); if (!len) return;
-    const scale = this._moveSpeed(e)*dt / Math.max(1, len);
+    const len = Math.hypot(x, y); if (len <= .05) return;
+    const scale = this._moveSpeed(e)*dt / len;
     const dx = x*scale, dy = y*scale;
     const startX = e.x, startY = e.y;
     this._walk(e, dx, dy, true);
-    e.facing = Math.atan2(y, x); e.moving = e.x !== startX || e.y !== startY;
+    if (Math.hypot(e.x-startX, e.y-startY) > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
+    e.moving = e.x !== startX || e.y !== startY;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
     const dx = x - e.x, dy = y - e.y, length = Math.hypot(dx, dy);
@@ -3087,6 +3091,10 @@ export class World {
     if (!h.alive) return { ok: false, message: '等待复活' };
     if (h.stunTimer > 0) return { ok: false, message: '当前受到控制' };
     switch (command.type) {
+      case 'stop': {
+        this._stop(h); h._attackOrder = false; h.targetId = null; h._pendingCast = null;
+        return { ok: true };
+      }
       case 'move': {
         if (!Number.isFinite(command.x) || !Number.isFinite(command.y)) return { ok: false, message: '无效位置' };
         this._cancelRecall(h); h._attackOrder = false; h.targetId = null; this._setGoal(h, command.x, command.y, true);
@@ -3506,7 +3514,8 @@ export class World {
     }
     target.lastHitTime = this.time; target._lastAttackerId = source?.id;
     if (target.type === 'hero') {
-      this._cancelRecall(target); target._lastCombat = this.time;
+      this._cancelRecall(target);
+      if (reason !== 'fountain') target._lastCombat = this.time;
       if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restore = null;
       if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
     }
@@ -3917,7 +3926,8 @@ export class World {
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
       if (h.respawnTimer <= 0) {
         const fountain = MAP.fountains[h.team]; h.x = fountain.x; h.y = fountain.y; h.alive = true; h.hp = h.maxHp; h.mp = h.maxMp;
-        h.invulnerableTimer = 1.5; h.stunTimer = 0; h.slowTimer = 0; h._retreating = false; h._burn = null; h._frostUntil = 0; h._burnUntil = 0;
+        h.invulnerableTimer = 2; h.stunTimer = 0; h.slowTimer = 0; h._retreating = false; h._burn = null; h._frostUntil = 0; h._burnUntil = 0;
+        h.facing = h.team === 'blue' ? -Math.PI/4 : Math.PI*3/4;
         this._stop(h); h.targetId = null; h._attackOrder = false;
         h._gankId = null; h._anchor = null; h._anchorLane = null; h._senseHp = h.hp; h._dmgRate = 0;
         this._effect('heal', h, { color: '#b1dfff', radius: 2.5, life: .8 });
@@ -3965,7 +3975,7 @@ export class World {
     const human = h.isPlayer && !this.options.demo;
     if (human && Math.hypot(this.input.x, this.input.y) > .05) {
       this._cancelRecall(h); this._stop(h); h._attackOrder = false; h.targetId = null;
-      if (h.stunTimer <= 0) this._directMove(h, this.input.x, this.input.y, dt); return;
+      if (h.stunTimer <= 0 && !(h._castingUntil > this.time)) this._directMove(h, this.input.x, this.input.y, dt); return;
     }
     if (h.recallTimer > 0) {
       h.recallTimer = Math.max(0, h.recallTimer - dt);
@@ -4930,8 +4940,8 @@ export class World {
     if (this._fountainAt <= 0) {
       this._fountainAt = .5;
       for (const team of TEAMS) {
-        const base = MAP.fountains[team], core = this.entities.find(e => e.type === 'core' && e.team === team);
-        for (const e of this._near(base.x, base.y, MAP.fountainRadius)) if (e.team === OTHER[team]) this._damage(core, e, e.maxHp * .2, 'true', 'fountain');
+        const base = MAP.fountains[team];
+        for (const e of this._near(base.x, base.y, MAP.fountainRadius)) if (e.team === OTHER[team]) this._damage(null, e, e.maxHp * .2, 'true', 'fountain');
       }
     }
     this.entities = this.entities.filter(e => e.type === 'hero' || e.type === 'tower' || e.type === 'core' || e.alive || this.time - e._deadAt < .6);
