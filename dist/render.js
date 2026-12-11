@@ -210,8 +210,15 @@ export class Renderer {
     line(c, riverPoints, '#3b9ba6', Number(MAP.riverWidth || 10.6));
     line(c, riverPoints, '#2d8796', Number(MAP.riverWidth || 10.6) * .47);
     for (let i = 0; i < 650; i++) {
-      const v = rnd() * 118 - 59, off = rnd() * 5.5 - 2.75;
-      line(c, [[v + off, v - off], [v + off + .5 + rnd(), v - off + .2]], rnd() > .4 ? '#70c7c7' : '#44aab2', .025 + rnd() * .04);
+      const v = rnd() * 118 - 59, off = rnd() * 5.5 - 2.75, fl = .45 + rnd() * .9;
+      line(c, [[v + off, v - off], [v + off + fl, v - off + fl]], rnd() > .4 ? '#70c7c7' : '#44aab2', .025 + rnd() * .04);
+    }
+    // Foam dashes hug both banks (shore band), broken up so the edge never reads as a straight line.
+    const foamRnd = random(4451);
+    for (let i = 0; i < 420; i++) {
+      const v = foamRnd() * 118 - 59, side = i % 2 ? 1 : -1, off = side * (4.55 + foamRnd() * .75), fl = .35 + foamRnd() * .8;
+      const x = v + off * .7071, y = v - off * .7071;
+      line(c, [[x, y], [x + fl * .7071, y + fl * .7071]], foamRnd() > .35 ? '#eefbf2' : '#cfeee4', .05 + foamRnd() * .07);
     }
     // The roads follow the exact three lane paths from the simulation.
     for (const path of paths) {
@@ -224,8 +231,9 @@ export class Renderer {
           c.save(); c.translate(x,y); c.rotate(angle);
           for (let row = -1; row <= 1; row++) {
             const yy = row*1.78 + (rnd()-.5)*.16, xx=(rnd()-.5)*.12;
-            polygon(c, [[xx-.73,yy-.78],[xx+.7,yy-.76],[xx+.78,yy+.78],[xx-.72,yy+.8]], ['#c4bba0','#bab69b','#ccc5aa','#b9b29a','#d0c7ac'][Math.floor(rnd()*5)], '#aca88e', .045);
-            if(rnd()>.86) line(c, [[xx-.3,yy-.76],[xx-.15,yy-.25],[xx+.2,yy+.1]], '#999d88', .03);
+            polygon(c, [[xx-.73,yy-.78],[xx+.7,yy-.76],[xx+.78,yy+.78],[xx-.72,yy+.8]], ['#c4bba0','#bab69b','#ccc5aa','#b9b29a','#d0c7ac'][Math.floor(rnd()*5)], '#8f9276', .07);
+            if(rnd()>.78) line(c, [[xx-.3,yy-.76],[xx-.15,yy-.25],[xx+.2,yy+.1]], '#7e8468', .04);
+            ellipse(c,xx+(((j*7+row*3)%5)-2)*.22,yy+(((j*3-row*5)%5)-2)*.24,.07,.05,'#a49c84');
           }
           c.restore();
         }
@@ -251,6 +259,14 @@ export class Renderer {
       c.fillStyle=['#4e7747','#638948','#89a85c','#a7b574'][Math.floor(rnd()*4)];c.fillRect(x,y,.04+rnd()*.1,.13+rnd()*.24);
       if(i%35===0){ellipse(c,x,y,.1,.09,'#e6dba3');ellipse(c,x+.13,y+.14,.07,.06,'#aabce3');}
     }
+    // Extra pebble and grass-clump speckles on open ground (own seed: keeps the rnd sequence intact).
+    const speckRnd = random(77123);
+    for (let i=0;i<2600;i++){
+      const x=speckRnd()*118-59,y=speckRnd()*118-59;if(distanceToLane(x,y)<3.6||Math.abs(x-y)<7.2)continue;
+      if(Math.hypot(x+47,y-47)<11||Math.hypot(x-47,y+47)<11)continue;
+      if(speckRnd()>.62)ellipse(c,x,y,.09+speckRnd()*.1,.06+speckRnd()*.07,['#8d8a76','#a49c84','#7c7a68'][Math.floor(speckRnd()*3)]);
+      else{c.fillStyle=['#3f6b3a','#557f42','#9db36a'][Math.floor(speckRnd()*3)];c.fillRect(x,y,.05+speckRnd()*.12,.16+speckRnd()*.3);}
+    }
     const wallEntries = MAP.walls || [];
     for(let i=0;i<wallEntries.length;i++){
       const wall=wallEntries[i];const raw=Array.isArray(wall)?wall:(wall.points||wall.polygon||wall.vertices||[]);if(raw.length<3)continue;
@@ -275,8 +291,8 @@ export class Renderer {
     for(let i=0;i<(MAP.bushes||[]).length;i++){
       const bush=MAP.bushes[i];let p,size;
       if(Array.isArray(bush)&&bush.length&&typeof bush[0]==='object'){
-        const pts=bush.map(point);p={x:pts.reduce((n,v)=>n+v.x,0)/pts.length,y:pts.reduce((n,v)=>n+v.y,0)/pts.length};size=Math.max(...pts.map(v=>Math.hypot(v.x-p.x,v.y-p.y)))*.7;polygon(c,pts.map(v=>[v.x,v.y]),'#698a47');
-      }else{p=point(bush.center||bush);size=bush.radius||bush.r||2;ellipse(c,p.x,p.y,size,size*.85,'#698a47');}
+        const pts=bush.map(point);p={x:pts.reduce((n,v)=>n+v.x,0)/pts.length,y:pts.reduce((n,v)=>n+v.y,0)/pts.length};size=Math.max(...pts.map(v=>Math.hypot(v.x-p.x,v.y-p.y)))*.7;polygon(c,pts.map(v=>[v.x,v.y]),'#698a47','#3d5c33',.3);polygon(c,pts.map(v=>[p.x+(v.x-p.x)*.82,p.y+(v.y-p.y)*.82]),'#7a9a4f');
+      }else{p=point(bush.center||bush);size=bush.radius||bush.r||2;ellipse(c,p.x,p.y,size,size*.85,'#698a47','#3d5c33',.3);ellipse(c,p.x,p.y,size*.82,size*.7,'#7a9a4f');}
       this.decorations.push({kind:'bush',x:p.x,y:p.y,size,height:.75,seed:4000+i});
     }
     // Camps have recognizable circular earthen clearings.
@@ -299,8 +315,10 @@ export class Renderer {
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
     // Moving highlights are intentionally sparse; texture is cached.
-    ctx.globalAlpha=.11;ctx.strokeStyle='#d6fff0';ctx.lineWidth=.04;
+    ctx.globalAlpha=.16;ctx.strokeStyle='#d6fff0';ctx.lineWidth=.04;
     for(let i=0;i<24;i++){const v=(i*5.7+(this.time*.38)%5.7)-65;ctx.beginPath();ctx.ellipse(v+1.5,v-1.5,1.6,.32,Math.PI/4,0,Math.PI);ctx.stroke();}
+    ctx.strokeStyle='#eefbf2';ctx.lineWidth=.06;
+    for(let i=0;i<18;i++){const v=i*7.3-62,side=i%2?1:-1,off=side*(4.7+.25*Math.sin(this.time*1.795+i*1.7));ctx.globalAlpha=.10+.08*(.5+.5*Math.sin(this.time*1.795+i*1.7));ctx.beginPath();ctx.ellipse(v+off*.7071,v-off*.7071,.9,.22,Math.PI/4,0,Math.PI);ctx.stroke();}
     ctx.globalAlpha=1;
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
       const f=point(fountain), pal=PALETTE[team]||PALETTE.blue;ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
@@ -352,7 +370,7 @@ export class Renderer {
     }
     if(d.kind==='bush'){
       const r=random(d.seed),size=d.size;ellipse(c,0,0,size,size*.55,'#426e473a');
-      for(let i=0;i<16;i++){const x=(r()-.5)*size*1.8,y=(r()-.5)*size*.75,h=.3+r()*.65;polygon(c,[[x-.08,y],[x-.2,y-h*.75],[x+.02,y-h],[x+.12,y-h*.5],[x+.11,y]],['#668c43','#789c50','#9ab466','#4f7c3e'][i%4]);}
+      for(let i=0;i<22;i++){const x=(r()-.5)*size*1.8,y=(r()-.5)*size*.75,edge=Math.min(1,Math.abs(x)/(size*.9)),h=(.3+r()*.65)*(1-.35*edge);polygon(c,[[x-.08,y],[x-.2,y-h*.75],[x+.02,y-h],[x+.12,y-h*.5],[x+.11,y]],edge>.72?'#3f6b34':['#668c43','#789c50','#9ab466','#4f7c3e'][i%4]);}
       return;
     }
     if(d.kind==='tree'){
