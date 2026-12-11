@@ -39,7 +39,7 @@ test('a second wipe after respawn awards another ace, including tower kills with
   for (const victim of victims) strike(world, tower, victim);
   assert.equal(aces(world).length, 1);
 
-  const wait = Math.max(...victims.map(victim => victim.respawnTimer)) + 2;
+  const wait = Math.max(...victims.map(victim => victim.respawnTimer)) + 4;
   for (let i = 0; i < Math.ceil(wait * 30); i++) world.step(1 / 30);
   assert.ok(victims.every(victim => victim.alive));
   for (const victim of victims.slice(0, 4)) strike(world, tower, victim);

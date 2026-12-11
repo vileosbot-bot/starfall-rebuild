@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { World } from '../dist/sim.js';
+
+const app = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
+const scene = heroId => new World({ noBots: true, noSpawns: true, autoBuy: false, heroId });
+
+test('GAP-269: only player flash emits a landing hitShake', () => {
+  const w = scene('fighter'), h = w.player;
+  const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red');
+  Object.assign(h, { x: 0, y: 0, flashCooldown: 0 });
+  Object.assign(enemy, { x: 0, y: 0, flashCooldown: 0 });
+  w._buildGrid();
+  assert.equal(w.command({ type: 'flash', x: 5, y: 0 }).ok, true);
+  assert.ok(w.hitShakes.some(s => s.kind === 'flash' && s.amount === .08 && s.sourceId === h.id && s.targetId === h.id));
+  const count = w.hitShakes.length;
+  assert.equal(w._flash(enemy, 5, 0).ok, true);
+  assert.equal(w.hitShakes.length, count);
+});
+
+test('GAP-273: player marksman s2 emits a dash hitShake', () => {
+  const w = scene('marksman'), h = w.player;
+  Object.assign(h, { x: 0, y: 0, skillLevels: [1, 1, 0], mp: h.maxMp, cooldowns: [0, 0, 0] });
+  w._buildGrid();
+  assert.equal(w._cast(h, 1, 5, 0).ok, true);
+  assert.ok(w.hitShakes.some(s => s.kind === 'dash' && s.heroId === 'marksman' && s.amount === .08 && s.sourceId === h.id && s.targetId === h.id));
+});
+
+test('GAP-266/267/268: kill has no extra shake; victory and respawn have dedicated shakes', () => {
+  assert.ok(!app.includes('renderer?.shake?.(.3)'));
+  assert.ok(!app.includes('shake?.(.15,victim'));
+  const victory = app.match(/if\(e\.type==='victory'\)\s*\{([\s\S]*?)\n\s*\}/)?.[1];
+  assert.ok(victory);
+  assert.match(victory, /shakeStrengthForPos\(core,\s*\.25,\s*0\)/);
+  assert.match(victory, /setTimeout\([^\n]*shakeStrengthForPos\(core,\s*\.5,\s*0\)[^\n]*,\s*500\)/);
+  assert.match(victory, /for\([^\n]*<=\s*7[^\n]*setTimeout\([^\n]*shakeStrengthForPos\(core,\s*\.15,\s*0\)[^\n]*500\s*\+\s*i\s*\*\s*270\)/);
+  assert.match(app, /if\(e\.type==='respawn'\)\s*\{[^}]*shakeStrengthForPos\(p,\s*\.1,\s*0\)/);
+});
+
+test('GAP-270/271: epic slain and spawn shakes use variant delays', () => {
+  const slain = app.match(/if\(e\.key==='epic_slain'\)\s*\{([\s\S]*?)\n\s*\}/)?.[1];
+  const spawn = app.match(/if\(e\.key==='epic_spawn'\)\s*\{([\s\S]*?)\n\s*\}/)?.[1];
+  assert.ok(slain);
+  assert.ok(spawn);
+  assert.match(slain, /if\(camp\)\s*setTimeout\([^\n]*1000\s*:\s*1800/);
+  assert.match(spawn, /if\(camp\)\s*setTimeout\([^\n]*1100\s*:\s*1700/);
+});
+
+const audio = fs.readFileSync(new URL('../dist/audio.js', import.meta.url), 'utf8');
+
+test('GAP-280: audio unlock listeners are permanent and capture all three gestures', () => {
+  for (const event of ['pointerdown', 'touchend', 'keydown']) {
+    assert.ok(app.includes(`window.addEventListener('${event}',unlockAudio,{passive:true,capture:true})`));
+    assert.ok(!app.includes(`removeEventListener('${event}',unlockAudio)`));
+  }
+  assert.match(app, /const unlockAudio=\(\)=>\{audio\.unlock\(\);\};/);
+});
+
+test('GAP-277/279: enemy pitch variants are whitelisted and announcements have zero jitter', () => {
+  const variants = audio.match(/const ANN_VARIANT=new Set\(\[([\s\S]*?)\]\);/)?.[1];
+  assert.ok(variants);
+  assert.deepEqual([...variants.matchAll(/'([^']+)'/g)].map(m => m[1]), [
+    'ann_first_blood', 'ann_double_kill', 'ann_triple_kill', 'ann_quadra_kill', 'ann_penta_kill',
+    'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace',
+    'ann_tower_destroyed', 'ann_epic_slain', 'ann_super_minions'
+  ]);
+  assert.match(audio, /const jitter=\(typeof key==='string'&&key\.startsWith\('ann_'\)\)\?0:\.02;/);
+  assert.match(audio, /const pitch=\(\(team==='red'&&ANN_VARIANT\.has\(key\)\)\?\.84:1\)\*\(1\+\(Math\.random\(\)\*2-1\)\*jitter\);/);
+});
+
+test('GAP-278: compressor and volume smoothing match the specified constants', () => {
+  assert.match(audio, /limiter\.threshold\.value\s*=\s*-9\s*;/);
+  assert.match(audio, /limiter\.knee\.value\s*=\s*6\s*;/);
+  assert.match(audio, /limiter\.ratio\.value\s*=\s*8\s*;/);
+  assert.match(audio, /limiter\.attack\.value\s*=\s*\.003\s*;/);
+  assert.match(audio, /limiter\.release\.value\s*=\s*\.2\s*;/);
+  const gain = audio.match(/^[ \t]*_gain\(\)\s*\{([\s\S]*?)^[ \t]*\}/m)?.[1];
+  assert.ok(gain);
+  assert.equal((gain.match(/,now,\.03\)/g) || []).length, 3);
+  assert.ok(!gain.includes(',now,.04)'));
+});
