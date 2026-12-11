@@ -82,6 +82,7 @@ test('GAP-304/305 render pose wiring', () => {
   assert.ok(source.includes('applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp })'));
   assert.ok(source.includes('computeHitPoseAmp(this.time - st.lastFlashStart)'));
   assert.ok(source.includes('if (e.alive && !st.wasAlive) st.spawnT = 0;'));
+  assert.ok(source.includes('spawnT: 1, wasAlive: !!e.alive,'));
 });
 
 test('GAP-303 steady blessing and minion glow', () => {

@@ -2575,7 +2575,7 @@ export class Renderer3D extends GLBase {
       st = {
         yaw: e.facing || 0, yawVel: 0, walk: (e.id * 1.7) % TAU, stride: ((e.id * 0.27) % 1), move: 0,
         x: rx, y: ry, atk: -1, atkCount: 0, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
-        lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0, spawnT: e.type === 'hero' && e.alive ? 0 : 1, wasAlive: !!e.alive,
+        lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0, spawnT: 1, wasAlive: !!e.alive,
         skill: null, skillT: 0, skillDur: 0.6,
         cape: null,
         blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
