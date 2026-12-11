@@ -80,13 +80,16 @@ test('reaction restarts after losing sight and WG maps difficulty per team', () 
     assert.deepEqual([w._botDifficulty('blue'), w._botDifficulty('red')], [blue, red]);
   }
 });
-test('flee lock lasts 1.4s and shaken raises the poke threshold for four seconds', () => {
+test('flee lock lasts 1.4s but breaks for a killable enemy in engage range, and shaken raises the poke threshold for four seconds', () => {
   const { w, h } = scene(), e = w.entities.find(e => e.type === 'hero' && e.team === 'red');
   Object.assign(h, { x: 0, y: 0, hp: .1 * h.maxHp, flashCooldown: 90 });
   Object.assign(e, { x: 2, y: 0 }); e.visibleTo.blue = true; w._buildGrid();
   h._seen = new Map([[e.id,-1]]);
   w._thinkHero(h, 'normal'); assert.equal(h._fleeUntil, 1.4); h.hp = h.maxHp;
-  e.hp = 1; w.time = 1.39; w._thinkHero(h, 'normal'); assert.equal(h.targetId, null);
+  e.hp = 1; w.time = 1.39; w._thinkHero(h, 'normal');
+  // 原版 survive() @1842663：逃跑锁定期内每 think 重评 forceFight。
+  assert.equal(h._forceFight, e.id);
+  assert.equal(h.targetId, e.id);
   w.time = 1.41; h._respectUntil = 0; w._thinkHero(h, 'normal'); assert.equal(h.targetId, e.id);
   e.hp = e.maxHp;
   const sense = { friends: [], foes: [e], adv: 1.1 };
@@ -412,4 +415,120 @@ test('drake call needs two healthy allies averaging level five and waits for the
   a._task = b._task = 'epic'; w._buildGrid();
   w._thinkHero(a,'normal'); assert.equal(a.targetId,null);
   w._thinkHero(b,'normal'); assert.equal(b.targetId,dragon.id);
+});
+
+// 原版 survive() @1842663：锁定期内每 think 重评 forceFight，击杀窗口出现时不再继续逃跑。
+function tankScene() {
+  const w = new World({ heroId: 'tank', noBots: true, noSpawns: true, autoBuy: false });
+  const h = w.player;
+  h._nextCastAt = Infinity;
+  const enemies = w.entities.filter(e => e.type === 'hero' && e.team === 'red');
+  const enemy = enemies.find(e => e.heroId === 'tank');
+  for (const foe of enemies) {
+    if (foe !== enemy) { foe.alive = false; foe.visibleTo.blue = false; }
+  }
+  enemy.visibleTo.blue = true;
+  h._seen = new Map([[enemy.id, w.time - 1]]);
+  return { w, h, enemy, enemies };
+}
+
+function stackBlueAllies(w, h) {
+  w.entities.filter(e => e.type === 'hero' && e.team === h.team && e !== h).forEach((ally, i) => {
+    Object.assign(ally, { x: h.x + 1 + i * .2, y: h.y + 1 + i * .2 });
+  });
+}
+
+test('tank breaks a flee lock to fight a newly killable enemy in engage range', () => {
+  const { w, h, enemy } = tankScene();
+  Object.assign(h, { x: 0, y: 0, hp: h.maxHp, _fleeUntil: w.time + 1, _respectUntil: w.time - 1 });
+  Object.assign(enemy, { x: 3, y: 0, hp: 1, shield: 0 });
+  w._buildGrid(); h._seen = new Map([[enemy.id, w.time - 1]]);
+  const sense = w._sense(h, { reaction: .28, awareness: .4, dodge: .6 });
+  assert.ok(sense.adv >= .55, `adv ${sense.adv} must meet the original forceFight gate`);
+  assert.ok(w._threatReach(h, enemy) - h.radius - .8 + 3.5 >= Math.hypot(h.x-enemy.x, h.y-enemy.y));
+  h._seen = new Map([[enemy.id, w.time - 1]]);
+  w._thinkHero(h, 'normal');
+  assert.equal(h._forceFight, enemy.id);
+  assert.equal(h.targetId, enemy.id);
+  assert.equal(h._fleeUntil, w.time + 1);
+});
+
+// 原版 survive() @1842663、engageDist @1846211：初次逃跑门使用技能就绪后的 engageDist。
+test('tank uses skill-aware engage distance at the initial flee gate', () => {
+  const { w, h, enemy, enemies } = tankScene();
+  const tower = w.entities.find(e => e.type === 'tower' && e.team === 'red' && e.tier === 1 && e.lane === 'mid');
+  Object.assign(h, { x: tower.x - 8, y: tower.y, hp: h.maxHp, _respectUntil: w.time - 1 });
+  Object.assign(enemy, { x: h.x - 8, y: h.y, hp: 400, shield: 0, targetId: h.id });
+  const extra = enemies.find(e => e.heroId === 'mage');
+  extra.alive = true; extra.visibleTo.blue = true;
+  Object.assign(extra, { x: h.x + 14.9, y: h.y, hp: extra.maxHp, targetId: null });
+  w._spawnMinion({ x: h.x + 4, y: h.y, team: h.team, lane: 'mid', variant: 'melee' });
+  w._buildGrid(); h._seen = new Map([[enemy.id, w.time - 1], [extra.id, w.time - 1]]);
+  const sense = w._sense(h, { reaction: .28, awareness: .4, dodge: .6 });
+  assert.ok(h.skillLevels[0] > 0 && h.cooldowns[0] <= 0, 'tank s1 must be ready');
+  const engageDist = w._threatReach(h, enemy) - h.radius - .8 + 3.5;
+  const oldRange = h.range + enemy.radius + 2.5;
+  assert.ok(sense.adv >= .55 && sense.adv <= .85, `adv ${sense.adv} must be in the original escape-trigger window`);
+  assert.ok(Math.hypot(h.x-enemy.x, h.y-enemy.y) > oldRange);
+  assert.ok(Math.hypot(h.x-enemy.x, h.y-enemy.y) <= engageDist);
+  assert.equal(enemy.targetId, h.id);
+  assert.equal(w._covering(h, enemy), undefined);
+  assert.equal(w._towerCover(h, tower).unsafe, false);
+  h._seen = new Map([[enemy.id, w.time - 1], [extra.id, w.time - 1]]);
+  w._thinkHero(h, 'normal');
+  assert.equal(h._forceFight, enemy.id);
+  assert.equal(h.targetId, enemy.id);
+});
+
+// 原版 combat() @1847694：被敌方英雄压制且 adv >= .95 时允许 fightBack。
+test('tank retaliates against an enemy hero targeting it when advantage is at least .95', () => {
+  const { w, h, enemy } = tankScene();
+  Object.assign(h, { x: 0, y: 0, _respectUntil: w.time - 1 });
+  Object.assign(enemy, { x: 2.5, y: 0, hp: 1, targetId: h.id });
+  w._buildGrid(); h._seen = new Map([[enemy.id, w.time - 1]]);
+  const sense = w._sense(h, { reaction: .28, awareness: .4, dodge: .6 });
+  assert.ok(sense.adv >= .95, `adv ${sense.adv} must meet the original fightBack gate`);
+  assert.ok(Math.hypot(h.x-enemy.x, h.y-enemy.y) <= h.range + enemy.radius + 1);
+  assert.equal(w._combat(h, sense, { aggression: 1, dive: true }), enemy);
+});
+
+// 原版 combat() @1847694：adv >= 1.08 且 respect 已过期时允许主动接战。
+test('tank engages a nearby enemy when advantage reaches the press threshold', () => {
+  const { w, h, enemy } = tankScene();
+  Object.assign(h, { x: 0, y: 0, _respectUntil: w.time - 1 });
+  Object.assign(enemy, { x: 2.5, y: 0, hp: enemy.maxHp, targetId: null });
+  stackBlueAllies(w, h);
+  w._buildGrid(); h._seen = new Map([[enemy.id, w.time - 1]]);
+  const sense = w._sense(h, { reaction: .28, awareness: .4, dodge: .6 });
+  assert.ok(sense.adv >= 1.08, `adv ${sense.adv} must meet the original press threshold`);
+  assert.ok(Math.hypot(h.x-enemy.x, h.y-enemy.y) <= h.range + enemy.radius + 1);
+  assert.ok(!(h._respectUntil > w.time));
+  h._seen = new Map([[enemy.id, w.time - 1]]);
+  w._thinkHero(h, 'normal');
+  assert.equal(h.targetId, enemy.id);
+});
+
+// 原版 survive() @1842663：低于 fleeHp 且 12 范围内有敌方英雄时触发撤退。
+test('tank retreats at critical health while an enemy hero is nearby', () => {
+  const { w, h, enemy } = tankScene();
+  Object.assign(h, { x: 0, y: 0, hp: h.maxHp * .15, flashCooldown: 90 });
+  Object.assign(enemy, { x: 3, y: 0, hp: enemy.maxHp });
+  w._buildGrid(); h._seen = new Map([[enemy.id, w.time - 1]]);
+  w._thinkHero(h, 'normal');
+  assert.ok(h._fleeUntil > w.time);
+  assert.equal(h.targetId, null);
+});
+
+// 原版 survive() @1842663：低血量分支不以 lastHitTime 单独作为逃跑条件。
+test('recent lastHitTime alone does not trigger low-health flight without a current threat', () => {
+  const { w, h, enemies } = tankScene();
+  Object.assign(h, { x: 0, y: 0, hp: h.maxHp * .15, lastHitTime: w.time - .5 });
+  for (const foe of enemies) { foe.alive = false; foe.visibleTo.blue = false; }
+  assert.equal(enemies.some(foe => foe.alive && Math.hypot(h.x-foe.x, h.y-foe.y) < 12), false);
+  assert.equal(w._buildings.some(b => b.alive && b.team !== h.team && Math.hypot(h.x-b.x, h.y-b.y) <= b.range + .4), false);
+  h._senseHp = h.hp; h._dmgRate = 0;
+  w._buildGrid();
+  w._thinkHero(h, 'normal');
+  assert.equal(h._dmgRate, 0);
+  assert.equal(h._fleeUntil, undefined);
 });
