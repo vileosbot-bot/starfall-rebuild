@@ -48,9 +48,10 @@ const audio = new GameAudio();
 audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);
 let musicReturnTimer=null;
 function clearMusicReturnTimer(){clearTimeout(musicReturnTimer);musicReturnTimer=null;}
-const unlockAudio=()=>{audio.unlock().then(ok=>{if(ok){window.removeEventListener('pointerdown',unlockAudio);window.removeEventListener('keydown',unlockAudio);}});};
-window.addEventListener('pointerdown',unlockAudio,{passive:true});
-window.addEventListener('keydown',unlockAudio,{passive:true});
+const unlockAudio=()=>{audio.unlock();};
+window.addEventListener('pointerdown',unlockAudio,{passive:true,capture:true});
+window.addEventListener('touchend',unlockAudio,{passive:true,capture:true});
+window.addEventListener('keydown',unlockAudio,{passive:true,capture:true});
 const query = new URLSearchParams(location.search);
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
 let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aimCancel=false, flashAim=false;
@@ -571,7 +572,8 @@ function hitShakeAmount(hit,playerId){
   if(hit.kind==='ult'&&hit.heroId==='tank')return involvesPlayer?.45:.3;
   if(hit.kind==='ult'&&hit.heroId==='fighter')return involvesPlayer?.3:.15;
   if(hit.kind==='ult'&&hit.heroId==='assassin')return involvesPlayer?.4:.25;
-  if(hit.kind==='dash'&&(hit.heroId==='assassin'||hit.heroId==='fighter'))return hit.sourceId===playerId?(hit.amount||.08):0;
+  if(hit.kind==='dash'&&(hit.heroId==='assassin'||hit.heroId==='fighter'||hit.heroId==='marksman'))return hit.sourceId===playerId?(hit.amount||.08):0;
+  if(hit.kind==='flash')return hit.sourceId===playerId?(hit.amount||.08):0;
   if(hit.kind==='skill')return involvesPlayer?.12:.06;
   if(hit.kind==='tower')return hit.targetId===playerId?.1:0;
   if(hit.kind==='basic')return hit.critical&&involvesPlayer?.12:0;
@@ -650,12 +652,15 @@ function updateHUD(){
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
     if(e.type==='kill'){recentKill=e;audio.play(e.victimId===p.id?'death':'kill');
-      if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';renderer?.shake?.(.3);}
-      else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);const victim=world.getEntity(e.victimId);if(victim)renderer?.shake?.(.15,victim.x,victim.y);}}
+      if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}
+      else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}}
     if(e.type==='announce'){
       if(e.key==='epic_slain'){
         const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
-        renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.4:.3,0));
+        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.4:.3,0)),variant==='star_colossus'?1000:1800);
+      }else if(e.key==='epic_spawn'){
+        const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
+        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.3:.2,0)),variant==='star_colossus'?1100:1700);
       }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
         const prio=ANNOUNCE_PRIORITY[e.key]??0;
@@ -669,7 +674,13 @@ function updateHUD(){
       const fallen=world.entities.find(u=>u.type==='tower'&&u.lane===e.lane&&u.tier===e.tier&&u.team!==e.team);
       renderer?.shake?.(shakeStrengthForPos(fallen,.45,0));
     }
-    if(e.type==='victory'){renderer?.shake?.(.5);}
+    if(e.type==='respawn'){renderer?.shake?.(shakeStrengthForPos(p,.1,0));}
+    if(e.type==='victory'){
+      const core=world.entities.find(u=>u.type==='core'&&u.team!==e.team)||null;
+      renderer?.shake?.(shakeStrengthForPos(core,.25,0));
+      setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.5,0)),500);
+      for(let i=1;i<=7;i++)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.15,0)),500+i*270);
+    }
     if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text);advanceTutorial('shop');}
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}

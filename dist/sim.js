@@ -3192,6 +3192,7 @@ export class World {
     if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
     this._cancelRecall(h); h.flashCooldown = 110;
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, end.x, end.y, 5, true);
+    if (h.isPlayer) this.hitShakes.push({ x: end.x, y: end.y, kind: 'flash', amount: .08, critical: false, sourceId: h.id, targetId: h.id });
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
   }
   _purchase(h, id, auto = false) {
@@ -3374,6 +3375,7 @@ export class World {
         castFx.toX = rollEnd.x; castFx.toY = rollEnd.y; castFx.dashSpeed = v('dashSpeed'); castFx.critWindow = v('critWindow'); castFx.hasteDur = v('hasteDur');
         h._roll = { end: rollEnd, speed: v('dashSpeed'),
           haste: v('haste'), hasteDur: v('hasteDur'), critWindow: v('critWindow') };
+        if (h.isPlayer) this.hitShakes.push({ x: rollEnd.x, y: rollEnd.y, kind: 'dash', heroId: 'marksman', amount: .08, critical: false, sourceId: h.id, targetId: h.id });
       } else {
         castFx.delay = v('delay'); castFx.duration = v('duration'); castFx.tick = v('tick');
         this._addZone(h, aim, def.radius, v('duration') + v('delay'), v('tick'), damage, 'physical', { slow: v('slow'), slowDur: v('slowDur') }, 'arrows', false, v('delay'), { startX: h.x, startY: h.y, facing: h.facing });

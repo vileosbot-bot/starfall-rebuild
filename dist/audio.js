@@ -61,6 +61,7 @@ export const TRACK_CONFIG = {
 };
 
 const LOOKAHEAD_SEC = .1;
+const ANN_VARIANT=new Set(['ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill','ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary','ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions']);
 
 /** Map heroId + slot (0/1/2 or 's1'/'s2'/'ult') to typed cast sound key. */
 export function skillSoundName(heroId, slot) {
@@ -140,8 +141,8 @@ export class GameAudio {
           this.musicDelayWet.connect(this.master);
         }
         const limiter=this.ctx.createDynamicsCompressor();
-        limiter.threshold.value=-18; limiter.knee.value=18; limiter.ratio.value=5;
-        limiter.attack.value=.003; limiter.release.value=.15;
+        limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
+        limiter.attack.value=.003; limiter.release.value=.2;
         this.master.connect(limiter); limiter.connect(this.ctx.destination);
         const length=Math.floor(this.ctx.sampleRate*.65);
         this.noiseBuffer=this.ctx.createBuffer(1,length,this.ctx.sampleRate);
@@ -181,9 +182,9 @@ export class GameAudio {
   _gain() {
     if(!this.ctx) return;
     const now=this.ctx.currentTime;
-    if(this.master) this.master.gain.setTargetAtTime(this.muted?0:this.masterVolume*.38,now,.04);
-    if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.04);
-    if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.04);
+    if(this.master) this.master.gain.setTargetAtTime(this.muted?0:this.masterVolume*.38,now,.03);
+    if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.03);
+    if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.03);
   }
   setMusic(value) {
     const next=!!value;
@@ -315,7 +316,8 @@ export class GameAudio {
     if(key==='kill'||key==='tower'||key==='fx_tank_ult_land'||isSettlement||(typeof key==='string'&&key.startsWith('ann_'))) {
       this.duck(isSettlement?.6:.65,isSettlement?.55:.24);
     }
-    const pitch=team==='red'?.84:1;
+    const jitter=(typeof key==='string'&&key.startsWith('ann_'))?0:.02;
+    const pitch=((team==='red'&&ANN_VARIANT.has(key))?.84:1)*(1+(Math.random()*2-1)*jitter);
     const tone=(f,d,t,v,delay=0,end=null)=>this._tone(f*pitch,d,t,v,delay,end?end*pitch:null);
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
