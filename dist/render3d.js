@@ -6,7 +6,7 @@ import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
@@ -2097,7 +2097,7 @@ export class Renderer3D extends GLBase {
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null;
+    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker();
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -2364,7 +2364,7 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); }
     const pPos = p ? this._renderPos(p, interp) : null;
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
@@ -2413,6 +2413,16 @@ export class Renderer3D extends GLBase {
     }
     // Advance hero-specific & common VFX before drawing units so dash/leap interpolation applies this frame
     this.vfx.update(world, dt, quality, team);
+    const envSnaps = [];
+    for (const e of units) {
+      if (e.type !== 'hero') continue;
+      const vp = this.vfx.visualPos(e), ex = vp.active ? vp.x : e.x, ey = vp.active ? vp.y : e.y;
+      envSnaps.push({ id: e.id, x: ex, y: ey, radius: e.radius || .6, alive: !!e.alive, moving: !!e.moving,
+        inRiver: polyDist(ex, ey, RIVER) <= (MAP.riverWidth || 10.6) / 2,
+        bushId: (MAP.bushes || []).findIndex(poly => inside(ex, ey, poly)),
+        motion: vp.active ? vp.kind : (e._roll ? 'roll' : null), vanished: !!vp.vanished });
+    }
+    this.vfx.emitEnvFx(this.envFx.update(envSnaps, dt), quality);
     this._ingestHeroSkills(world);
     // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
@@ -2959,6 +2969,8 @@ export class Renderer3D extends GLBase {
         this._bill(fa, ptc.x, py, ptc.z, sz, PLUME, col(ptc.color, a * .92));
       } else if (ptc.kind === 'grass') {
         this._bill(fg, ptc.x, py, ptc.z, sz, GRASS, col(ptc.color, a * .92));
+      } else if (ptc.kind === 'droplet') {
+        this._bill(fg, ptc.x, py, ptc.z, sz, BLOB, col(ptc.color, a * .9));
       } else if (ptc.kind === 'silk') {
         this._bill(fg, ptc.x, py, ptc.z, sz, SILK, col(ptc.color, a * .92));
         this._bill(fa, ptc.x, py, ptc.z, sz * .85, SILK, col('#ffffff', a * .32));
