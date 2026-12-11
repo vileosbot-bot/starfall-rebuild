@@ -54,6 +54,64 @@ export function computeHitFlash(elapsed, duration = HIT_FLASH_DURATION) {
   const u = 1 - elapsed / duration;
   return u * u;
 }
+
+export const SPAWN_POSE_DURATION = 1.0;
+export const HIT_POSE_DURATION = 0.30;
+
+export function computeHitPoseAmp(elapsed, duration = HIT_POSE_DURATION) {
+  if (!(elapsed >= 0) || elapsed >= duration) return 0;
+  const u = 1 - elapsed / duration;
+  return u * u;
+}
+
+export function applyPoseOverlay(pose, { spawnT = null, hitAmp = 0 } = {}) {
+  if (!pose || pose.action === 'dead') return pose;
+  if (Number.isFinite(spawnT) && spawnT >= 0 && spawnT < 1) {
+    const p = spawnT;
+    const k = (1 - p) * (1 - p);
+    pose.hipsOffset[1] -= 0.34 * k;
+    pose.joints.torso[0] -= 18 * DEG * k;
+    pose.joints.head[0] -= 10 * DEG * k;
+    pose.joints.hips[0] -= 6 * DEG * k;
+    pose.joints.head[2] += Math.sin(p * TAU * 3) * 6 * DEG * (1 - p);
+    pose.joints.head[1] += Math.sin(p * TAU * 1.5) * 5 * DEG * (1 - p);
+    pose.joints.armL[2] -= 10 * DEG * k;
+    pose.joints.armR[2] += 10 * DEG * k;
+  }
+  const a = clamp(Number(hitAmp) || 0, 0, 1);
+  if (a > 0) {
+    pose.joints.head[0] -= 14 * DEG * a;
+    pose.joints.torso[0] -= 8 * DEG * a;
+    pose.joints.hips[2] += 6 * DEG * a;
+    pose.hipsOffset[0] += 0.05 * a;
+    pose.hipsOffset[2] -= 0.06 * a;
+  }
+  return pose;
+}
+
+export const RIM_BLESSING = 0.52;
+export const RIM_PULSE_WINDOW = 5;
+export const RIM_MINION_GLOW = 1.3;
+export const RIM_FLASH_DURATION = 1.0;
+export const RIM_GOLD_DARK = [0.45, 0.32, 0.10];
+export const RIM_GOLD_BRIGHT = [1.0, 0.82, 0.35];
+
+export function computeRim({ blessingLeft = 0, rimLeft = 0, isMinion = false } = {}) {
+  let bless = 0;
+  if (Number.isFinite(blessingLeft) && blessingLeft > 0) {
+    bless = blessingLeft > RIM_PULSE_WINDOW ? RIM_BLESSING : 0.3 + 0.22 * Math.cos((RIM_PULSE_WINDOW - blessingLeft) * TAU);
+  }
+  const flash = clamp((Number(rimLeft) || 0) / RIM_FLASH_DURATION, 0, 1);
+  const rim = Math.max(bless, flash);
+  const gold = flash > bless ? RIM_GOLD_BRIGHT : RIM_GOLD_DARK;
+  const glow = Math.min(1, rim * (isMinion ? RIM_MINION_GLOW : 1));
+  return { rim, gold, glow };
+}
+
+export function outlineColorForRim(rimInfo) {
+  const rim = clamp(rimInfo.rim, 0, 1);
+  return [0, 1, 2].map(i => lerp(OUTLINE_DEFAULTS.color[i], rimInfo.gold[i], rim));
+}
 /** Distance-driven stride phase advancement (prevents foot sliding; original lB @1342095). */
 export function advanceStride(st, dist, defStride = GAIT_DEFAULTS.stride, worldScale = 1) {
   const stepLen = Math.max(0.1, defStride * worldScale);
@@ -1560,8 +1618,8 @@ class GLBase {
     gl.drawArrays(gl.TRIANGLES, 0, m.count);
   }
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
-  _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
-    const targetPose = evaluateHeroPose(model, st);
+  _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
+    const targetPose = applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp });
     const targetQ = poseToQuats(targetPose);
     let finalQ = targetQ;
     if (st.blendState) {
@@ -1730,7 +1788,7 @@ class GLBase {
       gl.uniform1f(u.uProjY, this.projY);
       gl.uniform1f(u.uOutlinePx, this.outlinePx);
       gl.uniform3fv(u.uEye, this.eye);
-      gl.uniform3fv(u.uOutlineCol, OUTLINE_COLOR);
+      gl.uniform3fv(u.uOutlineCol, rimCol || OUTLINE_COLOR);
       gl.uniform4fv(u.uTint, tint || WHITE);
       gl.uniform3fv(u.uAdd, add || ZERO);
       gl.uniform3f(u.uTeamCol, tc[0], tc[1], tc[2]);
@@ -1757,8 +1815,8 @@ class GLBase {
     return calls;
   }
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
-  _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true) {
-    if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline);
+  _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
+    if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline, rimCol);
     const pose = fieldUnitPose(model.variant, st);
     if (st.standards) pose.standards = standardPose(st.standards,st.clothDt,st.t,st.move);
     const body = M.mul(root, M.translate(0, pose.lift || 0, pose.reach || 0, this.partMatrix), this.bodyMatrix);
@@ -2097,7 +2155,7 @@ export class Renderer3D extends GLBase {
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker();
+    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0;
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -2364,7 +2422,16 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
+    this._blessing = world._blessing || null;
+    for (const team of ['blue', 'red']) this._rimFlash[team] = Math.max(0, this._rimFlash[team] - dt);
+    for (const ev of world.events || []) {
+      if (!(ev.id > this._rimEventId)) continue;
+      this._rimEventId = ev.id;
+      if (ev.key === 'epic_slain' && (ev.variant === 'abyss_drake' || ev.variant === 'star_colossus') && (ev.team === 'blue' || ev.team === 'red')) {
+        this._rimFlash[ev.team] = RIM_FLASH_DURATION;
+      }
+    }
     const pPos = p ? this._renderPos(p, interp) : null;
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
@@ -2508,7 +2575,7 @@ export class Renderer3D extends GLBase {
       st = {
         yaw: e.facing || 0, yawVel: 0, walk: (e.id * 1.7) % TAU, stride: ((e.id * 0.27) % 1), move: 0,
         x: rx, y: ry, atk: -1, atkCount: 0, flash: 0, dead: 0, fade: 1, hidden: false, gy: groundY(rx, ry),
-        lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0,
+        lastSeenHit: -99, lastFlashStart: -99, airborneDur: 0, airborneProg: 0, spawnT: 1, wasAlive: !!e.alive,
         skill: null, skillT: 0, skillDur: 0.6,
         cape: null,
         blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
@@ -2546,6 +2613,11 @@ export class Renderer3D extends GLBase {
         st.airborneProg = clamp(1 - e.airborneTimer / Math.max(0.05, st.airborneDur), 0, 1);
       } else {
         st.airborneDur = 0; st.airborneProg = 0;
+      }
+      if (e.type === 'hero') {
+        if (e.alive && !st.wasAlive) st.spawnT = 0;
+        else if (e.alive) st.spawnT = Math.min(1, (st.spawnT ?? 1) + dt / SPAWN_POSE_DURATION);
+        st.wasAlive = !!e.alive;
       }
       // Pose blend progress & 2-segment damped cape chain update
       if (st.blendState.blendT < 1) st.blendState.blendT = Math.min(1, st.blendState.blendT + dt / Math.max(0.05, st.blendState.blendDur));
@@ -2635,9 +2707,17 @@ export class Renderer3D extends GLBase {
       standards: e.variant === 'super' ? (st.standards ??= []) : null,
       cloth: st.cape, clothDt: dt, phase: e.id * .9,
       capeAngles: quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
+      spawnT: isHero ? st.spawnT : 1,
+      hitAmp: isHero && e.alive ? computeHitPoseAmp(this.time - st.lastFlashStart) : 0,
       blendState: st.blendState,
     };
-    const calls = this._drawModel(model, root, poseInput, tint, hit, heroFlash, hex(teamHex), teamMix, !stealth);
+    const blessingLeft = this._blessing && (e.team === 'blue' || e.team === 'red') ? Math.max(0, (this._blessing[e.team] || 0) - this.time) : 0;
+    const rimInfo = e.alive ? computeRim({ blessingLeft, rimLeft: this._rimFlash?.[e.team] || 0, isMinion: e.type === 'minion' }) : null;
+    const rimCol = isHero && rimInfo && rimInfo.rim > 0 ? outlineColorForRim(rimInfo) : null;
+    const goldAdd = !isHero && e.type === 'minion' && rimInfo && rimInfo.glow > 0
+      ? [rimInfo.gold[0] * rimInfo.glow * 0.35, rimInfo.gold[1] * rimInfo.glow * 0.35, rimInfo.gold[2] * rimInfo.glow * 0.35] : null;
+    const unitAdd = goldAdd ? [(hit?.[0] || 0) + goldAdd[0], (hit?.[1] || 0) + goldAdd[1], (hit?.[2] || 0) + goldAdd[2]] : hit;
+    const calls = this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
     if (isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
     return calls;
   }
