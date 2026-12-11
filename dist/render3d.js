@@ -139,7 +139,9 @@ function poseToQuats(pose) {
     const r = pose.joints[name] || [0, 0, 0];
     quats[name] = Q.fromEuler(r[0], r[1], r[2]);
   }
-  return { quats, hipsOffset: [...pose.hipsOffset], liftY: pose.liftY || 0, action: pose.action };
+  // 原版 LU @1173179 / PU @1174718：收弓与满弓之间沿现有姿态过渡。
+  return { quats, hipsOffset: [...pose.hipsOffset], liftY: pose.liftY || 0, action: pose.action,
+    ...(pose.bowScale == null ? {} : { bowScale: pose.bowScale }) };
 }
 /** Smoothstep quaternion SLERP blend between two hero poses. */
 export function blendHeroPose(fromQ, toQ, alpha) {
@@ -151,7 +153,11 @@ export function blendHeroPose(fromQ, toQ, alpha) {
     lerp(fromQ.hipsOffset[1], toQ.hipsOffset[1], u),
     lerp(fromQ.hipsOffset[2], toQ.hipsOffset[2], u),
   ];
-  return { quats, hipsOffset, liftY: lerp(fromQ.liftY || 0, toQ.liftY || 0, u), action: toQ.action };
+  // 原版 LU @1173179 / PU @1174718：本地收弓比例随现有 smoothstep 过渡，满弓目标为 1。
+  const bowScale = fromQ.bowScale == null && toQ.bowScale == null ? null
+    : lerp(fromQ.bowScale ?? 1, toQ.bowScale ?? 1, u);
+  return { quats, hipsOffset, liftY: lerp(fromQ.liftY || 0, toQ.liftY || 0, u), action: toQ.action,
+    ...(bowScale == null ? {} : { bowScale }) };
 }
 
 function bellPulse(x, center, halfWidth) {
@@ -189,6 +195,13 @@ function applyTankPose(pose, spec, st, t, move, stride, br, base) {
     thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
     // Heavy idle breathing sword sway (0.75x freq, 1.5x amp already in br)
     wepR[0] += Math.sin(t * 1.1) * 2 * DEG;
+    // 原版 FU/UU @1188677,1192238；本地为汉剑，非斧。仅非格挡、非战斗待机向体侧收剑。
+    if (!guard && !skill && phase < 0) {
+      armR = [-8 * DEG, 0, 22 * DEG];
+      foreR = [-18 * DEG, 0, 0];
+      wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
+        M.chain(M.rotY(55 * DEG), M.rotX((25 + br * 2) * DEG)), 1);
+    }
     pose.action = guard ? 'guard' : 'idle';
   } else {
     // Heavy shield-warrior walk: shield arm sways ±5°, Han sword arm sways ∓12°, sword ∓5° (UU @1192238)
@@ -567,7 +580,7 @@ function solveLeftArmIK(spec, targetInTorso, pole = [-0.55, -0.35, -0.65]) {
 }
 
 // ---- Cheng Yaojin (fighter, orig chijin TU/AU @1155517, 1158767) bespoke pose overlay ----
-// Idle: prop axe butt near ground with both hands resting on shaft + breathing (preserves base breath symmetry) + periodic heft.
+// Idle: TU stance carry with both hands on shaft, blade clear of the face; combat keys retain their existing prop-axe anchors.
 // Run: carry Xuanhua axe over right shoulder (elbow bent, left arm swinging freely, steady low-bob stride).
 // Attacks: two-handed combo (atkA vertical chop, atkB backhand horizontal cleave, atkX heavy slam) with left-hand 2-bone IK locked on shaft.
 // Skills: s1 wide horizontal windup slash, s2 forward leap-lunge cleave, ult two-handed horizontal axe high-speed spin (2.4 rev/s).
@@ -597,7 +610,7 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
     return M.project(M.mul(M.mul(mA, mF), mW), spec.shoulderX, spec.handY + localY, 0.04);
   };
 
-  // ---- Idle baseline: Prop axe upright in front-right (拄斧: butt grounded near y~0.14, clear of face & dual brass mirrors, both hands resting on shaft) ----
+  // ---- 原版 TU @1155517：保留旧拄斧插值锚点供现有攻击/移动使用，纯待机在分支末尾单独收斧。 ----
   const heftCycle = ((t * 0.28) % 1 + 1) % 1;
   const heft = bellPulse(heftCycle, 0.5, 0.07);
   const idleArmR = [-8 * DEG - heft * 4 * DEG, -18 * DEG, -10 * DEG + br * 1.2 * DEG];
@@ -810,7 +823,17 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
     plumeWhip = 0.75;
     tasselSwing = 0.95;
   } else if (twoHandGrip) {
-    pose.gripLPos = idleGripL;
+    if (move <= 0.005) {
+      // 原版 TU @1155517 / al @1155456：待机扛斧，副手握点 -0.24；本地 +Y 为斧轴。
+      const right = solveRightArmIK(spec, [0.31, 1.17 + br * 0.006, 0.26], [0.65, -0.35, -0.7]);
+      armR = right.armR;
+      foreR = right.foreR;
+      wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
+        M.rotZ((-68 + br * 1.2) * DEG), 1);
+      lockLeftHand(A.gripLY);
+    } else {
+      pose.gripLPos = idleGripL;
+    }
   }
 
   pose.rootSpinY = rootSpinY;
@@ -855,10 +878,13 @@ function applyAssassinPose(pose, spec, st, t, move, stride, br, base) {
   // Low-center half-crouch stealth idle stance (orig WU stance: hipsPos -0.10, hips twist -20°, micro breath 0.6x)
   const brLow = Math.sin(t * 2.1 * 0.9) * 0.6;
   let hipOffX = base.hipOffX + Math.sin(t * 1.1) * 0.006 * (1 - move);
-  let hipOffY = lerp(-0.10 + brLow * 0.006, base.hipOffY, move);
+  // 原版 WU @1218192：非战斗髋高已由通用 gait 插值一次；不要再次对 move 插值。
+  const locomotion = !skill && phase < 0;
+  let hipOffY = locomotion ? base.hipOffY : lerp(-0.10 + brLow * 0.006, base.hipOffY, move);
   let hipOffZ = 0;
   let hipsR = [lerp(6 * DEG + brLow * 0.6 * DEG, 8.4 * DEG, move), lerp(20 * DEG, base.hipsRy, move), 0];
-  let torsoR = [lerp(9 * DEG + brLow * 1.4 * DEG, 15.6 * DEG, move), lerp(-16 * DEG, base.torsoRy, move), 0];
+  // 原版 WU @1218192：本地 torso 合并 spine(5°) 与 chest(4°)，非战斗只保留 9°。
+  let torsoR = [lerp(9 * DEG + (locomotion ? 0 : brLow * 1.4 * DEG), 15.6 * DEG, move), lerp(-16 * DEG, base.torsoRy, move), 0];
   let headR = [lerp(-12 * DEG - brLow * 0.8 * DEG, -13 * DEG, move), lerp(-8 * DEG - Math.sin(t * 0.7) * 2.5 * DEG, base.headRy, move), 0];
   let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
 
@@ -1156,6 +1182,14 @@ function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
     pose.action = 'attack';
     const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
     applyDrawShot(a, 0.35, 0.54, 'aim');
+  } else if (move <= 0.005) {
+    // 原版 LU @1173179：闲置左臂下垂。左肩在 -X，故外展用负 Z；弓长轴实际为 Z。
+    armL = [-6 * DEG, 0, -12 * DEG];
+    foreL = [-10 * DEG, 0, 0];
+    wepL = aimWrist(hipsR, torsoR, armL, foreL, wepL,
+      M.chain(M.rotZ((-8 + br * 1.2) * DEG), M.rotX(-Math.PI / 2)), 1);
+    // 本地几何适配：两梢长 2*(0.86+0.125)，全长竖持会高过肩或穿地；仅收弓显示比例 0.60。
+    pose.bowScale = 0.60;
   }
 
   pose.bowDraw = bowDraw;
@@ -1267,9 +1301,13 @@ export function evaluateHeroPose(model, st) {
   const bFreq = heroId === 'tank' ? 2.1 * 0.75 : 2.1;
   const bAmp = heroId === 'tank' ? 1.5 : heroId === 'assassin' ? 0.75 : 1.0;
   const br = Math.sin(t * bFreq);
-  const idleHipY = br * 0.006 * bAmp - (heroId === 'assassin' ? 0.04 : 0);
+  // 原版 WU @1218192 / ww @1218116：非战斗使用 WU 髋高作为唯一 gait 起点；保留战斗锚点。
+  const assassinLocomotion = heroId === 'assassin' && (st.atk ?? -1) < 0 && !st.skill &&
+    !['s1', 's2', 'ult'].includes(st.action);
+  const idleHipY = assassinLocomotion ? -0.10 + Math.sin(t * 2.1 * 0.9) * 0.6 * 0.006
+    : br * 0.006 * bAmp - (heroId === 'assassin' ? 0.04 : 0);
   const idleSpineRx = br * 0.6 * DEG * bAmp;
-  const idleChestRx = br * 1.4 * DEG * bAmp + (heroId === 'assassin' ? 6 * DEG : 0);
+  const idleChestRx = br * 1.4 * DEG * bAmp + (heroId === 'assassin' && !assassinLocomotion ? 6 * DEG : 0);
   const idleHeadRx = -br * 0.8 * DEG * bAmp;
   const idleHeadRy = Math.sin(t * 0.7) * 3.0 * DEG;
   const idleArmAbd = br * 1.2 * DEG * bAmp;
@@ -1566,6 +1604,11 @@ class GLBase {
       }
       if (p) M.mul(W[p], loc, W[j]);
       else M.mul(effRoot, loc, W[j]);
+    }
+    // 原版 LU @1173179 / PU @1174718：收弓姿态的本地比例仅作用于弓握点及其附属弓臂/弦。
+    if (model.id === 'marksman' && (finalQ.bowScale ?? 1) !== 1) {
+      const k = finalQ.bowScale;
+      M.mul(W.weaponL, M.pivot(P.weaponL, M.scale(k, k, k), loc), W.weaponL);
     }
     const cloth = st.cloth;
     const scale = Math.hypot(root[0],root[1],root[2]);

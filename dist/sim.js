@@ -4045,6 +4045,10 @@ export class World {
     const gap = { tank: [0,9], fighter: [1,5.5], assassin: [0,6.5] }[e.heroId];
     return e.range + e.radius + h.radius + .8 + (gap && e.skillLevels[gap[0]] && e.cooldowns[gap[0]] <= 0 ? gap[1] : 0);
   }
+  // 原版 engageDist @1846211：沿用现有技能就绪距离公式；三个调用点共用。
+  _engageDist(h, target) {
+    return this._threatReach(h,target)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5);
+  }
   _towerCover(h, tower) {
     const minions = this._near(tower.x, tower.y, tower.range + 2).filter(e =>
       e.team === h.team && e.type === 'minion' && e.alive && distance(h,e) <= 14 && distance(tower, e) <= tower.range + e.radius);
@@ -4150,7 +4154,8 @@ export class World {
     return (botOutput(h, 2, target) >= (target.hp + target.shield) * 1.15 && h.hp - threeShots > h.maxHp * .3 && adv >= .9) ||
       (this._towerCover(h, tower).tankers >= 2 && adv >= 1.8 && h.hp > h.maxHp * .5);
   }
-  _combat(h, sense, profile) {
+  // 原版 survive @1841852 / combat @1847694：只选择目标，不提交交战状态。
+  _pickCombatTarget(h, sense, profile) {
     const { friends } = sense, style = STYLE[h.heroId], brain = this._teams[h.team];
     if (!sense.foes.length) return;
     const focus = brain.focusUntil > this.time ? brain.focusId : null;
@@ -4170,7 +4175,14 @@ export class World {
       if (botOutput(h,2,target) >= target.hp+target.shield) score += 2;
       if (score > bestScore) { best = target; bestScore = score; }
     }
+    return best;
+  }
+  // 原版 combat @1847694：正式战斗决策在 survive / finish / sustain 之后。
+  _combat(h, sense, profile) {
+    const { friends } = sense, style = STYLE[h.heroId], brain = this._teams[h.team];
+    const best = this._pickCombatTarget(h,sense,profile);
     if (!best) return;
+    const focus = brain.focusUntil > this.time ? brain.focusId : null;
     const d = distance(h,best), range = h.range+best.radius;
     const stand = d <= range ? h : { x: best.x+(h.x-best.x)*range/d, y: best.y+(h.y-best.y)*range/d };
     if (distance(stand,MAP.fountains[OTHER[h.team]]) <= MAP.fountainRadius+1.5) return;
@@ -4180,7 +4192,8 @@ export class World {
     let threshold = 1.18*style.engage/profile.aggression*shaken;
     if (focus === best.id) threshold *= .85;
     else if (!focus && !style.initiator && close.length >= 2) threshold *= 1.12;
-    const reach = this._threatReach(h,best)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5);
+    // 原版 engageDist @1846211：与 survive 的强制反打距离统一。
+    const reach = this._engageDist(h,best);
     if (d > reach && !(adv >= threshold*1.2 && d <= 14 && (best.hp < best.maxHp*.5 || close.length))) return;
     const structure = this._buildings.filter(b => b.alive && b.team !== h.team)
       .sort((a,b) => distance(a,best)-a.range-distance(b,best)+b.range)[0];
@@ -4198,11 +4211,13 @@ export class World {
     const start = this.time-h._tradeEnd < 3 ? h._tradeStart : this.time;
     const fightBack = pressed && adv >= .95+(this.time-start)*.05;
     const press = adv >= 1.08*shaken && !(h._respectUntil > this.time);
-    if (!commit && !(inRange && (press || fightBack))) return;
+    // 原版 combat @1847694：先写 trading，再执行开打门与塔下掩护门。
+    const pokeOrFightBack = !commit && inRange && (press || fightBack);
+    h._trading = pokeOrFightBack;
+    if (!commit && !pokeOrFightBack) return;
     const cover = this._covering(h,stand,.3);
     if (cover && !this._diveOk(h,best,cover,adv,profile) &&
         !(h.range >= 4 && inRange && !this._covering(h,h,.3))) return;
-    h._trading = !commit;
     if (!commit && !press && fightBack) { h._tradeStart = start; h._tradeEnd = this.time; }
     return best;
   }
@@ -4230,7 +4245,7 @@ export class World {
         threatened && (adv < .62 || underAttack && adv < .85 || profile.awareness && danger >= 1 && adv < 1.1))) {
       h._fleeUntil = this.time+1.4;
       // 原版 survive() @1842663 / engageDist @1846211：逃跑门按 engageDist 判定近敌。
-      if (nearest && adv >= .55 && distance(h,nearest) <= this._threatReach(h,nearest)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5) &&
+      if (nearest && adv >= .55 && distance(h,nearest) <= this._engageDist(h,nearest) &&
         !this._covering(h,nearest) && botOutput(h,2,nearest)>=nearest.hp+nearest.shield) h._forceFight = nearest.id;
     } else if (wasFleeing && threatened && (adv < .62*1.2 || hp < style.flee)) {
       h._fleeUntil = Math.max(h._fleeUntil,this.time+.6);
@@ -4238,7 +4253,7 @@ export class World {
     // 原版 survive() @1842663：逃跑锁定期内每 think 都重评 forceFight；本地此前只在初次触发时评一次。
     // engageDist 用 _threatReach - h.radius - .8 +（远程 2.5 / 近战 3.5），与 _combat 的 reach 公式一致。
     if (wasFleeing && nearest && adv >= .55 &&
-        distance(h,nearest) <= this._threatReach(h,nearest)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5) &&
+        distance(h,nearest) <= this._engageDist(h,nearest) &&
         !this._covering(h,nearest) && botOutput(h,2,nearest) >= nearest.hp+nearest.shield) h._forceFight = nearest.id;
     if (!(h._focusAt > this.time)) { h._focusAt = this.time+3; h._focusMood = profile.focus && this.random()<profile.focus; }
     if (h._fleeUntil > this.time && !h._forceFight) {
@@ -4261,18 +4276,21 @@ export class World {
       this._setGoal(h,safe.x,safe.y);
       return;
     }
-    // A legal dive is the only combat decision needed before the tower exit.
-    let target = tower && this._combat(h,sense,profile);
-    const dive = target && distance(tower,target)<=tower.range+target.radius && this._diveOk(h,target,tower,adv,profile);
+    // 原版 survive @1841852 / leaveTower @1842794：塔下只探测合法越塔，不提前提交战斗状态。
+    const diveTarget = tower && this._pickCombatTarget(h,sense,profile);
+    const dive = diveTarget && distance(tower,diveTarget)<=tower.range+diveTarget.radius && this._diveOk(h,diveTarget,tower,adv,profile);
+    let target; // 候选目标不等于正式战斗目标；底部原 _combat 入口必须正常执行。
     if (tower && !dive && this._towerCover(h, tower).unsafe) h._leaveTower = tower;
     const leave = h._leaveTower;
     if (leave?.alive && !dive && this._towerCover(h, leave).unsafe && distance(h, leave) <= leave.range + 3) {
       disengage();
-      const away = distance(h, leave) || 1, home = distance(h, base) || 1;
+      // 原版 leaveTower @1842794：以英雄当前位置为起点，步长 max(3, 射程+3-距塔)。
+      const d = distance(h, leave);
+      const away = d || 1, home = distance(h, base) || 1;
       const dx = (h.x - leave.x) / away + .9 * (base.x - h.x) / home;
       const dy = (h.y - leave.y) / away + .9 * (base.y - h.y) / home;
-      const scale = (leave.range + 3.5) / (Math.hypot(dx, dy) || 1);
-      this._setGoal(h, leave.x + dx * scale, leave.y + dy * scale);
+      const scale = Math.max(3, leave.range + 3 - d) / (Math.hypot(dx, dy) || 1);
+      this._setGoal(h, h.x + dx * scale, h.y + dy * scale);
       return;
     }
     h._leaveTower = null;

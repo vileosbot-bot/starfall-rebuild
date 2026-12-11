@@ -2670,22 +2670,22 @@ function assassin(team) {
     iris: '#1e1612', brow: P.hair, lip: '#9a5f50', mouthW: 0.80, smile: -0.20, open: 0,
   });
   const hy = s.headBaseY + s.headH * 0.52;
-  // Tight dark hair cap exposing forehead & whole cold stern face (MAT.fur)
+  // 原版 VU @1209654：荆轲为发髻和额前碎发，不是樊哙 zU 的六束怒发；发套前移盖住发际线。
   g.head.style({ mat: MAT.fur, team: 0, line: 1, ao: 0.96 }).color(P.hair)
-    .sphere(s.headRx + 0.022, s.headH * 0.50, s.headRz + 0.022, 0, hy + 0.026, -0.024, 12, 6, 0, 0.43);
+    .sphere(s.headRx + 0.030, s.headH * 0.50, s.headRz + 0.035, 0, hy + 0.033, 0.018, 16, 8, 0, 0.45);
   // Sculpted back-top tied hair bun (发髻)
   g.head.style({ mat: MAT.fur, team: 0, line: 1, ao: 0.98 }).color(P.hair)
     .sphere(0.080, 0.075, 0.080, 0, hy + 0.195, -0.165, 8, 5)
     .color(P.hairHi).sphere(0.055, 0.050, 0.055, 0, hy + 0.245, -0.205, 7, 4);
-  // 4 loose forehead / temple hair strands (4 缕额前碎发, orig VU @1209654)
+  // 原版 VU @1209654：保留四缕额前/鬓角碎发，加厚根部与前额发量，内侧发梢保持在眼睛上方。
   g.head.style({ mat: MAT.fur, team: 0, line: 0.7, ao: 1.0 }).color(P.hair);
-  for (const [lx, len, curlX] of [[-0.115, 0.15, -0.025], [0.125, 0.12, 0.025], [-0.175, 0.21, -0.01], [0.175, 0.19, 0.01]]) {
+  for (const [lx, len, curlX] of [[-0.105, 0.11, -0.025], [0.115, 0.10, 0.025], [-0.175, 0.19, -0.01], [0.175, 0.17, 0.01]]) {
     const lz = Math.sqrt(Math.max(0.004, s.headRz * s.headRz * (1 - (lx / (s.headRx * 1.15)) ** 2)));
     tube(g.head, [
-      [lx, hy + 0.15, lz],
-      [lx + curlX * 0.6, hy + 0.15 - len * 0.52, lz + 0.025],
-      [lx + curlX, hy + 0.15 - len, lz + 0.012],
-    ], [0.024, 0.018, 0.006], { seg: 4, scaleX: 0.52, caps: true, c0: P.hair, c1: P.hairHi });
+      [lx, hy + 0.17, lz + 0.012],
+      [lx + curlX * 0.6, hy + 0.17 - len * 0.52, lz + 0.035],
+      [lx + curlX, hy + 0.17 - len, lz + 0.020],
+    ], [0.034, 0.023, 0.008], { seg: 5, scaleX: 0.72, caps: true, c0: P.hair, c1: P.hairHi });
   }
   // White cloth hair-tie ring + twin trailing white hair-tie ribbons (白布束顶发髻)
   g.head.style({ mat: MAT.cloth, team: 0, line: 1, ao: 1.0 }).color(P.scarf);

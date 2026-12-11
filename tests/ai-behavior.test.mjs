@@ -532,3 +532,207 @@ test('recent lastHitTime alone does not trigger low-health flight without a curr
   assert.equal(h._dmgRate, 0);
   assert.equal(h._fleeUntil, undefined);
 });
+
+// 第 34 轮回归：normal 的真实感知参数，不注入 adv 或替换判定函数。
+const gapProfile = { reaction: .28, awareness: .4, dodge: .6, aggression: 1, dive: true };
+function gapSense(w, h, enemy) {
+  w._buildGrid();
+  h._seen = new Map([[enemy.id, w.time - 1]]);
+  const sense = w._sense(h, gapProfile);
+  assert.ok(sense.foes.includes(enemy), 'fixture must pass visibility and reaction gates');
+  return sense;
+}
+
+// 高血量、低输出目标：真实 adv 足以 press，但无法在交战窗口内击杀。
+function gapTradeScene() {
+  const { w, h, enemy } = tankScene();
+  Object.assign(h, { x: 0, y: 0, _respectUntil: -1, _shakenUntil: -1 });
+  Object.assign(enemy, { x: 2.5, y: 0, hp: 20000, maxHp: 20000, shield: 0,
+    ad: 5, skillLevels: [0, 0, 0], targetId: null });
+  const sense = gapSense(w,h,enemy);
+  assert.ok(sense.adv >= 1.08, 'fixture must permit press: ' + sense.adv);
+  assert.ok(dist(h,enemy) <= h.range+enemy.radius);
+  assert.equal(w._covering(h,h,.3), undefined);
+  assert.equal(w._combat(h,sense,gapProfile), enemy);
+  assert.equal(h._trading, true, 'first decision must really enter trading');
+  return { w, h, enemy };
+}
+
+const gapTradeState = h => [h._trading, h._tradeStart, h._tradeEnd];
+
+// 原版 combat @1847694：本轮 g=false 时，开打门返回前也要清掉 trading。
+test('GAP-205 clears stale trading when the next decision rejects engagement', () => {
+  const { w,h,enemy } = gapTradeScene();
+  w.time += .5;
+  enemy.x = h.x+h.range+enemy.radius+2;
+  h._respectUntil = w.time+1.6;
+  const sense = gapSense(w,h,enemy);
+  assert.ok(dist(h,enemy) > h.range+enemy.radius+1, 'outside the poke gate');
+  assert.ok(dist(h,enemy) <= w._engageDist(h,enemy), 'must reach the engagement gate');
+  assert.ok(h._respectUntil > w.time, 'press is blocked by respect');
+  assert.ok(!sense.foes.some(e => e.targetId === h.id) && w.time-h.lastHitTime >= 1.2);
+  assert.equal(h._trading, true);
+  const previous = gapTradeState(h);
+  assert.equal(w._combat(h,sense,gapProfile), undefined);
+  assert.equal(h._trading, false);
+  assert.deepEqual(gapTradeState(h).slice(1), previous.slice(1));
+});
+
+// 原版 combat @1847694：commit 已成立，但越塔掩护门拒绝时 g 仍必须更新。
+test('GAP-205 updates trading before a tower-cover rejection', () => {
+  const { w,h,enemy } = gapTradeScene();
+  const tower = w.entities.find(e => e.type === 'tower' && e.team === 'red' && e.tier === 1 && e.lane === 'mid');
+  w.time += .5;
+  Object.assign(h, { x: tower.x-5, y: tower.y+4, hp: h.maxHp*.5 });
+  Object.assign(enemy, { x: h.x+2, y: h.y, hp: 1, shield: 0 });
+  const sense = gapSense(w,h,enemy);
+  assert.ok(sense.adv >= 1.2, 'one-HP target must permit commit: ' + sense.adv);
+  assert.ok(dist(h,enemy) <= h.range+enemy.radius);
+  assert.equal(w._covering(h,h,.3), tower);
+  assert.equal(w._diveOk(h,enemy,tower,sense.adv,gapProfile), false);
+  assert.equal(h._trading, true);
+  const previous = gapTradeState(h);
+  assert.equal(w._combat(h,sense,gapProfile), undefined);
+  assert.equal(h._trading, false, 'commit is not trading even when cover rejects the attack');
+  assert.deepEqual(gapTradeState(h).slice(1), previous.slice(1));
+});
+
+// 原版 combat @1847694：通过路径仍为 poke/fightBack=true、commit=false 的 trading 语义。
+test('GAP-205 successful press, retaliation and commit retain their trading semantics', () => {
+  const { w,h,enemy } = gapTradeScene(); // 已实算 press 并进入 trading。
+  w.time += .5;
+  h._respectUntil = w.time+1.6;
+  enemy.targetId = h.id;
+  const retaliate = gapSense(w,h,enemy);
+  assert.ok(retaliate.adv >= .95);
+  assert.equal(w._combat(h,retaliate,gapProfile), enemy);
+  assert.equal(h._trading, true);
+  assert.equal(h._tradeStart, w.time);
+  assert.equal(h._tradeEnd, w.time);
+  const previous = gapTradeState(h);
+  w.time += .5;
+  enemy.hp = 1; enemy.targetId = null;
+  const commit = gapSense(w,h,enemy);
+  assert.ok(commit.adv >= 1.2);
+  assert.equal(w._combat(h,commit,gapProfile), enemy);
+  assert.equal(h._trading, false);
+  assert.deepEqual(gapTradeState(h).slice(1), previous.slice(1));
+});
+
+// 真实中路外塔场景：stackBlueAllies 提高真实 adv；不生成抗塔小兵。
+// edgeOffset 是相对于塔射程的距离，angle=0 时远离塔与回泉水同向。
+function gapTowerScene(edgeOffset, angle = 0) {
+  const { w,h,enemy } = tankScene();
+  const t = w.entities.find(e => e.type === 'tower' && e.team === 'red' && e.tier === 1 && e.lane === 'mid');
+  const base = MAP.fountains[h.team];
+  const heading = Math.atan2(base.y-t.y,base.x-t.x)+angle;
+  const ux = Math.cos(heading), uy = Math.sin(heading), r = t.range+edgeOffset;
+  Object.assign(h, { x: t.x+ux*r, y: t.y+uy*r, hp: h.maxHp, flashCooldown: 90,
+    _trading: true, _tradeStart: w.time-1, _tradeEnd: w.time-.5 });
+  Object.assign(enemy, { x: h.x-2*ux, y: h.y-2*uy, hp: enemy.maxHp, shield: 0,
+    ad: 5, skillLevels: [0, 0, 0], targetId: null });
+  stackBlueAllies(w,h);
+  return { w,h,t,enemy,base };
+}
+
+// 只记录真实 _combat 的调用时机；原方法照常执行，不伪造返回值。
+function traceGapCombat(w) {
+  const original = w._combat, calls = [];
+  w._combat = function(h,sense,profile) {
+    calls.push({ leave: h._leaveTower });
+    return original.call(this,h,sense,profile);
+  };
+  return calls;
+}
+
+// 原版 survive @1841852 / leaveTower @1842794：撤离优先于有状态 combat。
+test('GAP-214 unsafe tower exit uses original displacement and does not run combat', () => {
+  for (const [offset,angle] of [[-2,0],[.2,0],[-2,.55]]) {
+    const { w,h,t,enemy,base } = gapTowerScene(offset,angle);
+    const sense = gapSense(w,h,enemy);
+    assert.equal(sense.foeStruct,t);
+    assert.ok(dist(h,t) <= t.range+.4);
+    assert.ok(sense.adv >= 1.1 && sense.danger < 1, 'must not enter the flee branch');
+    assert.equal(w._towerCover(h,t).unsafe,true);
+    assert.ok(dist(t,enemy) <= t.range+enemy.radius);
+    assert.equal(w._diveOk(h,enemy,t,sense.adv,gapProfile),false);
+    const before = gapTradeState(h);
+    assert.equal(w._pickCombatTarget(h,sense,gapProfile),enemy);
+    assert.deepEqual(gapTradeState(h),before,'candidate selection has no trading side effects');
+    const calls = traceGapCombat(w);
+    const start = { x: h.x, y: h.y }, d = dist(start,t), home = dist(start,base);
+    const dx = (start.x-t.x)/d+.9*(base.x-start.x)/home;
+    const dy = (start.y-t.y)/d+.9*(base.y-start.y)/home;
+    const norm = Math.hypot(dx,dy), step = Math.max(3,t.range+3-d);
+    const goal = { x: start.x+dx/norm*step, y: start.y+dy/norm*step };
+    w._thinkHero(h,'normal');
+    assert.equal(h._leaveTower,t);
+    assert.equal(h.targetId,null);
+    assert.equal(calls.length,0,'survive must return before stateful combat');
+    assert.deepEqual(gapTradeState(h),before);
+    assert.ok(h.moveTarget);
+    assert.ok(dist(h.moveTarget,goal) < 1e-8, 'original vector displacement');
+    assert.ok(Math.abs(dist(h.moveTarget,start)-step) < 1e-8, 'original exit step');
+    assert.ok(dist(h.moveTarget,t) > d, 'goal moves away from the tower');
+    if (angle === 0) {
+      assert.ok(Math.abs(dist(h.moveTarget,t)-Math.max(d+3,t.range+3)) < 1e-8);
+    }
+  }
+});
+
+// 原版 survive @1841852 / combat @1847694：合法越塔例外仍进入正式 combat。
+test('GAP-214 legal dive skips exit and runs combat once after the survive branch', () => {
+  const { w,h,t,enemy } = gapTowerScene(-2);
+  enemy.hp = 1;
+  h._leaveTower = t;
+  const sense = gapSense(w,h,enemy);
+  assert.equal(w._towerCover(h,t).unsafe,true);
+  assert.ok(sense.adv >= .9);
+  assert.ok(dist(t,enemy) <= t.range+enemy.radius);
+  assert.equal(w._diveOk(h,enemy,t,sense.adv,gapProfile),true);
+  const calls = traceGapCombat(w);
+  w._thinkHero(h,'normal');
+  assert.equal(h._leaveTower,null);
+  assert.equal(h.targetId,enemy.id);
+  assert.equal(h._attackOrder,true);
+  assert.equal(h._trading,false);
+  assert.deepEqual(calls,[{ leave: null }], 'one combat call only after exit state is cleared');
+});
+
+// 原版 leaveTower @1842794：已超出 range+3，不再被旧撤离状态锁住。
+test('GAP-214 resumes combat after passing the tower exit boundary', () => {
+  const { w,h,t,enemy } = gapTowerScene(3.1);
+  enemy.hp = 1;
+  h._leaveTower = t;
+  const sense = gapSense(w,h,enemy);
+  assert.equal(sense.foeStruct,t);
+  assert.ok(dist(h,t) > t.range+3);
+  assert.equal(w._towerCover(h,t).unsafe,true);
+  assert.ok(sense.adv >= 1.2);
+  assert.equal(w._covering(h,h,.3),undefined);
+  const calls = traceGapCombat(w);
+  w._thinkHero(h,'normal');
+  assert.equal(h._leaveTower,null);
+  assert.equal(h.targetId,enemy.id);
+  assert.equal(h._attackOrder,true);
+  assert.deepEqual(calls,[{ leave: null }]);
+});
+
+// 原版 engageDist @1846211：共享函数只是提取已修好的公式，不能改变结果。
+test('GAP-203 shared engage distance preserves ready melee, cooldown melee and ranged values', () => {
+  const { w,h,enemy } = tankScene();
+  const ranged = w.entities.find(e => e.type === 'hero' && e.team === h.team && e.heroId === 'mage');
+  const check = (hero,expected) => {
+    const actual = w._engageDist(hero,enemy);
+    const old = w._threatReach(hero,enemy)-hero.radius-.8+(hero.range >= 4 ? 2.5 : 3.5);
+    assert.equal(actual,old,'exactly preserve the previous expression');
+    assert.ok(Math.abs(actual-expected) < 1e-10, 'original range components');
+  };
+  assert.ok(h.range < 4 && h.skillLevels[0] > 0);
+  h.cooldowns[0] = 0;
+  check(h,h.range+enemy.radius+3.5+9);
+  h.cooldowns[0] = 1;
+  check(h,h.range+enemy.radius+3.5);
+  assert.ok(ranged.range >= 4);
+  check(ranged,ranged.range+enemy.radius+2.5);
+});
