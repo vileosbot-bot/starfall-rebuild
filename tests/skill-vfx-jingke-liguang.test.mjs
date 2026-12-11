@@ -144,8 +144,7 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
 
   world.hitShakes.splice(0);
   assert.ok(world.command({ type: 'cast', slot: 2, x: enemy.x, y: enemy.y }).ok);
-  const ultShake = world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'assassin');
-  assert.ok(ultShake, 'assassin ult emits high-tier ult hitShake entry');
+  assert.ok(!world.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'assassin'), 'assassin ult hitShake is delayed until strike');
 
   vfx.update(world, 1 / 60, 'high', 'blue');
   assert.equal(vfx.stats.assassinUltCasts, 1);
@@ -181,6 +180,13 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
   const bigStain = vfx.decals.find(d => d.kind === 'inkBlot' && d.life === 2.2);
   assert.ok(bigStain && bigStain.radius >= 2.0, 'ult strike leaves 2.2s large ground ink stain');
   assert.equal(vfx.stats.magicCirclesSpawned, 0, 'Jing Ke spawns zero magic circles');
+
+  let ultShake;
+  for (let i = 0; i < 8; i++) {
+    world.step(.05);
+    ultShake ||= world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'assassin');
+  }
+  assert.ok(ultShake, 'assassin ult emits high-tier ult hitShake entry');
 });
 
 test('Li Guang (marksman): s1 heavy arrow flight + hero hit truncation + 12 stone chunks + miss ground-stick, s2 roll dual ribbons + landing + guaranteed crit VFX/text, ult 12 sky arrows + 0.5s telegraph + 6x16 rain volley', () => {
@@ -352,8 +358,6 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           p.cooldowns[2] = 0; p._castingUntil = 0; p.x = 0; p.y = 0; enemy.x = 6; enemy.y = 0;
           w._buildGrid(); r.resetCamera(p); r.clearShake(); w.hitShakes.splice(0);
           w.command({ type: 'cast', slot: 2, x: 6, y: 0 });
-          window.__starfall.hud();
-          const ultTrauma = r.cameraShake.trauma;
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const ultVanished = r.vfx.visualPos(p).vanished;
           const ultHasScroll = r.vfx.decals.some(d => d.kind === 'scroll' && d.color === '#cdbf88');
@@ -361,6 +365,14 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           const ultInkStrokes = r.vfx.decals.filter(d => d.kind === 'inkStroke' && d.length === 1.9).length;
           const ultCinnabar = r.vfx.particles.filter(pt => pt.kind === 'inkDot' && pt.cinnabar && pt.color === '#c8322a').length;
           const ultSilk = r.vfx.particles.filter(pt => pt.kind === 'silk').length;
+          let ultTrauma = 0;
+          for (let i = 0; i < 8; i++) {
+            w.step(.05);
+            if (w.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'assassin' && h.sourceId === p.id)) {
+              window.__starfall.hud(); // drains delayed strike hitShake
+              ultTrauma = r.cameraShake.trauma;
+            }
+          }
 
           return {
             is3D: !!r.is3D,

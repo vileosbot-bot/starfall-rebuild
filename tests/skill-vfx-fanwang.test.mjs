@@ -203,10 +203,8 @@ test('Fan Kuai: s1 interpolated dash + cracks/ring, s2 3 orbiting shields + shat
   world._buildGrid();
   world.hitShakes.splice(0);
   assert.ok(world.command({ type: 'cast', slot: 2, x: 8, y: 0 }).ok);
-  const ultShake = world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'tank');
-  assert.ok(ultShake, 'tank ult emits high-tier ult hitShake entry');
-  const fissureZone = world.effects.find(e => e.kind === 'ring' && e.zone === 'tank');
-  assert.ok(fissureZone && fissureZone.maxLife === 3, 'ult leaves 3s fissure zone');
+  assert.ok(!world.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'tank'), 'tank ult hitShake is delayed until landing');
+  assert.ok(!world.effects.some(e => e.kind === 'ring' && e.zone === 'tank'), 'tank ult fissure zone is delayed until landing');
 
   vfx.update(world, 1 / 60, 'high', 'blue');
   assert.ok(vfx.decals.some(d => d.kind === 'telegraph' && d.radius === 4.5), 'ult telegraph appears immediately before landing');
@@ -226,6 +224,15 @@ test('Fan Kuai: s1 interpolated dash + cracks/ring, s2 3 orbiting shields + shat
   assert.ok(landRings.length >= 3, `landing generates 3 staggered shock rings (got ${landRings.length})`);
   const landWaves = vfx.shapes.filter(s => s.kind === 'groundWave');
   assert.ok(landWaves.length >= 12, `landing generates 2x6=12 radial ground waves (got ${landWaves.length})`);
+
+  let ultShake;
+  for (let i = 0; i < 14; i++) {
+    world.step(.05);
+    ultShake ||= world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'tank');
+  }
+  assert.ok(ultShake, 'tank ult emits high-tier ult hitShake entry');
+  const fissureZone = world.effects.find(e => e.kind === 'ring' && e.zone === 'tank');
+  assert.ok(fissureZone && fissureZone.maxLife === 3, 'ult leaves 3s fissure zone');
 });
 
 test('Wang Zhaojun: s1 advancing wave + passive 3-stack pillar, s2 shrinking hoop + empty-target burst at 0.6s, ult moon/geese + 5 waves randomized diving geese', () => {
@@ -350,12 +357,18 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
           w._buildGrid(); r.resetCamera(p); r.clearShake();
           w.hitShakes.splice(0);
           w.command({ type: 'cast', slot: 2, x: 7, y: 0 });
-          window.__starfall.hud(); // drains hitShakes and calls renderer.shake(0.45)
-          const ultTrauma = r.cameraShake.trauma;
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const ultTelegraphBeforeLand = r.vfx.decals.some(d => d.kind === 'telegraph') && r.vfx.stats.tankUltLands === 0;
           for (let i = 0; i < 45; i++) r.draw(w, { quality: 'high', dt: 1 / 60 });
           const ultLanded = r.vfx.stats.tankUltLands >= 1 && r.vfx.decals.some(d => d.kind === 'shieldMark');
+          let ultTrauma = 0;
+          for (let i = 0; i < 14; i++) {
+            w.step(.05);
+            if (w.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'tank' && h.sourceId === p.id)) {
+              window.__starfall.hud(); // drains delayed landing hitShake and calls renderer.shake(0.45)
+              ultTrauma = r.cameraShake.trauma;
+            }
+          }
 
           return {
             is3D: !!r.is3D,
