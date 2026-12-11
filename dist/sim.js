@@ -3592,7 +3592,7 @@ export class World {
         target._roll = null;
         target._passiveStacks = target._passiveUntil = target._critUntil = target.hasteTimer = 0;
       }
-      target.deaths++; target.recallTimer = 0; target._restore = null; target.targetId = null; target._attackOrder = false;
+      target.deaths++; target.recallTimer = 0; target._restore = null; target.targetId = null; target._attackOrder = false; target._campId = null;
       target.respawnTimer = Math.min(PACING.respawnMax, PACING.respawnBase + target.level * PACING.respawnPerLevel + Math.max(0, this.time - PACING.respawnLateStart) / PACING.respawnLateDivisor);
       let killer = source?.type === 'hero' && source.team !== target.team ? source : null;
       if (!killer) { let recent = -Infinity; for (const [id, at] of target._damagers) if (this.time - at <= 10 && at >= recent) { const h = this.getEntity(id); if (h && h.team !== target.team) { killer = h; recent = at; } } }
@@ -4459,7 +4459,7 @@ export class World {
     if (needsRecall && (hp < .2 || !h._restore && !healReady) && !h._forceFight &&
         !(h._fightUntil > this.time && adv >= 1.3 && hp >= style.flee)) h._retreating = true;
     if (h._retreating) {
-      disengage();
+      disengage(); h._gankId = null;
       const recall = !foes.some(e => distance(h,e)<=14) && !tower && !h._dmgRate &&
         !sense.minions.some(e => e.targetId === h.id || distance(h,e)<=7);
       if (distance(h,base)>=26 && recall && this._recall(h,2,'#89cfff').ok) return;
@@ -4500,18 +4500,13 @@ export class World {
     const brain = this._teams[h.team];
     if (this._supportFight(h, sense, brain, profile)) return;
     if (h._task === 'epic' && brain.epic?.alive) {
-      const e = brain.epic, d = distance(h,e);
-      if (d > 11) {
-        const back = 5 / distance(base,e);
-        this._setGoal(h,e.x+(base.x-e.x)*back,e.y+(base.y-e.y)*back);
-      } else if (e.hp >= e.maxHp*.985 && (sense.friends.filter(a => distance(a,e)<=12).length+1 < brain.epicNeed ||
-          sense.friends.some(a => distance(a,e)<=12 && a.hp > h.hp))) {
-        if (d > 6) this._setGoal(h,e.x,e.y); else this._stop(h);
-      } else {
+      const e = brain.epic, goal = this._epicGoal(h, e, base, sense.friends, brain.epicNeed);
+      if (goal.action === 'attack') {
         h.targetId = e.id; h._attackOrder = true;
-        if (d > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
+        if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
         if (mp > .25) this._aiSkills(h,e,false,difficulty);
-      }
+      } else if (goal.action === 'stop') this._stop(h);
+      else this._setGoal(h, goal.x, goal.y);
       return;
     }
     if (h._task === 'jungle' && this._jungleDecision(h, difficulty, sense)) return;
@@ -4794,31 +4789,56 @@ export class World {
     }
     this._setGoal(h,ally.x,ally.y); return true;
   }
+  // 原版 hV @1820334：史诗接近/集结/等待判定按营地中心，攻击目标仍为怪（GAP-344/345）。
+  _epicGoal(h, e, base, friends, need) {
+    const camp = this._camps.find(c => c.id === e.campId) || e;
+    const dCamp = distance(h, camp);
+    if (dCamp > 11) {
+      const back = 5 / distance(base, camp);
+      return { action: 'rally', x: camp.x+(base.x-camp.x)*back, y: camp.y+(base.y-camp.y)*back };
+    }
+    if (e.hp >= e.maxHp*.985 && (friends.filter(a => distance(a,camp)<=12).length+1 < need ||
+        friends.some(a => distance(a,camp)<=12 && a.hp > h.hp))) {
+      return dCamp > 6 ? { action: 'wait', x: camp.x, y: camp.y } : { action: 'stop' };
+    }
+    return { action: 'attack', x: e.x, y: e.y };
+  }
   _gank(h, sense, profile) {
     let gank = this.getEntity(h._gankId);
-    if (!gank && this.time >= h._gankAt && !(this.time < h._gankEval) &&
-        h.level >= 2 && h.hp >= .6*h.maxHp && h.mp >= .3*h.maxMp) {
+    // 原版 dV @1819473 / fV @1817934：先推进评估节流 +1 秒，再查资格（GAP-342）。
+    if (!gank && this.time >= h._gankAt && !(this.time < h._gankEval)) {
       h._gankEval = this.time+1;
-      let best = 0, lane;
-      for (const e of sense.visibleFoes) {
-        const d = distance(h,e);
-        if (d>48 || this._covering(h,e,5) || this.time < h._ganked?.get(e.id)) continue;
-        const nearest = ['mid','top','bot'].sort((a,b) => laneProjection(e,a).distance-laneProjection(e,b).distance)[0];
-        if (this.time < h._gankLanes?.get(nearest) ||
-            !sense.allies.some(a => a!==h && a.hp>.4*a.maxHp && distance(a,e)<14)) continue;
-        const adv = sense.advantageAt(e), score = adv*(1.4-e.hp/e.maxHp)-d/60;
-        if (adv >= 1.25/profile.aggression && score > best) { best = score; gank = e; lane = nearest; }
-      }
-      if (gank) {
-        h._gankId = gank.id; h._gankUntil = this.time+24;
-        (h._ganked ??= new Map()).set(gank.id,this.time+80);
-        (h._gankLanes ??= new Map()).set(lane,this.time+45);
+      if (h.level >= 2 && h.hp >= .6*h.maxHp && h.mp >= .3*h.maxMp) {
+        let best = 0, lane;
+        for (const e of sense.visibleFoes) {
+          const d = distance(h,e);
+          if (d>48 || this._covering(h,e,5) || this.time < h._ganked?.get(e.id)) continue;
+          const nearest = ['mid','top','bot'].sort((a,b) => laneProjection(e,a).distance-laneProjection(e,b).distance)[0];
+          if (this.time < h._gankLanes?.get(nearest) ||
+              !sense.allies.some(a => a!==h && a.hp>.4*a.maxHp && distance(a,e)<14)) continue;
+          const adv = sense.advantageAt(e), score = adv*(1.4-e.hp/e.maxHp)-d/60;
+          if (adv >= 1.25/profile.aggression && score > best) { best = score; gank = e; lane = nearest; }
+        }
+        if (gank) {
+          h._gankId = gank.id; h._gankUntil = this.time+24;
+          (h._ganked ??= new Map()).set(gank.id,this.time+80);
+          (h._gankLanes ??= new Map()).set(lane,this.time+45);
+        }
       }
     }
     if (!gank) return false;
-    if (gank.alive && this.time < h._gankUntil) {
-      if (sense.visibleFoes.includes(gank)) {
-        h._gankSeen = this.time; h._gankSpot = { x: gank.x, y: gank.y };
+    // 原版 l6 @1818643：超时（>24 秒）先于死亡判定，统一 .6 系数（GAP-343）。
+    if (this.time > h._gankUntil) {
+      h._gankId = null; h._gankAt = this.time+profile.gankCooldown*.6;
+      return false;
+    }
+    if (gank.alive) {
+      // 原版 l6 @1818643 / canSee @1862006 / lastSeen @1862312：执行用队伍可见性
+      // （visibleTo，无反应延迟），追踪点取全队最后目击 sight（GAP-348）。
+      this._observeBots(h.team);
+      const seen = this._teams[h.team].sight?.get(gank.id);
+      if (seen) { h._gankSeen = seen.time; h._gankSpot = { x: seen.x, y: seen.y }; }
+      if (gank.visibleTo[h.team]) {
         const d = distance(h,gank);
         if (!this._covering(h,gank,1.5) && (d >= 10 || sense.advantageAt(gank)>=1)) {
           const home = MAP.fountains[gank.team], k = 4/(distance(home,gank)||1);
@@ -4826,7 +4846,7 @@ export class World {
           const p = d>=10 && terrainFree(flank.x,flank.y,h.radius) && !this._covering(h,flank,2) ? flank : gank;
           this._setGoal(h,p.x,p.y); return true;
         }
-      } else if (this.time-h._gankSeen <= 3.5) {
+      } else if (h._gankSpot && this.time-h._gankSeen <= 3.5) {
         this._setGoal(h,h._gankSpot.x,h._gankSpot.y); return true;
       }
     }
