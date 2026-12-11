@@ -106,3 +106,86 @@ export function stepHealthTrail(state,hp,maxHp,dt) {
   const hold=value<=target?0:Math.min(HEALTH_TRAIL_DELAY,(state.hold||0)+(dt||0));
   return {value,hold};
 }
+
+function closestLanePoint(p, lane) {
+  const pts = MAP.lanes[lane]; let best = Infinity, closest = null;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy)));
+    const point = {x:a.x + dx * t,y:a.y + dy * t}, d = dist(p, point);
+    if (d < best) { best = d; closest = point; }
+  }
+  return closest;
+}
+
+export function objectiveTarget(world) {
+  const p = world?.player; if (!p) return null;
+  const lane = p.lane === 'jungle' ? 'mid' : p.lane, name = LANE_NAMES[lane] || '中路', enemy = p.team === 'blue' ? 'red' : 'blue';
+  if (world.winner) return null;
+  if (!p.alive) return null;
+  if (p.recallTimer > 0) return null;
+  const towers = world.entities.filter(e => e.type === 'tower');
+  const enemyCore = world.entities.find(e => e.type === 'core' && e.team === enemy), ownCore = world.entities.find(e => e.type === 'core' && e.team === p.team);
+  if (p.hp / p.maxHp < .3) return ownCore ? {x:ownCore.x,y:ownCore.y,label:'我方水晶',kind:'home'} : null;
+  if (ownCore && world.entities.some(e => e.type === 'hero' && e.team === enemy && e.alive && dist(e, ownCore) < 16) && ['top', 'mid', 'bot'].some(l => !towers.some(t => t.team === p.team && t.lane === l && t.tier === 3 && t.alive))) return {x:ownCore.x,y:ownCore.y,label:'我方水晶',kind:'home'};
+  if (enemyCore && ['top', 'mid', 'bot'].some(l => !towers.some(t => t.team === enemy && t.lane === l && t.tier === 3 && t.alive))) return {x:enemyCore.x,y:enemyCore.y,label:'敌方水晶',kind:'core'};
+  if (world.wave === 0) {
+    if (p.lane === 'jungle') {
+      const camp = (world.camps || []).filter(c => c.side === p.team).sort((a, b) => dist(p, a) - dist(p, b))[0];
+      if (camp) return {x:camp.x,y:camp.y,label:'野怪营地',kind:'camp'};
+    } else {
+      const tower = towers.find(t => t.team === p.team && t.lane === lane && t.tier === 1 && t.alive);
+      if (tower) return {x:tower.x,y:tower.y,label:`${name}一塔`,kind:'tower'};
+    }
+  }
+  if (p.lane === 'jungle' && world.time < 390) {
+    const camp = (world.camps || []).filter(c => c.side === p.team && c.alive).sort((a, b) => dist(p, a) - dist(p, b))[0];
+    if (camp) return {x:camp.x,y:camp.y,label:'野怪营地',kind:'camp'};
+  }
+  if (laneDistance(p, lane) > 13) {
+    const point = closestLanePoint(p, lane);
+    return point ? {x:point.x,y:point.y,label:`${name}兵线`,kind:'lane'} : null;
+  }
+  const next = towers.filter(t => t.team === enemy && t.lane === lane && t.alive).sort((a, b) => a.tier - b.tier)[0];
+  if (!next) return enemyCore ? {x:enemyCore.x,y:enemyCore.y,label:'敌方水晶',kind:'core'} : null;
+  return {x:next.x,y:next.y,label:`敌方${name}${next.tier === 3 ? '高地塔' : ['一', '二'][next.tier - 1] + '塔'}`,kind:'tower'};
+}
+
+// GAP-287: original safe-area ratios and relax distance.
+export const GUIDE_SAFE={x:.07,top:.14,bottom:.2,relax:.035};
+export function guideArrowModel({sx,sy,w,h,wasEdge}) {
+  if (!(w>0)||!(h>0)||!Number.isFinite(sx)||!Number.isFinite(sy)) return null;
+  const {x,top,bottom,relax}=GUIDE_SAFE, r=wasEdge?0:relax;
+  if (sx>=(x-r)*w&&sx<=(1-x+r)*w&&sy>=(top-r)*h&&sy<=(1-bottom+r)*h) {
+    return {mode:'on',x:sx,y:sy,angleDeg:90};
+  }
+  const left=x*w,right=(1-x)*w,minY=top*h,maxY=(1-bottom)*h;
+  const cx=w/2,cy=.47*h,dx=sx-cx,dy=sy-cy;
+  const tx=dx>0?(right-cx)/dx:dx<0?(left-cx)/dx:Infinity;
+  const ty=dy>0?(maxY-cy)/dy:dy<0?(minY-cy)/dy:Infinity;
+  const t=Math.min(tx,ty), px=cx+dx*t, py=cy+dy*t;
+  return {mode:'edge',x:px,y:py,angleDeg:Math.atan2(sy-py,sx-px)*180/Math.PI};
+}
+
+// GAP-288: original cancel-area geometry in skill-button units.
+export const AIM_CANCEL={size:1.16,right:4.4,bottom:2.7};
+// U-05: preserve the existing drag threshold.
+export function isAimCancelDrag(dx,dy){return dy<-95&&dx>45;}
+export function aimCancelState(dragging,aimSlot,hot) {
+  return {visible:!!dragging&&aimSlot!==null,hot:!!dragging&&aimSlot!==null&&!!hot};
+}
+
+export const TOAST_MAX=3;
+export const TOAST_LEAVE_MS=260;
+export const TOAST_ICONS={warn:'!',info:'i',good:'✓'};
+export function toastDurationMs(text) {
+  return Math.round(Math.max(1.7,.9+String(text??'').length*.12)*1000);
+}
+export function pushToast(list,{id,text,kind},nowMs) {
+  if(!text)return [...list];
+  kind=['warn','info','good'].includes(kind)?kind:'info';
+  const again=list.some(t=>t.text===text);
+  const next=list.filter(t=>t.text!==text);
+  next.push({id,text,kind,expiresAt:nowMs+toastDurationMs(text),again});
+  return next.slice(-TOAST_MAX);
+}
+export function removeToast(list,id){return list.filter(t=>t.id!==id);}
