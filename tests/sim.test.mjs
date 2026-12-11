@@ -122,7 +122,12 @@ test('target-ultimate validates aim and damages a valid hero', () => {
   const w = fixture({ heroId: 'assassin' }), h = w.player, target = enemy(w); h.level = 4; h.skillLevels = [2, 1, 1];
   colocate(w, h, target, 0, 0, 4, 0); const hp = target.hp;
   assert.equal(w.command({ type: 'cast', slot: 2, x: 4, y: 0 }).ok, true);
-  assert.ok(target.hp < hp); assert.equal(h.mp, 340); assert.ok(Math.hypot(h.x - target.x, h.y - target.y) < 1);
+  assert.equal(target.hp, hp);
+  assert.equal(h.x, 0); assert.equal(h.mp, 340);
+  advance(w, .4);
+  assert.ok(target.hp < hp);
+  const landingDist = Math.hypot(h.x - target.x, h.y - target.y);
+  assert.ok(landingDist >= 1.3 && landingDist <= 1.6);
 });
 
 test('level progression learns the ultimate at level four', () => {
@@ -385,7 +390,11 @@ test('tank charge stays on its axis at an off-centre impact; assassin finisher r
   assert.equal(attacker.x, 0); assert.equal(attacker.cooldowns[2], 0);
   colocate(a, attacker, t, 0, 0, -4, 0);
   assert.ok(a.command({ type: 'cast', slot: 2, x: 2, y: 0 }).ok);
-  assert.equal(attacker.x, -4);
+  assert.equal(attacker.x, 0);
+  a.input.x = 0;
+  advance(a, .4);
+  const landingDist = Math.hypot(attacker.x - t.x, attacker.y - t.y);
+  assert.ok(landingDist >= 1.3 && landingDist <= 1.6);
 });
 
 test('battle keyboard and two-finger skill buttons use input at press time', async t => {
