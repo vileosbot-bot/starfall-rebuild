@@ -3197,9 +3197,14 @@ export class World {
         price -= Math.floor(previous.price * .6);
       }
     }
-    if (replacement < 0 && h.items.every(Boolean)) return { ok: false, message: '装备栏已满' };
+    if (replacement < 0 && h.items.filter(Boolean).length >= 6) return { ok: false, message: '装备栏已满' };
     if (h.gold + 1e-7 < price) return { ok: false, message: `还差 ${Math.ceil(price - h.gold)} 金币` };
-    h.gold -= price; if (replacement >= 0) h.items[replacement] = id; else h.items[h.items.indexOf(null)] = id;
+    h.gold -= price;
+    if (replacement >= 0) h.items[replacement] = id;
+    else {
+      const empty = h.items.indexOf(null);
+      if (empty >= 0) h.items[empty] = id; else h.items.push(id);
+    }
     this._recalculate(h);
     const message = `${auto ? (replacement >= 0 ? '已自动升级' : '已自动购买') : '已购买'} ${item.name}`;
     if (h.isPlayer) this._event('purchase', message, h.team, { itemId: id, auto });
@@ -3219,7 +3224,7 @@ export class World {
       const item = ITEM_BY_ID.get(id), boot = h.items.find(i => ITEM_BY_ID.get(i)?.category === 'boots');
       if (item.category === 'boots') { if (boot && (ITEM_BY_ID.get(boot).tier === 2 || item.tier === 1)) continue; }
       else if (h.items.includes(id)) continue;
-      if (h.items.every(Boolean) && !(item.category === 'boots' && boot && item.tier === 2 && ITEM_BY_ID.get(boot).tier === 1)) continue;
+      if (h.items.filter(Boolean).length >= 6 && !(item.category === 'boots' && boot && item.tier === 2 && ITEM_BY_ID.get(boot).tier === 1)) continue;
       this._purchase(h, id, true); break;
     }
   }

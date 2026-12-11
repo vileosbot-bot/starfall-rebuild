@@ -30,11 +30,11 @@ test('GAP-011: staggered initial timers and 15-tick auto-buy interval', () => {
     assert.equal(new Set(timers).size, 5);
   }
   h.autoBuy = true; h.gold = 10000;
-  advance(w, 14); assert.deepEqual(h.items, []);
-  advance(w, 1); assert.deepEqual(h.items, ['boots']);
+  advance(w, 14); assert.deepEqual(h.items, [null,null,null,null,null,null]);
+  advance(w, 1); assert.deepEqual(h.items, ['boots',null,null,null,null,null]);
   assert.equal(h._buyTimer, .5);
-  advance(w, 14); assert.deepEqual(h.items, ['boots']);
-  advance(w, 1); assert.deepEqual(h.items, ['boots', 'guardian_plate']);
+  advance(w, 14); assert.deepEqual(h.items, ['boots',null,null,null,null,null]);
+  advance(w, 1); assert.deepEqual(h.items, ['boots','guardian_plate',null,null,null,null]);
   assert.equal(h._buyTimer, .5);
 });
 

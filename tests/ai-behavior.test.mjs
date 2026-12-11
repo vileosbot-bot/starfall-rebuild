@@ -312,7 +312,7 @@ test('all ten heroes spawn with 300 gold and the player can buy opening boots', 
   assert.equal(heroes.length, 10);
   for (const hero of heroes) assert.equal(hero.gold, 300);
   assert.ok(w.command({ type: 'purchase', itemId: 'boots' }).ok);
-  assert.deepEqual(w.player.items, ['boots']);
+  assert.deepEqual(w.player.items, ['boots',null,null,null,null,null]);
   assert.equal(w.player.gold, 50);
 });
 

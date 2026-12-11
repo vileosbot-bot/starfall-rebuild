@@ -24,7 +24,7 @@ test('turning off recommended purchases changes only the player, while bots stil
   // Income starts at 10s. Allow 52s to earn the remaining 200 gold and time for bots to shop.
   for(let i=0;i<68*30;i++)world.step(1/30);
   assert.equal(world.player.autoBuy,false);
-  assert.equal(world.player.items.length,0);
+  assert.equal(world.player.items.filter(Boolean).length,0);
   const bots=world.entities.filter(e=>e.type==='hero'&&!e.isPlayer);
   assert.equal(bots.length,9);
   assert.ok(bots.every(h=>h.autoBuy&&h.items.includes('boots')));

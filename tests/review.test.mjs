@@ -82,19 +82,19 @@ test('review: empty aimed assassination does not spend mana or start cooldown',(
 
 test('review: purchases honor budget, six slots, refunds and boot replacement',()=>{
  const w=isolated();const h=w.player;h.gold=0;
- assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,false);assert.equal(h.items.length,0);
+ assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,false);assert.equal(h.items.filter(Boolean).length,0);
  h.gold=100000;
  const nonboots=ITEMS.filter(i=>i.category!=='boots').slice(0,6);
  for(const item of nonboots)assert.equal(w.command({type:'purchase',itemId:item.id}).ok,true);
  const before=h.gold;
- assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,false);assert.equal(h.gold,before);assert.equal(h.items.length,6);
+ assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,false);assert.equal(h.gold,before);assert.equal(h.items.filter(Boolean).length,6);
  assert.equal(w.command({type:'sell',slot:2}).ok,true);assert.equal(h.gold,before+Math.floor(nonboots[2].price*.6));
- assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,true);assert.equal(h.items.length,6);
+ assert.equal(w.command({type:'purchase',itemId:'boots'}).ok,true);assert.equal(h.items.filter(Boolean).length,6);
  const gold=h.gold,boots=ITEMS.find(i=>i.id==='boots'),upgrade=ITEMS.find(i=>i.id==='boots_arcane');
- assert.equal(w.command({type:'purchase',itemId:upgrade.id}).ok,true);assert.equal(h.items.length,6);
+ assert.equal(w.command({type:'purchase',itemId:upgrade.id}).ok,true);assert.equal(h.items.filter(Boolean).length,6);
  assert.equal(h.gold,gold-upgrade.price+Math.floor(boots.price*.6));
  assert.equal(w.command({type:'purchase',itemId:upgrade.id}).ok,false);
- assert.equal(h.items.filter(id=>ITEMS.find(i=>i.id===id).category==='boots').length,1);
+ assert.equal(h.items.filter(id=>ITEMS.find(i=>i.id===id)?.category==='boots').length,1);
 });
 
 test('review: slow reduces direct player displacement',()=>{

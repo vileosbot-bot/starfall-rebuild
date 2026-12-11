@@ -89,7 +89,7 @@ test('GAP-027: assassin s1 subtracts 40 percent of CDR-adjusted maximum cooldown
 test('GAP-022/023: tank lands after leapTime and takes damage during control immunity', () => {
   const { w, h, e } = scene('tank'), { leapTime } = skill(h, 2).values;
   e.x = 4; e.y = 0; h.visibleTo.red = true;
-  e.items.push('winter_scepter'); w._recalculate(e);
+  e.items[0]='winter_scepter'; w._recalculate(e);
   w._buildGrid();
   const hp = e.hp;
   assert.equal(w._cast(h, 2, 2, 0).ok, true);
