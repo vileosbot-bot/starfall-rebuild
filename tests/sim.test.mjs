@@ -89,7 +89,7 @@ test('boot upgrades credit old sale value and do not consume an extra slot', () 
   const w = fixture(); w.player.gold = 1000;
   assert.equal(w.command({ type: 'purchase', itemId: 'boots' }).ok, true);
   assert.equal(w.command({ type: 'purchase', itemId: 'boots_guard' }).ok, true);
-  assert.deepEqual(w.player.items, ['boots_guard']); assert.equal(w.player.gold, 190);
+  assert.deepEqual(w.player.items, ['boots_guard',null,null,null,null,null]); assert.equal(w.player.gold, 190);
   assert.equal(w.command({ type: 'purchase', itemId: 'boots_guard' }).ok, false);
   assert.equal(w.command({ type: 'purchase', itemId: 'boots' }).ok, false);
 });
@@ -100,7 +100,8 @@ test('shop rejects insufficient gold and full inventory, sell returns sixty perc
   w.player.gold = 100000;
   for (const id of ['boots', 'sage_codex', 'void_crown', 'astral_staff', 'winter_scepter', 'guardian_plate']) assert.equal(w.command({ type: 'purchase', itemId: id }).ok, true);
   const gold = w.player.gold; assert.equal(w.command({ type: 'purchase', itemId: 'thorn_mail' }).ok, false); assert.equal(w.player.gold, gold);
-  assert.equal(w.command({ type: 'sell', slot: 1 }).ok, true); assert.equal(w.player.gold, gold + 1380); assert.equal(w.player.items.length, 5);
+  assert.equal(w.command({ type: 'sell', slot: 1 }).ok, true); assert.equal(w.player.gold, gold + 1380); assert.equal(w.player.items.filter(Boolean).length, 5);
+  assert.equal(w.player.items[1], null);
 });
 
 test('first skill consumes mana once and respects cooldown; locked skills consume nothing', () => {

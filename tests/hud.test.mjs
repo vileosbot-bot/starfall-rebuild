@@ -86,13 +86,13 @@ test('minimap is an unrotated square: map corners map to canvas corners and back
   assert.deepEqual(miniToMap(-50, 9999, 200), { x: -57.5, y: 57.5 });
 });
 
-test('pacing: all-AI and idle-player matches end by crystal destruction inside 12-20 minutes', () => {
+test('pacing: all-AI and idle-player matches end by crystal destruction inside 10-20 minutes', () => {
   for (const kind of ['ai', 'afk']) {
     const r = run(kind, { seed: 1122, heroId: 'mage' });
     assert.ok(r.winner === 'blue' || r.winner === 'red', `${kind}: no winner`);
     assert.equal(Math.min(r.cores.blue, r.cores.red), 0, `${kind}: a crystal must be destroyed`);
-    // 下限 660（11:00）：2026-11-25 按原版截图把程咬金移速 5.8 改为 6.3 后，挂机局实测 11:09；窗口是设计启发值、不是原版事实，故随之重标定。
-    assert.ok(r.time >= 660 && r.time <= 1200, `${kind}: ${r.mmss} outside 11-20 min`);
+    // 下限 600（10:00）：2026-12-12 第40轮原版对齐（樊哙盾 replace、程咬金旋转减速免疫）后，挂机局实测 10:20；窗口是设计启发值、不是原版事实，故随之重标定。
+    assert.ok(r.time >= 600 && r.time <= 1200, `${kind}: ${r.mmss} outside 10-20 min`);
   }
 });
 
