@@ -4225,14 +4225,21 @@ export class World {
     if (this._dodgeArea(h, profile)) { disengage(); return; }
     const nearest = sense.foes.reduce((a,b) => !a || distance(h,b) < distance(h,a) ? b : a, null);
     const wasFleeing = h._fleeUntil > this.time;
-    if (!wasFleeing && (hp < style.flee && (threatened || tower || h._dmgRate > 0 || this.time-h.lastHitTime < 1) ||
+    // 原版 survive() @1842663：低血量逃跑只看当前威胁、敌塔范围或持续掉血。
+    if (!wasFleeing && (hp < style.flee && (threatened || tower || h._dmgRate > 0) ||
         threatened && (adv < .62 || underAttack && adv < .85 || profile.awareness && danger >= 1 && adv < 1.1))) {
       h._fleeUntil = this.time+1.4;
-      if (nearest && adv >= .55 && distance(h,nearest) <= h.range+nearest.radius+2.5 &&
+      // 原版 survive() @1842663 / engageDist @1846211：逃跑门按 engageDist 判定近敌。
+      if (nearest && adv >= .55 && distance(h,nearest) <= this._threatReach(h,nearest)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5) &&
         !this._covering(h,nearest) && botOutput(h,2,nearest)>=nearest.hp+nearest.shield) h._forceFight = nearest.id;
     } else if (wasFleeing && threatened && (adv < .62*1.2 || hp < style.flee)) {
       h._fleeUntil = Math.max(h._fleeUntil,this.time+.6);
     }
+    // 原版 survive() @1842663：逃跑锁定期内每 think 都重评 forceFight；本地此前只在初次触发时评一次。
+    // engageDist 用 _threatReach - h.radius - .8 +（远程 2.5 / 近战 3.5），与 _combat 的 reach 公式一致。
+    if (wasFleeing && nearest && adv >= .55 &&
+        distance(h,nearest) <= this._threatReach(h,nearest)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5) &&
+        !this._covering(h,nearest) && botOutput(h,2,nearest) >= nearest.hp+nearest.shield) h._forceFight = nearest.id;
     if (!(h._focusAt > this.time)) { h._focusAt = this.time+3; h._focusMood = profile.focus && this.random()<profile.focus; }
     if (h._fleeUntil > this.time && !h._forceFight) {
       disengage(); h._shakenUntil = this.time + 4;
