@@ -4541,10 +4541,8 @@ export class World {
           h._respectUntil > this.time && sense.foes.some(f => distance(f,e)+h.range+e.radius < this._threatReach(f,h))) continue;
       const resist = 600/(600+e.armor), hit = h.ad*resist;
       const attackers = sense.alliedMinions.filter(a => a.targetId === e.id);
-      const incoming = resist*(attackers.reduce((sum,a) => sum+a.ad*a.attackSpeed,0) +
-        (state.own.targetId === e.id ? state.own.ad*state.own.attackSpeed : 0));
-      const speed = HERO_BY_ID.get(h.heroId).projectileSpeed;
-      const arrival = approach/h.speed + Math.max(0,h.attackTimer) + (speed ? Math.min(h.range,distance(h,e))/speed : 0);
+      const incoming = this._lastHitIncoming(resist, e, attackers, state.own);
+      const arrival = this._lastHitArrival(h, e, approach);
       const remaining = e.hp - incoming*arrival;
       const threshold = hit*(1+(2*this.random()-1)*profile.lastHitError);
       if (remaining <= threshold) {
@@ -4572,8 +4570,8 @@ export class World {
         }
       }
     }
-    if (!kill && !siege && clear && !carry && sense.minions.length >= 3 && mp > .55 && push)
-      this._aiSkills(h,push,false,difficulty);
+    if (!kill && !siege && clear && !carry && sense.minions.length >= 3)
+      this._laneClear(h,sense.minions,difficulty);
     const objective = kill || (siege && building) || (!carry && !(h._respectUntil > this.time) && (clear || !wait) && push);
     if (objective) {
       h.targetId = objective.id; h._attackOrder = true;
@@ -4587,6 +4585,92 @@ export class World {
       if (distance(h,wait)-wait.radius > h.range-.3) this._setGoal(h,wait.x,wait.y); else this._stop(h);
     } else if (gap > 1.5) this._setGoal(h,anchor.x,anchor.y);
     else this._stop(h);
+  }
+  // 原版 oy @1810285 逐英雄清线（GAP-338），候选直接取敌小兵集合（GAP-339）。
+  _laneClear(h, minions, difficulty) {
+    if (h._castingUntil > this.time || h._nextCastAt > this.time) return false;
+    const def = HERO_BY_ID.get(h.heroId);
+    const ready = (slot, reserve = .55) => {
+      const level = h.skillLevels[slot];
+      if (level <= 0 || h.cooldowns[slot] > 0) return false;
+      const cost = def.skills[slot].manaCosts[Math.min(level, def.skills[slot].manaCosts.length) - 1];
+      return (h.mp - cost) / h.maxMp >= reserve;
+    };
+    const cast = (slot, aim) => {
+      if (!this._cast(h, slot, aim.x, aim.y).ok) return false;
+      h._nextCastAt = this.time + BOT[difficulty].comboGap;
+      return true;
+    };
+    const cluster = (radius, minCount, maxDist) => {
+      let best = null;
+      for (const m of minions) {
+        if (distance(h, m) > maxDist) continue;
+        const hits = minions.filter(o => distance(m, o) <= radius).length;
+        if (hits >= minCount && (!best || hits > best.hits ||
+            hits === best.hits && distance(h, m) < distance(h, best.aim)))
+          best = { aim: { x: m.x, y: m.y }, hits };
+      }
+      return best?.aim || null;
+    };
+    const line = (length, halfWidth, minCount, maxDist) => {
+      let best = null;
+      for (const m of minions) {
+        const d = distance(h, m);
+        if (!d || d > maxDist) continue;
+        const ux = (m.x - h.x) / d, uy = (m.y - h.y) / d;
+        const counted = minions.filter(o => {
+          const x = o.x - h.x, y = o.y - h.y, along = x * ux + y * uy;
+          return along >= 0 && along <= length && Math.abs(x * uy - y * ux) <= halfWidth + o.radius;
+        });
+        if (counted.length < minCount) continue;
+        const aim = counted.reduce((a, b) => distance(h, a) >= distance(h, b) ? a : b);
+        if (!best || counted.length > best.hits ||
+            counted.length === best.hits && distance(h, aim) < distance(h, best.aim))
+          best = { aim: { x: aim.x, y: aim.y }, hits: counted.length };
+      }
+      return best?.aim || null;
+    };
+    if (h.heroId === 'tank') {
+      if (ready(1) && minions.filter(m => distance(h, m) <= 4.5 + m.radius).length >= 4)
+        return cast(1, h);
+      return false;
+    }
+    if (h.heroId === 'fighter') {
+      if (ready(0)) {
+        const aim = cluster(4, 3, 4.5);
+        if (aim) return cast(0, aim);
+      }
+      return false;
+    }
+    if (h.heroId === 'mage') {
+      if (ready(0)) {
+        const aim = line(12, .65, 3, 11);
+        if (aim && distance(h, aim) <= 11) return cast(0, aim);
+      }
+      if (ready(1, .65)) {
+        const aim2 = cluster(3.4, 4, 9);
+        if (aim2) return cast(1, aim2);
+      }
+      return false;
+    }
+    if (h.heroId === 'marksman') {
+      if (ready(0)) {
+        const aim = line(14, .65, 3, 12);
+        if (aim && distance(h, aim) <= 12) return cast(0, aim);
+      }
+      return false;
+    }
+    if (h.heroId === 'assassin') {
+      const nearest = minions.reduce((a, b) => distance(h, a) <= distance(h, b) ? a : b);
+      if (ready(1) && distance(h, nearest) <= 3.6 + nearest.radius) return cast(1, nearest);
+      if (ready(0)) {
+        const aim = line(6.5, 1, 3, 6);
+        if (aim && distance(h, aim) >= .8 && distance(h, aim) <= 6 &&
+            clearLine(h, aim, Math.min(h.radius, .72), this._buildings, h.radius)) return cast(0, aim);
+      }
+      return false;
+    }
+    return false;
   }
   _nearestWalkable(h, point) {
     const valid = p => terrainFree(p.x, p.y, h.radius) &&
@@ -4749,9 +4833,32 @@ export class World {
     h._gankId = null; h._gankAt = this.time+profile.gankCooldown*(gank.alive ? .6 : 1);
     return false;
   }
+  // 原版 aV @1812729：塔/水晶打小兵预测含 minionMult 1.4（GAP-336）。
+  _lastHitIncoming(resist, e, attackers, own) {
+    return resist * (attackers.reduce((sum, a) => sum + a.ad * a.attackSpeed, 0) +
+      (own.targetId === e.id ? own.ad * own.attackSpeed * 1.4 : 0));
+  }
+  // 原版 aV @1812729：实时移速 max(1,moveSpeed)（GAP-341），弹道距离扣目标半径（GAP-337）。
+  _lastHitArrival(h, e, approach) {
+    const speed = HERO_BY_ID.get(h.heroId).projectileSpeed;
+    return approach / Math.max(1, this._moveSpeed(h)) + Math.max(0, h.attackTimer) +
+      (speed ? Math.min(h.range, Math.max(0, distance(h, e) - e.radius)) / speed : 0);
+  }
+  // 原版 safeToHit @1839297 的否定（GAP-340）：近敌泉水禁；无敌建筑/目标即建筑/
+  // 有兵线扛塔（tankers>0 且 tankHp>500 且塔不打我）则安全；否则按站位几何判。
   _unsafeApproach(h, e) {
-    const tower = this._covering(h, e, h.radius);
-    return tower && this._towerCover(h, tower).unsafe;
+    if (distance(e, MAP.fountains[OTHER[h.team]]) <= MAP.fountainRadius + 1.5) return true;
+    if (e.type === 'tower' || e.type === 'core') return false;
+    let foeStruct = null, foeDist = Infinity;
+    for (const b of this._buildings) {
+      if (!b.alive || b.team === h.team) continue;
+      const d = distance(e, b);
+      if (d < foeDist) { foeStruct = b; foeDist = d; }
+    }
+    if (!foeStruct) return false;
+    const cover = this._towerCover(h, foeStruct);
+    if (cover.tankers > 0 && cover.tankHp > 500 && foeStruct.targetId !== h.id) return false;
+    return !(foeDist + h.range + (e.radius || 0) > foeStruct.range + 1.6);
   }
   _aoeCenter(h, target, aoe, maxDist) {
     if (aoe <= 0) return { x: target.x, y: target.y, hits: 1 };
