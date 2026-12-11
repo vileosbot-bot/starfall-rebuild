@@ -496,15 +496,28 @@ void main(){
   // grass
   vec3 col = mix(vec3(0.24, 0.43, 0.22), vec3(0.32, 0.50, 0.23), smoothstep(0.25, 0.75, n1 * 0.65 + n2 * 0.35));
   col = mix(col, vec3(0.45, 0.57, 0.26), smoothstep(0.62, 0.9, n3) * 0.35);
-  col *= 0.93 + 0.12 * texture(uNoise, vW / 3.4).b;
+  col *= 0.90 + 0.18 * texture(uNoise, vW / 3.4).b;
+  float speck = texture(uNoise, vW / 2.3 + vec2(0.37, 0.71)).b;
+  col = mix(col, vec3(0.52, 0.62, 0.30), smoothstep(0.78, 0.92, speck) * 0.18);
+  col = mix(col, vec3(0.55, 0.54, 0.48), smoothstep(0.86, 0.95, texture(uNoise, vW / 1.9 + vec2(0.19, 0.53)).a) * 0.12);
   float bush = smoothstep(0.4, 0.6, a.b + wob); col = mix(col, vec3(0.20, 0.44, 0.17) * (0.85 + 0.3 * n3), bush * 0.85);
+  float bushEdge = smoothstep(0.18, 0.42, a.b + wob) * (1.0 - smoothstep(0.58, 0.82, a.b + wob));
+  col = mix(col, vec3(0.13, 0.30, 0.12) * (0.8 + 0.35 * n3), bushEdge * 0.55);
+  float leaf = texture(uNoise, vW / 1.7).b;
+  col = mix(col, vec3(0.38, 0.58, 0.24), bush * smoothstep(0.62, 0.88, leaf) * 0.28);
+  col *= 1.0 - bush * (1.0 - smoothstep(0.18, 0.38, leaf)) * 0.18;
   float dirt = smoothstep(0.42, 0.58, b.r + wob * 0.6); col = mix(col, vec3(0.34, 0.23, 0.15) * (0.8 + 0.4 * n2), dirt);
+  float gravel = texture(uNoise, vW / 1.9 + vec2(0.19, 0.53)).a;
+  col = mix(col, vec3(0.48, 0.42, 0.34), dirt * smoothstep(0.72, 0.90, gravel) * 0.35);
+  col *= 1.0 - dirt * smoothstep(0.75, 0.92, texture(uNoise, vW / 5.1).r) * 0.12;
   // stone lanes and base plaza: irregular flagstones
   float stone = max(smoothstep(0.44, 0.56, a.r + wob), smoothstep(0.45, 0.55, b.g + wob * 0.5));
   float shoulder = smoothstep(.04,.46,a.r+wob);
   col = mix(col, mix(vec3(.25,.18,.12),vec3(.31,.38,.21), smoothstep(.60,.78,n3))*(.86+.25*n2), shoulder);
   if (stone > 0.001) {
     vec3 s = uDetail > 0 ? texture(uStone, vW / 13.0).rgb * (0.92 + 0.14 * n3) : vec3(0.68, 0.65, 0.58) * (0.9 + 0.2 * n2);
+    float seam = 1.0 - smoothstep(0.32, 0.48, dot(s, vec3(0.333)));
+    s *= (1.0 - seam * 0.28) * (0.94 + 0.12 * texture(uNoise, vW / 1.4).b);
     s = mix(s, vec3(0.42, 0.50, 0.30), (1.0 - smoothstep(0.5, 0.75, max(a.r, b.g) + wob)) * 0.55); // mossy rim
     col = mix(col, s, stone);
   }
@@ -515,10 +528,26 @@ void main(){
   if (water > .001) {
     float depth = 1.-smoothstep(.6,4.55,bankDist+n2*.22);
     vec3 w = mix(vec3(.18,.50,.58),vec3(.08,.30,.48),depth);
-    float wave = sin(dot(vW,vec2(2.7,-4.4))+n2*2.+uTime*1.4);
-    float crossWave = sin(dot(vW,vec2(4.2,2.1))+n3*1.8-uTime);
+    float along = dot(vW,vec2(.7071,.7071)), across = dot(vW,vec2(.7071,-.7071));
+    float flow1 = texture(uNoise,vec2(across*.16,along*.045-uTime*.035)).r;
+    float flow2 = texture(uNoise,vec2(across*.31+.37,along*.09-uTime*.055+.71)).g;
+    float band = smoothstep(.52,.72,flow1*.6+flow2*.4);
+    w = mix(w,w*1.22+vec3(.02,.05,.05),band*.45*(.35+.65*depth));
+    float sparkle = smoothstep(.78,.95,texture(uNoise,vec2(across*.55,along*.16-uTime*.09)).b)*depth;
+    w += vec3(.10,.14,.13)*sparkle;
+    float wave = sin(along*3.1-uTime*1.7+n2*2.);
+    float crossWave = sin(across*4.6+along*.8+n3*1.8-uTime*.8);
     w += vec3(.05,.075,.08)*smoothstep(.32,.92,wave*.55+crossWave*.45);
     col = mix(col,w,water);
+    float shore = 5.3-bankDist;
+    float lap = .125+.125*sin(uTime*1.795+n2*5.+dot(vW,vec2(.23,.17)));
+    float edgeW = .16+.30*n3+lap*.8;
+    float foamEdge = 1.-smoothstep(edgeW*.45,edgeW,shore-.18);
+    float foam = foamEdge*(.45+.55*n2);
+    foam += smoothstep(.72,.93,sin((shore-uTime*.3)*5.+n3*8.)*.5+.5)*(1.-smoothstep(.45,1.5,shore))*.34;
+    float drift = (1.-smoothstep(.03,.09,abs(texture(uNoise,vec2(across*.36,along*.06-uTime*.021)).b-.5)))*smoothstep(.5,.64,n1);
+    foam = clamp(foam+drift*.30*(1.-depth*.5),0.,1.);
+    col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
