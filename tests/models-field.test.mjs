@@ -87,3 +87,36 @@ test('super standards receive the same normalized speed as the stride', () => {
     assert.deepEqual(standardPose(standards,1/60,t,1),standardPose(expected,1/60,t,.5));
   }
 });
+
+test('r112 both team inventories including articulated hero extras and neutral monsters fit 90k', () => {
+  let total=0;
+  for (const team of ['blue','red']) {
+    for (const [id,build] of Object.entries(HERO_BUILDERS)) {
+      const model=build(team), arm=model.groups.armL;
+      let top=0;
+      for(let i=0;i<arm.n;i+=S) {
+        if(arm.buf[i+1]>model.spec.shoulderY+.045 && arm.buf[i+11]>.9) top++;
+      }
+      assert.ok(top>=18,id+' visible shoulder paint above joint');
+      const faces=triangles(model)+Object.values(model.extras??{}).reduce((n,g)=>n+g.count/3,0);
+      assert.ok(faces<=8000,id);
+      total+=faces;
+    }
+    for(const id of Object.keys(wave)) total+=triangles(buildFieldUnit('minion',id,team));
+  }
+  for(const id of new Set(MAP.camps.map(c=>c.variant))) total+=triangles(buildFieldUnit('monster',id,'neutral'));
+  console.log('both teams + one of each neutral monster',total,'delta',total-73688);
+  assert.ok(total<=90000);
+});
+
+test('r112 distinct idle carries and head motion converge to the original stride and strike', () => {
+  const sample=(id,move,atk=-1)=>fieldUnitPose(id,{t:1.2,walk:0,move,atk});
+  const soldiers=['melee','ranged','super'];
+  const beasts=['mossback','frost_golem','ember_golem','abyss_drake','glimwing'];
+  for(const [ids,key] of [[soldiers,'armR'],[beasts,'head']]) {
+    const values=move=>new Set(ids.map(id=>sample(id,move)[key].toFixed(3)));
+    assert.equal(values(0).size,ids.length);
+    assert.equal(values(1).size,1);
+    for(const id of ids) assert.equal(sample(id,0,.5)[key],sample(id,1,.5)[key]);
+  }
+});

@@ -851,3 +851,35 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r112 模型精细化 · polish-batch-20261213-0002
+
+- 19:26 UTC 接手。按简报限定模型和相关测试，截图放 docs/shots/。
+- 基线 WebGL 截图 docs/shots/r112-before.png，使用本地 HeroStage 的 _drawModel 固定 t=1.2。英雄 30,626、兵 2,813、野怪 6,810 面。
+- 英雄按原版 index.html 段 kU @1144017、DU @1177707、OU @1194390、RU @1161697、GU @1209588 保留骨架比例。用本地 FK 对齐琴颈和盾把，肩部新建分色滚边，斧面、弓臂、匕尖及握指独立建模。
+- 兵线参考 index.html KU/ZU/JU/QU，野怪参考 lO/pO/CO/yO/fO/MO（偏移见本报告 r27 §一，已只读核对）。增加面甲、护手、弩架关节、眉眼、翼纹和巨灵冠，按移动及出招权重收敛待机差异。
+- 同机位复核后收紧四足眼窝，调整三类步兵的装备朝向和四名可见靴底英雄的前后脚开角。
+
+### r112 面数与截图
+按 Geo.count / 3 统计，英雄计入所有 extras，含待机隐藏的附属件。双队各一份英雄与兵，野怪每种一份。未动场景构建，render3d.js 的 chunks / tufts 静态统计增量为 0。
+
+|模型范围|基线|本轮|增量|
+|---|---:|---:|---:|
+|五英雄单队|30,626|32,082|+1,456|
+|四兵单队|2,813|2,982|+169|
+|六野怪|6,810|6,986|+176|
+|15 种各一份|40,249|42,050|+1,801|
+|双队合计含中立野怪|73,688|77,114|+3,426|
+|另按 models-field 的 30 兵及 18 野怪实例，不含英雄|39,592|42,072|+2,480|
+
+双队模型库距 90,000 余 12,886。单体最高程咬金 7,488。实例行按本轮基线重新计算，旧测试内置的 44,904 是更早版本。以上不代表任意同屏数量的帧绘制面数。
+
+[改前](docs/shots/r112-before.png) 与 [改后](docs/shots/r112-after.png) 均为本地 Chromium WebGL 1500×1200 固定待机，逐格同机位，按模型取景。前两排为蓝方正侧、红方俯背，依次程咬金、樊哙、王昭君、李广、荆轲。第三排近战、远程、超级、攻城、星陨巨灵，末排苔背獾、荧翅蛾、霜晶巨鹿、炽焰巨熊、河道巨龙。
+
+### r112 验证与交付
+
+- npm run check 通过。逐文件 node --test --test-isolation=none 通过 52/52，零跳过。character-base 6、character-heroes22/23/24 各 5、character-idle-pose 8、character-attack-pose 10、character-field-units 6、models-field 7。
+- 新增静息手掌与琵琶品位、弦面和盾柄的相对位置检查，以及肩部高位队色、含 extras 的双队预算、兵野待机与移动和攻击衔接检查。
+- 改动 dist/models3d.js、tests/character-idle-pose.test.mjs、tests/models-field.test.mjs、docs/shots/r112-before.png、docs/shots/r112-after.png、HANDOVER.md、REPORT.md。原版只读分析，未搬入材料。未操作 Git，未跑全量或 visual。
+
+DONE
