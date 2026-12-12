@@ -533,3 +533,20 @@ DONE
 5. npm run check 通过。node --test tests/movement-align.test.mjs 共 9 项通过，0 失败、0 跳过。全量留 CI。仅修改 dist/sim.js、上述测试和两份记录，未操作 Git。
 
 DONE
+
+## r74 音频 · starfall-polish-r74-audio-20261212-01
+
+1. 核对链路。app.js 实际先 play 再队列 duck，重复自动化仍存在。GAP-144 相关结算分两路，队列跳过胜负，但 play 对 ann_* 和结果页 victory/defeat 仍压低音乐。普攻指令仅给反馈，sim._basicAttack 同时写入带 sourceId 的 basic 待结算项与不带 owner 的 projectile，HUD 原先统一播放 attack。选定 tests/audio-music.test.mjs 为本轮唯一测试文件。
+2. GAP-365 已移除 play 内所有 ann_* 和胜负结算 duck。保留 app 队列 .5 × occupySec，kill、tower、fx_tank_ult_land 仍为 .65 × .24 秒。更新 audio-music 的 major SFX 旧断言（ann_first_blood .65、victory/defeat .6 与本轮直接冲突），检查队列单次下降恢复及胜负两路零自动化。
+3. GAP-364 接入。正常帧与调试 advance 每步后按 sim 的追加顺序倒配新 projectile 和 _pending.basic，并校验到达时间。只对 mage 按实体对象和模拟时间计数，首发 0，间隔 ≤3 秒递增，超时或倒退归零。复用 attack 的空间链与 pluck，跳过通用冷却和音高抖动，屏蔽重复指令音与 HUD 重放。依赖当前 sim 成对追加顺序。未找到原版 Ey 表，无专用 launch 入口，暂取本地王昭君已有音高循环，未复刻原表与音色，未新增模拟事件。
+4. tests/audio-music.test.mjs 扩展完成，覆盖单层 duck、同 owner 连击与 3 秒边界、独立计数、超时和倒退重置、乐句回绕，以及真实 World 同步生成王昭君和射手弹道时的逐发拨弦与去重。
+5. 本地 Node v24.22.3，npm run check 通过，node --test tests/audio-music.test.mjs 9/9 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
+
+DONE
+
+## r74 返工 · PR #100 CI logic
+
+1. 更新 tests/feedback-align.test.mjs 的 GAP-277/279 旧断言，保留 ann_* 零抖动、敌方变体白名单和 .84 倍音高检查。新增断言验证仅带非 null 索引的 attack 使用 strumNote 乐句，pitch 固定为 1，其余仍调用 resolvePitch。未改 dist/audio.js，未操作 Git。
+2. 默认 Node 18 下 GAP-277/279 已通过，audio-music 既有用例因 import.meta.dirname 不可用失败。切回本轮使用的 Node v24.22.3，npm run check 通过，node --test tests/feedback-align.test.mjs tests/audio-music.test.mjs 共 16 项通过，0 失败、0 跳过。
+
+DONE
