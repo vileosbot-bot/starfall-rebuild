@@ -851,3 +851,41 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r115 显示分档 · starfall-polish-r115-display-tier-20261213
+
+已按简报接手，基线为 `polish-batch-20261213-0002`。先核对本地原版参考，再实现 GAP-187、188、193 的显示分档能力及定点测试。
+
+### 原版核对
+
+下列位置均来自本地只读 `orig-ref/index.html`，以零基 UTF-8 字节偏移标注，括号内附 UTF-16 代码单元偏移以便对照差距登记。
+
+| 画质 | DPR 上限 | MSAA 采样数 | 地面细节 | `xb` 配置位置 |
+| --- | ---: | ---: | ---: | --- |
+| 低 | 1 | 0 | 0 | 712154（699626，配置表开头） |
+| 中 | 1.5 | 2 | 1 | 712449（699921） |
+| 高 | 2 | 4 | 2 | 712750（700222） |
+
+- GAP-187：原版 `resize()` 在 717659（705131）先取设备 DPR 与档位上限的较小值，再乘动态分辨率比例并设 0.5 下限。本轮对齐档位上限及基础 DPR，动态分辨率单独处理。
+- GAP-188：原版后处理类 `bI` 在 710585（698057）用采样数创建目标，在 711243（698715）切档时更新两个目标的采样数并使旧分配失效。原版 `effective()` 在 716568（704040）对缺少 HDR 支持的设备关闭后处理并把采样数清为 0。
+- GAP-193：原版地面片元着色器在 1072567（1054410）用 `DETAIL >= 1` 加入第二层草纹，在 1074297（1055864）用 `DETAIL >= 2` 加入树根纹。材质在 1094595（1074270）初始化 `DETAIL`，在 1094850（1074525）切档时更新定义并触发重新编译。
+
+### 本轮实现
+
+`dist/display.js` 导出 `resolveDisplayTier(quality, deviceDpr, { msaaSamples })`，供渲染方在切档和 resize 时重新解析。返回档位上限 `dprCap`、基础画布 `dpr`、请求采样数 `msaaSamples` 和 `groundDetail`。缺失或未知画质按现有设置规则取高档。缺失或无效设备 DPR 取 1。采样数默认取档位值，也可独立显式指定 0、2 或 4，其他值抛出 RangeError。采样覆写只作用于本次调用。
+
+`tests/display.test.mjs` 新增三条定点用例，覆盖高→中→低→中→高切换、原生 DPR 低于上限及默认值、同档采样显式 0/2/4 切换与无效值；保留横屏与全屏两条用例。
+
+### 战场接线缺口
+
+- GAP-187：`dist/app.js` 的 `resize()` 仍传入 1/1.35/1.75。接入点为该函数的主画布 DPR 实参，改用 `resolveDisplayTier(settings.quality, devicePixelRatio).dpr`，保留战斗信息覆盖层原有 DPR 参数。
+- GAP-188：`dist/app.js` 的 `makeRenderer()` 和 `Renderer3D` 构造器目前只传 WebGL context 的 `antialias` 布尔值。实际 2×/4× 需要渲染器按颜色、深度格式支持的采样数创建多重采样目标，绘制后解析到单采样目标或默认帧缓冲，并在切档、resize 和 context 恢复时管理相应资源。接入时将现有 `?aa=0` 映射为显式 0。接口返回请求采样数，实际 GPU 采样由渲染器协商。
+- GAP-193：`Renderer3D` 的 `draw()` 与预热仍向 `uDetail` 写入 0/1，`dist/glkit.js` 的 `GROUND_FS` 只在 `uDetail > 0` 时启用石面纹理。需同时让绘制和预热消费 `groundDetail`，并在地面 shader 增加第 2 级分支，才能显示三档差异。
+
+### 本地验证与交付
+
+- `npm run check` 通过。
+- `node --test tests/display.test.mjs` 通过，5/5，无失败或跳过。该文件直接导入并验证 `dist/display.js`。
+- 落盘文件为 `dist/display.js`、`tests/display.test.mjs`、`HANDOVER.md`、`REPORT.md`。本地验证仅使用简报指定的检查与单文件测试，未操作 Git。
+
+DONE

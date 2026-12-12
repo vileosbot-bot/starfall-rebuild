@@ -1,4 +1,7 @@
-# r102 本机接手 · 2026-12-12 18:06 UTC
-状态：本地完成，待总管验收。进行中：无。
-已完成：CI 48995238204 的 GAP-367、GAP-371 测试适配，出生点占比改为 65/540–69/540。保留 46°，CI 实测 0.12419390756035113。逻辑单文件 4/4，visual 语法及 npm run check 通过。
-下一步：总管验收并提交，CI 验证 visual-ui、visual-scenes、character-* 和帧耗等。未动 Git、工作流或运行时代码。
+# r115 显示分档
+状态：DONE，本地交付完成。
+基线：polish-batch-20261213-0002（按简报）。
+交付：dist/display.js 的 resolveDisplayTier() 与 tests/display.test.mjs 定点测试。
+低／中／高：DPR 上限 1／1.5／2，MSAA 0／2／4，地面细节 0／1／2。
+验证：npm run check 通过，node --test tests/display.test.mjs 通过 5/5。
+原版偏移和战场 DPR、实际 MSAA、地面 shader 接线缺口见 REPORT.md 的 r115 节。
