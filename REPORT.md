@@ -748,3 +748,17 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 | 河道 (−11, −11) | [水线](docs/shots/r84-bank-before.png) | [岸石与土坡](docs/shots/r84-bank-after.png) |
 
 DONE
+
+## r86 返工 · PR #112 · 48966715233
+
+本地单文件复现 CI 报告的 GAP-277/279 失败。旧正则要求只有 attack 可进入定音拨弦分支。对比 b88fce1，r86 在该分支增加星璃普攻 atk_xingli_fire，未修改 ANN_VARIANT、jitterFor 或 resolvePitch。
+
+将旧源码匹配改为行为断言。固定 13 项敌方变体名单，验证随机数两端的双方播报音高，并覆盖名单外播报。通过 GameAudio.play 检查两种普攻有拨弦索引时音高固定、无索引时保留各自抖动。未改 dist。npm run check 通过，feedback-align 8/8、audio-spatial 17/17、audio-variant 10/10。
+
+Node v24.22.3，本地按 .github/workflows/ci.yml 运行 tests/ci-shard.sh。原失败分片 logic-2 通过 303/303，跳过 0。
+logic-1 通过 315/315，跳过 0。合入 b88fce1 后新增 tests/blender-assets.test.mjs，按文件名交替分片，当前 feedback-align 位于 logic-1，日志第 145、146 项均通过。
+game 通过 81/81，跳过 0。
+vfx 通过 16/16，跳过 0。浏览器分片并发时 visual 首轮 5/8，截图 1 项、等待开场横幅隐藏 2 项超时。
+单独重跑完整 visual 分片 8/8 通过，未调整超时或阈值。Chromium 158，WebGL2 可用。五个分片最终共 723 项通过，0 失败，0 跳过。按简报未提交、未推送，结果来自本地，未触发远端 Actions。
+
+DONE
