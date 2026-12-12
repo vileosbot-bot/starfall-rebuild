@@ -41,6 +41,7 @@ test('common base: no hero cast ever spawns a western magic circle', () => {
       const res = world.command({ type: 'cast', slot, x: enemy.x, y: enemy.y });
       assert.equal(res.ok, true, `${hero.id} slot ${slot} cast ok`);
       vfx.update(world, 1 / 60, 'high', player.team);
+      for (let i = 0; i < 7 && player._dash; i++) world.step(.05);
     }
     assert.equal(vfx.stats.magicCirclesSpawned, 0, `${hero.id} spawns zero magic circles`);
     assert.ok(!vfx.decals.some(d => d.kind === 'magicCircle' || d.kind === 'circle'), `${hero.id} has no magic circle decal`);
@@ -162,15 +163,19 @@ test('Fan Kuai: s1 interpolated dash + cracks/ring, s2 3 orbiting shields + shat
   world._buildGrid();
   const hpBefore = enemy.hp;
   assert.ok(world.command({ type: 'cast', slot: 0, x: 7, y: 0 }).ok);
-  assert.ok(enemy.hp < hpBefore, 's1 damage settlement unchanged');
+  assert.equal(enemy.hp, hpBefore, 'dash damage waits for contact');
   vfx.update(world, 1 / 60, 'high', 'blue');
   const mid = vfx.visualPos(player);
   assert.equal(mid.active, true, 's1 dash interpolates visually instead of teleporting');
-  assert.ok(mid.x > 0 && mid.x < player.x, `s1 intermediate x=${mid.x} is strictly between 0 and ${player.x}`);
+  assert.ok(mid.x > 0 && mid.x < 7.5, 'dash visual is between start and maximum range');
   assert.ok(vfx.ribbons.length >= 2, 's1 spawns dual ribbons');
   assert.ok(vfx.shapes.some(s => s.kind === 'shieldPlate'), 's1 spawns front 3D shield plate');
   // Advance past dash duration to trigger impact
-  for (let i = 0; i < 30; i++) vfx.update(world, 1 / 60, 'high', 'blue');
+  for (let i = 0; i < 30; i++) {
+    world.step(1 / 60);
+    vfx.update(world, 1 / 60, 'high', 'blue');
+  }
+  assert.ok(enemy.hp < hpBefore, 'dash damage settles on contact');
   assert.equal(vfx.stats.tankS1Impacts, 1);
   assert.ok(vfx.decals.some(d => d.kind === 'cracks' && d.life === 1.4), 's1 impact generates 1.4s ground cracks');
   assert.ok(vfx.decals.some(d => d.kind === 'ring' && d.radius === 2.6), 's1 impact generates full-radius 2.6 shock ring');
@@ -346,7 +351,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
           w.command({ type: 'cast', slot: 0, x: 7, y: 0 });
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const s1Mid = r.vfx.visualPos(p);
-          for (let i = 0; i < 24; i++) r.draw(w, { quality: 'high', dt: 1 / 60 });
+          for (let i = 0; i < 24; i++) { w.step(1 / 60); r.draw(w, { quality: 'high', dt: 1 / 60 }); }
           const s1ImpactCracks = r.vfx.decals.some(d => d.kind === 'cracks');
 
           // Fan Kuai s2 3 orbiting shields + shatter
