@@ -1,6 +1,19 @@
 // Pure HUD text helpers (no DOM): objective banner, wave countdown, death and kill banners.
 import { MAP, ITEMS, HEROES } from './sim.js';
 
+export function autoBuyNote(enabled, player) {
+  if (enabled) return { text: '金币足够时自动购买当前英雄的推荐装备', warn: false };
+  if (player && player.items.filter(Boolean).length < 6) {
+    const owned = ITEMS.filter(item => player.items.includes(item.id));
+    const build = HEROES.find(hero => hero.id === player.heroId)?.build || [];
+    const affordable = build.map(id => ITEMS.find(item => item.id === id)).find(item =>
+      item && item.price <= player.gold && !owned.includes(item) &&
+      !(item.category === 'boots' && owned.some(i => i.category === 'boots')));
+    if (affordable) return { text: `自动出装已关闭，金币足够购买「${affordable.name}」，请到商店手动购买。`, warn: true };
+  }
+  return { text: '自动出装已关闭，请在商店手动购买装备。', warn: false };
+}
+
 export const LANE_NAMES = { top: '上路', mid: '中路', bot: '下路', jungle: '野区' };
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 function laneDistance(p, lane) {
