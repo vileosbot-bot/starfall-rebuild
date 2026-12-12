@@ -40,23 +40,63 @@ export function objectiveText(world) {
   return `跟着小兵推掉敌方${name}${next.tier === 3 ? '高地塔' : ['一', '二'][next.tier - 1] + '塔'}`;
 }
 
-/** Who killed the player most recently: { killer, first } from the event log, or null. */
 export function lastDeath(world) {
   const p = world.player;
   for (let i = world.events.length - 1; i >= 0; i--) {
     const e = world.events[i];
-    if (e.type === 'kill' && e.victimId === p.id) return { killer: e.killerId != null ? world.getEntity(e.killerId) : null, first: !!e.firstBlood, time: e.time };
+    if (e.type !== 'kill' || e.victimId !== p.id) continue;
+    const assists = (Array.isArray(e.assists) ? e.assists : [])
+      .map(id => world.getEntity(id))
+      .filter(h => h?.type === 'hero' && h.heroId && h.id !== e.killerId && h.id !== e.victimId)
+      .slice(0, 4).map(({ id, heroId, name }) => ({ id, heroId, name }));
+    return { killer: e.killerId != null ? world.getEntity(e.killerId) : null, first: !!e.firstBlood, time: e.time, assists };
   }
   return null;
 }
-export function deathLines(world) {
+export function deathLines(world, autoBuy = world.player.autoBuy) {
   const d = lastDeath(world), k = d?.killer;
   return {
     banner: k ? `敌方${k.name} 击杀了你` : '你被防御塔或野怪击杀',
     killer: k ? `击杀者 敌方 ${k.name} ${k.role} Lv.${k.level}` : '击杀者 防御塔 / 野怪',
-    first: !!d?.first, killerHeroId: k?.heroId || null
+    first: !!d?.first, killerHeroId: k?.heroId || null,
+    assists: d?.assists || [],
+    tip: autoBuy ? '阵亡期间金币照涨，自动出装照买。' : '阵亡期间金币照涨，可以打开商店买装备。'
   };
 }
+
+export function respawnRingProgress(timer, total) {
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(timer)) return 0;
+  return Math.min(1, Math.max(0, timer / total));
+}
+
+const towerLanes = { top: '上路', mid: '中路', bot: '下路' };
+const towerTiers = { 1: '一塔', 2: '二塔', 3: '高地塔' };
+const epicNames = { abyss_drake: '河道巨龙', star_colossus: '星陨巨灵' };
+const cleanName = value => typeof value === 'string' ? value.trim() : '';
+
+export function feedObjectiveModel(e, myTeam) {
+  if (e?.team !== 'blue' && e?.team !== 'red') return null;
+  const ally = e.team === myTeam;
+  if (e.type === 'tower') {
+    const mapped = Object.hasOwn(towerLanes, e.lane) && Object.hasOwn(towerTiers, e.tier)
+      ? towerLanes[e.lane] + towerTiers[e.tier] : '';
+    const name = cleanName(e.towerName) || mapped || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)摧毁/, '').trim() || '防御塔';
+    return { kind: 'tower', side: ally ? '我方摧毁' : '敌方摧毁', name, icon: 'tower', deadIcon: true };
+  }
+  if (e.type === 'monster') {
+    const name = cleanName(e.monsterName) || cleanName(epicNames[e.variant]) || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)击败/, '').trim() || '史诗野怪';
+    return { kind: 'epic', side: ally ? '我方击败' : '敌方击败', name, icon: 'magic', deadIcon: false };
+  }
+  return null;
+}
+
+export function scoreboardRowState(hero) {
+  const dead = !hero.alive;
+  const slots = Array.from({ length: 6 }, (_, i) => hero.items?.[i] || null);
+  const respawnText = dead ? `复活中 ${Math.max(0, Math.ceil(hero.respawnTimer || 0))}s` : '';
+  return { dead, respawnText, slots, itemCount: slots.filter(Boolean).length };
+}
+
 /** Banner text for a kill event from the player's point of view. */
 export function killBanner(world, e) {
   const p = world.player, killer = e.killerId != null ? world.getEntity(e.killerId) : null, victim = world.getEntity(e.victimId);

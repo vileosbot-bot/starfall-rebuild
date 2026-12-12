@@ -147,7 +147,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     await page.evaluate(() => { const s = window.__starfall, w = s.world, p = w.player, k = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.heroId === 'mage'); p.x = 0; p.y = 0; k.x = 3; k.y = 0; w._buildGrid(); w._damage(k, p, 99999, 'true', 'skill'); s.advance(.4, 2); });
     const dead = await page.evaluate(() => ({ shown: !document.querySelector('#respawn').hidden, text: document.querySelector('#respawn').textContent, banner: document.querySelector('#kill-banner').textContent, bannerShown: !document.querySelector('#kill-banner').hidden, faces: document.querySelectorAll('#kill-banner img').length,
       filter: getComputedStyle(document.querySelector('#battlefield')).filter, cluster: document.querySelector('#skill-controls').classList.contains('dead'), bg: getComputedStyle(document.querySelector('#kill-banner')).backgroundImage }));
-    assert.equal(dead.shown, true); assert.match(dead.text, /你已阵亡\d+秒后复活击杀者 敌方 王昭君 法师 Lv\.\d+阵亡期间仍会获得金币，可先打开商店选购装备/);
+    assert.equal(dead.shown, true); assert.match(dead.text, /你已阵亡\d+秒后复活击杀者 敌方 王昭君 法师 Lv\.\d+阵亡期间金币照涨，(?:自动出装照买|可以打开商店买装备)。/);
     assert.equal(dead.bannerShown, true); assert.match(dead.banner, /敌方王昭君 击杀了你/); assert.equal(dead.faces, 2, 'both portraits in the banner'); assert.match(dead.bg, /rgba?\(216, 53, 44/, 'red banner');
     assert.match(dead.filter, /grayscale/); assert.equal(dead.cluster, true, 'skill buttons greyed out');
     // The baseline shows the sticky death banner after the wall-clock announcements expire.
@@ -437,8 +437,8 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
       assert.ok(res.assistBoxes[1].left < res.assistBoxes[0].right, `assist portraits overlap with negative margin at ${tag}`);
       assert.equal(res.hasSword, true, `sword SVG icon rendered at ${tag}`);
       assert.ok(res.swordBox.w >= 10 && res.swordBox.h >= 10, `sword icon visible at ${tag}`);
-      assert.equal(res.towerText, '蓝方摧毁红方中路一塔', `tower row text preserved at ${tag}`);
-      assert.equal(res.towerFaceCount, 0, `tower row renders plain text without portraits or icons at ${tag}`);
+      assert.equal(res.towerText, '我方摧毁红方中路一塔', `tower row uses player perspective at ${tag}`);
+      assert.equal(res.towerFaceCount, 2, `tower row counts one SVG in .feed-ico and one in .feed-tower.is-dead at ${tag}`);
       assert.equal(res.bannerHidden, false, `first-blood kill banner visible at ${tag}`);
       assert.ok(res.feed.left >= 0 && res.feed.right <= res.vw && res.feed.top >= 0 && res.feed.bottom <= res.vh, `killfeed inside viewport at ${tag}`);
       assert.ok(disjoint(res.banner, res.feed), `kill banner and face-rich killfeed do not overlap at ${tag}: banner=${JSON.stringify(res.banner)} feed=${JSON.stringify(res.feed)}`);
