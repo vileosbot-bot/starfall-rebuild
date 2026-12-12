@@ -158,7 +158,7 @@ export const Q = {
 
 // ---- geometry builder ------------------------------------------------------
 // Non-indexed triangles; vertex = position(3) normal(3) colour rgba(4) mat(4: matId, team, line, ao).
-// Alpha channel = emissive amount (0..1) for lit meshes, negative for legacy specular, or >= 2 for grass bend.
+// Alpha channel = emissive amount (0..1) for lit meshes, negative for legacy specular, or >= 2 for baked vegetation bend.
 export class Geo {
   constructor() {
     this.buf = new Float32Array(VERTEX_STRIDE * 300); this.n = 0;
@@ -379,12 +379,30 @@ mat4 posedMatrix() {
   float f = fract(aCloth);
   return (1.0-f)*uCloth[i] + f*uCloth[i+1];
 }`;
+// GAP-374. World-space phase keeps adjacent chunks coherent. Each wave stores
+// angular frequency, X/Z phase gradients and displacement in world units.
+const gust = [1.8, .5, .4, .08], flutter = [6.7, 2.3, -1.7, .018], crossWind = [1.1, -.35, .62, .035];
+export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
+  const wave = ([speed, dx, dz, amplitude]) => amplitude * Math.sin(time * speed + x * dx + z * dz);
+  const weight = wind * Math.max(0, windByHeight);
+  return [(wave(gust) + wave(flutter)) * weight, wave(crossWind) * weight];
+}
+const waveGLSL = ([speed, dx, dz, amplitude]) =>
+  `${amplitude} * sin(t * ${speed} + dot(p, vec2(${dx}, ${dz})))`;
 export const MESH_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
 uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
 ${clothSkin}
-void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0); // Grass stores local bend weight above the lit material range.
-  w.x += max(aCol.a - 2.0, 0.0) * sin(uTime * 1.8 + w.x * .5 + w.z * .4) * .08;
+uniform float uWind;
+vec2 windOffset(vec2 p, float t) {
+  float gust = ${waveGLSL(gust)};
+  float flutter = ${waveGLSL(flutter)};
+  float lateral = ${waveGLSL(crossWind)};
+  return vec2(gust + flutter, lateral);
+}
+void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
+  if (uWind > 0.0 && aCol.a > 2.0)
+    w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
   vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
 const finishColor = `
@@ -481,6 +499,40 @@ void main(){
 export const GROUND_VS = `#version 300 es
 layout(location=0) in vec3 aPos; uniform mat4 uVP; out vec2 vW;
 void main(){ vW = aPos.xz; gl_Position = uVP * vec4(aPos, 1.0); }`;
+// GAP-375. Share the broad octave with the ground for moving cloud shadows.
+const cloudUV = `
+vec2 cloudUV(vec2 p) { return (p - vec2(.72, .24) * uTime) / 224.0; }
+`;
+export const CLOUD_FS = `#version 300 es
+precision highp float;
+in vec2 vW;
+uniform sampler2D uNoise;
+uniform float uTime, uHeight;
+uniform int uLayers;
+uniform vec3 uEye, uSun, uSky, uHorizon, uZenith, uCloud;
+out vec4 o;
+${cloudUV}
+float fbm(vec2 p) {
+  return .56 * texture(uNoise, p).r + .28 * texture(uNoise, p * 2.03).r
+       + .12 * texture(uNoise, p * 4.11).r + .04 * texture(uNoise, p * 8.31).r;
+}
+void main() {
+  vec3 ray = normalize(vec3(vW.x, uHeight, vW.y) - uEye);
+  float elevation = abs(ray.y);
+  vec3 sky = mix(uHorizon, uSky, smoothstep(.25, .7, elevation));
+  sky = mix(sky, uZenith, smoothstep(.7, 1., elevation));
+  float density = fbm(cloudUV(vW));
+  if (uLayers > 1) {
+    float wisps = fbm((vW - vec2(1.12, -.36) * uTime) / 96.0);
+    density = mix(density, wisps, .32);
+  }
+  float cover = smoothstep(.30, .65, density);
+  float light = max(0., dot(ray, normalize(vec3(-.55, -.45, -.7))));
+  float rim = 4. * cover * (1. - cover) * pow(light, 4.);
+  vec3 cloud = uCloud * (.79 + .28 * density);
+  o = vec4(mix(mix(sky, cloud, cover), uSun, .58 * rim), 1.);
+}`;
+
 // Approach tracks follow the gaps between the wall polygons. Mirror across both diagonals.
 export function campTerrain({ x, y, radius, side }) {
   const r = rng(8201 + Math.round(radius * 100));
@@ -510,6 +562,8 @@ export const GROUND_FS = `#version 300 es
 precision highp float;
 in vec2 vW; uniform sampler2D uMaskA, uMaskB, uNoise, uStone; uniform float uTime, uExtent; uniform int uDetail; out vec4 o;
 uniform vec3 uEye;
+uniform float uCloudShadow;
+${cloudUV}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -598,6 +652,7 @@ void main(){
     foam = clamp(foam+drift*.30*(1.-depth*.5),0.,1.);
     col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
+  if (uCloudShadow > 0.) col *= 1. - uCloudShadow * smoothstep(.42, .86, texture(uNoise, cloudUV(vW)).r);
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);

@@ -601,6 +601,25 @@ r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战
 
 DONE
 
+## r79 环境 · starfall-polish-r79-env-20261212-01
+1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
+
+2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
+
+3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
+
+4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
+
+DONE
+
+## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
+
+- 单跑 node --test tests/map-terrain.test.mjs 复现 5/6 通过。唯一失败来自地表 uniform 声明列表的严格相等断言，实际列表多出 `uniform float uCloudShadow;`。
+- GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
+- 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
+- npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
+
+## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
 
 1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
@@ -718,6 +737,13 @@ DONE
 
 DONE
 
+## r79 · PR #109 合并 r82 · starfall-polish-r79-env-20261212-02
+
+合并 origin/main（4c8e008）。HANDOVER.md 与 REPORT.md 均保留双方历史。dist/glkit.js 合并 cloudUV、CLOUD_FS 与 campTerrain，地面着色器保留云影、河流泡沫、野区小径和三路石阶。dist/render3d.js 合并导入，保留植被风动、云海及营地遮罩。dist/render.js 与 main 一致。
+
+npm run check 通过。分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均 0 失败、0 跳过。全量留 CI。
+
+植被随风位移、地图外云海与地面云影，以及河道、野区和三路石阶细节均会造成预期视觉基线漂移。本机未重拍。
 ## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
 
 已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
@@ -737,5 +763,15 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 |---|---|---|
 | 中路 (−5, 4) | [石板路](docs/shots/r84-mid-before.png) | [横向石阶](docs/shots/r84-mid-after.png) |
 | 河道 (−11, −11) | [水线](docs/shots/r84-bank-before.png) | [岸石与土坡](docs/shots/r84-bank-after.png) |
+
+DONE
+
+## r79 返工 2 · 合并 b88fce1 与视觉基线
+
+- 保留 r79 的 CLOUD_FS、植被风动和云海、r82 地形及 r84 的 Blender 实例。在 _buildScenery 烘焙前放置 3 组石阶、6 段河岸，浏览器实测 89,775 / 90,000 三角面。
+- 原基线本地复现 spawn 均差 6.285、变化像素 2.01%。同一种子、时钟和相机下，仅将渲染模块切换到 b88fce1，主线对旧图均差 2.455，合并版为 6.274，两版面数相同，符合云影与植被风动带来的变化。
+- 首次运行视觉文件中断。随后用 UPDATE_VISUAL=1 仅重跑 tests/visual.test.mjs 的 visual regression 用例，通过。保留超过均差阈值 6 的 spawn（6.275）、river（8.022）、dead（6.190），恢复 title、select。未改测试阈值。
+- npm run check 通过。逐文件运行 env-fx 19/19、map-terrain 10/10、blender-assets 5/5，均通过。
+- 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
