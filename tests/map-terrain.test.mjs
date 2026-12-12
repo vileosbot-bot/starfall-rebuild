@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { campTerrain, stoneTexture, GROUND_FS } from '../dist/glkit.js';
+import { MAP } from '../dist/sim.js';
 
 const glkit = fs.readFileSync(new URL('../dist/glkit.js', import.meta.url), 'utf8');
 const render = fs.readFileSync(new URL('../dist/render.js', import.meta.url), 'utf8');
@@ -59,4 +61,58 @@ test('map terrain: ground shader has ordered literal smoothstep edges', () => {
   for (const [, low, high] of literalEdges) {
     assert.ok(Number(low) < Number(high), `smoothstep edges must increase: ${low}, ${high}`);
   }
+});
+
+test('camp decals keep seeded stones outside the combat mark and neutral pools free of tracks', () => {
+  for (const camp of MAP.camps) {
+    const plan = campTerrain(camp);
+    assert.deepEqual(plan, campTerrain(camp));
+    assert.equal(plan.stones.length, Math.round(camp.radius * 5));
+    for (const p of plan.stones) {
+      const d = Math.hypot(p.x-camp.x, p.y-camp.y);
+      assert.ok(d > camp.radius && d < camp.radius + .7);
+      assert.ok(p.size >= .23 && p.size < .42);
+    }
+    if (camp.side === 'neutral') assert.deepEqual(plan.trail, []);
+    else assert.deepEqual(plan.trail[0], {x:camp.x, y:camp.y});
+  }
+});
+
+test('jungle trail centerlines stay out of wall polygons', () => {
+  for (const camp of MAP.camps) {
+    const {trail} = campTerrain(camp);
+    for (let i=1; i<trail.length; i++) {
+      const a=trail[i-1], b=trail[i];
+      for (let step=0; step<=40; step++) {
+        const x=a.x+(b.x-a.x)*step/40, y=a.y+(b.y-a.y)*step/40;
+        for (const wall of MAP.walls) {
+          let inside=false;
+          wall.forEach((p,j) => {
+            const q=wall[(j+1)%wall.length];
+            if ((p.y>y)!==(q.y>y) && x<p.x+(q.x-p.x)*(y-p.y)/(q.y-p.y)) inside=!inside;
+          });
+          assert.ok(!inside, `camp ${camp.id} enters wall at ${x}, ${y}`);
+        }
+      }
+    }
+  }
+});
+
+test('flagstone coverage preserves chips, bevels and intact faces at both texture sizes', () => {
+  for (const size of [256,512]) {
+    const {data} = stoneTexture(size);
+    const coverage = data.filter((_,i) => i%4===3);
+    assert.equal(coverage.length,size*size);
+    assert.ok(coverage.includes(0));
+    assert.ok(coverage.some(a => a>0 && a<255));
+    assert.ok(coverage.filter(a => a===255).length > size*size*.4);
+  }
+});
+
+test('river foam uses the rendered half-width and stone steps exclude plazas', () => {
+  const mask = fs.readFileSync(new URL('../dist/render3d.js',import.meta.url),'utf8');
+  assert.match(mask,/MAP\.riverWidth \|\| 10\.6\) \* \.86 \* k/);
+  assert.ok(GROUND_FS.includes(`float shore = ${(MAP.riverWidth*.86/2).toFixed(3)} - bankDist`));
+  assert.match(ground,/float road = a\.r\*\(1\.-b\.g\)/);
+  assert.match(ground,/lip\*\.16-riser\*\.32/);
 });

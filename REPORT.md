@@ -618,6 +618,14 @@ DONE
 - GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
 - 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
 - npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
+
+## r82 地图 · starfall-polish-r82-map-20261212-01
+
+1. 已用 grep 核对 MAP 的三路、河宽、墙、草丛及营地字段，定位 _makeTerrain、maskCanvases 与 GROUND_FS。沿用本地实现，原版不在本机。指定 tests/map-terrain.test.mjs。
+2. 河流复用 render.js 的 Soft organic river banks、Foam dashes 和 glkit.js 的 GROUND_FS 流动与泡沫段。自行增加浅滩焦散、碎反光、岸边砂砾与 Canvas 深浅渐变，3D 泡沫对齐 maskCanvases 的 10.6 × .86 半宽。
+3. 野区沿用 maskCanvases 的 Mask B 红通道、墙体阴影与 tall grass 草簇。自行设计 campTerrain 镜像小径与分段石圈、分层泥土、墙根渐暗和草簇外低内高。Canvas 共用布局，中立营地不铺小径。
+4. 三路复用 stoneTexture 周期 Voronoi、GROUND_FS 的 stone lanes and base plaza 与 Canvas 的 The roads 段。自行增加周期缺口、石面覆盖率、沿路横阶明暗、苔边和涉水冷色。面数估算新增 0，沿用约 89,049 / 90,000，未实测。
+5. 扩展 tests/map-terrain.test.mjs，新增营地石圈与中立水域、小径中心线避墙采样、两档石板纹理覆盖率、水线及广场排除检查。npm run check 通过，node --test tests/map-terrain.test.mjs 10/10 通过。river、spawn、野区营地、三路及 Canvas 小地图预期出现视觉基线漂移。未在本机重拍或运行浏览器，着色器编译和视觉效果待 CI 验证，全量留 CI。未引入外部素材，未操作 Git。
 ## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
 
 1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
@@ -675,5 +683,15 @@ DONE
 3. dist/render3d.js 在可见单位阴影绘制旁接入独立方法，复用插值坐标与现有图集，绘制绕头星、冰裂双贴花、加速拖线、收缩符文与光柱、恢复星光、塔层数、不可选中旋纹和霸体盾纹。
 
 4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
+
+DONE
+
+## r79 · PR #109 合并 r82 · starfall-polish-r79-env-20261212-02
+
+合并 origin/main（4c8e008）。HANDOVER.md 与 REPORT.md 均保留双方历史。dist/glkit.js 合并 cloudUV、CLOUD_FS 与 campTerrain，地面着色器保留云影、河流泡沫、野区小径和三路石阶。dist/render3d.js 合并导入，保留植被风动、云海及营地遮罩。dist/render.js 与 main 一致。
+
+npm run check 通过。分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均 0 失败、0 跳过。全量留 CI。
+
+植被随风位移、地图外云海与地面云影，以及河道、野区和三路石阶细节均会造成预期视觉基线漂移。本机未重拍。
 
 DONE
