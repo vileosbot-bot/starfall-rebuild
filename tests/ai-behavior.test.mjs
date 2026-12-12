@@ -205,12 +205,15 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
   let settled = 0, quiet = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
   const pokers = new Set();
-  for (let frame = 1; frame <= 4800; frame++) {
+  for (let frame = 1; frame <= 6000; frame++) {
     w.step(.05);
     if (frame % 4) continue;
     for (const h of heroes) {
       const r = records.get(h), target = w.getEntity(h.targetId);
       if (!h.alive || w.time < 25) { r.quiet = 0; r.poking = false; r.approaching = null; r.inside = null; r.fleeStart = null; continue; }
+      // Close melee pressure can arrive later. Only kiting gets a fifth minute.
+      if (h._kite && h.moveTarget && h.moving) { r.actions.add('kite'); kites++; }
+      if (frame > 4800) continue;
       if (h._fleeUntil > w.time && h.hp/h.maxHp < .3 && !r.fleeStart && h.moveTarget) {
         r.fleeStart = { x: h.x, y: h.y }; r.safe = { ...h.moveTarget };
       }
@@ -237,7 +240,6 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
       }
       if (target?.type === 'minion') r.actions.add('farm');
       if (target?.type === 'hero' && h._trading && !h._anchor) r.actions.add('trade');
-      if (h._kite && h.moveTarget && h.moving) { r.actions.add('kite'); kites++; }
       // Allow travel from spawn and after a lane reassignment. Measure the hero's actual
       // position after a quiet anchor has stayed within a two-unit area for three seconds.
       if (!h._anchor || h.targetId || w.time-h._lastCombat < 3 || dist(h, MAP.fountains[h.team]) < 15) {
@@ -253,7 +255,7 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
   }
   const styles = heroes.map(h => [h.team,h.heroId,[...records.get(h).actions].sort().join('/')]);
   t.diagnostic(JSON.stringify({ seconds: w.time, quiet, settled, rangedApproaches, rangedStops, retreats, pokers: pokers.size, releases, kites, styles }));
-  assert.ok(w.time >= 180);
+  assert.ok(w.time >= 300);
   assert.ok(quiet >= 50 && settled / quiet > .7, 'heroes return to settled anchors between fights');
   assert.ok(rangedApproaches >= 5 && rangedStops/rangedApproaches > .75, 'ranged farmers stop at attack range');
   assert.ok(retreats > 0, 'low-health heroes move toward safety');
@@ -323,6 +325,7 @@ test('ten-minute match with player move orders exercises lane, retreat and objec
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');
   assert.ok(waveSamples > 0 && maxWaveLead === 0);
   assert.ok(events.advantagePushOrders > 0);
+  assert.ok(events.advantageEpicFallbacks > 0, 'understaffed epic candidates resume their home assignments');
   assert.equal(events.wrongTeamOrder ?? 0,0);
   assert.ok(events.exitEmpty > 0 && events.exitLow > 0, 'leave the tower by range + 3');
   assert.ok(events.atAnchor > 0 && events.resumeLane > 0, 'settle and resume lane after harassment');

@@ -14,6 +14,15 @@ export function auditMatch(seed, mode) {
   const count = name => { events[name] = (events[name] ?? 0) + 1; };
   const phases = {};
   const teams = new Map();
+  // An epic can be selected and cancelled within one team tick. Snapshot
+  // eligibility before movement, then check the actual orders after the step.
+  const candidates = new Map();
+  const refreshEpic = w._refreshEpic;
+  w._refreshEpic = function (brain, heroes, ...args) {
+    refreshEpic.call(this, brain, heroes, ...args);
+    candidates.set(brain, brain.epic ? heroes.filter(h => h.hp >= h.maxHp * .5 &&
+      distance(h, brain.epic) < (h.isPlayer && !this.options.demo ? 14 : 55)) : []);
+  };
   let openingTravel = 0, openingMoveSamples = 0, orders = 0;
   const waitingForWave = new Set(bots.filter(h => h.lane !== 'jungle'));
   let waveSamples = 0, maxWaveLead = 0;
@@ -60,8 +69,15 @@ export function auditMatch(seed, mode) {
           count('turtleDefenderOrders');
           if (h._task !== 'defend' || h._taskLane !== brain.defend) count('wrongTeamOrder');
         } else if (!brain.turtle && brain.phase !== 'lane' && brain.aliveAllies >= brain.aliveFoes+2) {
-          count('advantagePushOrders');
-          if (h._task !== 'push' || h._taskLane !== brain.push) count('wrongTeamOrder');
+          const eligible = candidates.get(brain).filter(e => !(e._defendUntil > w.time));
+          if (!brain.epic && brain.epicAt === w.time + 8 && eligible.length < brain.epicNeed && eligible.includes(h)) {
+            count('advantageEpicFallbacks');
+            const jungle = h.lane === 'jungle';
+            if (h._task !== (jungle ? 'jungle' : 'lane') || h._taskLane !== (jungle ? 'mid' : h.lane)) count('wrongTeamOrder');
+          } else {
+            count('advantagePushOrders');
+            if (h._task !== 'push' || h._taskLane !== brain.push) count('wrongTeamOrder');
+          }
         }
       }
       if (!h.alive) { Object.assign(r, { leave: null, retreat: null, recalling: false, returned: false, action: null }); continue; }
