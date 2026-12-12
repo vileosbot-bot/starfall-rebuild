@@ -534,6 +534,52 @@ DONE
 
 DONE
 
+## r74 音频 · starfall-polish-r74-audio-20261212-01
+
+1. 核对链路。app.js 实际先 play 再队列 duck，重复自动化仍存在。GAP-144 相关结算分两路，队列跳过胜负，但 play 对 ann_* 和结果页 victory/defeat 仍压低音乐。普攻指令仅给反馈，sim._basicAttack 同时写入带 sourceId 的 basic 待结算项与不带 owner 的 projectile，HUD 原先统一播放 attack。选定 tests/audio-music.test.mjs 为本轮唯一测试文件。
+2. GAP-365 已移除 play 内所有 ann_* 和胜负结算 duck。保留 app 队列 .5 × occupySec，kill、tower、fx_tank_ult_land 仍为 .65 × .24 秒。更新 audio-music 的 major SFX 旧断言（ann_first_blood .65、victory/defeat .6 与本轮直接冲突），检查队列单次下降恢复及胜负两路零自动化。
+3. GAP-364 接入。正常帧与调试 advance 每步后按 sim 的追加顺序倒配新 projectile 和 _pending.basic，并校验到达时间。只对 mage 按实体对象和模拟时间计数，首发 0，间隔 ≤3 秒递增，超时或倒退归零。复用 attack 的空间链与 pluck，跳过通用冷却和音高抖动，屏蔽重复指令音与 HUD 重放。依赖当前 sim 成对追加顺序。未找到原版 Ey 表，无专用 launch 入口，暂取本地王昭君已有音高循环，未复刻原表与音色，未新增模拟事件。
+4. tests/audio-music.test.mjs 扩展完成，覆盖单层 duck、同 owner 连击与 3 秒边界、独立计数、超时和倒退重置、乐句回绕，以及真实 World 同步生成王昭君和射手弹道时的逐发拨弦与去重。
+5. 本地 Node v24.22.3，npm run check 通过，node --test tests/audio-music.test.mjs 9/9 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
+
+DONE
+
+## r75 HUD · starfall-polish-r75-hud-20261212-01
+
+1. 已核对 dist/sim.js 属性赋值和恢复逻辑，回蓝为 manaRegen，暴击为 critChance，穿透为比例。暂停和结算弹窗在 #battle 外。指定单文件 node --test tests/hud-stats-lock.test.mjs。基线按简报 5440b3f，未操作 Git。
+2. GAP-366 完成。statsTooltip 从实时英雄属性生成 15 行文本，注明冷却缩减上限 40% 和吸血只对普攻生效。HUD 仅在内容变化时更新 .hc-stats 原生 title。
+3. GAP-367 完成。#battle 统一切换 is-locked / is-over，锁定时屏蔽战场与 HUD 指针，清空持续输入并取消技能拖动。阵亡保留 P 键商店与弹窗交易。终局技能、摇杆、商店入口、快购、状态卡与增益栏在 0.5 秒内淡出。未修改结算调度。
+4. 新增 tests/hud-stats-lock.test.mjs，覆盖真实英雄字段、百分比与注释、锁定和恢复、双方胜利、CSS 与弹窗作用域。未修改旧断言。
+5. npm run check 通过。node --test tests/hud-stats-lock.test.mjs 共 4 项通过，0 失败、0 跳过。全量与浏览器视觉验证留 CI。终局截图可能因预期淡出出现差异，未在本机重拍基线。仅修改 dist/hud.js、dist/app.js、dist/hud.css、上述测试和两份记录。
+
+DONE
+
+## r74 返工 · PR #100 CI logic
+
+1. 更新 tests/feedback-align.test.mjs 的 GAP-277/279 旧断言，保留 ann_* 零抖动、敌方变体白名单和 .84 倍音高检查。新增断言验证仅带非 null 索引的 attack 使用 strumNote 乐句，pitch 固定为 1，其余仍调用 resolvePitch。未改 dist/audio.js，未操作 Git。
+2. 默认 Node 18 下 GAP-277/279 已通过，audio-music 既有用例因 import.meta.dirname 不可用失败。切回本轮使用的 Node v24.22.3，npm run check 通过，node --test tests/feedback-align.test.mjs tests/audio-music.test.mjs 共 16 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 · PR #101 CI logic
+
+本地复现两项 peek 测试因缺少 battleState 报错。选择在 tests/minimap-peek.test.mjs 的 VM harness 中补充 battleState stub，按 hudState 的返回结构提供 { isOver: false, inputBlocked: false }，并将玩家设为存活。保留全部 peek 断言，未改 dist/app.js，未操作 Git。
+
+npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 9 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 2 · PR #101 CI browser
+
+1. 暂停与设置。移除对 #hud * 的强制禁用，is-locked 只屏蔽战场、小地图区、技能、摇杆、金币入口、状态卡和增益栏及其子元素。暂停按钮保留命中，暂停和结算弹窗仍在 #battle 外。
+2. 多指。当前 dist/hud.js 的 inputBlocked 包含阵亡，本地未找到原版源码独立核对。保留阵亡时的战斗指令限制和零移动输入，摇杆继续跟踪持有触点。仅在进入非战斗界面、缺少玩家、暂停或终局等全局锁定态时执行锁定清理，移除切屏时的重复重置。失焦和可见性变化的清理保留。新增测试用真实摇杆模块和模拟指针验证多指、阵亡后暂停、终局、离场及重复同步。
+3. 终局。is-over 淡出范围维持在战斗控件，播报容器层级升至 8，横幅本体可命中。未改结算时序。
+4. npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 10 项通过，0 失败、0 跳过。未改 minimap-peek 返工，未操作 Git。实际浏览器命中和三指时序留 CI 验证。
+
+r75 合并 origin/main（4f84514）时已解决三处文件冲突，保留 r74 播报单层 duck、王昭君 strum 和 r75 属性提示、收窄作用域后的 is-over / is-locked 状态逻辑。
+
+DONE
+
 ## r76 界面二路 · starfall-polish-r76-hud2-20261212-01
 
 1. 已核对工作区。sim.js 提供五种英雄 role，portraits.js 的 iconSVG 已含对应图标，style.css 定义 --u。指定扩展 tests/scoreboard-death-feed.test.mjs。简报基线 origin/main 5440b3f，按要求未用 Git 核验。本地单页文件未找到 sb-rolei 和松开 Tab 文案，按简报描述适配。
@@ -550,5 +596,7 @@ DONE
 - tests/visual.test.mjs 要求四条击杀记录同时避开右上区、横幅和闪现。≤700px 横屏按两行各 27px、行距 3px、下方间隔 3px 定位。667×375 无安全区时，按 CSS 推算右上区底边为 67px，记录从 70px 开始，四条各 18px、间距 2px，底边为 148px。
 - 保留 GAP-372 两档比分压缩及右上分行。GAP-368 战况表和 GAP-369 回城条未改。同步更新 tests/scoreboard-death-feed.test.mjs 的 GAP-372 样式断言。
 - npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。浏览器几何与触控验证留 CI。未操作 Git。
+
+r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战斗控件锁定和终局淡出，确保这些状态规则独立于 r76 战况布局、回城条、比分条断点及 667×375 击杀记录避让规则。
 
 DONE

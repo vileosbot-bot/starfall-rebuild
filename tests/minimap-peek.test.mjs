@@ -44,7 +44,8 @@ function setup() {
   const moves = [];
   const state = {
     window, canvas, renderer, $: id => elements[id], createJoystick, miniToMap,
-    world: { player: {} }, screen: 'battle', pressed: new Set(), panPointer: null,
+    world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), panPointer: null,
+    battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
     command(cmd) { moves.push(cmd.type); return { ok: true }; }, showMoveRipple() {},
     joystick: null, joystickVector: {}, lastPointerType: '', pointer: {}, pointerSeen: false,

@@ -767,3 +767,18 @@
   .killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 60px);gap:2px}
   .killfeed .feed-row{padding-block:1px}
 }
+
+/* Limit the lock to combat controls, including children that opt into pointer events. */
+#battle.is-locked #battlefield,
+#battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs),
+#battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs) *{pointer-events:none!important}
+
+#battle.is-locked #pause-button{pointer-events:auto}
+#battle.is-over #announce-banner-wrap{z-index:8}
+#battle.is-over #announce-banner{pointer-events:auto}
+
+#battle.is-over :is(#skill-controls,#joystick,#shop-bag,#quick-buy,#gold-chip,#hero-card,#buffs){
+  opacity:0;
+  transition:opacity .5s ease;
+  pointer-events:none;
+}
