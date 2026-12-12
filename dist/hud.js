@@ -189,3 +189,91 @@ export function pushToast(list,{id,text,kind},nowMs) {
   return next.slice(-TOAST_MAX);
 }
 export function removeToast(list,id){return list.filter(t=>t.id!==id);}
+
+export const BUFF_MAX=10;
+// T3 尚未挖出（U-01）；本地优先级，非原版排序。负面状态优先展示。
+export const BUFF_PRIORITY=Object.freeze(['stun','slow','blessing','frost','burn','shield','invulnerable','reduction','attack-speed','haste','empowered','crit','passive-stacks']);
+
+export function normalizeBuffs(entries){
+  const byId=new Map();
+  for(const entry of entries){
+    if(!entry?.id||(Number.isFinite(entry.timeLeft)&&entry.timeLeft<=0))continue;
+    const prev=byId.get(entry.id);
+    if(!prev||(entry.timeLeft??-Infinity)>(prev.timeLeft??-Infinity))byId.set(entry.id,entry);
+  }
+  const priority=id=>{
+    const i=BUFF_PRIORITY.indexOf(id);
+    return i<0?BUFF_PRIORITY.length:i;
+  };
+  return [...byId.values()]
+    .sort((a,b)=>priority(a.id)-priority(b.id))
+    .slice(0,BUFF_MAX)
+    .map(entry=>({...entry,fraction:entry.total>0&&entry.timeLeft!=null
+      ?Math.max(0,Math.min(1,entry.timeLeft/entry.total)):1}));
+}
+
+export function buffModel(world){
+  if(!world?.player)return [];
+  const p=world.player, now=world.time||0;
+  const entries=[];
+  const add=(id,name,icon,kind,timeLeft,total,stacks,effect)=>entries.push({id,name,icon,kind,timeLeft,total,stacks,effect});
+  const blessing=world._blessing?.[p.team]||0;
+  if(p.stunTimer>0)add('stun','眩晕','晕','bad',p.stunTimer,null,1,'无法移动与施放');
+  if(p.slowTimer>0)add('slow','减速','缓','bad',p.slowTimer,null,1,`移速降低 ${Math.round(p.slowAmount*100)}%`);
+  if(blessing>now)add('blessing','星陨祝福','星','good',blessing-now,80,1,'伤害提高 15%，持续回复生命');
+  if(p._frostUntil>now)add('frost','蓝色增益','蓝','good',p._frostUntil-now,70,1,'冷却缩减 +20%，法力回复提升');
+  if(p._burnUntil>now)add('burn','红色增益','红','good',p._burnUntil-now,70,1,'普攻使目标减速');
+  if(p.shield>0)add('shield','护盾','盾','good',p.shieldTimer>0?p.shieldTimer:null,null,1,`护盾 ${Math.ceil(p.shield)}`);
+  if(p.invulnerableTimer>0)add('invulnerable','无敌','无','good',p.invulnerableTimer,null,1,'不受伤害');
+  if(p.reductionTimer>0)add('reduction','伤害减免','减','good',p.reductionTimer,null,1,`所受伤害降低 ${Math.round(p.reduction*100)}%`);
+  if(p.attackBuffTimer>0)add('attack-speed','攻速提升','速','good',p.attackBuffTimer,null,1,`攻击速度 +${Math.round(p.attackBuff*100)}%`);
+  if(p.hasteTimer>0)add('haste','移速提升','疾','good',p.hasteTimer,null,1,`移动速度 +${Math.round(p.hasteAmount*100)}%`);
+  if(p._empoweredUntil>now)add('empowered','重斧就绪','斧','good',p._empoweredUntil-now,4,1,'下一次普攻变为重斧');
+  if(p._critUntil>now)add('crit','必定暴击','暴','good',p._critUntil-now,null,1,'下一次普攻必定暴击');
+  if(p.heroId==='marksman'&&p._passiveUntil>now&&p._passiveStacks>0)add('passive-stacks','猿臂连射','连','good',p._passiveUntil-now,3,p._passiveStacks,'每层提高攻击速度，满层提高移速');
+  return normalizeBuffs(entries);
+}
+
+export function buffTooltip(entry){
+  if(!entry)return '';
+  const lines=[`${entry.name}${entry.stacks>1?` ×${entry.stacks}`:''}`];
+  if(entry.timeLeft!=null)lines.push(`剩余 ${Math.ceil(entry.timeLeft)} 秒`);
+  if(entry.effect)lines.push(entry.effect);
+  return lines.join('\n');
+}
+
+export const LEVEL_UP_MS=900;
+// U-03: original is-new duration not extracted; 2400 ms is a local design choice.
+export const NEW_ITEM_MS=2400;
+
+export function passiveTooltip(heroDef){
+  const passive=heroDef?.passive;
+  return passive?`被动 · ${passive.name}\n${passive.desc}`:'';
+}
+
+export function xpTooltip(player){
+  if(!player)return '';
+  if(player.level>=15)return `等级 ${player.level} · 已满级`;
+  return `等级 ${player.level} · 经验 ${Math.floor(player.xp||0)}/${player.xpToNext||0}`;
+}
+
+export function itemTooltip(item){
+  if(!item)return '空装备栏';
+  const lines=[`${item.name}`,`${item.description}`];
+  if(item.passive?.name)lines.push(`装备效果 · ${item.passive.name}`);
+  lines.push(`售价 ${item.price} 金币 · 出售返还 ${Math.floor(item.price*.6)} 金币`);
+  return lines.join('\n');
+}
+
+export function levelUpTriggered(prevLevel,level){
+  return prevLevel!=null&&level>prevLevel;
+}
+
+export function newItemSlots(prevItems,items){
+  if(prevItems==null)return [];
+  const slots=[];
+  for(let i=0;i<items.length;i++){
+    if(items[i]&&items[i]!==prevItems[i])slots.push(i);
+  }
+  return slots;
+}

@@ -223,6 +223,20 @@
 .hc-side .inventory button{width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
 .hc-side .inventory button.filled{border-color:#c9a65a99;background:linear-gradient(150deg,rgba(52,61,88,.72),rgba(16,27,48,.76));box-shadow:inset 0 1px #ffe9a838,0 1px 3px rgba(0,0,0,.45)}
 .hc-gold{display:flex;align-items:center;gap:4px;padding:1px 8px;border-radius:10px;border:1px solid rgba(226,182,78,.56);background:rgba(26,20,5,.6);color:#ffdb7a;font-weight:800;font-size:11.5px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.buffs{position:absolute;left:50%;bottom:calc(max(6px,env(safe-area-inset-bottom)) + 66px);transform:translateX(-50%);z-index:5;display:flex;gap:4px;pointer-events:none}
+.buff{position:relative;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(10,16,32,.72);border:1px solid rgba(140,220,160,.65);color:#d8f5df;pointer-events:auto;cursor:default}
+.buff.is-bad{border-color:rgba(255,120,100,.75);color:#ffd9d2}
+.buff:before{content:"";position:absolute;inset:0;border-radius:6px;background:conic-gradient(rgba(255,233,166,.34) calc(var(--t,1)*1turn),transparent 0)}
+.buff-ico{position:relative;font-style:normal;font-size:12px;font-weight:800;text-shadow:0 1px 2px #000}
+.buff-stacks{position:absolute;right:-3px;bottom:-4px;min-width:13px;height:13px;padding:0 2px;display:grid;place-items:center;border-radius:7px;background:rgba(11,20,40,.9);border:1px solid #e2b64e;color:#ffe9a6;font-size:9px}
+.buff-stacks:empty{display:none}
+.hc-portrait>.hc-passive{position:absolute;left:-5px;top:-5px;width:16px;height:16px;display:grid;place-items:center;border-radius:50%;background:rgba(11,20,40,.88);border:1px solid #e7bd55;color:#ffe9a6;font-size:9px;font-weight:800;z-index:1;cursor:default}
+.hero-card-hud.is-up{animation:hc-level-up .9s ease-out}
+.hero-card-hud.is-up #player-level{animation:hc-level-pop .9s ease-out}
+@keyframes hc-level-up{0%{box-shadow:0 0 0 0 rgba(255,233,166,.85),0 4px 16px rgba(0,0,0,.45)}100%{box-shadow:0 0 0 14px rgba(255,233,166,0),0 4px 16px rgba(0,0,0,.45)}}
+@keyframes hc-level-pop{0%{transform:scale(1)}35%{transform:scale(1.45)}100%{transform:scale(1)}}
+.hc-side .inventory button.is-new{animation:inv-new 2.4s ease-out}
+@keyframes inv-new{0%{box-shadow:0 0 0 2px #ffe9a6,0 0 12px rgba(255,233,166,.9)}70%{box-shadow:0 0 0 2px rgba(255,233,166,.55),0 0 8px rgba(255,233,166,.5)}100%{box-shadow:inset 0 1px #ffe9a838,0 1px 3px rgba(0,0,0,.45)}}
 
 /* joystick: dark-gold / cool-silver star-core disc; subdued on desktop fine-pointer */
 .vstick{position:absolute;left:max(22px,env(safe-area-inset-left));bottom:max(22px,env(safe-area-inset-bottom));width:clamp(118px,25vmin,190px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,rgba(10,17,34,.36) 0 56%,rgba(6,11,24,.58) 100%);border:1.5px solid #d9c38a4d;box-shadow:inset 0 0 18px rgba(0,0,0,.48),inset 0 0 0 1px #e2b64e1f,0 4px 14px rgba(0,0,0,.3);touch-action:none}
