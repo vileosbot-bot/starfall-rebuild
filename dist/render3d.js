@@ -2307,7 +2307,7 @@ export class Renderer3D extends GLBase {
   heroScreenFraction() { const a = this.project(this.camera.x, 0, this.camera.y), b = this.project(this.camera.x, HERO_HEIGHT, this.camera.y); return Math.abs(a.y - b.y) / this.height; }
   get pitchDegrees() { const dy = this.eye[1] - 1.2, dz = this.eye[2] - this.camera.y; return Math.atan2(dy, Math.hypot(dz, this.eye[0] - this.camera.x)) * 180 / Math.PI; }
   project(x, y, z) { const c = M.project(this.vp, x, y, z), w = c[3] || 1e-6; return { x: (c[0] / w * .5 + .5) * this.width, y: (1 - (c[1] / w * .5 + .5)) * this.height, w: c[3] }; }
-  worldToScreen(x, y) { const p = this.project(x, groundY(x, y), y); return { x: p.x, y: p.y }; }
+  worldToScreen(x, y) { const p = this.project(x, groundY(x, y), y); return { x: p.x, y: p.y, behind: p.w <= 0 }; }
   screenToWorld(px, py) {
     const nx = px / this.width * 2 - 1, ny = 1 - py / this.height * 2, a = M.project(this.ivp, nx, ny, -1), b = M.project(this.ivp, nx, ny, 1);
     const p0 = [a[0] / a[3], a[1] / a[3], a[2] / a[3]], p1 = [b[0] / b[3], b[1] / b[3], b[2] / b[3]], dy = p1[1] - p0[1];

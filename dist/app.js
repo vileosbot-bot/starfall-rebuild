@@ -635,7 +635,7 @@ function updateGuideArrow(){
   const target=world&&renderer&&settings.objectiveHints?objectiveTarget(world):null;
   if(!target){el.hidden=true;guideWasEdge=false;return;}
   const s=renderer.worldToScreen(target.x,target.y);
-  const m=guideArrowModel({sx:s.x,sy:s.y,w:renderer.width,h:renderer.height,wasEdge:guideWasEdge});
+  const m=guideArrowModel({sx:s.x,sy:s.y,w:renderer.width,h:renderer.height,wasEdge:guideWasEdge,behind:s.behind});
   if(!m){el.hidden=true;guideWasEdge=false;return;}
   guideWasEdge=m.mode==='edge';
   el.hidden=false;
