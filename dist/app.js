@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
+import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -252,6 +252,14 @@ function setupPlayerUI(){
     btn.querySelector('.skill-art').innerHTML = iconSVG(icon, {color:'#fff3d0'});
     btn.setAttribute('aria-label', `${skill.name}（${skill.key}）`);
     btn.title = `${skill.name}：${skill.description}`;
+    let warning=btn.querySelector('.mana-tip');
+    if(!warning){
+      warning=document.createElement('span');
+      warning.className='mana-tip is-warn';
+      warning.setAttribute('aria-hidden','true');
+      btn.append(warning);
+    }
+    warning.textContent=`${skill.name} · 法力不足`;
   });
   $('#inventory').innerHTML=Array.from({length:6},(_,i)=>`<button data-inventory="${i}" aria-label="装备栏 ${i+1}"></button>`).join('');
   $$('#inventory button').forEach(btn=>btn.addEventListener('click',()=>{const id=world.player.items[Number(btn.dataset.inventory)];if(id)shopItemId=id;openShop();}));
@@ -783,10 +791,31 @@ function dismissOpeningTips(){
 }
 $('#close-tips').addEventListener('click',dismissOpeningTips);
 
+const autoBuyButton=$('#hud-autobuy');
+autoBuyButton.addEventListener('click',()=>{
+  shopCategory='推荐';
+  shopItemId=autoBuyButton.dataset.id;
+  openShop();
+});
+
+function updateAutoBuy(model){
+  autoBuyButton.hidden=!model;
+  if(!model)return;
+  const {item,price,warn,tag}=model;
+  autoBuyButton.classList.toggle('is-warn',warn);
+  if(autoBuyButton.dataset.id!==item.id){
+    autoBuyButton.dataset.id=item.id;
+    autoBuyButton.innerHTML=`${iconSVG(item.id,{color:item.color})}<strong>${escape(item.name)}</strong><span></span>`;
+  }
+  const label=autoBuyButton.querySelector('span'), text=`${tag} · ◈ ${price}`;
+  if(label.textContent!==text)label.textContent=text;
+}
+
 function shopbarState(player){
   const next=buildSteps(player).find(step=>step.next);
   const offer=next && shopOffer(player,next.item);
   return {
+    item:next?.item, offer,
     ready:!player.autoBuy && !!offer && !offer.reason,
     saving:player.autoBuy && !!offer,
     progress:offer?.ratio ?? 0
@@ -800,6 +829,7 @@ function updateShopbar(player){
   button.classList.toggle('is-open',open);
   button.setAttribute('aria-expanded',String(open));
   button.style.setProperty('--p',String(state.progress));
+  return state;
 }
 
 function updateHUD(){
@@ -810,7 +840,8 @@ function updateHUD(){
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
-  updateShopbar(p);
+  const shopState=updateShopbar(p);
+  updateAutoBuy(autoBuyModel(shopState));
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
@@ -840,7 +871,8 @@ function updateHUD(){
   const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
   $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;
     const sDef=heroDef.skills[slot],baseCd=sDef?.cooldowns?.[Math.max(0,rank-1)]??sDef?.cooldown??1,maxCd=Math.max(.1,baseCd*(1-(p.cdr||0)));
-    const lowMana=!locked&&p.mp<sDef.manaCosts[rank-1];
+    const {lowMana,cost}=skillManaState(sDef,rank,p.mp);
+    btn.setAttribute('aria-label',`${sDef.name}（${sDef.key}）${lowMana?`，法力不足，需要 ${cost} 点法力`:''}`);
     const banned=!locked&&p.stunTimer>0;
     btn.classList.toggle('is-ban',banned);
     btn.classList.toggle('is-mana',lowMana);
