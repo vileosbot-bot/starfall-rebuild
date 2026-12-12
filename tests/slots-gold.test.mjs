@@ -24,7 +24,7 @@ test('GAP-240: a full inventory rejects purchases but permits in-place boot upgr
   const ids = ['sage_codex', 'boots', 'guardian_plate', 'astral_staff', 'thorn_mail', 'winter_scepter'];
   for (const id of ids) assert.equal(w._purchase(h, id).ok, true);
   assert.deepEqual(h.items, ids);
-  assert.deepEqual(w._purchase(h, 'blood_scythe'), { ok: false, message: '装备栏已满' });
+  assert.deepEqual(w._purchase(h, 'blood_scythe'), { ok: false, message: '装备栏已满', reason: 'full' });
   assert.equal(w._purchase(h, 'boots_guard').ok, true);
   assert.deepEqual(h.items, ['sage_codex', 'boots_guard', 'guardian_plate', 'astral_staff', 'thorn_mail', 'winter_scepter']);
 });

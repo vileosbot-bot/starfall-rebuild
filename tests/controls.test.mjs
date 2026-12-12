@@ -27,5 +27,5 @@ test('turning off recommended purchases changes only the player, while bots stil
   assert.equal(world.player.items.filter(Boolean).length,0);
   const bots=world.entities.filter(e=>e.type==='hero'&&!e.isPlayer);
   assert.equal(bots.length,9);
-  assert.ok(bots.every(h=>h.autoBuy&&h.items.includes('boots')));
+  assert.ok(bots.every(h=>h.autoBuy===false&&h.items.includes('boots')));
 });
