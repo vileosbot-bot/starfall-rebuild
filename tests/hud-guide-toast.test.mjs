@@ -46,6 +46,38 @@ test('guide arrow hysteresis uses relaxed exit and strict entry', () => {
   assert.equal(arrow(970,235,false).mode,'edge');
 });
 
+test('guide arrow mirrors a behind-camera projection toward the true direction', () => {
+  const m=guideArrowModel({sx:900,sy:100,w:1000,h:600,wasEdge:false,behind:true});
+  assert.equal(m.mode,'edge');
+  approx(m.x,70); approx(m.y,477.65);
+  assert.ok(m.x<500&&m.y>300);
+  approx(m.angleDeg,Math.atan2(182,-400)*180/Math.PI);
+  assert.ok(Math.abs(m.angleDeg-155.5)<.1);
+});
+
+test('guide arrow never uses on mode for a behind-camera target inside the safe area', () => {
+  for (const wasEdge of [false,true]) {
+    const args={sx:600,sy:300,w:1000,h:600,wasEdge};
+    assert.equal(guideArrowModel(args).mode,'on');
+    assert.equal(guideArrowModel({...args,behind:true}).mode,'edge');
+  }
+});
+
+test('guide arrow uses the bottom safe edge for a centered behind-camera projection', () => {
+  for (const wasEdge of [false,true]) {
+    assert.deepEqual(guideArrowModel({sx:500,sy:282,w:1000,h:600,wasEdge,behind:true}),
+      {mode:'edge',x:500,y:480,angleDeg:90});
+  }
+});
+
+test('guide arrow preserves front-camera behavior with behind false or omitted', () => {
+  for (const [sx,sy,wasEdge] of [[500,250,false],[1400,235,false],[500,-100,false],
+    [950,235,false],[950,235,true],[900,235,true],[970,235,false],[NaN,235,false],[500,Infinity,false]]) {
+    const args={sx,sy,w:1000,h:500,wasEdge};
+    assert.deepEqual(guideArrowModel({...args,behind:false}),guideArrowModel(args));
+  }
+});
+
 test('guide arrow rejects invalid viewport or projection', () => {
   assert.equal(guideArrowModel({sx:500,sy:250,w:0,h:500,wasEdge:false}),null);
   assert.equal(guideArrowModel({sx:500,sy:250,w:1000,h:0,wasEdge:false}),null);

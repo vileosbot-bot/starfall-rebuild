@@ -152,18 +152,20 @@ export function objectiveTarget(world) {
 
 // GAP-287: original safe-area ratios and relax distance.
 export const GUIDE_SAFE={x:.07,top:.14,bottom:.2,relax:.035};
-export function guideArrowModel({sx,sy,w,h,wasEdge}) {
+export function guideArrowModel({sx,sy,w,h,wasEdge,behind=false}) {
   if (!(w>0)||!(h>0)||!Number.isFinite(sx)||!Number.isFinite(sy)) return null;
+  if (behind) { sx=w-sx; sy=.94*h-sy; }
   const {x,top,bottom,relax}=GUIDE_SAFE, r=wasEdge?0:relax;
-  if (sx>=(x-r)*w&&sx<=(1-x+r)*w&&sy>=(top-r)*h&&sy<=(1-bottom+r)*h) {
+  if (!behind&&sx>=(x-r)*w&&sx<=(1-x+r)*w&&sy>=(top-r)*h&&sy<=(1-bottom+r)*h) {
     return {mode:'on',x:sx,y:sy,angleDeg:90};
   }
   const left=x*w,right=(1-x)*w,minY=top*h,maxY=(1-bottom)*h;
   const cx=w/2,cy=.47*h,dx=sx-cx,dy=sy-cy;
+  if (behind&&dx===0&&dy===0) return {mode:'edge',x:cx,y:maxY,angleDeg:90};
   const tx=dx>0?(right-cx)/dx:dx<0?(left-cx)/dx:Infinity;
   const ty=dy>0?(maxY-cy)/dy:dy<0?(minY-cy)/dy:Infinity;
   const t=Math.min(tx,ty), px=cx+dx*t, py=cy+dy*t;
-  return {mode:'edge',x:px,y:py,angleDeg:Math.atan2(sy-py,sx-px)*180/Math.PI};
+  return {mode:'edge',x:px,y:py,angleDeg:(behind?Math.atan2(dy,dx):Math.atan2(sy-py,sx-px))*180/Math.PI};
 }
 
 // GAP-288: original cancel-area geometry in skill-button units.
