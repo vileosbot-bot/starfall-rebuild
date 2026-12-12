@@ -443,5 +443,13 @@ DONE
 5. 新增 tests/ai-dodge.test.mjs，修正测试场景的敌方可见性后 5 例通过。npm run check 通过。首次三文件联跑中 ai-behavior 的实战采样出现红方坦克缺 trade、wrongTeamOrder=1。两处均非与原版躲避语义直接冲突的断言，未改旧测，继续检查躲避分支。
 6. 回查实战采样。进入反应窗口后按危险源缓存意愿，先判断下一波是否要紧急位移，未位移时若仍能走出后续波次则继续走。新增 .899 用例据此核对步行且不消耗技能。方向移动的安全预判改为实际移速×思考间隔，去掉旧定点的固定 3 单位前瞻，单跑 lane positions settle 通过。
 7. 最终 npm run check 通过。node --test tests/ai-dodge.test.mjs tests/ai-behavior.test.mjs tests/ai-aim-kite.test.mjs 三文件全绿，失败 0，跳过 0。旧测、技能、_cast、GAP-326 未改，未操作 Git，全量留 CI。GAP-208 仍需上游提供无锁定弹体飞行数据，当前仅验证计算和锁定过滤。
+## r68 HUD · starfall-polish-r68-hud-20261212-01 · 基线 bf34d36（简报）
+1. 已核对 index.html、hud.js、app.js 和 sim.js。按钮按 data-skill 取槽位。World.command 与 _cast 均拒绝眩晕施法，_disarmUntil 只限制普攻，旋转无独立施法门禁，施法中和翻滚中可排队。死亡沿用 dead，暂停和结算沿用全局处理。未发现旧测冲突。
+2. GAP-162 已为三个技能在圆形图标内添加 6/6/3 个等级点，按 skillLevels 更新 is-lit。绝对定位，不占布局空间。
+3. GAP-163 已按 mp < manaCosts[rank-1] 切换蓝灰底、蓝边和低饱和图标，同步 aria-disabled。未学技能跳过判定。
+4. GAP-164 已学技能在 stunTimer > 0 时显示红色斜杠并同步 aria-disabled。冷却数字和等级点位于斜杠上层，解控自动清除。
+5. 新增 tests/hud-skill-state.test.mjs，读取真实 HTML 并在最小 DOM 替身上运行 updateHUD 技能段，覆盖点亮与重置、蓝量边界、眩晕和状态叠加。旧测未改。
+6. npm run check 通过。
+7. node --test tests/hud-skill-state.test.mjs tests/hud.test.mjs 两个文件均通过，失败 0，跳过 0。全量留 CI，未做浏览器视觉验证。未改 GAP-161、sim.js 或旧测，未操作 Git。
 
 DONE

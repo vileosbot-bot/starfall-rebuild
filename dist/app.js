@@ -779,9 +779,14 @@ function updateHUD(){
   const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
   $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;
     const sDef=heroDef.skills[slot],baseCd=sDef?.cooldowns?.[Math.max(0,rank-1)]??sDef?.cooldown??1,maxCd=Math.max(.1,baseCd*(1-(p.cdr||0)));
+    const lowMana=!locked&&p.mp<sDef.manaCosts[rank-1];
+    const banned=!locked&&p.stunTimer>0;
+    btn.classList.toggle('is-ban',banned);
+    btn.classList.toggle('is-mana',lowMana);
+    btn.querySelectorAll('.sf-hud__sk-pips > i').forEach((pip,i)=>pip.classList.toggle('is-lit',i<rank));
     btn.classList.toggle('locked',locked);btn.classList.toggle('on-cooldown',cooling);btn.classList.toggle('aiming',slot===aimSlot);btn.querySelector('.cooldown').textContent=cooling?cdText(cd):'';
     btn.style.setProperty('--cd-pct',cooling?`${clamp(cd/maxCd*100,0,100).toFixed(1)}%`:'0%');
-    btn.setAttribute('aria-disabled',String(locked||!p.alive||cooling));
+    btn.setAttribute('aria-disabled',String(locked||!p.alive||cooling||lowMana||banned));
   });
   for(const [id,cd,maxCd] of [['flash',p.flashCooldown,110],['heal',p.healCooldown,60]]){const b=$('#'+id),cooling=cd>.05;b.classList.toggle('on-cooldown',cooling);b.querySelector('.cooldown').textContent=cooling?cdText(cd):'';b.style.setProperty('--cd-pct',cooling?`${clamp(cd/maxCd*100,0,100).toFixed(1)}%`:'0%');b.setAttribute('aria-disabled',String(cooling||!p.alive));}
   $('#recall').classList.toggle('channeling',p.recallTimer>0);
