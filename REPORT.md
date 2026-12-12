@@ -851,3 +851,57 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r109 实时阴影 + 轻量 Bloom（request-id: starfall-polish-r109-shadow-bloom-20261213）
+
+- **基线**：`polish-batch-20261213-0002`
+- **目标**：GAP-186（实时阴影）/ GAP-189（轻量 bloom 后处理），接入可分档开关并与现有 FPS 分级只读接线（不改 `dist/app.js`）；保持地形面数预算 `<= 90000` 不变。
+- **原版依据**：原版源码与参考包不在本机沙盒内，本轮严格依据简报 `/home/aiwork/briefs/polish-r109-shadow-bloom-brief.md`（原版 Three.js 实时阴影 + ACES，本地此前仅 blob 影、无 bloom）与现有仓库台账/管线契约实施：
+  - 方向光向量沿用 `dist/glkit.js` `MESH_FS` 现有主光 `L = normalize(vec3(-0.42, 0.80, 0.43))`（导出 `SUN_DIR`，阴影投射方向 `(+x, -z)` 与原 blob 偏移一致）；
+  - ACES 色调映射沿用 `dist/glkit.js` `finishColor` 现有 Narkowicz ACES 曲线，并在 bloom 合成端增加高光护肩避免过曝发白；
+  - 分级档位沿用 `dist/app.js` 现有 `settings.quality`（`high` / `medium` / `low`）及 `fpsClass(fps)` 阈值（`>= 50` 高、`30..49` 中、`< 30` 低）。
+
+### 实现概要
+1. **方向光实时阴影（GAP-186，`dist/glkit.js` + `dist/render3d.js`）**
+   - `dist/glkit.js` 新增 `M.ortho`、`SUN_DIR`、`computeShadowVP`（围绕视口地面目标 `(targetX, 0, targetZ)`、`halfExtent = 26` 的正交光空间矩阵，并进行世界纹素对齐以消除相机平移时的阴影边缘抖动）、`createDummyShadowTex` / `createShadowTarget` / `disposeShadowTarget`（核心 WebGL2 `DEPTH_COMPONENT24` + `COMPARE_REF_TO_TEXTURE` 硬件深度比较）。
+   - 新增深度专用着色器 `SHADOW_VS` / `SHADOW_FS`（复用布料蒙皮 `clothSkin` 与树木风摆 `windGLSL`）及共享阴影采样片段 `shadowSample`（5-tap 旋转交叉 PCF + 硬件双线性比较，注入 `MESH_FS` 与 `GROUND_FS`，且保持 `tests/map-terrain.test.mjs` 对 `GROUND_FS` 字面 `uniform` 契约不变）。
+   - `dist/render3d.js` 在每帧场景渲染前执行 `_renderShadowPass`（仅高/中档）：投射视锥内静态建筑/墙体/树木块（跳过细草簇 `tuftChunks`）、可见单位及阴影视锥内临近塔/水晶（隐藏/隐身单位不投射，且只读复用英雄姿态与布料调色板，不重复步进 Verlet 布料与挂点状态）。
+   - 分档策略：`high` 档 1024×1024 + 5-tap PCF（`shadowStrength = 0.44`）；`medium` 档 512×512 硬件比较（`shadowStrength = 0.38`）；`low` 档或 FBO 创建失败时跳过阴影 Pass 并自动回退至原有 blob 地面影（`useBlobFallback`）。`HeroStage` 与 `PortraitStage` 绑定 1×1 空深度贴图且 `uShadowStrength = 0`，零视觉回归。
+2. **轻量 Bloom 后处理（GAP-189，`dist/glkit.js` + `dist/render3d.js`）**
+   - `dist/glkit.js` 新增零 VBO 全屏三角形 `POST_VS` 与三阶段 1/4 分辨率 bloom 着色器：`BLOOM_EXTRACT_FS`（4-tap 降采样 + `mix(lum, peak, 0.55)` 软膝阈值提取，兼顾晶石/蓝紫金技能光效而不泛白草地与石板）、`BLOOM_BLUR_FS`（线性采样 5-tap 可分离 9-tap 高斯模糊，两轮 H/V ping-pong）、`BLOOM_COMPOSITE_FS`（高光护肩叠加回默认帧缓冲）。
+   - `dist/render3d.js` 通过 `createPostTarget` 创建按需复用的离屏目标（支持核心 WebGL2 MSAA renderbuffer + `blitFramebuffer` 解析，降级时自动回退单采样 FBO）。
+   - 分档策略：仅 `high` 档启用（`bloomScale = 0.25`、`bloomThreshold = 0.76`、`bloomIntensity = 0.48`）；`medium` 与 `low` 档关闭并直出默认帧缓冲（零离屏 FBO 与后处理开销）。2D overlay（血条/飘字）仍在后处理之后叠加，保持文字锐利。
+3. **FPS 分级只读接线与 `app.js` 接线缺口**
+   - `dist/render3d.js` 导出 `RENDER_TIERS`、`fpsToTier`、`readFpsTierFromDom`、`createFpsTierState`、`stepFpsTierState`、`resolveRenderProfile`，并在 `Renderer3D` 提供 `setPostOptions({ shadows, bloom, autoFpsTier })`、`renderProfile` 只读属性及 `stats.{shadow, shadowSize, blobFallback, bloom, renderTier}`。
+   - **只读接线机制**：每帧先读取 `options.quality`，若外部传入 `options.fpsTier` / `options.fps` 则即时按 `min(quality, fpsTier)` 保守取低档；否则在实时帧（`dt > 0`）只读检查 `app.js` 维护的 `#fps` DOM 类名（`is-low` / `is-mid`）与文案，配合滞回滤波（2s 预热保护冻结测试/首帧加载、持续 2s 降档、持续 4s 升档），且永不越过用户手动低档设置向上提档。
+   - **`app.js` 接线缺口（遵循纪律未改 `dist/app.js`）**：
+     1. `dist/app.js` 的 `frame()` 在本地计算 `fps` 与 `fpsClass(fps)` 后仅写入 `#fps` DOM，未将 `fps` 或 `fpsTier` 作为字段传入 `renderer.draw(world, options)`，也未在 `window.__starfall` 暴露当前 `fps`；
+     2. 设置面板（`dist/app.js` + `dist/index.html`）当前仅提供统一画质下拉（`high` / `medium` / `low`），尚无独立的阴影/泛光开关 UI 项，待后续 `app.js` 侧按需透传 `options.fps` / `options.shadows` / `options.bloom` 即可无缝直连。
+
+### 截图对比（落盘 `docs/shots/`，1280×720，Mesa OpenGL ES 3.2 实机渲染）
+| 场景 | 开（high：1024 PCF 阴影 + Bloom） | 关（回退 Blob 影 + 无 Bloom） | 像素差异统计（ON vs OFF） |
+|---|---|---|---|
+| 泉水出生广场（英雄/蓝方水晶/高台/石板） | `docs/shots/r109-spawn-on.png` | `docs/shots/r109-spawn-off.png` | `mean=2.904`, `bad(>40)=1.02%`, `shadowed=3.04%`, `bloomed=2.92%`, `glErr=0` |
+| 中路一塔 + 英雄 + 小兵（塔/英雄/兵方向影 + 塔晶泛光） | `docs/shots/r109-tower-on.png` | `docs/shots/r109-tower-off.png` | `mean=2.064`, `bad(>40)=0.70%`, `shadowed=4.65%`, `bloomed=1.54%`, `glErr=0` |
+| 河道王昭君技能施法（技能光效泛光 + 树木/墙体阴影） | `docs/shots/r109-fight-on.png` | `docs/shots/r109-fight-off.png` | `mean=1.969`, `bad(>40)=0.70%`, `shadowed=4.81%`, `bloomed=1.36%`, `glErr=0` |
+
+### 本地验证结果
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查退出码 0）。
+- Mesa OpenGL ES 3.2 着色器编译与链接验证：全部 9 套管线（`mesh`、`shadow`、`outline`、`ground`、`cloud`、`fx`、`bloomExtract`、`bloomBlur`、`bloomComposite`）编译链接通过，三组场景与 `high`/`medium`/`low`/`fps<30` 档位切换实测 `glGetError() === 0`。
+- 面数预算核验：`Renderer3D.this.triangles = 81732`（无 Blender 资产回退 `89049`），较基线零新增，严格满足 `<= 90000`。
+- 定点单文件测试（Node v18.19.1）：
+  - `node --test tests/render-shadow-bloom.test.mjs tests/render3d.test.mjs tests/render-attach-prewarm.test.mjs tests/render-pose.test.mjs tests/render-xray-decal.test.mjs tests/render-ring-float.test.mjs tests/env-fx.test.mjs tests/map-terrain.test.mjs tests/blender-assets.test.mjs`：**100/100 通过**（0 失败，0 跳过）。
+  - `node --test tests/hud-fps-shopbar.test.mjs tests/camera-align.test.mjs`：**11/11 通过**（0 失败，0 跳过）。
+- 留待 CI 项：全量套件、`visual-scenes` / `visual-ui`、`character-*` 及帧耗探针均按简报留交 CI 验证；未改动 `dist/app.js`，未操作 Git。
+
+### 改动文件清单
+- `dist/glkit.js`
+- `dist/render3d.js`
+- `tests/render-shadow-bloom.test.mjs`
+- `docs/shots/r109-spawn-on.png`、`docs/shots/r109-spawn-off.png`
+- `docs/shots/r109-tower-on.png`、`docs/shots/r109-tower-off.png`
+- `docs/shots/r109-fight-on.png`、`docs/shots/r109-fight-off.png`
+- `HANDOVER.md`
+- `REPORT.md`
+
+DONE

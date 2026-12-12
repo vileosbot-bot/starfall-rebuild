@@ -82,6 +82,13 @@ export const M = {
     const f = 1 / Math.tan(fovy / 2), m = new Float32Array(16);
     m[0] = f / aspect; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m;
   },
+  ortho(l, r, b, t, n, f, m = new Float32Array(16)) {
+    m.fill(0);
+    const rl = 1 / (r - l), tb = 1 / (t - b), fn = 1 / (f - n);
+    m[0] = 2 * rl; m[5] = 2 * tb; m[10] = -2 * fn;
+    m[12] = -(r + l) * rl; m[13] = -(t + b) * tb; m[14] = -(f + n) * fn; m[15] = 1;
+    return m;
+  },
   lookAt(e, t, up = [0, 1, 0], m = new Float32Array(16)) {
     let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2]; const zl = Math.hypot(zx, zy, zz); zx /= zl; zy /= zl; zz /= zl;
     let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx; const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
@@ -367,6 +374,146 @@ export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
   return t;
 }
 
+// Directional sun vector matching MESH_FS (GAP-186 real-time shadow map).
+const _sunLen = Math.hypot(-0.42, 0.80, 0.43);
+export const SUN_DIR = Object.freeze([-0.42 / _sunLen, 0.80 / _sunLen, 0.43 / _sunLen]);
+
+const _shView = new Float32Array(16), _shProj = new Float32Array(16);
+/** Texel-snapped orthographic directional-light view-projection matrix centered on (cx, 0, cz). */
+export function computeShadowVP(cx, cz, halfExtent = 26, mapSize = 1024, lightDir = SUN_DIR, out = new Float32Array(16)) {
+  const dist = 50;
+  const eye = [cx + lightDir[0] * dist, lightDir[1] * dist, cz + lightDir[2] * dist];
+  M.lookAt(eye, [cx, 0, cz], [0, 1, 0], _shView);
+  const texel = (2 * halfExtent) / Math.max(1, mapSize);
+  const dx = _shView[12] - Math.round(_shView[12] / texel) * texel;
+  const dy = _shView[13] - Math.round(_shView[13] / texel) * texel;
+  M.ortho(-halfExtent + dx, halfExtent + dx, -halfExtent + dy, halfExtent + dy, 4, 98, _shProj);
+  return M.mul(_shProj, _shView, out);
+}
+
+export function createDummyShadowTex(gl) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  gl.clearDepth(1.0); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(fbo);
+  return t;
+}
+
+export function createShadowTarget(gl, size) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); return null; }
+  return { fbo, tex, size };
+}
+
+export function disposeShadowTarget(gl, target) {
+  if (!target) return;
+  if (target.fbo) gl.deleteFramebuffer(target.fbo);
+  if (target.tex) gl.deleteTexture(target.tex);
+}
+
+function makeColorFbo(gl, w, h, withDepth = false) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  let depth = null;
+  if (withDepth) {
+    depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+  }
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) {
+    gl.deleteFramebuffer(fbo); gl.deleteTexture(tex);
+    if (depth) gl.deleteRenderbuffer(depth);
+    return null;
+  }
+  return { fbo, tex, depth, w, h };
+}
+
+export function createPostTarget(gl, width, height, { antialias = true, bloomScale = 0.25 } = {}) {
+  const w = Math.max(2, width | 0), h = Math.max(2, height | 0);
+  const bw = Math.max(2, Math.round(w * bloomScale)), bh = Math.max(2, Math.round(h * bloomScale));
+  let msaa = null;
+  const maxSamples = antialias ? (gl.getParameter(gl.MAX_SAMPLES) || 0) : 0;
+  const samples = Math.min(4, maxSamples);
+  if (samples >= 2) {
+    const fbo = gl.createFramebuffer();
+    const color = gl.createRenderbuffer();
+    const depth = gl.createRenderbuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+      msaa = { fbo, color, depth, samples };
+    } else {
+      gl.deleteFramebuffer(fbo); gl.deleteRenderbuffer(color); gl.deleteRenderbuffer(depth);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  const scene = makeColorFbo(gl, w, h, !msaa);
+  const bloomA = makeColorFbo(gl, bw, bh, false);
+  const bloomB = makeColorFbo(gl, bw, bh, false);
+  if (!scene || !bloomA || !bloomB) {
+    disposePostTarget(gl, { msaa, scene, bloomA, bloomB });
+    return null;
+  }
+  return { w, h, bw, bh, bloomScale, msaa, scene, bloomA, bloomB };
+}
+
+export function disposePostTarget(gl, target) {
+  if (!target) return;
+  if (target.msaa) {
+    gl.deleteFramebuffer(target.msaa.fbo);
+    gl.deleteRenderbuffer(target.msaa.color);
+    gl.deleteRenderbuffer(target.msaa.depth);
+  }
+  for (const k of ['scene', 'bloomA', 'bloomB']) {
+    const p = target[k]; if (!p) continue;
+    if (p.fbo) gl.deleteFramebuffer(p.fbo);
+    if (p.tex) gl.deleteTexture(p.tex);
+    if (p.depth) gl.deleteRenderbuffer(p.depth);
+  }
+}
+
 // ---- shaders ---------------------------------------------------------------
 // Zero is the rigid joint. Positive weights interpolate adjacent cloth links.
 const clothSkin = `
@@ -389,21 +536,68 @@ export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
 }
 const waveGLSL = ([speed, dx, dz, amplitude]) =>
   `${amplitude} * sin(t * ${speed} + dot(p, vec2(${dx}, ${dz})))`;
-export const MESH_VS = `#version 300 es
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
-uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
-${clothSkin}
+const windGLSL = `
 uniform float uWind;
 vec2 windOffset(vec2 p, float t) {
   float gust = ${waveGLSL(gust)};
   float flutter = ${waveGLSL(flutter)};
   float lateral = ${waveGLSL(crossWind)};
   return vec2(gust + flutter, lateral);
-}
+}`;
+export const MESH_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
+uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
+${clothSkin}
+${windGLSL}
 void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
   if (uWind > 0.0 && aCol.a > 2.0)
     w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
   vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+// Depth-only shadow caster pass (GAP-186): shares cloth skinning and wind bend with MESH_VS.
+export const SHADOW_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol;
+uniform float uTime; uniform mat4 uLightVP, uM;
+${clothSkin}
+${windGLSL}
+void main(){
+  mat4 posed = posedMatrix();
+  vec4 w = posed * vec4(aPos, 1.0);
+  if (uWind > 0.0 && aCol.a > 2.0)
+    w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
+  gl_Position = uLightVP * w;
+}`;
+export const SHADOW_FS = `#version 300 es
+precision mediump float;
+void main(){}`;
+// GAP-186: directional shadow map sampling with optional 5-tap hardware-PCF filter.
+const shadowSample = `
+uniform highp sampler2DShadow uShadowMap;
+uniform highp mat4 uLightVP;
+uniform highp float uShadowStrength;
+uniform highp vec2 uShadowTexel;
+uniform int uShadowPcf;
+float sampleShadowOcc(vec3 worldPos, float ndl) {
+  if (uShadowStrength <= 0.001) return 0.0;
+  highp vec4 lp = uLightVP * vec4(worldPos, 1.0);
+  highp vec3 sc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (sc.x <= 0.01 || sc.x >= 0.99 || sc.y <= 0.01 || sc.y >= 0.99 || sc.z <= 0.0 || sc.z >= 1.0) return 0.0;
+  highp float bias = max(0.0010, 0.0026 * (1.0 - clamp(ndl, 0.0, 1.0)));
+  highp float refZ = sc.z - bias;
+  float vis = 1.0;
+  if (uShadowPcf > 0) {
+    highp vec2 t = uShadowTexel;
+    vis = texture(uShadowMap, vec3(sc.xy, refZ)) * 0.36
+        + texture(uShadowMap, vec3(sc.xy + vec2( t.x,  t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2(-t.x,  t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2( t.x, -t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2(-t.x, -t.y), refZ)) * 0.16;
+  } else {
+    vis = texture(uShadowMap, vec3(sc.xy, refZ));
+  }
+  float edge = min(min(sc.x, 1.0 - sc.x), min(sc.y, 1.0 - sc.y));
+  float fade = smoothstep(0.01, 0.08, edge);
+  return (1.0 - vis) * uShadowStrength * fade;
+}`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
 const finishColor = `
 uniform vec2 uViewport;
@@ -420,6 +614,7 @@ in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL;
 uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye;
 uniform vec3 uTeamCol; uniform float uTeamMix; uniform float uFlash;
 out vec4 o;
+${shadowSample}
 ${finishColor}
 void main(){
   vec3 albedo = mix(vC.rgb, uTeamCol, clamp(vMat.y * uTeamMix, 0.0, 1.0)) * uTint.rgb;
@@ -447,13 +642,15 @@ void main(){
   }
   float cel = smoothstep(-0.08, celSoft, d) * 0.72 + smoothstep(0.32, 0.78, d) * 0.28;
   float lit = mix(clamp(d * .5 + .5, 0., 1.), cel, celWeight);
-  vec3 light = .45 * shCol + lit * .68 * vec3(1.05, .96, .82);
+  float shOcc = sampleShadowOcc(vW + n * 0.04, max(d, 0.0));
+  float sunVis = 1.0 - shOcc;
+  vec3 light = .45 * shCol + lit * sunVis * .68 * vec3(1.05, .96, .82);
   vec3 shaded = albedo * light * grain * clamp(vMat.w, 0.4, 1.0);
   float ndh = max(dot(n, normalize(v + L)), 0.0);
   float legacySpec = max(-vC.a, 0.0);
   float specAmt = max(specStr, legacySpec);
   float specP = legacySpec > specStr ? 48.0 : specPow;
-  float spec = pow(ndh, specP) * specAmt * (0.25 + 0.75 * lit);
+  float spec = pow(ndh, specP) * specAmt * (0.25 + 0.75 * lit) * sunVis;
   vec3 specCol = mix(vec3(1.0, .96, .85), albedo * 1.25, specTint);
   shaded += spec * specCol;
   float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rimPow);
@@ -564,6 +761,7 @@ in vec2 vW; uniform sampler2D uMaskA, uMaskB, uNoise, uStone; uniform float uTim
 uniform vec3 uEye;
 uniform float uCloudShadow;
 ${cloudUV}
+${shadowSample}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -653,6 +851,8 @@ void main(){
     col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
   if (uCloudShadow > 0.) col *= 1. - uCloudShadow * smoothstep(.42, .86, texture(uNoise, cloudUV(vW)).r);
+  float shOcc = sampleShadowOcc(vec3(vW.x, 0.0, vW.y), 0.80);
+  if (shOcc > 0.0) col *= 1.0 - shOcc * vec3(1.08, 1.00, 0.86);
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);
@@ -709,3 +909,60 @@ export const FX_FS = `#version 300 es
 precision mediump float;
 in vec2 vUV; in vec4 vC; uniform sampler2D uTex; out vec4 o;
 void main(){ vec4 t = texture(uTex, vUV); o = vec4(t.rgb * vC.rgb, t.a * vC.a); }`;
+
+// Fullscreen triangle vertex shader and lightweight quarter-res bloom shaders (GAP-189).
+export const POST_VS = `#version 300 es
+out vec2 vUV;
+void main() {
+  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  vUV = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+export const BLOOM_EXTRACT_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uScene;
+uniform vec2 uTexel;
+uniform float uThreshold;
+out vec4 o;
+void main() {
+  vec2 h = uTexel * 0.5;
+  vec3 c = (texture(uScene, vUV + vec2(-h.x, -h.y)).rgb
+          + texture(uScene, vUV + vec2( h.x, -h.y)).rgb
+          + texture(uScene, vUV + vec2(-h.x,  h.y)).rgb
+          + texture(uScene, vUV + vec2( h.x,  h.y)).rgb) * 0.25;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float peak = max(c.r, max(c.g, c.b));
+  float br = mix(lum, peak, 0.55);
+  float knee = max(uThreshold * 0.18, 0.01);
+  float soft = clamp(br - uThreshold + knee, 0.0, 2.0 * knee);
+  soft = (soft * soft) / (4.0 * knee);
+  float contrib = max(br - uThreshold, soft) / max(br, 1e-4);
+  o = vec4(max(c * contrib, vec3(0.0)), 1.0);
+}`;
+export const BLOOM_BLUR_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform vec2 uStep;
+out vec4 o;
+void main() {
+  vec3 sum = texture(uTex, vUV).rgb * 0.227027;
+  sum += (texture(uTex, vUV + uStep * 1.384615).rgb + texture(uTex, vUV - uStep * 1.384615).rgb) * 0.316216;
+  sum += (texture(uTex, vUV + uStep * 3.230769).rgb + texture(uTex, vUV - uStep * 3.230769).rgb) * 0.070270;
+  o = vec4(sum, 1.0);
+}`;
+export const BLOOM_COMPOSITE_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uIntensity;
+out vec4 o;
+void main() {
+  vec3 scene = texture(uScene, vUV).rgb;
+  vec3 bloom = texture(uBloom, vUV).rgb * uIntensity;
+  vec3 col = scene + bloom * (1.0 - scene * 0.35);
+  col = col / (1.0 + max(col - 0.92, vec3(0.0)) * 0.45);
+  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
