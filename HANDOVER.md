@@ -275,3 +275,10 @@ npm run check 通过。Node 24 + 本地 Chromium 串行跑完 vfx，16/16 通过
 4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
 
 DONE
+## r84 返工 02
+- 已同步 origin/main，唯一冲突 REPORT.md 保留双方。
+- grep 核实 Geo.tri、M.trs、MAP.lanes、河宽和裁剪逻辑。WebGL 实测接线前 89,049 面，已拍两张 before。
+- 已加入固定机位 Cycles 批渲染、清单导出和 bake 前九处实例，启动实机复核。
+- 八张预览与两份清单已核对。两机位接线后均为 89,775，截图已保存。打包成功，grep 核对 17 处 $$。hud.css:802 既有括号警告留界面路处理。
+- npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
+- REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。

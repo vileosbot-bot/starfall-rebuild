@@ -1,0 +1,22 @@
+{
+  "name": "riverBank",
+  "objects": 1,
+  "triangles": 76,
+  "materials": 1,
+  "dimensionsXYZ": [
+    6.0,
+    0.6606,
+    2.35
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 6,
+  "instanceTriangles": 456,
+  "scenery": {
+    "baseline": 89049,
+    "added": 726,
+    "total": 89775,
+    "budget": 90000
+  }
+}

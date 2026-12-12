@@ -43,13 +43,18 @@ const linkTags =
   '  <link rel="stylesheet" href="./hud.css">';
 if (!html.includes(linkTags)) throw new Error('link tags not found in dist/index.html');
 
+const assetTag = '  <script src="./blender-assets.js"></script>';
+const assets = fs.readFileSync(path.join(repo, 'dist/blender-assets.js'), 'utf8');
+if (!html.includes(assetTag)) throw new Error('Blender asset tag missing');
 const scriptTag = '  <script type="module" src="./app.js"></script>';
 if (!html.includes(scriptTag)) throw new Error('script tag not found in dist/index.html');
 const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
 
 // Replacement functions on purpose: the bundle contains "$$" (querySelectorAll
 // helper) and a plain-string replacement would collapse it to "$".
-const output = html.replace(linkTags, () => styleBlock).replace(scriptTag, () => scriptBlock);
+const output = html.replace(linkTags, () => styleBlock)
+  .replace(assetTag, () => `  <script>${assets}</script>`)
+  .replace(scriptTag, () => scriptBlock);
 if (!output.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');
 }
