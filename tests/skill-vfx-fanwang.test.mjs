@@ -422,6 +422,9 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
               s1Mid = !!wv && wv.x > x0 && wv.x < wv.toX;
             }
           }
+          // All three hits are due at 0.08 + 6 / 26 s. Drawing alone leaves the frozen sim at t=0.
+          for (let i = 0; i < 7; i++) w.step(.05);
+          r.draw(w, { quality: 'high', dt: .05 });
           const passiveBursts = r.vfx.stats.magePassiveBursts;
 
           // s2 empty target -> shrinking hoop + burst at 0.6s
