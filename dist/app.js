@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
+import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -331,6 +331,7 @@ function feedFace(hero,cls=''){
   const tone=hero.isPlayer?'me':hero.team===world.player.team?'ally':'enemy';
   return `<span class="feed-face ${tone}${cls?' '+cls:''}" title="${escape(hero.name)}">${portrait(hero.heroId)}</span>`;
 }
+let deathRingTotal=0;
 function buildFeedRow(e){
   const row=document.createElement('div');
   const killer=e.type==='kill'&&e.killerId!=null?world.getEntity(e.killerId):null;
@@ -343,7 +344,14 @@ function buildFeedRow(e){
     const assistHTML=assists.length?`<span class="feed-assists">${assists.map(h=>feedFace(h,'assist')).join('')}</span>`:'';
     row.innerHTML=`${feedFace(killer,'killer')}${assistHTML}<span class="feed-ico" aria-hidden="true">${iconSVG('sword',{size:15,color:'currentColor'})}</span><span class="feed-text">${escape(e.text)}</span>${feedFace(victim,'victim dead')}`;
   }else{
-    row.textContent=e.text;
+    const obj=feedObjectiveModel(e,world.player.team);
+    if(obj){
+      row.classList.add(`is-${obj.kind}`);
+      const deadIcon=obj.deadIcon?`<span class="feed-tower is-dead" aria-hidden="true">${iconSVG('tower',{size:15,color:'currentColor'})}</span>`:'';
+      row.innerHTML=`<span class="feed-text">${obj.side}</span><span class="feed-ico" aria-hidden="true">${iconSVG(obj.icon,{size:15,color:'currentColor'})}</span><span class="feed-text feed-obj-name">${escape(obj.name)}</span>${deadIcon}`;
+    }else{
+      row.textContent=e.text;
+    }
   }
   return row;
 }
@@ -744,11 +752,23 @@ function updateHUD(){
   $$('#team-strip .ts-mate').forEach(el=>{const m=world.getEntity(Number(el.dataset.mate));if(!m)return;el.classList.toggle('down',!m.alive);el.querySelector('b').style.width=`${clamp(m.hp/m.maxHp*100,0,100)}%`;el.querySelector('em').textContent=m.alive?'':Math.ceil(m.respawnTimer||0);});
   $('#channel').hidden=!(p.recallTimer>0);if(p.recallTimer>0)$('#channel b').style.width=`${(1-p.recallTimer/5)*100}%`;
   const dead=!p.alive&&!world.winner;
-  if(dead&&$('#respawn').hidden){const d=deathLines(world);$('#death-killer').textContent=d.killer;}
-  $('#respawn').hidden=!dead;if(dead)$('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
+  if(dead&&$('#respawn').hidden){
+    const d=deathLines(world,settings.autoBuy), assists=$('#death-assists');
+    $('#death-killer').textContent=d.killer;
+    $('#death-tip').textContent=d.tip;
+    assists.hidden=!d.assists.length;
+    assists.innerHTML=assists.hidden?'':'<span class="death-assists-label">助攻</span>'+d.assists.map(a=>world.getEntity(a.id)).filter(Boolean).map(h=>feedFace(h,'assist')).join('');
+    deathRingTotal=Math.max(1,p.respawnTimer||0);
+  }
+  $('#respawn').hidden=!dead;
+  if(dead){
+    deathRingTotal=Math.max(deathRingTotal,p.respawnTimer||0);
+    $('#death-ring').style.setProperty('--p',String(respawnRingProgress(p.respawnTimer||0,deathRingTotal)));
+    $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
+  }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
   if(modalType==='shop'&&Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
-  if(modalType==='scoreboard'&&world.time-lastBoard>.5){updateScoreboard();lastBoard=world.time;}
+  if(modalType==='scoreboard'&&world.time-lastBoard>.25){updateScoreboard();lastBoard=world.time;}
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
   for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<18){
     if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team);}
@@ -906,10 +926,23 @@ function renderShop(){
 function updateShopMoney(){if(modalType!=='shop'||!world)return;lastShopBalance=Math.floor(world.player.gold);$('#shop-balance').textContent=`◈ ${lastShopBalance}`;const item=getItem(shopItemId);if(!item)return;const price=itemPrice(item),boot=world.player.items.map(getItem).find(i=>i?.category==='boots'),sameBoot=item.category==='boots'&&!!boot&&(boot.id===item.id||item.tier===1),full=world.player.items.filter(Boolean).length>=6&&!(item.category==='boots'&&boot);$('#item-price').textContent=`◈ ${price}`;$('#buy-item').disabled=sameBoot||full||world.player.gold<price;$('#buy-item').textContent=sameBoot?'已装备鞋类':full?'装备栏已满':world.player.gold<price?`还差 ${Math.ceil(price-world.player.gold)}`:'购买装备';}
 $('#gold-chip').addEventListener('click',openShop);$('#shop-bag').addEventListener('click',openShop);
 
-function boardHTML(){
+function boardHTML(live=true){
   if(!world)return '';
   return ['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
-    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th>击杀 / 阵亡 / 助攻</th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>`<tr><td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span><span>${escape(h.name)}${h.isPlayer?' · 你':''}${!h.alive?' †':''}</span></td><td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td><td>${h.items.filter(Boolean).length}/6</td><td>${Math.floor(h.goldEarned||h.gold)}</td></tr>`).join('')}</tbody></table>`;
+    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th>击杀 / 阵亡 / 助攻</th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
+      const state=scoreboardRowState(h);
+      const slots=state.slots.map(id=>{
+        const item=id?getItem(id):null;
+        const label=item?escape(item.name):'空装备栏';
+        return `<span class="score-slot${item?'':' is-empty'}" title="${label}" aria-label="${label}">${item?iconSVG(item.id,{color:item.color||'#e1cf95'}):''}</span>`;
+      }).join('');
+      return `<tr class="${state.dead?'is-dead':''}">
+        <td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span><span class="score-name">${escape(h.name)}${h.isPlayer?' · 你':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
+        <td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td>
+        <td class="score-items" aria-label="装备 ${state.itemCount}/6"><span class="score-slots">${slots}</span></td>
+        <td>${Math.floor(h.goldEarned||h.gold)}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
   }).join('');
 }
 function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard','<div id="board-content"></div>',{title:'双方战况',wide:'scoreboard-modal'});updateScoreboard();}
@@ -920,7 +953,7 @@ function showResult(){
   $('#tutorial').hidden=true;
   if(settings.tutorial){settings.tutorial=false;saveSettings();}
   const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
-  showModal('result',`<div class="result-hero ${won?'':'defeat'}"><div class="result-symbol">✦</div><h2>${won?'胜利':'失败'}</h2><p>${won?'VICTORY':'DEFEAT'}</p></div><div class="result-stats"><div><strong>${p.kills} / ${p.deaths} / ${p.assists}</strong><small>击杀 / 阵亡 / 助攻</small></div><div><strong>${fmt(world.time)}</strong><small>对战时长</small></div><div><strong>${Math.floor(p.goldEarned||p.gold).toLocaleString()}</strong><small>累计金币</small></div><div><strong>${p.cs||0}</strong><small>补刀</small></div></div><p class="result-info">${won?'敌方水晶已被摧毁，星陨高原记住了你们的胜利。':'我方水晶被摧毁。调整出装与推进节奏，再战星陨高原。'}</p><details style="padding:0 20px 12px"><summary style="color:#b7c7dc;font-size:13px;cursor:pointer">查看完整战况</summary>${boardHTML()}</details>`,{wide:'result-modal',footer:'<button class="secondary" id="result-home">返回标题</button><button class="primary" id="result-replay">再来一局</button>'});
+  showModal('result',`<div class="result-hero ${won?'':'defeat'}"><div class="result-symbol">✦</div><h2>${won?'胜利':'失败'}</h2><p>${won?'VICTORY':'DEFEAT'}</p></div><div class="result-stats"><div><strong>${p.kills} / ${p.deaths} / ${p.assists}</strong><small>击杀 / 阵亡 / 助攻</small></div><div><strong>${fmt(world.time)}</strong><small>对战时长</small></div><div><strong>${Math.floor(p.goldEarned||p.gold).toLocaleString()}</strong><small>累计金币</small></div><div><strong>${p.cs||0}</strong><small>补刀</small></div></div><p class="result-info">${won?'敌方水晶已被摧毁，星陨高原记住了你们的胜利。':'我方水晶被摧毁。调整出装与推进节奏，再战星陨高原。'}</p><details style="padding:0 20px 12px"><summary style="color:#b7c7dc;font-size:13px;cursor:pointer">查看完整战况</summary>${boardHTML(false)}</details>`,{wide:'result-modal',footer:'<button class="secondary" id="result-home">返回标题</button><button class="primary" id="result-replay">再来一局</button>'});
   $('#result-home').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});$('#result-replay').addEventListener('click',()=>{closeModal();world=null;heroSelect();});
 }
 function scheduleResult(){
