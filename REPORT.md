@@ -620,5 +620,13 @@ grep 定位到 tests/ai-behavior.test.mjs 两项、tests/hud.test.mjs 一项，�
 3. 节奏局（1122，法师，30 Hz）全 AI 蓝胜 855.70 秒（14:15）→ 917.20 秒（15:17），挂机红胜 617.43 秒（10:17）→ 554.83 秒（9:14）。挂机比分 1:12 → 0:16，蓝方均掉 5 塔、红方均未掉塔。挂机缩短约 10%，仍在约十分钟量级。两模式前后均为败方水晶 0、胜方 19000。仅挂机下限从 600 调至 540 秒，较本次结果余 14.83 秒。全 AI 下限 600、共同上限 1200、胜方及水晶断言保留。窗口为回归标尺，未独立测量原版。
 
 npm run check 通过。分别运行 node --test，ai-behavior 33/33、hud 15/15、ai-jungle-support 14/14，零失败、零跳过。未跑全量，未操作 Git。
+## r78 GAP-373 状态特效（starfall-polish-r78-fx-20261212-01）
+1. grep 核实 dist/sim.js。无定身字段，root 仅预留。接入 stunTimer、slowTimer / _shieldSlowUntil（_spinUntil 免减速）、hasteTimer / 射手满层被动、recallTimer（5 秒）、_restore.ticksLeft、_towerFocus、_untargetableUntil、_unstoppableUntil 共八种。多塔标记取未过期最高层，不跨塔累加。
+
+2. dist/vfx.js 已接入 STATUS_VFX 和控制器逐帧同步。按单位及状态复用实例，状态结束、死亡、离场和世界重置时移除，不创建延迟任务。
+
+3. dist/render3d.js 在可见单位阴影绘制旁接入独立方法，复用插值坐标与现有图集，绘制绕头星、冰裂双贴花、加速拖线、收缩符文与光柱、恢复星光、塔层数、不可选中旋纹和霸体盾纹。
+
+4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
 
 DONE
