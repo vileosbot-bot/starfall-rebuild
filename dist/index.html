@@ -53,6 +53,14 @@
         <div class="team-strip" id="team-strip" aria-label="队友状态"></div>
         <div id="killfeed" class="killfeed" aria-live="polite"></div>
         <div id="announcement" class="announcement" aria-live="polite"></div>
+        <aside id="opening-tips" class="sf-hud__tips" aria-label="开局提示" hidden>
+          <ul>
+            <li><kbd>右键</kbd><span class="touch-tip">点地</span>移动</li>
+            <li><kbd>空格</kbd><span class="touch-tip">点敌人</span>普攻</li>
+            <li><span aria-hidden="true">⚑</span> 跟随<strong>小兵</strong>推塔</li>
+          </ul>
+          <button type="button" id="close-tips" aria-label="关闭开局提示">×</button>
+        </aside>
         <div id="tutorial" class="tutorial-pill" hidden><b id="tutorial-steps"></b><strong id="tutorial-title"></strong><span id="tutorial-text"></span><button id="tutorial-next">下一步</button><button id="close-tutorial">跳过引导</button></div>
         <div class="hero-card-hud" id="hero-card"><div class="hc-portrait"><span id="player-portrait"></span><b id="player-level">1</b><span id="passive-icon" class="hc-passive" title="">被</span></div><div class="hc-main"><div class="hc-stats"><strong id="player-name"></strong><span><span id="stat-offense-label">物攻</span> <b id="stat-ad">0</b></span><span>护甲 <b id="stat-armor">0</b></span><span>魔抗 <b id="stat-mr">0</b></span><span>移速 <b id="stat-speed">0</b></span></div><div class="hc-bar hp" id="health-bar"><i id="health-trail"></i><i id="health-fill"></i><i id="health-shield"></i><span id="health-text"></span></div><div class="hc-bar mp"><i id="mana-fill"></i><span id="mana-text"></span></div><div class="hc-xp" id="xp-bar"><i id="xp-fill"></i></div></div><div class="hc-side"><div class="inventory" id="inventory"></div><span class="hc-gold" aria-label="持有金币"><span>◈</span><b id="card-gold">50</b></span></div></div>
         <div class="buffs" id="buffs" aria-label="增益与减益状态"></div>

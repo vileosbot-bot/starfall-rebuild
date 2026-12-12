@@ -658,3 +658,35 @@
   .sf-hud__quick:not([hidden]){width:100%;grid-template-columns:1fr;justify-items:center;padding:3px 0}
   .sf-hud__quick svg{grid-row:auto;width:22px}
 }
+.settings-modal #tutorial-replay{flex:none;padding:5px 9px;border:1px solid #b69858;border-radius:6px;color:#f1cf7a;background:#192438;font-size:12px}
+.settings-modal #autobuy-note.is-warn{color:#ffb475}
+
+.sf-hud__tips{position:absolute;left:50%;bottom:calc(max(6px,env(safe-area-inset-bottom)) + 102px);transform:translateX(-50%);z-index:5;display:flex;align-items:center;padding:3px 4px 3px 14px;gap:8px;background:linear-gradient(105deg,#111e34ed,#081020e8);border:1px solid #809cc36b;border-radius:20px;color:#dae8ff;font-size:13px;white-space:nowrap;animation:tips-slide .2s ease-out}
+.sf-hud__tips ul{display:flex;align-items:center;gap:14px;list-style:none;padding:0;margin:0}
+.sf-hud__tips kbd{display:inline-block;padding:1px 5px;margin-right:4px;border:1px solid #6784a0;border-radius:4px;background:#1b334b;font:inherit}
+.sf-hud__tips strong,.sf-hud__tips li span{color:#f1cf7a}
+.sf-hud__tips.touch kbd,.sf-hud__tips:not(.touch) .touch-tip{display:none}
+.sf-hud__tips button{width:32px;height:32px;padding:0;background:transparent;border:0;color:#c8ddf6;font-size:20px}
+.sf-hud__tips.is-leaving{animation:tips-out .2s ease-in both}
+.sf-hud__tips.is-leaving button{pointer-events:none}
+@keyframes tips-out{to{opacity:0;transform:translate(-50%,8px)}}
+@keyframes tips-slide{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+@media(max-width:900px),(max-height:530px){
+  .sf-hud__tips{font-size:11px;padding:1px 2px 1px 8px;gap:2px}
+  .sf-hud__tips ul{gap:7px}
+  .sf-hud__tips kbd{padding:1px 2px;margin-right:2px}
+}
+@media(max-width:740px) and (orientation:landscape){
+  .sf-hud__tips li:nth-child(2){display:none}
+}
+@media(orientation:portrait){
+  .sf-hud__tips{bottom:calc(max(8px,env(safe-area-inset-bottom)) + clamp(245px,34dvh,305px))}
+}
+@media(prefers-reduced-motion:reduce){
+  .sf-hud__tips,.sf-hud__tips.is-leaving{animation:none}
+}
+
+.sf-hud__ripple{position:absolute;width:62px;height:32px;transform:translate(-50%,-50%);pointer-events:none}
+.sf-hud__ripple::before,.sf-hud__ripple::after{content:"";position:absolute;inset:0;border:2px solid var(--col);border-radius:50%;box-shadow:0 0 6px var(--col),inset 0 0 4px var(--col);animation:move-ring .5s ease-out both}
+.sf-hud__ripple::after{animation-delay:.1s}
+@keyframes move-ring{from{transform:scale(.2);opacity:1}to{transform:scale(1);opacity:0}}
