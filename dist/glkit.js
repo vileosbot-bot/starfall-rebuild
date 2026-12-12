@@ -481,7 +481,29 @@ void main(){
 export const GROUND_VS = `#version 300 es
 layout(location=0) in vec3 aPos; uniform mat4 uVP; out vec2 vW;
 void main(){ vW = aPos.xz; gl_Position = uVP * vec4(aPos, 1.0); }`;
-// Mask A: R lane stone, G river, B tall-grass floor. Mask B: R camp dirt, G base plaza, B map interior.
+// Approach tracks follow the gaps between the wall polygons. Mirror across both diagonals.
+export function campTerrain({ x, y, radius, side }) {
+  const r = rng(8201 + Math.round(radius * 100));
+  const count = Math.round(radius * 5);
+  const stones = Array.from({ length: count }, (_, i) => {
+    const angle = (i + .3 * r()) * TAU / count;
+    const d = radius + .22 + .2 * r();
+    return { x: x + Math.cos(angle)*d, y: y + Math.sin(angle)*d, angle, size: .23 + .19*r() };
+  });
+  const trail = [];
+  if (side !== 'neutral') {
+    const swap = Math.abs(y) > Math.abs(x), sign = Math.sign(swap ? y : x);
+    const major = Math.max(Math.abs(x), Math.abs(y));
+    const route = major < 30 ? [[16,0],[12,1],[8,0]]
+      : x*y < 0 ? [[32,-11],[28,-9],[23,-4],[20,0]]
+      : [[32,11],[28,9],[25,6],[20,0]];
+    trail.push({x,y});
+    for (const [u,v] of route) trail.push({x:sign*(swap?v:u),y:sign*(swap?u:v)});
+  }
+  return { stones, trail };
+}
+
+// Mask A: R lane stone, G river, B tall-grass floor. Mask B: R tracks / camp dirt / stones, G base plaza, B map interior.
 // Detail comes from two small tiling textures baked once on the CPU (noise + flagstones), so the
 // per-pixel cost is a handful of texture fetches: cheap on low-end phones and software GL alike.
 export const GROUND_FS = `#version 300 es
@@ -506,27 +528,49 @@ void main(){
   float leaf = texture(uNoise, vW / 1.7).b;
   col = mix(col, vec3(0.38, 0.58, 0.24), bush * smoothstep(0.62, 0.88, leaf) * 0.28);
   col *= 1.0 - bush * (1.0 - smoothstep(0.18, 0.38, leaf)) * 0.18;
-  float dirt = smoothstep(0.42, 0.58, b.r + wob * 0.6); col = mix(col, vec3(0.34, 0.23, 0.15) * (0.8 + 0.4 * n2), dirt);
+  float track = smoothstep(.07,.34,b.r+wob*.65) * (1.-bush);
+  col = mix(col,vec3(.49,.42,.26)*(.82+.32*n1),track*(.52+.28*n3));
+  float dirt = smoothstep(.45,.62,b.r+wob*.6);
+  col = mix(col,mix(vec3(.32,.22,.15),vec3(.52,.38,.23),n1)*(.84+.32*n2),dirt);
   float gravel = texture(uNoise, vW / 1.9 + vec2(0.19, 0.53)).a;
   col = mix(col, vec3(0.48, 0.42, 0.34), dirt * smoothstep(0.72, 0.90, gravel) * 0.35);
   col *= 1.0 - dirt * smoothstep(0.75, 0.92, texture(uNoise, vW / 5.1).r) * 0.12;
+  float rimRock = smoothstep(.72,.93,b.r+wob*.3);
+  col = mix(col,vec3(.58,.54,.43)*(.76+.42*n3),rimRock);
   // stone lanes and base plaza: irregular flagstones
-  float stone = max(smoothstep(0.44, 0.56, a.r + wob), smoothstep(0.45, 0.55, b.g + wob * 0.5));
-  float shoulder = smoothstep(.04,.46,a.r+wob);
+  float lane = a.r + wob + (leaf-.5)*.13;
+  float stone = max(smoothstep(.34,.66,lane), smoothstep(0.45, 0.55, b.g + wob * 0.5));
+  float shoulder = smoothstep(.09,.54,lane);
   col = mix(col, mix(vec3(.25,.18,.12),vec3(.31,.38,.21), smoothstep(.60,.78,n3))*(.86+.25*n2), shoulder);
   if (stone > 0.001) {
-    vec3 s = uDetail > 0 ? texture(uStone, vW / 13.0).rgb * (0.92 + 0.14 * n3) : vec3(0.68, 0.65, 0.58) * (0.9 + 0.2 * n2);
+    vec4 slab = uDetail > 0 ? texture(uStone, vW / 13.0) : vec4(.68,.65,.58,1.);
+    vec3 s = slab.rgb * (.92 + .14*n3);
     float seam = 1.0 - smoothstep(0.32, 0.48, dot(s, vec3(0.333)));
     s *= (1.0 - seam * 0.28) * (0.94 + 0.12 * texture(uNoise, vW / 1.4).b);
     s = mix(s, vec3(0.42, 0.50, 0.30), (1.0 - smoothstep(0.5, 0.75, max(a.r, b.g) + wob)) * 0.55); // mossy rim
+    // Transverse risers on the diagonal mid lane and the two axis-aligned outer lanes.
+    float road = a.r*(1.-b.g);
+    float axis = abs(vW.x)>abs(vW.y) ? vW.y : vW.x;
+    float run = abs(vW.x+vW.y)<7. ? (vW.x-vW.y)*.7071 : axis;
+    float joint = fract((run+.045*(n2-.5))/3.25+.5)-.5;
+    float lip = 1.-smoothstep(.008,.035,abs(joint-.043));
+    float riser = 1.-smoothstep(.012,.045,abs(joint));
+    s *= 1.+road*(lip*.16-riser*.32)*(.65+.35*n1);
+    float wear = (1.-slab.a)*(.35+.65*leaf);
+    float wet = a.g*(.25+.75*(1.-smoothstep(.6,1.,a.r)));
+    s = mix(s,vec3(.24,.32,.19),wear*(.16+.55*(1.-a.r))*road);
+    s = mix(s,s*vec3(.62,.83,.89)+vec3(.0,.035,.05),wet*road);
     col = mix(col, s, stone);
   }
   float bankDist = abs(vW.x-vW.y)*.7071;
-  float bank = (1.-smoothstep(4.4,5.1,bankDist+wob))*(1.-stone);
+  // Match the .86-wide water stroke in maskCanvases. Let silt and reeds break up the wet margin.
+  float shore = 4.558 - bankDist + wob + (n1-.5)*.24;
+  float bank = smoothstep(-1.05,-.08,shore)*(1.-stone);
+  col = mix(col,vec3(.54,.53,.34),bank*(.45+.35*gravel));
   col = mix(col, mix(col,vec3(.30,.24,.18),.42)*.75,bank);
-  float water = smoothstep(.18,.82,a.g+wob)*(1.-stone);
+  float water = smoothstep(.08,.92,a.g+wob+(n1-.5)*.24)*(1.-stone);
   if (water > .001) {
-    float depth = 1.-smoothstep(.6,4.55,bankDist+n2*.22);
+    float depth = smoothstep(.05,4.1,shore+(n1-.5)*.65);
     vec3 w = mix(vec3(.18,.50,.58),vec3(.08,.30,.48),depth);
     float along = dot(vW,vec2(.7071,.7071)), across = dot(vW,vec2(.7071,-.7071));
     float flow1 = texture(uNoise,vec2(across*.16,along*.045-uTime*.035)).r;
@@ -538,8 +582,13 @@ void main(){
     float wave = sin(along*3.1-uTime*1.7+n2*2.);
     float crossWave = sin(across*4.6+along*.8+n3*1.8-uTime*.8);
     w += vec3(.05,.075,.08)*smoothstep(.32,.92,wave*.55+crossWave*.45);
+    // Broken sky reflections stretch along the current. Caustics fade into the deep channel.
+    float crest = abs(flow1-.48+(flow2-.5)*.32);
+    float sky = (1.-smoothstep(.015,.095,crest))*smoothstep(.42,.78,flow2);
+    float caustic = 1.-smoothstep(.04,.20,abs(wave+crossWave*.72));
+    w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
+    w += vec3(.14,.19,.18)*sky + vec3(.08,.12,.09)*caustic*(1.-depth);
     col = mix(col,w,water);
-    float shore = 5.3-bankDist;
     float lap = .125+.125*sin(uTime*1.795+n2*5.+dot(vW,vec2(.23,.17)));
     float edgeW = .16+.30*n3+lap*.8;
     float foamEdge = 1.-smoothstep(edgeW*.45,edgeW,shore-.18);
@@ -577,12 +626,14 @@ export function stoneTexture(size = 512, cells = 8) {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const fx = x / size * cells, fy = y / size * cells, cx = Math.floor(fx), cy = Math.floor(fy); let d1 = 9, d2 = 9, best = null, bevelDir = 0;
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = p; bevelDir = clamp((dx + dy) * 1.5, -1, 1); } else if (d < d2) d2 = d; }
-    const edge = Math.sqrt(d2) - Math.sqrt(d1), grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 + .19 * bevelDir * (1 - smooth(.035, .27, edge));
+    // Periodic erosion pockets chip the bevel without breaking the tile at its borders.
+    const chips = Math.max(0, Math.sin(fx*TAU*3) * Math.cos(fy*TAU*4) - .55);
+    const edge = Math.sqrt(d2) - Math.sqrt(d1) - chips*.21, grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 + .19 * bevelDir * (1 - smooth(.035, .27, edge));
     const veinX = Math.abs(Math.sin((fx * 5.7 + Math.sin(fy * 3.2) * .24) * Math.PI * 2)), veinY = Math.abs(Math.sin((fy * 6.1 + Math.sin(fx * 2.7) * .22) * Math.PI * 2));
     const vein = 1 - smooth(.008, .075, Math.min(veinX, veinY)), pit = r() > .997 ? .76 : 1;
     const c = [lerp(.60, .77, tone), lerp(.57, .73, tone), lerp(.51, .65, tone)], o = (y * size + x) * 4;
     for (let k = 0; k < 3; k++) data[o + k] = Math.round(255 * lerp([.40, .39, .35][k], c[k] * speck * bevel * (1 - vein * .045) * pit, grout));
-    data[o + 3] = 255;
+    data[o + 3] = Math.round(255 * smooth(.04,.23,edge)); // intact face coverage
   }
   return { data, size };
 }
