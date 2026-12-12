@@ -451,5 +451,12 @@ DONE
 5. 新增 tests/hud-skill-state.test.mjs，读取真实 HTML 并在最小 DOM 替身上运行 updateHUD 技能段，覆盖点亮与重置、蓝量边界、眩晕和状态叠加。旧测未改。
 6. npm run check 通过。
 7. node --test tests/hud-skill-state.test.mjs tests/hud.test.mjs 两个文件均通过，失败 0，跳过 0。全量留 CI，未做浏览器视觉验证。未改 GAP-161、sim.js 或旧测，未操作 Git。
+## r69 音频 · starfall-polish-r69-audio-20261212-01
+1. 已读 play、_tone、_noise 和 world.effects 调用点。现有音频没有分音效 range 表，沿用原门限 18 作为默认听距，允许显式指定 range。cast 的 fx.range 是技能施法距离，不作为音效听距。
+2. dist/audio.js 导出 locate，静音判定早于冷却和 duck。每次定位播放的合成音、敌方变体和噪声共用增益、远距低通和可降级声像链。无位置播放沿用原总线。
+3. dist/app.js 仅调整 world.effects 声音调用。即时音效用事件坐标，延迟命中优先使用落点并在播放时读取同一玩家位置，移除 <18 二值判断。
+4. 新增 tests/audio-spatial.test.mjs，覆盖三项公式、静音与冷却、节点连线、声像降级及无位置直通。旧测未改。
+5. npm run check 通过。
+6. node --test tests/audio-spatial.test.mjs tests/audio-music.test.mjs tests/audio-variant.test.mjs 三个文件均通过，失败 0，跳过 0。全量留 CI。未操作 Git。
 
 DONE

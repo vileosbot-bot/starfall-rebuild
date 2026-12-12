@@ -822,22 +822,32 @@ function updateHUD(){
   }
   if(modalType==='scoreboard'&&world.time-lastBoard>.25){updateScoreboard();lastBoard=world.time;}
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
-  for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<18){
-    if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team);}
-    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){audio.play(skillSoundName(fx.heroId,fx.slot),fx.team);if(fx.heroId==='tank'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',fx.team);},650);if(fx.heroId==='assassin'&&fx.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_ult_strike',fx.team);},350);}
-    else if(fx.vfx==='tank_s1_impact')audio.play('fx_tank_s1_impact',fx.team);
-    else if(fx.vfx==='tank_shield_break')audio.play('fx_tank_shield_break',fx.team);
-    else if(fx.vfx==='mage_passive_burst')audio.play('fx_mage_passive_burst',fx.team);
-    else if(fx.vfx==='mage_s2_burst')audio.play('fx_mage_s2_burst',fx.team);
-    else if(fx.vfx==='mage_ult_wave')audio.play('fx_mage_ult_meteor',fx.team);
-    else if(fx.vfx==='marksman_s1_arrow'&&fx.stoppedOnHero)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_marksman_s1_hit',fx.team);},Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
-    else if(fx.vfx==='marksman_s2_land')audio.play('fx_marksman_s2_land',fx.team);
-    else if(fx.vfx==='marksman_ult_wave')audio.play('fx_marksman_ult_tick',fx.team);
-    else if(fx.vfx==='assassin_s2_dagger'&&fx.hitTarget)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_s2_hit',fx.team);},Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
-    else if(fx.vfx==='fighter_ult_tick')audio.play('fx_fighter_ult_tick',fx.team);
+  for(const fx of world.effects){
+    if(fx.id<=lastSoundEffect)continue;
+    lastSoundEffect=fx.id;
+    const playImpact=(name,delay)=>{
+      const point={x:fx.toX??fx.x,y:fx.toY??fx.y};
+      setTimeout(()=>{if(world?.player===p&&screen==='battle')audio.play(name,fx.team,point,p);},delay);
+    };
+    if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team,fx,p);}
+    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){
+      audio.play(skillSoundName(fx.heroId,fx.slot),fx.team,fx,p);
+      if(fx.heroId==='tank'&&fx.slot===2)playImpact('fx_tank_ult_land',650);
+      if(fx.heroId==='assassin'&&fx.slot===2)playImpact('fx_assassin_ult_strike',350);
+    }
+    else if(fx.vfx==='tank_s1_impact')audio.play('fx_tank_s1_impact',fx.team,fx,p);
+    else if(fx.vfx==='tank_shield_break')audio.play('fx_tank_shield_break',fx.team,fx,p);
+    else if(fx.vfx==='mage_passive_burst')audio.play('fx_mage_passive_burst',fx.team,fx,p);
+    else if(fx.vfx==='mage_s2_burst')audio.play('fx_mage_s2_burst',fx.team,fx,p);
+    else if(fx.vfx==='mage_ult_wave')audio.play('fx_mage_ult_meteor',fx.team,fx,p);
+    else if(fx.vfx==='marksman_s1_arrow'&&fx.stoppedOnHero)playImpact('fx_marksman_s1_hit',Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
+    else if(fx.vfx==='marksman_s2_land')audio.play('fx_marksman_s2_land',fx.team,fx,p);
+    else if(fx.vfx==='marksman_ult_wave')audio.play('fx_marksman_ult_tick',fx.team,fx,p);
+    else if(fx.vfx==='assassin_s2_dagger'&&fx.hitTarget)playImpact('fx_assassin_s2_hit',Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
+    else if(fx.vfx==='fighter_ult_tick')audio.play('fx_fighter_ult_tick',fx.team,fx,p);
     else if(fx.vfx==='fighter_s1_slash'||fx.vfx==='assassin_ult_strike'){}
-    else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team);
-  }}
+    else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
+  }
   let pendingBanner=null,recentKill=null,pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
