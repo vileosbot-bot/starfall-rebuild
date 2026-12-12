@@ -2369,6 +2369,36 @@ export class Renderer3D extends GLBase {
         const block=chunk(chunks,x,z); block.geo.color('#736757').cyl(.24,.17,.22,5,x,0,z); grow(block,x,z,.3);
       }
     }
+    // Bake the vertex-coloured pieces into the same culling cells as the terrain props.
+    if (globalThis.BlenderAssets) {
+      const steps = globalThis.BlenderAssets.load('laneSteps');
+      const bank = globalThis.BlenderAssets.load('riverBank');
+      const place = (data, x, z, yaw, radius) => {
+        const cell = chunk(chunks, x, z);
+        const geo = cell.geo.resetStyle().at(M.trs(x, 0, z, yaw));
+        const triple = i => data.subarray(i, i + 3);
+        for (let i = 0; i < data.length; i += 3 * VERTEX_STRIDE) {
+          const j = i + VERTEX_STRIDE, k = j + VERTEX_STRIDE;
+          geo.tri(triple(i), triple(j), triple(k),
+            triple(i + 3), triple(j + 3), triple(k + 3),
+            triple(i + 6), triple(j + 6), triple(k + 6));
+        }
+        geo.at(null);
+        grow(cell, x, z, radius);
+      };
+      place(steps, MAP.lanes.top[0].x, -35, 0, 4.1);
+      place(steps, -5, 5, -Math.PI / 4, 4.1);
+      place(steps, 35, MAP.lanes.bot[0].y, -Math.PI / 2, 4.1);
+      // Mirror two 18-unit runs along the diagonal. Local +Z faces the water.
+      const shore = MAP.riverWidth * .86 / 2;
+      for (const side of [-1, 1]) {
+        for (const along of [9, 15, 21]) {
+          const x = side * (shore - along) * Math.SQRT1_2;
+          const z = side * (-shore - along) * Math.SQRT1_2;
+          place(bank, x, z, side > 0 ? -Math.PI / 4 : 3 * Math.PI / 4, 3.3);
+        }
+      }
+    }
     const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
     this.chunks = bake(chunks); this.tuftChunks = bake(tufts); this.decals = mesh(this.gl, decal);
     this.triangles = [...chunks.values(), ...tufts.values()].reduce((n, c) => n + c.geo.count / 3, 0);

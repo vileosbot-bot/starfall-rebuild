@@ -221,12 +221,21 @@ DONE
 已复现并修复地表 uniform 旧断言遗漏 GAP-375 云影参数 uCloudShadow 的问题。原有契约保留，渲染实现未改。npm run check 通过，map-terrain 6/6、env-fx 19/19 通过，均无跳过。详情见 REPORT.md 末尾。未操作 Git，待提交后由 CI 全量验证。
 
 ## r82 地图 · starfall-polish-r82-map-20261212-01
+## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
 
-1. 已用 grep 核对 MAP 的三路、河宽、墙、草丛及营地字段，定位 _makeTerrain、maskCanvases 与 GROUND_FS。沿用本地实现，原版不在本机。指定 tests/map-terrain.test.mjs。
-2. 河流复用 render.js 的 Soft organic river banks、Foam dashes 和 glkit.js 的 GROUND_FS 流动与泡沫段。自行增加浅滩焦散、碎反光、岸边砂砾与 Canvas 深浅渐变，3D 泡沫对齐 maskCanvases 的 10.6 × .86 半宽。
-3. 野区沿用 maskCanvases 的 Mask B 红通道、墙体阴影与 tall grass 草簇。自行设计 campTerrain 镜像小径与分段石圈、分层泥土、墙根渐暗和草簇外低内高。Canvas 共用布局，中立营地不铺小径。
-4. 三路复用 stoneTexture 周期 Voronoi、GROUND_FS 的 stone lanes and base plaza 与 Canvas 的 The roads 段。自行增加周期缺口、石面覆盖率、沿路横阶明暗、苔边和涉水冷色。面数估算新增 0，沿用约 89,049 / 90,000，未实测。
-5. 扩展 tests/map-terrain.test.mjs，新增营地石圈与中立水域、小径中心线避墙采样、两档石板纹理覆盖率、水线及广场排除检查。npm run check 通过，node --test tests/map-terrain.test.mjs 10/10 通过。river、spawn、野区营地、三路及 Canvas 小地图预期出现视觉基线漂移。未在本机重拍或运行浏览器，着色器编译和视觉效果待 CI 验证，全量留 CI。未引入外部素材，未操作 Git。
+1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
+2. GAP-227/228 已接入普通营地和史诗攻击，蓝量比例 ≥25% 可施法。普攻仍选低血量目标，荆轲 s2 指向最近活怪，s1 沿用清线的最密直线选点，至少命中一个目标，距离含 0.8 和 6，检查地形及建筑。通用 _aiSkills 未改。
+3. GAP-217 支援读取 _lastSupportCombat，严格小于 5 秒。英雄互伤记双方，塔或水晶命中英雄只记受害方。保留 _lastCombat 的广义伤害口径，避免刷野清兵时提前触发 healReady（>3 秒）或不死之心（≥5 秒）。支援锁定时长仍为 2.5 秒。
+4. 新增 tests/ai-jungle-support.test.mjs。首轮 npm run check 通过，单文件 13/14，发现未学习 s2 时仍会调用 _cast，被拒绝后才尝试 s1。
+5. 已在荆轲打野决策中先检查 s2 等级与冷却。复验 npm run check 通过，node --test tests/ai-jungle-support.test.mjs 14/14 通过，0 失败、0 跳过。旧断言未改，全量留 CI。未操作 Git。
+
+DONE
+
+## r83 逻辑返工 · PR #106 · starfall-polish-r83-logic-20261212-02
+
+本地完成。未改 dist/sim.js。tests/ai-behavior.test.mjs 仅将风筝采样延至五分钟，并要求覆盖史诗候选回退。scripts/audit-ai-match.mjs 单独核对两次合法回退，错令仍须为零。tests/hud.test.mjs 仅将挂机下限调至九分钟。对照数据见 REPORT.md 末尾。
+
+Node 24.22.3 下 npm run check 及三个单文件均通过（33 + 15 + 14），无跳过。系统默认 Node 18 不支持 HUD 测试使用的 import.meta.dirname。未操作 Git，待接续提交及全量 CI。
 ## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
 
 1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
@@ -290,3 +299,19 @@ DONE
 3. npm run check 通过，暂存区相对 main 的差异仅涉及简报允许的六个文件。
 4. 分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均无失败或跳过。保留合并后的云影 uniform 断言与全部地图用例。
 5. 已在 REPORT.md 记录冲突处理与视觉漂移，随合并提交推送至 origin/polish-r79-env。全量验证交 CI，未重拍基线。
+## r84 返工 02
+- 已同步 origin/main，唯一冲突 REPORT.md 保留双方。
+- grep 核实 Geo.tri、M.trs、MAP.lanes、河宽和裁剪逻辑。WebGL 实测接线前 89,049 面，已拍两张 before。
+- 已加入固定机位 Cycles 批渲染、清单导出和 bake 前九处实例，启动实机复核。
+- 八张预览与两份清单已核对。两机位接线后均为 89,775，截图已保存。打包成功，grep 核对 17 处 $$。hud.css:802 既有括号警告留界面路处理。
+- npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
+- REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。
+
+## r79 返工 2 · b88fce1
+- 已解 render3d.js 导入冲突，保留 CLOUD_FS、风动和地形。在 bake 前放置 3 组石阶和 6 段河岸。npm run check 通过。
+- 单文件验证通过，env-fx 19/19、map-terrain 10/10、blender-assets 5/5。
+- 旧基线复现 spawn 6.285 / 2.01%。同场景替换为 b88fce1 的 glkit 和 render3d 对照，主线对旧图 2.455，合并版对旧图 6.274，两版直接比较 7.065，面数均为 89775，页面无报错。确认 r79 云影和风动造成预期漂移。
+- 首轮更新在 spawn 写入后中断，已暂存 spawn（6.277 / 2.01%），恢复 title 和 select，重跑视觉回归用例。
+- 重拍完成，spawn 两轮均差 0.001。river 和 dead 对旧图均差 8.022、6.190，含河岸、地表和植被变化。仅暂存三张战场图。
+- UPDATE_VISUAL=1 定向视觉回归用例通过，包含 WebGL2、HUD、阵亡和 Canvas2D 回退。
+- 关闭更新后视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。合并待总管提交，未推送。

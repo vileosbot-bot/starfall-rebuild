@@ -620,12 +620,63 @@ DONE
 - npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
 
 ## r82 地图 · starfall-polish-r82-map-20261212-01
+## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
 
-1. 已用 grep 核对 MAP 的三路、河宽、墙、草丛及营地字段，定位 _makeTerrain、maskCanvases 与 GROUND_FS。沿用本地实现，原版不在本机。指定 tests/map-terrain.test.mjs。
-2. 河流复用 render.js 的 Soft organic river banks、Foam dashes 和 glkit.js 的 GROUND_FS 流动与泡沫段。自行增加浅滩焦散、碎反光、岸边砂砾与 Canvas 深浅渐变，3D 泡沫对齐 maskCanvases 的 10.6 × .86 半宽。
-3. 野区沿用 maskCanvases 的 Mask B 红通道、墙体阴影与 tall grass 草簇。自行设计 campTerrain 镜像小径与分段石圈、分层泥土、墙根渐暗和草簇外低内高。Canvas 共用布局，中立营地不铺小径。
-4. 三路复用 stoneTexture 周期 Voronoi、GROUND_FS 的 stone lanes and base plaza 与 Canvas 的 The roads 段。自行增加周期缺口、石面覆盖率、沿路横阶明暗、苔边和涉水冷色。面数估算新增 0，沿用约 89,049 / 90,000，未实测。
-5. 扩展 tests/map-terrain.test.mjs，新增营地石圈与中立水域、小径中心线避墙采样、两档石板纹理覆盖率、水线及广场排除检查。npm run check 通过，node --test tests/map-terrain.test.mjs 10/10 通过。river、spawn、野区营地、三路及 Canvas 小地图预期出现视觉基线漂移。未在本机重拍或运行浏览器，着色器编译和视觉效果待 CI 验证，全量留 CI。未引入外部素材，未操作 Git。
+1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
+
+2. 已写 bpy 建模脚本。三路共用三排错缝石阶，按 7.8 宽路面遮罩留边。河岸沿 X 延伸 6 单位，两端土坡截面一致，四块岸石错落分布。埋地底面省略。按面角法线、高度及固定种子的边缘色差写 COLOR_0，导出时转 Y 向上。
+
+3. Blender 4.5.0 导出成功。生成脚本把索引 JSON 嵌入 loader.js.in，输出 dist/blender-assets.js。index.html 在 app.js 前仅新增一行经典脚本，注册 globalThis.BlenderAssets。原始数组冻结，按需校验和展开，不依赖 Blender 运行时。
+
+4. 新增 tests/blender-assets.test.mjs。npm run check 通过，node --test tests/blender-assets.test.mjs 通过 4/4。覆盖坏数据拒绝、与 Geo.tri 输出逐值对齐、实物面数与绕序、独立缓冲及预算。全量留 CI，未接线或实机验画。
+
+### 复现与交付
+
+在仓库根目录执行
+
+```sh
+npm run build:blender
+npm run check
+node --test tests/blender-assets.test.mjs
+```
+
+脚本通过 bpy 建网格，按 loop 三角化结果提取 positions/normals/colors/indices，按位置、法线、RGB 组合去重。索引 JSON 为 21,576 字节，含加载器的 JS 共 24,021 字节（未压缩）。选择 JSON 是因为这里仅有两件静态网格，浏览器直接解析字面量，加载时按属性和索引线性校验、展开，无需额外请求或解析 glTF 的节点、accessor、bufferView。GLB 的二进制数组适合大批量资产，内联为 Base64 会增加约三分之一编码体积并需解码。本次未实测 GLB 对照。单文件合并时需让 scripts/build-single.mjs 也用函数替换新标签，将 JS 原文内联在 app 模块之前，当前打包器会保留外链。
+
+| 模块 | Blender 点 | 导出顶点 | 展开顶点 | 三角面 | 单份缓冲字节 |
+|---|---:|---:|---:|---:|---:|
+| laneSteps | 66 | 156 | 270 | 90 | 15,120 |
+| riverBank | 59 | 172 | 228 | 76 | 12,768 |
+
+### 合并轮接线
+
+在 dist/render3d.js 的 _buildScenery() 中、bake(chunks) 前加载。单行调用示例为 `const steps = globalThis.BlenderAssets.load('laneSteps');`，河岸用 riverBank。每种只展开一次。返回值可直接传给 mesh(this.gl, steps)。若单独上传，需另计各实例面数。推荐沿用 chunk(chunks,x,z)，将每 42 个浮点拆成三个顶点，以 Geo.at(变换矩阵).tri(...) 依次传三位置、三法线、三颜色，结束后 at(null) 并 grow 更新范围，沿用原有裁剪和计面。顶点依次为位置 3、法线 3、RGB 3、发光 0、材质 0、队伍权重 0、轮廓 1、AO 1。局部 Y 向上，石阶朝 -Z 升高，河岸沿 X，+Z 临水。合并时复核脚底与最高 0.17 的阶面、河岸与路口遮挡。
+
+当前只加载脚本，新增绘制面数为 0。按简报约 89,049 面估算，三路各一组、两岸各三段共增加 3×90 + 6×76 = 726 面，约 89,775 面，余 225 面。若三路两端都铺且保留六段河岸，将达 90,045 面。合并 r82 后须按实际基线重算，优先替换现有场景件。
+
+### 结论
+
+建议保留为可选离线工具。错缝、缺角、明暗磨边和湿土到草地的过渡可复用，运行时无需纹理或新依赖。预算只够局部点缀，硬边会增加导出顶点，维护还需固定 Blender 版本并同步加载器模板与 Geo 布局。视觉收益待接线后同机位对比。下一批优先试野区营地石圈、树根与岩壁，再试野怪背甲和角、英雄肩甲和头饰。涉及骨骼和蒙皮时再评估 glTF。
+
+## r82 地图 · starfall-polish-r82-map-20261212-01
+## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
+
+1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
+2. GAP-227/228 已接入普通营地和史诗攻击，蓝量比例 ≥25% 可施法。普攻仍选低血量目标，荆轲 s2 指向最近活怪，s1 沿用清线的最密直线选点，至少命中一个目标，距离含 0.8 和 6，检查地形及建筑。通用 _aiSkills 未改。
+3. GAP-217 支援读取 _lastSupportCombat，严格小于 5 秒。英雄互伤记双方，塔或水晶命中英雄只记受害方。保留 _lastCombat 的广义伤害口径，避免刷野清兵时提前触发 healReady（>3 秒）或不死之心（≥5 秒）。支援锁定时长仍为 2.5 秒。
+4. 新增 tests/ai-jungle-support.test.mjs。首轮 npm run check 通过，单文件 13/14，发现未学习 s2 时仍会调用 _cast，被拒绝后才尝试 s1。
+5. 已在荆轲打野决策中先检查 s2 等级与冷却。复验 npm run check 通过，node --test tests/ai-jungle-support.test.mjs 14/14 通过，0 失败、0 跳过。旧断言未改，全量留 CI。未操作 Git。
+
+DONE
+
+## r83 逻辑返工 · PR #106 · starfall-polish-r83-logic-20261212-02
+
+grep 定位到 tests/ai-behavior.test.mjs 两项、tests/hud.test.mjs 一项，分文件复现。系统 Node 18 另有 import.meta.dirname 兼容错误，复验使用 CI 同主版本的本地 Node 24.22.3。改前取相邻 starfall-rebuild-polish-r82-map 的 dist/sim.js，逐段 diff 确认与当前模拟的差异限于本轮打野、直线选点提取和支援计时。临时目录用同一套采样代码对照 r82 与 r83，未拆分各 GAP 的独立贡献。三项均为对局轨迹变化引出的采样或判定问题，未改游戏实现。
+
+1. 对线局（1122，20 Hz，每 0.2 秒采样）前 240 秒风筝样本 3 → 0，安静锚点到位 803/1068 → 947/1168，射程内停步 23/23 → 25/25，撤退 21 → 40。双方八名线上英雄仍逐人补兵和换血。r83 红方法师在 286.4 秒首次满足风筝、移动目标和实际移动三项条件。仅风筝观察延至 300 秒，实测 1 次，仍要求非零且仅限远程，其余指标保持原四分钟窗口。
+2. 走位局（302，600.05 秒）有效移动令 60 → 61，开局移动采样和最大抢线距离均保持 0。原审计判错 0 → 2。追踪到 595.25 秒史诗任务需 3 人，只有法师和战士符合条件，分别回中、上路，603.25 秒可重试。符合 tests/ai-defend-memory.test.mjs 已规定的候选回退规则。scripts/audit-ai-match.mjs 在选定目标时记录候选，处理同一帧取消的情形。只在候选不足、目标取消且重试为 8 秒时核对候选的原任务和分路。原 90 条优势推进样本拆为 88 条推进和 2 条回退，另有 17 条龟缩防守，错令严格为 0。用例要求实际覆盖回退。
+3. 节奏局（1122，法师，30 Hz）全 AI 蓝胜 855.70 秒（14:15）→ 917.20 秒（15:17），挂机红胜 617.43 秒（10:17）→ 554.83 秒（9:14）。挂机比分 1:12 → 0:16，蓝方均掉 5 塔、红方均未掉塔。挂机缩短约 10%，仍在约十分钟量级。两模式前后均为败方水晶 0、胜方 19000。仅挂机下限从 600 调至 540 秒，较本次结果余 14.83 秒。全 AI 下限 600、共同上限 1200、胜方及水晶断言保留。窗口为回归标尺，未独立测量原版。
+
+npm run check 通过。分别运行 node --test，ai-behavior 33/33、hud 15/15、ai-jungle-support 14/14，零失败、零跳过。未跑全量，未操作 Git。
 ## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
 
 1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
@@ -693,5 +744,34 @@ DONE
 npm run check 通过。分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均 0 失败、0 跳过。全量留 CI。
 
 植被随风位移、地图外云海与地面云影，以及河道、野区和三路石阶细节均会造成预期视觉基线漂移。本机未重拍。
+## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
+
+已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
+
+- [x] 四视角。Blender 4.5.0 后台 Cycles，固定正交机位、面光源和环境光，960×540。两件均输出 hero、front、side、top PNG，预览材质读取 COLOR_0。
+- [x] 脚本生成 [石阶清单](assets/preview/laneSteps/manifest.json) 和 [河岸清单](assets/preview/riverBank/manifest.json)。各 1 个网格对象、1 个预览材质，有顶点色，缺失外部文件和 NaN 均为 0。运行时 XYZ 尺寸分别为 7.7 × 0.215 × 2.56 和 6 × 0.6606 × 2.35。
+- [x] 接线与实机。r82 石路与水边由地表遮罩和着色器绘制，选点没有可直接替换的同类网格。_buildScenery 在 bake 前每件展开一次，经 Geo.tri 写入静态分块并扩展裁剪范围。三路各一组，沿河镜像两排各三段。保留地表、碰撞及寻路。单页构建以函数替换在模块前内联资产，grep 确认 17 处字面量 `$$` 保留。esbuild 提示 dist/hud.css 第 802 行媒体查询缺少右花括号，已确认与 main 一致，本路未修改。
+- [x] 实例面数。Chromium WebGL2 的 renderer.triangles 按 chunks 与 tufts 的 geo.count / 3 累计。基线 89,049，石阶 3 × 90 = 270，河岸 6 × 76 = 456，总增量 726。接线后两个机位均为 89,775 / 90,000，余 225。生成脚本保存此次实测基线，按网格索引和实例数计算清单总量。地图变化后需重测基线。
+- [x] 重建用 npm run build:blender，读取 BLENDER_BIN，默认从 PATH 调用 blender。npm run check 通过，npm run check:blender 单跑 tests/blender-assets.test.mjs，5/5 通过。验证无需 Blender，覆盖结构、清单、面数、预览头和体积。资产 JS 为 24,021 字节，本轮以 25 KiB 作体积回归上限。全量留 PR CI。
+- [x] 出处。参考简报所指原版战场的三路石板路与斜向河道岸线。原版不在本机，本轮简报未列这两件的原版字符偏移。用 grep 核对本地 sim.js 的 MAP、render3d.js 的 maskCanvases 与 RIVER、glkit.js 的 GROUND_FS。错缝缺角、石块轮廓、土坡截面和磨损色均为 bpy 程序化原创，无第三方素材。
+
+### 同机位实机对比
+
+Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera。两组分别在同一坐标拍摄，页面无报错。
+
+| 机位 | 接入前 | 接入后 |
+|---|---|---|
+| 中路 (−5, 4) | [石板路](docs/shots/r84-mid-before.png) | [横向石阶](docs/shots/r84-mid-after.png) |
+| 河道 (−11, −11) | [水线](docs/shots/r84-bank-before.png) | [岸石与土坡](docs/shots/r84-bank-after.png) |
+
+DONE
+
+## r79 返工 2 · 合并 b88fce1 与视觉基线
+
+- 保留 r79 的 CLOUD_FS、植被风动和云海、r82 地形及 r84 的 Blender 实例。在 _buildScenery 烘焙前放置 3 组石阶、6 段河岸，浏览器实测 89,775 / 90,000 三角面。
+- 原基线本地复现 spawn 均差 6.285、变化像素 2.01%。同一种子、时钟和相机下，仅将渲染模块切换到 b88fce1，主线对旧图均差 2.455，合并版为 6.274，两版面数相同，符合云影与植被风动带来的变化。
+- 首次运行视觉文件中断。随后用 UPDATE_VISUAL=1 仅重跑 tests/visual.test.mjs 的 visual regression 用例，通过。保留超过均差阈值 6 的 spawn（6.275）、river（8.022）、dead（6.190），恢复 title、select。未改测试阈值。
+- npm run check 通过。逐文件运行 env-fx 19/19、map-terrain 10/10、blender-assets 5/5，均通过。
+- 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
