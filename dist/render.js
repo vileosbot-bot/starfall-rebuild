@@ -183,6 +183,7 @@ export class Renderer {
   }
 
   screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
+  viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
   worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
   resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y - 1.5; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; }

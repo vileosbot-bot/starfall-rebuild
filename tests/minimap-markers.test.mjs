@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Renderer } from '../dist/render.js';
 import { MAP } from '../dist/sim.js';
 import {
-  mapToMini, miniToMap,  MINION_MARKER_COLORS, CAMP_MARKERS, markerScale, minionMarker, campMarker, campTimerText,
+  drawMinimap, mapToMini, miniToMap, MINION_MARKER_COLORS, CAMP_MARKERS, markerScale, minionMarker, campMarker, campTimerText,
   PING_RGB, PING_PERIOD, ALERT_DURATION, ALERT_HZ, pingModel, alertModel,
 } from '../dist/minimap.js';
 
@@ -182,4 +183,56 @@ test('rings and bars are independent on each call', () => {
   assert.notEqual(a.bars, bars);
   assert.equal(m.rings[0].radius, 8);
   assert.equal(a.bars[0].w, 4);
+});
+
+function recordFootprint(renderer, width) {
+  const calls = [];
+  const ctx = {
+    setTransform() {}, drawImage() {},
+    beginPath() { calls.push(['begin']); },
+    moveTo(x, y) { calls.push(['move', x, y]); },
+    lineTo(x, y) { calls.push(['line', x, y]); },
+    closePath() { calls.push(['close']); },
+    fill() { calls.push(['fill', this.fillStyle]); },
+    stroke() { calls.push(['stroke', this.strokeStyle, this.lineWidth]); },
+  };
+  const terrain = new Proxy({}, { get: () => () => {} });
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { createElement: () => ({ getContext: () => terrain }) };
+    drawMinimap({ width, getContext: () => ctx }, {}, renderer);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+  return calls;
+}
+
+test('minimap fills and strokes the unclamped camera polygon across the padded bounds', () => {
+  const b = MAP.bound + 3;
+  const corners = [{ x: -b - 8, y: -b }, { x: b + 4, y: -b - 5 }, { x: 20, y: b + 3 }, { x: -25, y: b }];
+  for (const [size, width] of [[86, 1], [172, 1.1], [344, 2.2]]) {
+    const calls = recordFootprint({ viewCorners: () => corners }, size);
+    assert.deepEqual(calls.map(c => c[0]), ['begin', 'move', 'line', 'line', 'line', 'close', 'fill', 'stroke']);
+    corners.forEach(({ x, y }, i) => {
+      approx(calls[i + 1][1], (x + b) * size / (2 * b));
+      approx(calls[i + 1][2], (y + b) * size / (2 * b));
+    });
+    assert.deepEqual(calls.slice(-2), [['fill', 'rgba(255,255,255,.07)'], ['stroke', 'rgba(255,255,255,.85)', width]]);
+  }
+});
+
+test('2D minimap uses the four screen corners including camera shake and an off-center origin', () => {
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    width: 800, height: 450, scale: 20, originX: 390, originY: 260,
+    camera: { x: 11, y: -8 }, cameraShake: { offset: { x: .3, y: -.2 } },
+  });
+  const calls = recordFootprint(renderer, 172);
+  assert.deepEqual(calls.map(c => c[0]), ['begin', 'move', 'line', 'line', 'line', 'close', 'fill', 'stroke']);
+  [[0, 0], [800, 0], [800, 450], [0, 450]].forEach(([px, py], i) => {
+    const { x, y } = renderer.screenToWorld(px, py);
+    const mini = mapToMini(x, y, 172);
+    approx(calls[i + 1][1], mini.x);
+    approx(calls[i + 1][2], mini.y);
+  });
 });

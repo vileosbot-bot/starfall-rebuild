@@ -107,3 +107,12 @@ DONE
 3. timeout 60 node --test tests/hud.test.mjs tests/minimap-markers.test.mjs 退出 0，两文件均通过，0 失败、0 跳过，耗时 19.81 秒。镜头浏览器用例留 CI。未操作 Git。
 
 DONE
+
+## r72 镜头路二 · starfall-polish-r72-camera2-20261212-01
+
+1. GAP-359 已沿用 bound + 3 映射，取消四角钳制，由画布裁切。闭合后先填充白色 .07，再描边白色 .85，线宽 max(1, 1.1 × markerScale(size))。新增越界斜四边形和三档尺寸绘制断言，待统一运行。
+2. GAP-360 已给 Renderer 增加 viewCorners，按左上、右上、右下、左下调用 screenToWorld，移除共享小地图的 .72 矩形估算。新增带震动及偏心原点的 2D 路径测试。
+3. GAP-361 代码读回验证。draw 跟随 world.player，恢复回调重建并预热后取 fxWorld?.player，调用 resetCamera 同步位置、清 manualTime、插值缓存及震动并更新矩阵。暂无焦点时保留下一帧首次定位。现有预热测试只检查源码顺序，未找到可直接触发真实 WebGL 恢复的单测入口，未硬编断言。
+4. npm run check、node --test tests/minimap-markers.test.mjs、node --test tests/render-attach-prewarm.test.mjs 均退出 0。未修改旧断言，未动 app.js 或 Git。小地图层不再钳制，3D screenToWorld 自身的 bound + 20 限制按范围保留。全量测试留 CI。
+
+DONE
