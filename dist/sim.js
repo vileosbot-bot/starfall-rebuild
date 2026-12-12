@@ -4435,7 +4435,7 @@ export class World {
       let safe = this._safeSpot(h,sense);
       if (distance(safe,h)<4) safe = base;
       if (nearest && distance(h,nearest)<8.5 && (hp<.5*profile.escapeSense || adv<.5 ||
-          underAttack && distance(h,nearest)<4.5 && hp<.75) && this._escapeSkill(h,nearest,safe)) return;
+          underAttack && distance(h,nearest)<4.5 && hp<.75) && this._escapeSkill(h,nearest,safe,profile)) return;
       if (nearest && distance(h,nearest)<6.5 && h.flashCooldown<=0 && (hp<.2*profile.escapeSense ||
           hp<.65*profile.escapeSense && adv<.5 && distance(h,nearest)<4.5)) {
         for (const offset of [0,.6,-.6]) {
@@ -4722,17 +4722,17 @@ export class World {
     }
     return null;
   }
-  _escapeSkill(h, foe, safe) {
+  _escapeSkill(h, foe, safe, profile = BOT.normal) {
     const d = distance(h, foe), hp = h.hp / h.maxHp;
     if (h._castingUntil > this.time) return false;
-    // Original lastCastAt also records escape casts; normal comboGap = .22.
+    // Original lastCastAt also records escape casts.
     if (h.heroId === 'mage') {
       const ok = d < 7 && this._cast(h, 1, foe.x + .3 * (h.x - foe.x), foe.y + .3 * (h.y - foe.y)).ok;
-      if (ok) h._nextCastAt = this.time + .22;
+      if (ok) h._nextCastAt = this.time + profile.comboGap;
       return ok;
     }
     if (h.heroId === 'tank' && d < 4.5 && this._cast(h, 1, h.x, h.y).ok) {
-      h._nextCastAt = this.time + .22;
+      h._nextCastAt = this.time + profile.comboGap;
       return true;
     }
     const slots = h.heroId === 'tank' && hp < .25 ? [0, 2] : MOBILITY_SLOTS[h.heroId]?.slice(0, 1) || [];
@@ -4746,12 +4746,12 @@ export class World {
       }
       if (terrainFree(end.x, end.y, h.radius) && structuresClear(end, end, h.radius, this._buildings) &&
           !this._covering(h, end) && this._cast(h, slot, end.x, end.y).ok) {
-        h._nextCastAt = this.time + .22;
+        h._nextCastAt = this.time + profile.comboGap;
         return true;
       }
     }
     const ok = h.heroId === 'marksman' && d < 7 && hp > .2 && this._cast(h, 0, foe.x, foe.y).ok;
-    if (ok) h._nextCastAt = this.time + .22;
+    if (ok) h._nextCastAt = this.time + profile.comboGap;
     return ok;
   }
   _safeSpot(h,sense) {
@@ -5033,7 +5033,8 @@ export class World {
       let rollAim = roll ? { x: 2 * h.x - target.x, y: 2 * h.y - target.y } : null;
       if (poke) {
         const reserve = h.heroId === 'mage' && slot === 1 ? .5 : .35;
-        if ((h.mp - skill.mana) / h.maxMp < reserve) continue;
+        const cost = skill.manaCosts[h.skillLevels[slot] - 1];
+        if ((h.mp - cost) / h.maxMp < reserve) continue;
         if (h.heroId === 'tank' && slot === 1 && d > 4 + target.radius) continue;
         if (h.heroId === 'fighter' && slot === 0 && d > 5.2) continue;
         if (h.heroId === 'mage') {

@@ -37,3 +37,19 @@ GAP-301 已完成。U-20 仅右键或触屏点地且 move 返回成功时生成�
 GAP-298 至 301 已落地。修改 dist/app.js、dist/hud.js、dist/hud.css、dist/index.html，新增 tests/tips-ripple-settings.test.mjs，更新 REPORT.md 和 HANDOVER.md。未操作 Git。
 终验 npm run check 通过。指定单文件 4 通过、0 失败、1 跳过，缺 Playwright。U-18 至 U-20 取值说明见 REPORT.md。待总管合并 r65 同文件改动并由 CI 验收全量、交互和视觉效果。
 DONE
+
+# r64 逻辑路交接 · 基线锚点不符，已停手
+请求 starfall-polish-r64-logic-20261212-01。HEAD 与本地 main 均为 5d81b28651302e7b7df4c81da971bdce5353221d。
+当前已有五英雄 poke 分支、施法后余量判断和逃生间隔记录。简报所述三个起点均不匹配，按指示仅更新 REPORT.md 和 HANDOVER.md。未改实现、未新增测试、未运行检查或测试。
+下一步请总管核对基线或修订差量范围。射程过滤、分级蓝耗、逃生间隔及边界测试待核，详见 REPORT.md 的 r64 节。
+
+## r64 逻辑路 v2 · starfall-polish-r64-logic-20261212-02
+
+1. 核对基线。_cast 按等级扣蓝，poke 仍按一级估算。逃生四处固定写入 .22 秒。旧测直接用三个参数调用 _escapeSkill，保留默认 normal 兼容，未发现断言冲突。
+2. 按 x0 @1803470、Uk @1809537 对齐 poke 余量计算，使用 manaCosts[h.skillLevels[slot] - 1]。保留 .35 和王昭君二技能 .5 的含等号边界，距离和控制条件未改。
+3. 按 wn @1803380 对齐逃生间隔。实际调用点 _thinkHero 传入 BOT[difficulty] 对应的 profile，四条成功路径均按 profile.comboGap 写入。李广防御翻滚 .5 秒逻辑未改。
+4. 新增 tests/ai-poke-tactics.test.mjs。王昭君两个六级技能均验证差 1 蓝拒绝、恰好达标施放并核对扣蓝。通过 _thinkHero 验证四档难度逃生成功后的时间戳。旧测未改。
+5. npm run check 通过。
+6. node --test tests/ai-poke-tactics.test.mjs tests/ai-hero-tactics.test.mjs tests/ai-skill-tactics.test.mjs 共 34 项通过（新增 6 项），失败 0，跳过 0。全量留 CI。未操作 Git。
+
+DONE
