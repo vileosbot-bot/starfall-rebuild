@@ -251,7 +251,7 @@ function command(cmd,{quiet=false}={}){
       advanceTutorial('skill');
     }else if(cmd.type==='recall')audio.play('recall');
     else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}
-    else if(cmd.type==='attack')audio.play('attack');
+    else if(cmd.type==='attack'&&world.player.heroId!=='mage')audio.play('attack');
   }
   return r;
 }
@@ -860,7 +860,7 @@ function updateHUD(){
     else if(fx.vfx==='assassin_s2_dagger'&&fx.hitTarget)playImpact('fx_assassin_s2_hit',Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
     else if(fx.vfx==='fighter_ult_tick')audio.play('fx_fighter_ult_tick',fx.team,fx,p);
     else if(fx.vfx==='fighter_s1_slash'||fx.vfx==='assassin_ult_strike'){}
-    else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
+    else if((fx.kind==='projectile'&&!audio.strummedEffects.has(fx))||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
   }
   let pendingBanner=null,recentKill=null,pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
@@ -1166,7 +1166,7 @@ function frame(now){
     const activeSim=!document.hidden&&!world.paused&&!world.winner&&!frozen;
     if(activeSim){
       const v=modalType?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
-      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
+      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.playMageBasics(world);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
       if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
     }
@@ -1206,6 +1206,6 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++)world.step(1/30);if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.playMageBasics(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
   hud:()=>updateHUD()
 };

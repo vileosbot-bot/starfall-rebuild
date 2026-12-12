@@ -244,6 +244,10 @@ function spatialInput(ctx,target,{gain,pan,lp}) {
   return input;
 }
 
+// Local phrase drawn from the mage's existing plucks.
+export const STRUM_NOTES=Object.freeze([587.33,659.25,880,1174.66,880,659.25]);
+export function strumNote(v) { return STRUM_NOTES[v%STRUM_NOTES.length]; }
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -272,6 +276,8 @@ export class GameAudio {
     this.rngState=20261206;
     this.noiseBuffer=null;
     this.jitterRandom=Math.random;
+    this.strums=new WeakMap();
+    this.strummedEffects=new WeakSet();
     this.postGain=null;
     this.trimGain=null;
     this.waveshaper=null;
@@ -494,8 +500,32 @@ export class GameAudio {
     };
     source.start(t); source.stop(t+duration+.015);
   }
+  strum(owner,now) {
+    const last=this.strums.get(owner);
+    const v=last && now>=last.time && now-last.time<=3 ? last.v+1 : 0;
+    this.strums.set(owner,{time:now,v});
+    return v;
+  }
+  playMageBasics(world) {
+    // _basicAttack appends one basic job and one projectile in the same order.
+    // Pair from the tail before short-lived projectiles expire between HUD updates.
+    let j=world._pending.length;
+    for(let i=world.effects.length-1;i>=0;i--) {
+      const fx=world.effects[i];
+      if(fx.life!==fx.maxLife) break;
+      if(fx.kind!=='projectile') continue;
+      while(j && world._pending[j-1].kind!=='basic') j--;
+      if(!j) break;
+      const job=world._pending[--j];
+      if(job.at!==world.time+fx.maxLife || this.strummedEffects.has(fx)) continue;
+      const owner=world.getEntity(job.sourceId);
+      if(owner?.heroId!=='mage') continue;
+      this.strummedEffects.add(fx);
+      this.play('attack',fx.team,fx,world.player,18,this.strum(owner,world.time));
+    }
+  }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
-  play(name,team='blue',position=null,listener=null,range=18) {
+  play(name,team='blue',position=null,listener=null,range=18,strumIndex=null) {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
     if(spatial && !(spatial.gain>.004)) return;
@@ -506,14 +536,15 @@ export class GameAudio {
     }
     const now=this.ctx.currentTime;
     const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,coin:.06,coin_big:.15,fx_mage_ult_meteor:.07};
-    if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
-    this.last.set(key,now);
-    const isSettlement=key==='victory'||key==='defeat';
-    if(key==='kill'||key==='tower'||key==='fx_tank_ult_land'||isSettlement||(typeof key==='string'&&key.startsWith('ann_'))) {
-      this.duck(isSettlement?.6:.65,isSettlement?.55:.24);
+    const strummed=key==='attack' && strumIndex!==null;
+    if(!strummed) {
+      if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
+      this.last.set(key,now);
     }
+    // Announcement ducking belongs to the queue. Settlement cues leave music alone.
+    if(key==='kill'||key==='tower'||key==='fx_tank_ult_land') this.duck(.65,.24);
     const variant=isEnemyVariant(key,team);
-    const pitch=resolvePitch(key,team,this.jitterRandom());
+    const pitch=strummed?1:resolvePitch(key,team,this.jitterRandom());
     const input=spatial?spatialInput(this.ctx,this.sfxGain||this.master,spatial):null;
     const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
       this._noise(duration,level,cutoff,delay,'sfx',type,input);
@@ -533,7 +564,9 @@ export class GameAudio {
       case 'start':
         [196,293.66,392,587.33].forEach((n,i)=>tone(n,.8,'triangle',.13,i*.13));
         tone(98,1.1,'sine',.22); noise(.28,.09,500); break;
-      case 'attack': tone(230,.07,'triangle',.13,0,90); noise(.065,.045,2200); break;
+      case 'attack':
+        if(strummed) { pluck(strumNote(strumIndex),.24,.14); break; }
+        tone(230,.07,'triangle',.13,0,90); noise(.065,.045,2200); break;
       case 'hit': tone(108,.085,'triangle',.14,0,62); noise(.08,.07,1500); break;
       // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
       case 'hit_physical':
