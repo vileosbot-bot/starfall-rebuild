@@ -246,6 +246,63 @@ export function rewardFloatSpec(ev) {
   return null;
 }
 
+export const DECAL_XRAY_ALPHA = 0.5;
+export const DECAL_HOLD_FADE_IN = 0.12;
+export const DECAL_RELEASE_FADE = 0.18;
+export function advanceDecal(d, dt, follow = null) {
+  if (!Number.isFinite(dt) || dt <= 0) dt = 0;
+  let { age, delay, x, y, fadeRate } = d;
+  let mode = d.mode === 'hold' || d.mode === 'releasing' ? d.mode : 'timed';
+  let vis = clamp(d.vis ?? 1, 0, 1);
+  if (delay > 0) return { alive: true, age, delay: delay - dt, x, y, mode, vis, fadeRate };
+
+  if (Number.isFinite(follow?.x) && Number.isFinite(follow?.y)) {
+    x = follow.x + (d.offX || 0);
+    y = follow.y + (d.offY || 0);
+  } else if (follow === null && d.followId != null && mode === 'timed') {
+    mode = 'releasing';
+    fadeRate = 1 / DECAL_RELEASE_FADE;
+  }
+  let alive = true;
+  if (mode === 'timed') {
+    age += dt;
+    vis = 1;
+    alive = age < (Number.isFinite(d.life) ? d.life : Infinity);
+  } else if (mode === 'hold') {
+    const fadeIn = fadeRate > 0 ? 1 / fadeRate : DECAL_HOLD_FADE_IN;
+    vis = Math.min(1, vis + dt / fadeIn);
+  } else {
+    const fadeOut = fadeRate > 0 ? 1 / fadeRate : DECAL_RELEASE_FADE;
+    vis = Math.max(0, vis - dt / fadeOut);
+    alive = vis > 0;
+  }
+  return { alive, age, delay, x, y, mode, vis, fadeRate };
+}
+
+export const XRAY_PULL = 0.7;
+export const XRAY_ALPHA = 0.6;
+export const XRAY_COLORS = { self: '#9dff5a', ally: '#58aaff', enemy: '#ff5a48', neutral: '#f2c860' };
+export function xrayPlan({ isPlayer = false, team = 'neutral', playerTeam = 'blue', alive = false, spawnT = 1, visible = false } = {}) {
+  if (!Number.isFinite(spawnT)) spawnT = 1;
+  if (visible !== true || alive !== true || spawnT < 1) return null;
+  if (team !== 'blue' && team !== 'red') team = 'neutral';
+  if (playerTeam !== 'blue' && playerTeam !== 'red') playerTeam = 'neutral';
+  const role = isPlayer ? 'self' : team === 'neutral' ? 'neutral' : team === playerTeam ? 'ally' : 'enemy';
+  return { role, color: XRAY_COLORS[role], alpha: XRAY_ALPHA, pull: XRAY_PULL };
+}
+
+export const SHIELD_BODY_COLORS = { blue: '#58b4ff', red: '#ff6a42' };
+export function shieldBodyPlan({ kind = 'hero', team = 'blue', radius = .6, shield = 0, maxHp = 1, opacity = 1, breakT = 0 } = {}) {
+  if (!Number.isFinite(shield) || shield <= 0 || team === 'neutral') return null;
+  const baseY = kind === 'core' ? .95 : .36;
+  radius = kind === 'core' ? 3.05 : clamp((Number.isFinite(radius) && radius > 0 ? radius : .6) * 2.4, 1.2, 2.1);
+  const height = kind === 'core' ? 5.4 : 2.6;
+  const segments = kind === 'core' ? 16 : 12;
+  const strength = clamp(shield / Math.max(1, maxHp) * 4, .35, 1);
+  breakT = Number.isFinite(breakT) ? clamp(breakT, 0, 1) : 0;
+  return { baseY, radius: radius * (1 + .25 * breakT), height, segments, color: SHIELD_BODY_COLORS[team] || SHIELD_BODY_COLORS.blue, alpha: .36 * strength * clamp(opacity, 0, 1) * (1 - breakT), strength };
+}
+
 export function prepareFloatingTexts(effects = [], { excludeGold = false } = {}) {
   const raw = [];
   for (const fx of effects) {
@@ -481,7 +538,26 @@ export class VfxController {
 
   _addDecal(d) {
     if (this.decals.length >= 160) this.decals.shift();
-    this.decals.push({ age: 0, rot: 0, alpha: 1, ...d });
+    const decal = { age: 0, rot: 0, alpha: 1, mode: 'timed', vis: 1, fadeRate: 0, offX: 0, offY: 0, ...d };
+    if (decal.xray === undefined) decal.xray = decal.kind === 'telegraph';
+    this.decals.push(decal);
+    return decal;
+  }
+
+  holdDecal(d, fadeIn = DECAL_HOLD_FADE_IN) {
+    return this._addDecal({ ...d, mode: 'hold', vis: fadeIn > 0 ? 0 : 1, fadeRate: fadeIn > 0 ? 1 / fadeIn : 0 });
+  }
+
+  releaseDecal(decal, fade = DECAL_RELEASE_FADE) {
+    const i = this.decals.indexOf(decal);
+    if (i < 0 || decal.mode === 'releasing') return false;
+    if (fade <= 0) {
+      this.decals.splice(i, 1);
+      return true;
+    }
+    decal.mode = 'releasing';
+    decal.fadeRate = 1 / fade;
+    return true;
   }
 
   _addShape(s) {
@@ -835,13 +911,14 @@ export class VfxController {
 
     // 6. Advance decals, shapes, ribbons, particles
     this.decals = this.decals.filter(d => {
-      if (d.delay > 0) { d.delay -= step; return true; }
-      d.age += step;
+      let follow = null;
       if (d.followId != null) {
         const u = world.entities?.find(e => e.id === d.followId);
-        if (u) { const vp = this.visualPos(u); d.x = vp.x; d.y = vp.y; }
+        if (u && u.alive) { const vp = this.visualPos(u); follow = { x: vp.x, y: vp.y }; }
       }
-      return d.age < d.life;
+      const s = advanceDecal(d, step, follow);
+      d.age = s.age; d.delay = s.delay; d.x = s.x; d.y = s.y; d.mode = s.mode; d.vis = s.vis; d.fadeRate = s.fadeRate;
+      return s.alive;
     });
 
     const shapeHooks = [];

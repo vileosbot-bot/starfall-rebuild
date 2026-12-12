@@ -6,7 +6,7 @@ import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan } from './vfx.js';
 
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
@@ -2169,7 +2169,7 @@ export class Renderer3D extends GLBase {
     const trees = this._buildScenery();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
-    this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192) };
+    this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
   _fxBuffer(quads) {
@@ -2347,6 +2347,7 @@ export class Renderer3D extends GLBase {
     if (b.n + 6 > b.max) return; const d = b.data; let o = b.n * 9;
     const put = (q, u, v) => { d[o++] = q[0]; d[o++] = q[1]; d[o++] = q[2]; d[o++] = u; d[o++] = v; d[o++] = c[0]; d[o++] = c[1]; d[o++] = c[2]; d[o++] = c[3]; };
     put(p[0], uv[0], uv[1]); put(p[1], uv[2], uv[1]); put(p[2], uv[2], uv[3]); put(p[0], uv[0], uv[1]); put(p[2], uv[2], uv[3]); put(p[3], uv[0], uv[3]); b.n += 6;
+    if (this._decalXray && b !== this._decalXray) this._push(this._decalXray, p, uv, [c[0], c[1], c[2], c[3] * DECAL_XRAY_ALPHA]);
   }
   _flat(b, x, z, r, cell, c, rot = 0, y = null, stretch = 1) { // quad lying on the ground
     const gy = (y ?? groundY(x, z)) + .045, cs = Math.cos(rot) * r, sn = Math.sin(rot) * r;
@@ -2548,7 +2549,7 @@ export class Renderer3D extends GLBase {
       else if (showRanges) this._flat(fg, pPos.x, pPos.y, (p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
-    this._effects(world, dt, fg, fa, p, team);
+    this._effects(world, dt, fg, fa, p, team, this.fx.xray);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
@@ -2556,6 +2557,21 @@ export class Renderer3D extends GLBase {
     // units
     this._useMesh(0);
     for (const e of units) { const st = this.state.get(e.id); if (!st || st.hidden) continue; calls += this._unit(e, st, p, T, fa, dt, quality); }
+    // xray pass (GAP-302/310): only logic-visible units, only occluded fragments
+    gl.enable(gl.BLEND); gl.depthMask(false); gl.depthFunc(gl.GREATER);
+    this._useMesh(1);
+    for (const e of units) {
+      const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      const friendly = e.team === team || e.team === 'neutral';
+      const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
+      const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
+      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color) });
+    }
+    if (this.fx.xray.n) {
+      gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
+      this._flush(this.fx.xray, false); calls++;
+    }
+    gl.depthFunc(gl.LEQUAL);
     // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -2669,11 +2685,12 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
-  _unit(e, st, p, T, fa, dt = 0, quality = 'high') {
+  _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null) {
     const isHero = e.type === 'hero';
     const heroFlash = isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
     const hit = !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
     if (e.type === 'tower' || e.type === 'core') {
+      if (xray) return 0;
       const key = e.type + e.team + (e.tier || 0); let m = this.towerModels.get(key);
       if (!m) { const src = e.type === 'tower' ? tower(e.team, e.tier || 1) : core(e.team); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
       const root = M.translate(e.x, 0, e.y, this.rootMatrix);
@@ -2748,9 +2765,23 @@ export class Renderer3D extends GLBase {
     const goldAdd = !isHero && e.type === 'minion' && rimInfo && rimInfo.glow > 0
       ? [rimInfo.gold[0] * rimInfo.glow * 0.35, rimInfo.gold[1] * rimInfo.glow * 0.35, rimInfo.gold[2] * rimInfo.glow * 0.35] : null;
     const unitAdd = goldAdd ? [(hit?.[0] || 0) + goldAdd[0], (hit?.[1] || 0) + goldAdd[1], (hit?.[2] || 0) + goldAdd[2]] : hit;
-    const calls = this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
-    if (isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._bill(fa, vx, st.gy + lift + 1.2, vy, 1.5, RING, [1, .9, .55, .36]);
+    const calls = xray
+      ? this._drawModel(model, root, poseInput, [0, 0, 0, xray.alpha], xray.rgb, 0, null, 0, false, null)
+      : this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
+    if (!xray && isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._shieldBody(fa, e, vx, st.gy + lift, vy);
     return calls;
+  }
+  _shieldBody(fa, e, x, gy, z) {
+    const plan = shieldBodyPlan({ kind: e.type, team: e.team, radius: e.radius, shield: e.shield, maxHp: e.maxHp });
+    if (!plan) return;
+    const c = hex(plan.color), col = [c[0], c[1], c[2], plan.alpha];
+    for (let i = 0; i < plan.segments; i++) {
+      const a = i / plan.segments * TAU, px = x + Math.cos(a) * plan.radius, pz = z + Math.sin(a) * plan.radius;
+      const tx = -Math.sin(a) * plan.radius * Math.PI / plan.segments, tz = Math.cos(a) * plan.radius * Math.PI / plan.segments;
+      this._quad3d(fa, px, gy + plan.baseY + plan.height / 2, pz, tx, 0, tz, 0, plan.height / 2, 0, BLOB, col);
+    }
+    this._flat(fa, x, z, plan.radius, RING, [c[0], c[1], c[2], plan.alpha * 1.6], 0, gy + plan.baseY + plan.height);
+    this._flat(fa, x, z, plan.radius, RING, [c[0], c[1], c[2], plan.alpha * 1.2], 0, gy + plan.baseY);
   }
   _drawAim(fg, fa, p, world, aim) {
     const g = aimGeometry(aim, p, world.entities || []);
@@ -2793,13 +2824,17 @@ export class Renderer3D extends GLBase {
     this._flat(fg, g.x, g.y, r, BLOB, col(g.color, .26), 0, gy);
     this._flat(fg, g.x, g.y, r * 1.11, RING, bright, 0, gy + .01);
   }
-  _effects(world, dt, fg, fa, p, playerTeam = 'blue') {
-    const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a]; };
+  _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null) {
+    let decalVis = 1;
+    const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a * decalVis]; };
     const vfx = this.vfx;
 
     // 1. Render procedural decals (telegraphs, cracks, shield marks, moon emblems, swirls, shock rings)
     for (const d of vfx.decals) {
       if (d.delay > 0) continue;
+      decalVis = d.vis ?? 1;
+      if (decalVis <= 0) continue;
+      this._decalXray = d.xray && xb ? xb : null;
       const t = clamp(d.age / Math.max(.001, d.life), 0, 1);
       const y = groundY(d.x, d.y) + .055;
       if (d.kind === 'telegraph') {
@@ -2854,6 +2889,8 @@ export class Renderer3D extends GLBase {
         this._arc(fa, d.x, d.y, y + .02, d.radius * .84, d.radius * 1.02, a0, a1, col(d.hot || '#ffae38', a * .88));
       }
     }
+
+    decalVis = 1; this._decalXray = null;
 
     // 2. Render Fan Kuai s2 3-orbiting 3D shield plates + team-colored aura ring, and Li Guang crit-ready aura
     for (const aura of vfx.orbitShields.values()) {
