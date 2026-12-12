@@ -923,3 +923,32 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r119 2D 渲染与镜头计时 · GAP-404~408（2026-12-13）
+请求 `starfall-polish-r119-render2d-camera-20261213`，基线 `polish-batch-20261213-0002`。
+
+### 原版依据说明
+本沙盒内未包含原版参考文件（`orig-ref/*` 不在工作区），本轮 GAP-404~408 行为规格严格以简报 `/home/aiwork/briefs/polish-r119-render2d-camera-brief.md`、台账描述及仓内既有渲染/震动契约（`dist/render3d.js` `SHAKE_DECAY = 2.4` / 12..32 衰减区间、`dist/render.js` 既有 2D 跟随 `-1.65`、`dist/minimap.js` `drawMinimap(canvas, world, renderer, markers)`）为准；白名单外文件（如 `dist/app.js`、`dist/render3d.js`、`dist/minimap.js`）未触碰。
+
+### 改动清单（严格白名单）
+- `dist/render.js`：
+  - **GAP-404（延迟震动改渲染 dt 计时）**：新增 `this.delayedShakes` 队列、`scheduleShake(delay, amount, x = null, y = null)`、`shake(amount, x = null, y = null, delay = 0)` 与 `_stepDelayedShakes(dt)`；完全由渲染帧 `dt` 推进（不含 `setTimeout`/`setInterval`），`dt <= 0`（冻结/暂停）不倒计时；到期（含 `1e-9` 浮点容差）当帧即时触发 `shake()` 并参与本帧偏移计算；`clearShake()`、`setCameraShake(false)`、`resetCamera()` 统一清空待触发队列。
+  - **GAP-405（帧 dt clamp 0.1）**：导出 `MAX_FRAME_DT = 0.1` 与 `clampFrameDt(dt = 1 / 60)`；在 `draw()` 入口与 `_stepShake()` 统一钳制帧 `dt` 至 `[0, 0.1]`（`NaN`/负值归 `0`，超大帧耗/切屏归 `0.1`），确保镜头跟随、`manualTime`、延迟震动、震动衰减与 `vfx.update` 均不发生跨帧跳变。
+  - **GAP-406（震动衰减基准 `rig.focus`）**：构造初始化 `this.rig = { focus: this.camera }`，新增 `_syncRigFocus()`、`_shakeFocus()`、`shakeAttenuation(x, y)`；`resetCamera`、`panTo` 与 `draw`（震动步进前）同步 `rig.focus`；衰减计算优先取 `rig.focus`（兼容 2D `{x, y}` 与 3D `{x, y, z}` 两种焦点结构），无 `rig` 的旧单测原型桩平滑回退 `this.camera`。
+  - **GAP-407（小地图逐帧刷新接口）**：新增 `setMinimap(target, drawFn = null)`、`refreshMinimap(world, markers, override)` 与 `this.minimapFrame`；支持绑定 canvas、自定义绘制器 `(canvas, world, renderer, markers)` 或直接回调 `(world, renderer, markers)`，并在 `draw()` 末（镜头与震动更新完成后）逐帧刷新、无 `0.1s` 节流；支持 `options.minimap` / `options.minimapMarkers` 单帧覆盖及 `minimap: false/null` 单帧跳过；`drawMinimap` 补齐空参及 `miniTerrain` 保护并透传 `markers`。
+  - **GAP-408（2D reset 偏移与跟随统一 `-1.65`）**：导出 `CAMERA_FOLLOW_OFFSET_Y = -1.65`，将 `resetCamera(player)` 原 `-1.5` 与 `draw()` 远距跳切及平滑跟随统一为 `-1.65`，消除重置后首帧 `0.15` 单位纵向漂移。
+- `tests/render2d-camera.test.mjs`（新增）：6 项定点单测完整覆盖 GAP-404~408（无墙钟源码守卫、冻结停表/多段延迟/取消清理、`dt` clamp 全链路、`rig.focus` 2D/3D/切屏触发时衰减/旧桩回退、小地图逐帧无节流与覆盖/解绑、reset/跟随/跳切 `-1.65` 统一）。
+- `HANDOVER.md` / `REPORT.md`：按步落盘并记录完成汇总。
+
+### 本地验证（Node v18.19.1）
+- `npm run check`：通过（15/15 `dist/*.js` 语法检查通过）。
+- 相关单文件定点测试：
+  - `node --test tests/render2d-camera.test.mjs tests/camera-align.test.mjs tests/minimap-system.test.mjs tests/minimap-markers.test.mjs tests/minimap-peek.test.mjs tests/portraits-radar.test.mjs tests/hit-shake.test.mjs`：51 pass / 0 fail / 0 skip（含 `render2d-camera` 6/6）。
+  - `node --test --test-name-pattern="camera shake math|both renderers|3D shake|Renderer3D and Canvas2D" tests/camera-shake.test.mjs`：4 pass / 0 fail（3 项含 `app.js` 路径/浏览器用例按过滤跳过）。
+  - 另先期运行 `tests/map-terrain.test.mjs` 10/10 通过。
+- 未运行全量测试、`visual.test.mjs` 或 `character-*` 全套；未操作 Git（未提交/未推分支）。
+
+### 验收注意
+本轮按白名单仅改动 `dist/render.js` 及新增单测，提供 2D 渲染器侧的延迟震动、dt clamp、`rig.focus`、逐帧小地图刷新接口与 `-1.65` 统一；`dist/app.js` 侧调用接线（替换原 `setTimeout` 延迟震动与 10Hz 小地图刷新节流）不在本路白名单内，留待总管合批或后续 `app.js` 路对接。
+
+DONE
