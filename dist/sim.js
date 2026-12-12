@@ -2636,6 +2636,24 @@ function blockingStructure(a, b, radius, buildings) {
 function structuresClear(a, b, radius, buildings) {
   return !blockingStructure(a, b, radius, buildings);
 }
+function lineAim(h, units, length, halfWidth, minCount, maxDist) {
+  let best = null;
+  for (const m of units) {
+    const d = distance(h, m);
+    if (!d || d > maxDist) continue;
+    const ux = (m.x - h.x) / d, uy = (m.y - h.y) / d;
+    const counted = units.filter(o => {
+      const x = o.x - h.x, y = o.y - h.y, along = x * ux + y * uy;
+      return along >= 0 && along <= length && Math.abs(x * uy - y * ux) <= halfWidth + o.radius;
+    });
+    if (counted.length < minCount) continue;
+    const aim = counted.reduce((a, b) => distance(h, a) >= distance(h, b) ? a : b);
+    if (!best || counted.length > best.hits ||
+        counted.length === best.hits && distance(h, aim) < distance(h, best.aim))
+      best = { aim: { x: aim.x, y: aim.y }, hits: counted.length };
+  }
+  return best?.aim || null;
+}
 function clearLine(a, b, r, buildings, bodyRadius) {
   if (!structuresClear(a, b, bodyRadius, buildings)) return false;
   const count = Math.ceil(distance(a, b) / 1.1);
@@ -2827,7 +2845,7 @@ export class World {
         items: [null, null, null, null, null, null], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: team === 'blue' && i === 0 ? this.options.autoBuy !== false : false, _aiAutoBuy: (this.options.aiAutoBuy ?? this.options.autoBuy) !== false, spawn: { x: hero.x, y: hero.y },
         _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _castAt: [-999,-999,-999], _streak: 0, _deathStreak: 0,
-        _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
+        _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastSupportCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
         _burnUntil: 0, _frostUntil: 0, _fountainUntil: 0, _shieldProcAt: -100, _gankAt: this.options.noBots ? 55+i*5 : 55+this.random()*25 });
       this._recalculate(hero, true); this.entities.push(hero);
@@ -3540,7 +3558,12 @@ export class World {
     if (target.type === 'hero') {
       this._cancelRecall(target);
       if (reason !== 'fountain') target._lastCombat = this.time;
-      if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') target._restore = null;
+      // Support ignores farming damage. Healing still uses the broader _lastCombat timer.
+      if (source?.type === 'hero' || source?.type === 'tower' || source?.type === 'core') {
+        target._restore = null;
+        target._lastSupportCombat = this.time;
+        if (source.type === 'hero') source._lastSupportCombat = this.time;
+      }
       if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
     }
     if (target.type === 'monster' && source) {
@@ -4540,7 +4563,7 @@ export class World {
       if (goal.action === 'attack') {
         h.targetId = e.id; h._attackOrder = true;
         if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
-        if (mp > .25) this._aiSkills(h,e,false,difficulty);
+        this._jungleSkills(h, e, difficulty);
       } else if (goal.action === 'stop') this._stop(h);
       else this._setGoal(h, goal.x, goal.y);
       return;
@@ -4655,24 +4678,6 @@ export class World {
       }
       return best?.aim || null;
     };
-    const line = (length, halfWidth, minCount, maxDist) => {
-      let best = null;
-      for (const m of minions) {
-        const d = distance(h, m);
-        if (!d || d > maxDist) continue;
-        const ux = (m.x - h.x) / d, uy = (m.y - h.y) / d;
-        const counted = minions.filter(o => {
-          const x = o.x - h.x, y = o.y - h.y, along = x * ux + y * uy;
-          return along >= 0 && along <= length && Math.abs(x * uy - y * ux) <= halfWidth + o.radius;
-        });
-        if (counted.length < minCount) continue;
-        const aim = counted.reduce((a, b) => distance(h, a) >= distance(h, b) ? a : b);
-        if (!best || counted.length > best.hits ||
-            counted.length === best.hits && distance(h, aim) < distance(h, best.aim))
-          best = { aim: { x: aim.x, y: aim.y }, hits: counted.length };
-      }
-      return best?.aim || null;
-    };
     if (h.heroId === 'tank') {
       if (ready(1) && minions.filter(m => distance(h, m) <= 4.5 + m.radius).length >= 4)
         return cast(1, h);
@@ -4687,7 +4692,7 @@ export class World {
     }
     if (h.heroId === 'mage') {
       if (ready(0)) {
-        const aim = line(12, .65, 3, 11);
+        const aim = lineAim(h, minions, 12, .65, 3, 11);
         if (aim && distance(h, aim) <= 11) return cast(0, aim);
       }
       if (ready(1, .65)) {
@@ -4698,7 +4703,7 @@ export class World {
     }
     if (h.heroId === 'marksman') {
       if (ready(0)) {
-        const aim = line(14, .65, 3, 12);
+        const aim = lineAim(h, minions, 14, .65, 3, 12);
         if (aim && distance(h, aim) <= 12) return cast(0, aim);
       }
       return false;
@@ -4707,7 +4712,7 @@ export class World {
       const nearest = minions.reduce((a, b) => distance(h, a) <= distance(h, b) ? a : b);
       if (ready(1) && distance(h, nearest) <= 3.6 + nearest.radius) return cast(1, nearest);
       if (ready(0)) {
-        const aim = line(6.5, 1, 3, 6);
+        const aim = lineAim(h, minions, 6.5, 1, 3, 6);
         if (aim && distance(h, aim) >= .8 && distance(h, aim) <= 6 &&
             clearLine(h, aim, Math.min(h.radius, .72), this._buildings, h.radius)) return cast(0, aim);
       }
@@ -4870,7 +4875,7 @@ export class World {
     if (h.hp < h.maxHp*.5) return false;
     const reach = brain.phase === 'lane' && h._task === 'lane' ? 16 : 30;
     const candidates = this._near(h.x,h.y,reach).filter(e => e !== h && e.team === h.team && e.type === 'hero' &&
-      this.time-e._lastCombat <= 2.5 && sense.visibleFoes.some(foe => distance(foe,e)<11));
+      this.time-e._lastSupportCombat < 5 && sense.visibleFoes.some(foe => distance(foe,e)<11));
     if (candidates.some(e => e.id === h._assistId && distance(h,e)<7)) {
       h._assistId = null; h._assistAt = this.time+6;
     }
@@ -5197,6 +5202,20 @@ export class World {
       if (this._botCast(h, slot, aim, difficulty)) return true;
     }
   }
+  // oy @1810285 (GAP-227/228): basic attacks keep their target, skills aim across the camp.
+  _jungleSkills(h, target, difficulty, pack = [target]) {
+    if (h.mp / h.maxMp < .25) return false;
+    if (h.heroId !== 'assassin') return this._aiSkills(h, target, false, difficulty);
+    if (h._castingUntil > this.time || h._nextCastAt > this.time) return false;
+    const nearest = pack.reduce((a, b) => distance(h, a) <= distance(h, b) ? a : b);
+    if (h.skillLevels[1] > 0 && h.cooldowns[1] <= 0 && distance(h, nearest) <= 3.6 + nearest.radius &&
+        this._botCast(h, 1, nearest, difficulty)) return true;
+    if (h.skillLevels[0] <= 0 || h.cooldowns[0] > 0) return false;
+    const aim = lineAim(h, pack, 6.5, 1, 1, 6);
+    if (!aim || distance(h, aim) < .8 || distance(h, aim) > 6 ||
+        !clearLine(h, aim, Math.min(h.radius, .72), this._buildings, h.radius)) return false;
+    return this._botCast(h, 0, aim, difficulty);
+  }
   _jungleDecision(h, difficulty, sense) {
     let camp = this._camps.find(c => c.id === h._campId);
     const monsters = c => c.members.map(id => this.getEntity(id)).filter(e => e?.alive);
@@ -5217,13 +5236,14 @@ export class World {
       h._campId = camp?.id;
     }
     if (!camp) return false;
-    const e = monsters(camp).sort((a,b) => a.hp-b.hp)[0];
+    const pack = monsters(camp).sort((a,b) => a.hp-b.hp);
+    const e = pack[0];
     if (!e || distance(h,camp)>9) {
       if (distance(h,camp) > 4.5) this._setGoal(h,camp.x,camp.y); else this._stop(h);
     } else {
       h.targetId = e.id; h._attackOrder = true;
       if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
-      if (h.mp/h.maxMp > .25) this._aiSkills(h,e,false,difficulty);
+      this._jungleSkills(h, e, difficulty, pack);
     }
     return true;
   }

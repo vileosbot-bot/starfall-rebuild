@@ -204,3 +204,13 @@ DONE
 5. 扩展 tests/scoreboard-death-feed.test.mjs，新增 3 项结构与样式检查，旧断言未改。npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。全量留 CI。战况表头、竖屏战况及结算表格、矮横屏行高、回城条和窄横屏比分区域可能导致预期视觉基线漂移，本地未做截图验证或重拍。未操作 Git。
 
 DONE
+
+## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
+
+1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
+2. GAP-227/228 已接入普通营地和史诗攻击，蓝量比例 ≥25% 可施法。普攻仍选低血量目标，荆轲 s2 指向最近活怪，s1 沿用清线的最密直线选点，至少命中一个目标，距离含 0.8 和 6，检查地形及建筑。通用 _aiSkills 未改。
+3. GAP-217 支援读取 _lastSupportCombat，严格小于 5 秒。英雄互伤记双方，塔或水晶命中英雄只记受害方。保留 _lastCombat 的广义伤害口径，避免刷野清兵时提前触发 healReady（>3 秒）或不死之心（≥5 秒）。支援锁定时长仍为 2.5 秒。
+4. 新增 tests/ai-jungle-support.test.mjs。首轮 npm run check 通过，单文件 13/14，发现未学习 s2 时仍会调用 _cast，被拒绝后才尝试 s1。
+5. 已在荆轲打野决策中先检查 s2 等级与冷却。复验 npm run check 通过，node --test tests/ai-jungle-support.test.mjs 14/14 通过，0 失败、0 跳过。旧断言未改，全量留 CI。未操作 Git。
+
+DONE
