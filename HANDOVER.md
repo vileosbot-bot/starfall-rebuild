@@ -108,6 +108,25 @@ DONE
 
 DONE
 
+## r72 镜头路二 · starfall-polish-r72-camera2-20261212-01
+
+1. GAP-359 已沿用 bound + 3 映射，取消四角钳制，由画布裁切。闭合后先填充白色 .07，再描边白色 .85，线宽 max(1, 1.1 × markerScale(size))。新增越界斜四边形和三档尺寸绘制断言，待统一运行。
+2. GAP-360 已给 Renderer 增加 viewCorners，按左上、右上、右下、左下调用 screenToWorld，移除共享小地图的 .72 矩形估算。新增带震动及偏心原点的 2D 路径测试。
+3. GAP-361 代码读回验证。draw 跟随 world.player，恢复回调重建并预热后取 fxWorld?.player，调用 resetCamera 同步位置、清 manualTime、插值缓存及震动并更新矩阵。暂无焦点时保留下一帧首次定位。现有预热测试只检查源码顺序，未找到可直接触发真实 WebGL 恢复的单测入口，未硬编断言。
+4. npm run check、node --test tests/minimap-markers.test.mjs、node --test tests/render-attach-prewarm.test.mjs 均退出 0。未修改旧断言，未动 app.js 或 Git。小地图层不再钳制，3D screenToWorld 自身的 bound + 20 限制按范围保留。全量测试留 CI。
+
+DONE
+
+## r71 逻辑路 · starfall-polish-r71-logic-20261212-01
+
+1. 按开工工作区核对实现和旧测，指定单文件 tests/movement-align.test.mjs。遵照简报不操作 Git，未独立核对 origin/main。
+2. GAP-354 完成。_directMove 超过死区后按输入角转向，moving 仍依实际位移判断。唯一直接冲突的旧断言为 tests/movement-align.test.mjs 原第 38 行，完全受阻向右输入的朝向预期由 1.23 改为 0，同步更新用例标题。GAP-259 路径实现和断言保留。
+3. GAP-355 完成。闪现成功后恢复原始瞄准角，保留 GAP-100 落点搜索和通用 _dash。新增向左瞄准、实际落点侧移的回归用例。
+4. GAP-356 完成。英雄 _fountainUntil 初值为 0，己方泉水内每次更新设为当前时间加 0.3 秒，离开后按时间戳自然过期。未改回血回蓝公式。未发现提示或教程读取该标记的入口，HUD 快购独立按距离判定，本轮只落标记。测试覆盖刷新、敌方泉水不刷新及过期。
+5. npm run check 通过。node --test tests/movement-align.test.mjs 共 9 项通过，0 失败、0 跳过。全量留 CI。仅修改 dist/sim.js、上述测试和两份记录，未操作 Git。
+
+DONE
+
 ## r73 GAP-362 小地图窥视 · starfall-polish-r73-peek-20261212-01
 
 1. grep 核对 dist/app.js，以下为修改前全部六处 follow() 及处理理由。

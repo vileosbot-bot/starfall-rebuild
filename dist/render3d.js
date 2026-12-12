@@ -2167,7 +2167,16 @@ export class Renderer3D extends GLBase {
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS); this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS); this._init(); this._prewarmed = false; this.lost = false; this.prewarm(); });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.models.clear();
+      this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
+      this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
+      this._init();
+      this._prewarmed = false; this.lost = false; this.prewarm();
+      const focus = this.fxWorld?.player;
+      this.resetCamera(focus);
+      if (!focus) this.hasCamera = false;
+    });
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
     this.prewarm();
   }

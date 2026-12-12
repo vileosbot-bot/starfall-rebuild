@@ -201,7 +201,11 @@ export function drawMinimap(canvas, world, renderer, markers) {
   if (markers) drawMinimapMarkers(c, world, markers, size);
   // camera footprint
   const corners = renderer?.viewCorners?.();
-  c.strokeStyle = 'rgba(255,255,255,.8)'; c.lineWidth = 1.2 * u;
-  if (corners) { c.beginPath(); corners.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(Math.max(-B, Math.min(B, p.x))), X(Math.max(-B, Math.min(B, p.y))))); c.closePath(); c.stroke(); }
-  else if (renderer?.camera) { const hx = renderer.width / renderer.scale / 2, hy = renderer.height / (renderer.scale * .72) / 2; c.strokeRect(X(renderer.camera.x - hx), X(renderer.camera.y - hy), hx * 2 * k, hy * 2 * k); }
+  if (corners) {
+    c.beginPath();
+    corners.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y)));
+    c.closePath();
+    c.fillStyle = 'rgba(255,255,255,.07)'; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = Math.max(1, 1.1 * markerScale(size)); c.stroke();
+  }
 }
