@@ -5,22 +5,28 @@ export class EnvFxTracker {
   reset() { this.state.clear(); }
 
   update(snapshots, dt) {
-    dt = Math.max(0, Number(dt) || 0);
+    dt = Number.isFinite(+dt) ? Math.max(0, +dt) : 0;
     const events = [], seen = new Set();
     for (const s of snapshots) {
-      const { id, x, y, radius, alive, moving, inRiver, bushId, motion, vanished } = s;
+      const { id, x, y, radius, alive, moving, inRiver, motion, vanished } = s;
+      // Invisible frames cannot establish ground contact or a pending landing.
+      if (!alive || vanished || motion === 'vanish') continue;
       seen.add(id);
+      const bushId = motion === 'leap' ? -1 : s.bushId;
       let state = this.state.get(id);
       const first = !state;
       if (first) {
-        state = { bushId, motion, inRiver, rippleAcc: 0 };
+        state = { x, y, bushId, motion, inRiver, rippleAcc: 0 };
         this.state.set(id, state);
       }
-      if (!alive || vanished) {
-        Object.assign(state, { bushId, motion, inRiver, rippleAcc: 0 });
-        continue;
-      }
-      const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, ...extra });
+      // Unit displacement gives a bounded direction even on a long frame.
+      const dx = x - state.x, dy = y - state.y;
+      const distance = Math.hypot(dx, dy);
+      const dirX = distance > .001 ? dx / distance : 0;
+      const dirY = distance > .001 ? dy / distance : 0;
+      state.x = x;
+      state.y = y;
+      const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, dirX, dirY, ...extra });
       if (!first && bushId !== state.bushId) {
         emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId });
       }
@@ -36,9 +42,9 @@ export class EnvFxTracker {
         }
       }
 
-      if (!inRiver || landSplash) {
+      if (!inRiver || landSplash || motion === 'leap') {
         state.rippleAcc = 0;
-      } else if (motion !== 'leap') {
+      } else {
         const dashing = motion === 'dash' || motion === 'roll';
         const period = dashing ? ENV_FX.rippleDash : moving ? ENV_FX.rippleMove : ENV_FX.rippleIdle;
         const wade = () => {
@@ -52,9 +58,9 @@ export class EnvFxTracker {
         } else {
           state.rippleAcc += dt;
           let n = 0;
-          while (state.rippleAcc >= period && n < 4) {
+          while (state.rippleAcc + 1e-9 >= period && n < 4) {
             wade();
-            state.rippleAcc -= period;
+            state.rippleAcc = Math.max(0, state.rippleAcc - period);
             n++;
           }
           if (n === 4) state.rippleAcc = 0;
@@ -211,12 +217,13 @@ export function groundRingPlan({ role = 'ally', yaw = 0, time = 0 } = {}) {
   if (!Number.isFinite(time)) time = 0;
   const player = role === 'player', minion = role === 'minion';
   const style = player ? 3 : minion ? 1 : 2;
+  const beat = player ? Math.sin(time * 4) : 0;
   return {
     style,
     ringR: player ? 1.25 : minion ? 1.32 : 1.05,
-    pulse: player ? 1 + Math.sin(time * 4) * .04 : 1,
+    pulse: 1 + beat * .04,
     color: player ? [.35, 1, .45, .95] : minion ? null : role === 'enemy' ? [1, .32, .28, .75] : [.35, .65, 1, .75],
-    halo: player ? { rScale: 1.45, alpha: .16 } : minion ? { rScale: 1.35, alpha: .10 } : { rScale: 1.4, alpha: .13 },
+    halo: player ? { rScale: 1.45, alpha: .16 + beat * .02 } : minion ? { rScale: 1.35, alpha: .10 } : { rScale: 1.4, alpha: .13 },
     gap: style === 2 ? { a0: yaw + RING_GAP_HALF, a1: yaw + Math.PI * 2 - RING_GAP_HALF } : null,
     arrow: style === 2 ? { angle: yaw, rIn: 0.98, rOut: 1.34, half: 0.20 } : null,
     ticks: player ? Array.from({ length: RING_TICK_COUNT }, (_, i) => time * RING_TICK_SPEED + i * Math.PI * 2 / RING_TICK_COUNT) : null,
@@ -585,32 +592,35 @@ export class VfxController {
     for (const ev of events) {
       this._envSeq = (this._envSeq || 0) + 1;
       const r = makeRng(((ev.id * 131 + this._envSeq * 17) >>> 0) || 1337);
+      // Water trails behind the feet. Leaves and landing spray carry momentum.
+      const { dirX = 0, dirY = 0 } = ev;
+      const carry = ev.motion === 'leap' ? 0 : .85;
       if (ev.type === 'wade-ripple') {
-        this._addDecal({ kind: 'ripple', x: ev.x, y: ev.y, radius0: .3, radius: .9 + ev.radius * .6, life: .55, color: VFX_PALETTES.common.magicIce });
+        this._addDecal({ kind: 'ripple', x: ev.x - dirX * ev.radius * .35, y: ev.y - dirY * ev.radius * .35, radius0: .3, radius: .9 + ev.radius * .6, life: .55, color: VFX_PALETTES.common.magicIce });
         this.stats.envRipples++;
       } else if (ev.type === 'wade-droplet') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .6, spd = 1.2 + r() * 1.4;
-          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .12, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd, vy: 2.2 + r() * 1.6, vz: Math.sin(a) * spd, gravity: 9.5, life: .42 + r() * .18, size0: .16, size1: .07, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
+          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .12, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd - 1.2 * dirX, vy: 2.2 + r() * 1.6, vz: Math.sin(a) * spd - 1.2 * dirY, gravity: 9.5, life: .42 + r() * .18, size0: .16, size1: .07, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
         }
         this.stats.envDroplets += ev.count;
       } else if (ev.type === 'bush-leaf') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 1.6 + r() * 1.8;
-          this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
+          this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd + 1.4 * dirX, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd + 1.4 * dirY, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
         }
         this.stats.envLeaves += ev.count;
       } else if (ev.type === 'land-splash') {
         this._addDecal({ kind: 'ripple', x: ev.x, y: ev.y, radius0: .4, radius: 1.5, life: .5, color: VFX_PALETTES.common.magicIce });
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 2.2 + r() * 2.2;
-          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .15, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd, vy: 3.0 + r() * 2.0, vz: Math.sin(a) * spd, gravity: 9.5, life: .5 + r() * .2, size0: .18, size1: .08, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
+          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .15, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd + carry * dirX, vy: (ev.motion === 'leap' ? 3.8 : 3) + r() * 2, vz: Math.sin(a) * spd + carry * dirY, gravity: 9.5, life: .5 + r() * .2, size0: .18, size1: .08, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
         }
         this.stats.envLandSplashes += ev.count;
       } else if (ev.type === 'land-dust') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .4, spd = 2.0 + r() * 1.6;
-          this._addParticle({ kind: 'dust', x: ev.x + Math.cos(a) * ev.radius * .6, y: .22, z: ev.y + Math.sin(a) * ev.radius * .6, vx: Math.cos(a) * spd, vy: .6 + r() * .9, vz: Math.sin(a) * spd, life: .65 + r() * .25, size0: .7, size1: 1.45, color: VFX_PALETTES.tank.dust, color2: VFX_PALETTES.tank.dustDark }, quality);
+          this._addParticle({ kind: 'dust', x: ev.x + Math.cos(a) * ev.radius * .6, y: .22, z: ev.y + Math.sin(a) * ev.radius * .6, vx: Math.cos(a) * spd + carry * dirX, vy: (ev.motion === 'leap' ? 1 : .6) + r() * .9, vz: Math.sin(a) * spd + carry * dirY, life: .65 + r() * .25, size0: .7, size1: 1.45, color: VFX_PALETTES.tank.dust, color2: VFX_PALETTES.tank.dustDark }, quality);
         }
         this.stats.envLandDust += ev.count;
       }
