@@ -436,6 +436,28 @@ function makeRng(seed) {
   };
 }
 
+// A positive value keeps an effect alive. Timers and stack counts are sampled
+// from sim time, while animation age advances with the renderer.
+export const STATUS_VFX = Object.freeze({
+  stun: e => e.stunTimer,
+  root: null, // No independent root state in sim.
+  slow: (e, now) => !(e._spinUntil > now) && (e.slowTimer > 0 || e._shieldSlowUntil > now),
+  haste: (e, now) => e.hasteTimer > 0 ||
+    (e.heroId === 'marksman' && e._passiveStacks >= 5 && e._passiveUntil > now),
+  recall: e => e.recallTimer,
+  restore: e => e._restore?.ticksLeft,
+  tower_focus: (e, now) => {
+    let stacks = 0;
+    if (e._towerFocus) for (const mark of e._towerFocus.values()) {
+      if (mark.until > now) stacks = Math.max(stacks, mark.stacks);
+    }
+    return stacks;
+  },
+  untargetable: (e, now) => e._untargetableUntil > now,
+  unstoppable: (e, now) => e._unstoppableUntil > now,
+});
+const statusReaders = Object.entries(STATUS_VFX).filter(([, read]) => read);
+
 export class VfxController {
   constructor() {
     this.world = null;
@@ -447,6 +469,7 @@ export class VfxController {
     this.particles = [];
     this.ribbons = [];
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
+    this.statusFx = new Map(); // unitId -> Map of active status instances
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
     this.orbitShields = new Map(); // unitId -> { x, y, team, radius, age, plates: 3, angularSpeed: 1.1 }
     this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
@@ -518,6 +541,7 @@ export class VfxController {
     this.particles.length = 0;
     this.ribbons.length = 0;
     this.motions.clear();
+    this.statusFx.clear();
     this.shieldState.clear();
     this.orbitShields.clear();
     this.critAuras.clear();
@@ -640,11 +664,41 @@ export class VfxController {
     this.delayed.push({ at: this.time + delay, fn });
   }
 
+  _updateStatuses(world, step) {
+    // Instances only own frame-drawn geometry. Removing the entry releases
+    // everything without leaving emitters or delayed jobs behind.
+    for (const effects of this.statusFx.values()) effects.seen = false;
+    for (const e of world.entities || []) {
+      if (!e.alive) continue;
+      let effects = this.statusFx.get(e.id);
+      for (const [kind, read] of statusReaders) {
+        const value = read(e, world.time ?? 0);
+        if (!(value > 0)) {
+          effects?.delete(kind);
+          continue;
+        }
+        if (!effects) this.statusFx.set(e.id, effects = new Map());
+        let fx = effects.get(kind);
+        if (!fx) {
+          fx = { kind, age: 0, value };
+          effects.set(kind, fx);
+        }
+        fx.age += step;
+        fx.value = value;
+      }
+      if (effects) effects.seen = true;
+    }
+    for (const [id, effects] of this.statusFx) {
+      if (!effects.seen || !effects.size) this.statusFx.delete(id);
+    }
+  }
+
   update(world, dt = 1 / 60, quality = 'high', playerTeam = 'blue') {
     if (!world) return;
     if (this.world !== world) this.reset(world);
     const step = Math.max(0, Number(dt) || 0);
     this.time += step;
+    this._updateStatuses(world, step);
     const lowQ = quality === 'low';
     const scaleN = n => Math.max(1, Math.round(lowQ ? n * .55 : n));
 
