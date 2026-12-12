@@ -6,7 +6,7 @@ import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec } from './vfx.js';
 
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
@@ -2155,7 +2155,7 @@ export class Renderer3D extends GLBase {
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0;
+    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -2389,6 +2389,20 @@ export class Renderer3D extends GLBase {
       this._push(b, [[x, y, z], p1, p2, [x, y, z]], uv, c);
     }
   }
+  _ringArc(b, x, z, y, r0, r1, a0, a1, c) {
+    const n = Math.max(2, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 24)));
+    const u = UV[BLOB], um = (u[0] + u[2]) / 2;
+    for (let i = 0; i < n; i++) {
+      const a = a0 + (a1 - a0) * i / n, next = a0 + (a1 - a0) * (i + 1) / n;
+      const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(next), sb = Math.sin(next);
+      this._push(b, [
+        [x + ca * r1, y, z + sa * r1],
+        [x + cb * r1, y, z + sb * r1],
+        [x + cb * r0, y, z + sb * r0],
+        [x + ca * r0, y, z + sa * r0],
+      ], [um, u[1], um, u[3]], c);
+    }
+  }
   _arc(b, x, z, y, r0, r1, a0, a1, c) { // swoosh sector made of short ribbons
     const n = 10, u = UV[BLOB], um = (u[0] + u[2]) / 2;
     for (let i = 0; i < n; i++) { const t0 = lerp(a0, a1, i / n), t1 = lerp(a0, a1, (i + 1) / n), k = Math.sin((i + .5) / n * Math.PI), cc = [c[0], c[1], c[2], c[3] * k];
@@ -2422,14 +2436,25 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
     this._blessing = world._blessing || null;
     for (const team of ['blue', 'red']) this._rimFlash[team] = Math.max(0, this._rimFlash[team] - dt);
+    for (const f of this._rewardFloats) f.age += dt;
+    this._rewardFloats = this._rewardFloats.filter(f => f.age < f.life);
     for (const ev of world.events || []) {
       if (!(ev.id > this._rimEventId)) continue;
       this._rimEventId = ev.id;
       if (ev.key === 'epic_slain' && (ev.variant === 'abyss_drake' || ev.variant === 'star_colossus') && (ev.team === 'blue' || ev.team === 'red')) {
         this._rimFlash[ev.team] = RIM_FLASH_DURATION;
+      }
+      const spec = rewardFloatSpec(ev);
+      if (spec) {
+        const unit = (world.entities || []).find(e => e.id === ev.unitId);
+        const fx = Number.isFinite(ev.x) ? ev.x : unit?.x, fy = Number.isFinite(ev.y) ? ev.y : unit?.y;
+        if (Number.isFinite(fx) && Number.isFinite(fy)) {
+          this._rewardFloats.push({ ...spec, unitId: ev.unitId, x: fx, y: fy, age: 0 });
+          if (this._rewardFloats.length > 24) this._rewardFloats.splice(0, this._rewardFloats.length - 24);
+        }
       }
     }
     const pPos = p ? this._renderPos(p, interp) : null;
@@ -2504,12 +2529,18 @@ export class Renderer3D extends GLBase {
       const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
       const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
       this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
-      if (e.type === 'minion' && e.alive) {
-        this._flat(fg,vx,vy,e.radius*1.32,RING,e.team === 'blue' ? [.20,.52,1,1] : [1,.16,.13,1]);
-      }
-      if (e.type === 'hero' && e.alive) {
-        if (e === p) { const pulse = 1 + Math.sin(T * 4) * .04; this._flat(fg, vx, vy, 1.25 * pulse, RING, [.35, 1, .45, .95]); this._flat(fg, vx, vy, 1.05, BLOB, [.3, 1, .4, .22]); }
-        else { const c = e.team === team ? [.35, .65, 1, .75] : [1, .32, .28, .75]; this._flat(fg, vx, vy, 1.05, RING, c); }
+      if (e.alive && (e.type === 'minion' || e.type === 'hero')) {
+        const role = e.type === 'minion' ? 'minion' : e === p ? 'player' : e.team === team ? 'ally' : 'enemy';
+        const plan = groundRingPlan({ role, yaw: st.yaw, time: T });
+        const ringR = (role === 'minion' ? e.radius * plan.ringR : plan.ringR) * plan.pulse;
+        const ringCol = plan.color || (e.team === 'blue' ? [.20, .52, 1, 1] : [1, .16, .13, 1]);
+        const gy = groundY(vx, vy) + .045;
+        this._flat(fg, vx, vy, ringR * plan.halo.rScale, BLOB, [ringCol[0], ringCol[1], ringCol[2], plan.halo.alpha]);
+        if (plan.fill) this._flat(fg, vx, vy, plan.fill.r * plan.fill.scale, BLOB, plan.fill.color);
+        if (plan.gap) this._ringArc(fg, vx, vy, gy, ringR * .92, ringR * 1.08, plan.gap.a0, plan.gap.a1, ringCol);
+        else this._flat(fg, vx, vy, ringR, RING, ringCol);
+        if (plan.arrow) this._ringArc(fg, vx, vy, gy, ringR * plan.arrow.rIn, ringR * plan.arrow.rOut, plan.arrow.angle - plan.arrow.half, plan.arrow.angle + plan.arrow.half, ringCol);
+        if (plan.ticks) for (const a of plan.ticks) this._ringArc(fg, vx, vy, gy, ringR * (RING_TICK_R - RING_TICK_WIDTH / 2), ringR * (RING_TICK_R + RING_TICK_WIDTH / 2), a - RING_TICK_HALF, a + RING_TICK_HALF, ringCol);
       }
     }
     if (p && p.alive && pPos) {
@@ -3172,7 +3203,50 @@ export class Renderer3D extends GLBase {
       else if (e.type === 'minion') bar(sx, sy, 30 * k, 4 * k, frac, color);
       else if (frac < 1 || e.radius > 1.5) bar(sx, sy, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color);
     }
-    const texts = prepareFloatingTexts(world.effects || []);
+    const texts = prepareFloatingTexts(world.effects || [], { excludeGold: true });
+    c.save();
+    for (const f of this._rewardFloats) {
+      const unit = units.find(e => e.id === f.unitId);
+      const st = unit?.alive ? this.state.get(f.unitId) : null;
+      const x = Number.isFinite(st?.x) ? st.x : f.x;
+      const y = Number.isFinite(st?.y) ? st.y : f.y;
+      const t = clamp(f.age / f.life, 0, 1);
+      const s = this.project(x, groundY(x, y) + 2.6 + t * 1.5, y);
+      if (!s || !Number.isFinite(s.x) || !Number.isFinite(s.y)) continue;
+      const tx = s.x, ty = s.y;
+      const size = Math.round((f.kind === 'level' ? 21 : 17) * k * f.scale * (1 + .3 * (1 - smooth(0, .18, t))));
+      c.globalAlpha = 1 - smooth(.6, 1, t);
+      c.font = `800 ${size}px sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      if (f.icon === 'coin') {
+        const r = size * .42;
+        const cx = tx - c.measureText(f.label).width / 2 - r - 3;
+        c.beginPath();
+        c.arc(cx, ty, r, 0, Math.PI * 2);
+        c.fillStyle = '#f6c945';
+        c.fill();
+        c.strokeStyle = '#a8741a';
+        c.lineWidth = Math.max(1, r * .18);
+        c.stroke();
+        c.beginPath();
+        c.arc(cx, ty, r * .62, 0, Math.PI * 2);
+        c.strokeStyle = '#ffe9a6';
+        c.lineWidth = Math.max(1, r * .14);
+        c.stroke();
+        c.beginPath();
+        c.arc(cx - r * .3, ty - r * .3, r * .2, 0, Math.PI * 2);
+        c.fillStyle = 'rgba(255,255,255,.75)';
+        c.fill();
+      }
+      c.strokeStyle = 'rgba(20,10,6,.9)';
+      c.lineWidth = 3.5;
+      c.fillStyle = f.color;
+      c.strokeText(f.label, tx, ty);
+      c.fillText(f.label, tx, ty);
+    }
+    c.restore();
+    c.globalAlpha = 1;
     for (const ft of texts) { // merged & staggered floating damage numbers (crit: 31px italic + '!')
       const t = clamp(ft.age / Math.max(.001, ft.maxLife), 0, 1);
       const s = this.project(ft.x + ft.staggerX, groundY(ft.x, ft.y) + 2.3 + ft.liftY + t * 1.7, ft.y);
