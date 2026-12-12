@@ -608,6 +608,22 @@ DONE
 3. 野区沿用 maskCanvases 的 Mask B 红通道、墙体阴影与 tall grass 草簇。自行设计 campTerrain 镜像小径与分段石圈、分层泥土、墙根渐暗和草簇外低内高。Canvas 共用布局，中立营地不铺小径。
 4. 三路复用 stoneTexture 周期 Voronoi、GROUND_FS 的 stone lanes and base plaza 与 Canvas 的 The roads 段。自行增加周期缺口、石面覆盖率、沿路横阶明暗、苔边和涉水冷色。面数估算新增 0，沿用约 89,049 / 90,000，未实测。
 5. 扩展 tests/map-terrain.test.mjs，新增营地石圈与中立水域、小径中心线避墙采样、两档石板纹理覆盖率、水线及广场排除检查。npm run check 通过，node --test tests/map-terrain.test.mjs 10/10 通过。river、spawn、野区营地、三路及 Canvas 小地图预期出现视觉基线漂移。未在本机重拍或运行浏览器，着色器编译和视觉效果待 CI 验证，全量留 CI。未引入外部素材，未操作 Git。
+## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
+
+1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
+2. GAP-370 已接入每秒帧率采样。宽横屏保留右下角，≤700px 横屏和竖屏随小地图工具栏排在商店下方。竖屏按指引箭头或新手引导可见判断，移至小地图右侧。
+3. GAP-371 将 #shop-bag 改成金色圆钮，保留钱袋 SVG、P 键和原点击接线，余额继续显示在右上角。手动模式下一件可负担时外圈 1.4s 呼吸，自动模式用 shopOffer.ratio 驱动 --p，无下一件清空环。商店打开时高亮。
+4. 新增 tests/hud-fps-shopbar.test.mjs，覆盖 FPS 阈值与布局规则、圆钮结构与点击、手动和自动切换、开关商店、满栏升级鞋、比例封顶及无推荐复位。旧断言未改。
+5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
+
+DONE
+
+## r77 返工 · PR #107 · starfall-polish-r77-hud3-20261212-02
+
+- grep 定位后单跑 tests/scoreboard-death-feed.test.mjs，13/14 通过。GAP-368 在第 144 行检查隐藏提示与长表头时失败。
+- 旧测试用 lastIndexOf 取最后一个竖屏媒体块。GAP-370 新增的 FPS 指引避让规则排在战况表之后，测试因此读错块。dist/hud.css 中战况表的提示隐藏、职业图标显示和装备独占第二行规则均保留，与 #shop-bag 圆钮和进度环无关。
+- 仅修改 GAP-368 的 CSS 取样，定位以 .scoreboard-modal 开头的竖屏媒体块。原断言和产品实现均未改。
+- npm run check 通过。node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，均零跳过。未操作 Git。
 ## r80 CI 提速 · starfall-polish-r80-ci-20261212-01
 
 1. 已审查 ci.yml、deploy.yml 和测试目录。简报基线 a28d769，未操作 Git。共 72 个测试文件，12 个引用 browser-harness.mjs，原 browser 清单仅 7 个。另有 4 个 skill-vfx 文件及 tips-ripple-settings 在缺浏览器时会跳过相关用例。保留 Full test suite 名称、main 成功后按 head_sha 自动部署和原手动入口，deploy.yml 无需修改。

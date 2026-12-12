@@ -140,7 +140,7 @@ test('GAP-368 实时表头、职业图标与竖屏装备行', () => {
   for (const pair of ["坦克:'shield'","战士:'sword'","法师:'magic'","射手:'bow'","刺客:'dagger'"])
     assert.ok(board.includes(pair));
   assert.match(board,/sb-long.*击杀 .*sb-short.*K\/D\/A/);
-  const portrait = css.slice(css.lastIndexOf('@media(orientation:portrait){')).split('\n}')[0];
+  const portrait = css.match(/@media\(orientation:portrait\)\{\s*\.scoreboard-modal\b[\s\S]*?\n\}/)?.[0] ?? '';
   assert.match(portrait,/\.sb-hint,\.sb-long\{display:none/);
   assert.match(portrait,/\.sb-rolei\{display:inline-flex/);
   assert.match(portrait,/\.score-items\{grid-row:2;grid-column:1\/-1/);
