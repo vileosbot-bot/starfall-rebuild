@@ -617,6 +617,33 @@ DONE
 - 旧测试用 lastIndexOf 取最后一个竖屏媒体块。GAP-370 新增的 FPS 指引避让规则排在战况表之后，测试因此读错块。dist/hud.css 中战况表的提示隐藏、职业图标显示和装备独占第二行规则均保留，与 #shop-bag 圆钮和进度环无关。
 - 仅修改 GAP-368 的 CSS 取样，定位以 .scoreboard-modal 开头的竖屏媒体块。原断言和产品实现均未改。
 - npm run check 通过。node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，均零跳过。未操作 Git。
+## r80 CI 提速 · starfall-polish-r80-ci-20261212-01
+
+1. 已审查 ci.yml、deploy.yml 和测试目录。简报基线 a28d769，未操作 Git。共 72 个测试文件，12 个引用 browser-harness.mjs，原 browser 清单仅 7 个。另有 4 个 skill-vfx 文件及 tips-ripple-settings 在缺浏览器时会跳过相关用例。保留 Full test suite 名称、main 成功后按 head_sha 自动部署和原手动入口，deploy.yml 无需修改。
+2. 工作流按事件隔离。同一 PR 的新提交按 PR ref 取消旧运行，避免不同 fork 同名分支互相取消。main push 和手动运行使用独立 run_id，避免共用组时待运行任务被替换，每个 main 提交都能全量验证。
+3. 新增 tests/ci-shard.sh，由同一个循环将每个 tests/*.test.mjs 分到唯一一片。60 个逻辑文件按 C 排序轮流分两片，各 30 个，保留 Node 默认并发。browser 分三片，visual 独占（8 处 launch、多视口和像素基线），vfx 集中 4 个技能特效文件（含 2D/3D 循环），game 跑其余 7 个含浏览器调用的文件。每片独立安装 Chromium、检查 WebGL2 和字体，片内并发 1。保留原 harness、基线及断言。矩阵关闭 fail-fast，日志、摘要按片标识，空片失败，bash 管道保留失败状态。
+4. PR 不裁剪。grep 找到 49 个测试文件提及 sim.js，sim.test.mjs 还动态加载浏览器工具，serveDist 提供完整应用，页面间接加载的资源无法靠文件名或直接 import 可靠映射。PR 与 main 均全量，先用取消旧 PR 和并行分片提速。后续可用 CI 的 TAP 时长重平衡，若要裁剪先在全量运行中旁路记录候选集，核对漏测。
+5. npm run check 通过，覆盖 package.json 所列 14 个 dist 脚本。
+6. PyYAML safe_load 解析 ci.yml 和 deploy.yml 通过。按简报未在本地执行分片或全量测试，GitHub Actions 表达式、浏览器结果及耗时待 CI 验证。
+
+**预期收益与风险**
+
+- 共 6 个 ubuntu-latest 作业（含 check）。有足够并发时，浏览器等待约为三片中最长的安装加测试时间。举例，若原 8 分钟含 2 分钟准备，最长片测试耗时 3–4 分钟，则预计约 5–6 分钟，未计排队。这是情景估算，尚无分片实测。视觉整文件可能主导耗时，继续加片无法缩短该文件，反而增加安装和排队开销。
+- 浏览器环境从 1 套增至 3 套，累计 runner 分钟可能上升。新增进入浏览器环境的 5 个文件可能暴露之前跳过的失败。首轮 CI 核对各片文件清单、TAP 的 skipped、用时与排队时间。后续新增间接调用浏览器的测试需同步检查脚本分类。
+- 若仓库保护规则要求原 logic 和 browser 检查名，需同步配置 logic-1、logic-2、browser (visual)、browser (game)、browser (vfx)，保留 check。本地无法核实远端规则。自动部署仍以整个 Full test suite 成功为条件。
+
+**回退**
+
+取消策略可单独移除 ci.yml 顶层 concurrency。分片可独立恢复为两个单作业，移除矩阵并恢复固定日志名，将当前 12 个浏览器文件合并串行执行，剩余文件用默认并发，移除分片脚本并同步恢复检查名。直接恢复简报基线的 7 文件清单会重新引入 5 个文件的跳过风险。部署工作流无需回退。
+
+DONE
+
+## r80 CI 返工 · PR #103 · starfall-polish-r80-ci-20261212-02
+
+- 失败定性为冻结对局中的测试时序错误。CI 报 browser (vfx) 第 12 项失败。本地 Node 24.22.3 + Chromium 单跑原版 tests/skill-vfx-fanwang.test.mjs 的双后端用例，复现第 459 行 3d: Wang Zhaojun 3-stack passive burst，实际 0、预期 1。单跑即可触发，排除分片并发依赖。
+- dist/sim.js 将王昭君一技能命中排入 skill_hit，延迟为 0.08 秒加距离除以弹速。种子 1122 下，三发在模拟时间 0 秒连续施放，三次命中均排在约 0.311 秒。冻结后仅调用 r.draw 会推进声波动画，模拟时间仍为 0，三次命中均未结算。此时读取被动为 0，随后测试还会把目标移出弹道。
+- 仅修改该用例。保留首发声波中途检查及三连发，在移走目标前统一推进 7 × 0.05 秒，再绘制一帧接收命中特效。模拟对照确认此时被动为 1。逐发推进会让浏览器场景中的敌方 AI 有时间走出弹道。未修改渲染、模拟、分片、跳过条件或任何断言。
+- 终验 npm run check 通过。使用仓库外临时安装的 playwright-core 和 @sparticuz/chromium，在本地按 CI 命令 bash tests/ci-shard.sh vfx --test-concurrency=1 验证，16/16 通过，0 失败、0 跳过，耗时 356.6 秒。第 12 项在 WebGL2 与 Canvas2D 上均通过。未操作 Git，远端 CI 待复验。
 ## r81 · GAP-294 · starfall-polish-r81-result-20261212-01
 
 1. 已用 grep 核实 World._damage。每名英雄从零累计 heroDamage、damageTaken、structureDamage，直接使用返回口径 hpDamage（减免、扣盾后实际扣血，排除过量）。承伤含所有来源，建筑含塔和水晶。未改伤害计算。
