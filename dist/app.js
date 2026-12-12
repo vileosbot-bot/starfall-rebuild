@@ -783,6 +783,25 @@ function dismissOpeningTips(){
 }
 $('#close-tips').addEventListener('click',dismissOpeningTips);
 
+function shopbarState(player){
+  const next=buildSteps(player).find(step=>step.next);
+  const offer=next && shopOffer(player,next.item);
+  return {
+    ready:!player.autoBuy && !!offer && !offer.reason,
+    saving:player.autoBuy && !!offer,
+    progress:offer?.ratio ?? 0
+  };
+}
+
+function updateShopbar(player){
+  const button=$('#shop-bag'), state=shopbarState(player), open=modalType==='shop';
+  button.classList.toggle('is-ready',state.ready);
+  button.classList.toggle('is-saving',state.saving);
+  button.classList.toggle('is-open',open);
+  button.setAttribute('aria-expanded',String(open));
+  button.style.setProperty('--p',String(state.progress));
+}
+
 function updateHUD(){
   syncBattleState();
   if(!world)return;const p=world.player;
@@ -791,8 +810,9 @@ function updateHUD(){
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
+  updateShopbar(p);
   renderCombatRecord(p, $('#kda'), $('#cs'));
-  $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
+  $('#gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
   const stats=$('.hc-stats'),tip=statsTooltip(p);
   if(stats.title!==tip)stats.title=tip;
@@ -1229,9 +1249,17 @@ function drawStars(t){
 }
 function resize(){setupStars();if(renderer&&screen==='battle'){const box=battle.getBoundingClientRect();const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));renderer.resize(box.width,box.height,Math.min(devicePixelRatio||1,settings.quality==='low'?1:settings.quality==='medium'?1.35:1.75),nativeDpr);}}
 window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);resize();
+function fpsClass(value){
+  return value>=50?'':value>=30?'is-mid':'is-low';
+}
+
 function frame(now){
   const dt=Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
-  frameCount++;fpsTime+=dt;if(fpsTime>=1){fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;$('#fps').textContent=`${fps} FPS`;}
+  frameCount++;fpsTime+=dt;if(fpsTime>=1){fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
+    const counter=$('#fps');
+    counter.textContent=`${fps} FPS`;
+    counter.className=('fps '+fpsClass(fps)).trim();
+  }
   if(screen==='battle'&&world&&renderer){
     let frameHitShake=0;
     const activeSim=!document.hidden&&!world.paused&&!world.winner&&!frozen;

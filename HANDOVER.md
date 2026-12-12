@@ -219,6 +219,19 @@ DONE
 ## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
 
 已复现并修复地表 uniform 旧断言遗漏 GAP-375 云影参数 uCloudShadow 的问题。原有契约保留，渲染实现未改。npm run check 通过，map-terrain 6/6、env-fx 19/19 通过，均无跳过。详情见 REPORT.md 末尾。未操作 Git，待提交后由 CI 全量验证。
+## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
+
+1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
+2. GAP-370 已接入每秒帧率采样。宽横屏保留右下角，≤700px 横屏和竖屏随小地图工具栏排在商店下方。竖屏按指引箭头或新手引导可见判断，移至小地图右侧。
+3. GAP-371 将 #shop-bag 改成金色圆钮，保留钱袋 SVG、P 键和原点击接线，余额继续显示在右上角。手动模式下一件可负担时外圈 1.4s 呼吸，自动模式用 shopOffer.ratio 驱动 --p，无下一件清空环。商店打开时高亮。
+4. 新增 tests/hud-fps-shopbar.test.mjs，覆盖 FPS 阈值与布局规则、圆钮结构与点击、手动和自动切换、开关商店、满栏升级鞋、比例封顶及无推荐复位。旧断言未改。
+5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
+
+DONE
+
+## r77 返工 · PR #107 · starfall-polish-r77-hud3-20261212-02
+
+GAP-368 误取新增的 FPS 竖屏媒体块，已在 tests/scoreboard-death-feed.test.mjs 按 .scoreboard-modal 定位战况表。断言与实现未改。npm run check 通过，战况测试 14/14、FPS 与商店测试 4/4 通过，零跳过。详见 REPORT.md 末尾。待总管提交推送并复验 CI。
 ## r80 CI 提速 · starfall-polish-r80-ci-20261212-01
 
 1. 已审查 ci.yml、deploy.yml 和测试目录。简报基线 a28d769，未操作 Git。共 72 个测试文件，12 个引用 browser-harness.mjs，原 browser 清单仅 7 个。另有 4 个 skill-vfx 文件及 tips-ripple-settings 在缺浏览器时会跳过相关用例。保留 Full test suite 名称、main 成功后按 head_sha 自动部署和原手动入口，deploy.yml 无需修改。
