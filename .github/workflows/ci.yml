@@ -5,12 +5,21 @@ name: Full test suite
   push:
     branches:
       - main
+      # Match batch- in any path segment, including nested branch names.
+      - '*batch-*'
+      - '**/*batch-*'
+      - '*batch-*/**'
+      - '**/*batch-*/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# PR refs include the PR number. Keep every main push and manual run independent.
+# PR 快车道绿不等于可直接合并。总管从最新 main 建 polish-batch-YYYYMMDD-HHMM，
+# 本地合入多路 PR 后一次推送，必须等该提交的 push 全量 CI 绿才整批合入 main。
+# 失败则二分拆批定位，修复后重跑全量。若 main 变动，重新集成并验证。
+# main push 全量兜底，部署仍以 main 全绿为门禁。手动触发也跑全量。
+# Only stale PR runs are cancelled. Each batch/main push and dispatch has its own run ID.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -74,12 +83,40 @@ jobs:
           path: ${{ runner.temp }}/logic-tests.tap
           if-no-files-found: ignore
 
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - id: plan
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          paths="$RUNNER_TEMP/changed-paths"
+          # Compare from the merge base. Include both sides of moves, even into docs.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$BASE_SHA" && -n "$HEAD_SHA" ]] &&
+             git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" -- > "$paths"; then
+            shards=$(python3 scripts/ci-plan.py -0 < "$paths")
+          else
+            # Push, dispatch or unavailable PR history always gets full coverage.
+            shards=$(python3 scripts/ci-plan.py --full)
+          fi
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
   browser:
+    needs: plan
+    # Job conditions run before matrix expansion.
+    if: needs.plan.outputs.shards != '[]'
     name: browser (${{ matrix.shard }})
     strategy:
       fail-fast: false
       matrix:
-        shard: [visual, game, vfx]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
