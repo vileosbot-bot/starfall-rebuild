@@ -99,3 +99,11 @@ DONE
 3. npm run check 通过。timeout 60 node --test tests/camera-shake.test.mjs tests/minimap-markers.test.mjs 修后两次退出 0，耗时约 0.70 和 0.68 秒。相同两文件用 --test-isolation=none 核实 17 通过、0 失败、0 取消、2 项 Chromium 启动受限跳过。未新增跳过条件。验收端超时根因和浏览器实际耗时仍待可启动 Chromium 的 CI 核实。未动 dist 或 Git。
 
 DONE
+
+## r70 镜头返工 2 · starfall-polish-r70-camera-20261212-01
+
+1. 核对 PR #96 的 GAP-363 失败用例。原角点预期 0 和 200，越界点击预期夹到 ±57.5。两处均与现有可点击半宽 bound + 3 冲突。
+2. 仅更新 tests/hud.test.mjs:82 用例。检查四角距画布边缘 3 个地图单位及反解往返，越界点击预期同步为 ±60.5。蓝方基地和其他用例断言未动。
+3. timeout 60 node --test tests/hud.test.mjs tests/minimap-markers.test.mjs 退出 0，两文件均通过，0 失败、0 跳过，耗时 19.81 秒。镜头浏览器用例留 CI。未操作 Git。
+
+DONE
