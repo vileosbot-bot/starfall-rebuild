@@ -2819,7 +2819,10 @@ const standardRigs = [-1,1].map(side => clothRig(
   10,.88,4,60,4));
 const flagPart = (side, link) => 'flag' + (side < 0 ? 'L' : 'R') + link;
 
+const standardMotion = new WeakMap();
 export function standardPose(states, dt, time, move) {
+  const sample=standardMotion.get(states);
+  if(sample?.t===time) move=sample.move;
   const transforms = {};
   standardRigs.forEach((rig, index) => {
     const mats = solveCloth(states[index] ??= {},rig,STANDARD_FRAME,dt,time,0,move,1,[],index);
@@ -2829,6 +2832,16 @@ export function standardPose(states, dt, time, move) {
 }
 const STANDARD_FRAME = M.ident();
 
+// Four facets share a raised ridge. The two half-axes set the footprint,
+// their cross product faces out. Sink the perimeter into the supporting mesh.
+function fieldFacet(g, base, highlight, center, u, v, rise) {
+  const offset=(axis,k)=>center.map((c,i)=>c+axis[i]*k);
+  const rim=[offset(u,1),offset(v,1),offset(u,-1),offset(v,-1)];
+  const peak=offset(rise,1), low=hex(base), high=hex(highlight);
+  for(let i=0;i<4;i++)
+    g.tri(rim[i],rim[(i+1)%4],peak,null,null,null,low,low,high);
+}
+
 function backStandards(g, tc) {
   standardRigs.forEach((rig,index) => {
     const side=index ? 1 : -1, root=rig.points[0];
@@ -2837,7 +2850,10 @@ function backStandards(g, tc) {
       const a=rig.points[i], b=rig.points[i+1], cloth=g[flagPart(side,i)]=new Geo();
       const hem=(point,drop) => [point[0],point[1]-drop,point[2]-.05];
       cloth.color(tc).quad(a,b,hem(b,i ? .42 : .32),hem(a,i ? .32 : .29));
-      tube(cloth.color('#e2b64e'),[a,b],[.031,.024],{seg:5});
+      const bottom=hem(b,i ? .42 : .32);
+      cloth.color('#e2b64e').tri(hem(a,.22),hem(b,.18),bottom);
+      if(i) cloth.color(tc).tri(hem(a,.31),bottom,[b[0],bottom[1]-.15,bottom[2]-.08]);
+      tube(cloth.color('#e2b64e'),[a,b],[.031,.024],{seg:4});
     }
   });
 }
@@ -2850,14 +2866,28 @@ export function minion(variant, team) {
   const chest=big ? .62 : ranged ? .27 : .42, shoulder=ranged ? .30 : big ? .59 : .47;
   lathe(g.body.color(lacquer),[[chest*.80,.51],[chest*.65,.68],[chest,.88],
     [chest*.84,.91],[chest*1.08,1.09],[chest*.76,1.19]],{seg:8,smooth:false});
-  lathe(g.body.color(armor),[[chest*.82,.54],[chest*.89,.63],[chest*.71,.68]],{seg:8});
-  g.body.color(dark).cyl(.14,.13,.22,8,0,1.14,0);
+  lathe(g.body.color(armor),[[chest*.82,.54],[chest*.89,.63],[chest*.71,.68]],{seg:8,caps:false});
+  g.body.color(dark).cyl(.14,.13,.22,6,0,1.14,0,{caps:false});
   const helm=ranged ? .30 : big ? .42 : .39;
   lathe(g.head.color(tc),[[helm*.77,1.32],[helm,1.46],[helm*1.06,1.62],
     [helm*.8,1.85],[helm*.42,1.95]],{seg:8,smooth:false});
   lathe(g.head.color(armor),[[helm*1.03,1.67],[helm*.80,1.87],[helm*.42,1.97]],
     {seg:8,smooth:false});
   g.head.color(dark).box(helm*1.4,.09,.06,0,1.52,helm*.88);
+  // Stagger the breast scales across the curved cuirass.
+  const columns=big ? 7 : ranged ? 3 : 5;
+  for(let i=0;i<columns;i++) {
+    const angle=(i-(columns-1)/2)*.43, sn=Math.sin(angle), cs=Math.cos(angle);
+    const r=chest*1.025;
+    fieldFacet(g.body,armor,i===(columns>>1)?'#e2b64e':tc,
+      [r*sn,1.02,r*cs],[r*.23*cs,0,-r*.23*sn],[0,.15,0],[sn*.07,.045,cs*.07]);
+  }
+  for(const side of [-1,1]) {
+    fieldFacet(g.head,armor,'#e2b64e',[side*helm*.51,1.62,helm*.89],
+      [helm*.53,side*.06,-side*helm*.25],[0,.069,0],[0,0,.058]);
+    fieldFacet(g.head,tc,armor,[side*helm,1.52,0],
+      [0,0,-side*.15],[0,.19,0],[side*.064,-.04,0]);
+  }
   if (ranged) {
     pivots.flame=[0,1.89,0];
     g.flame=new Geo();
@@ -2866,6 +2896,9 @@ export function minion(variant, team) {
     tube(g.flame.color(team==='blue' ? '#b2ffff' : '#ffbf53',.86),
       [[0,2.04,.14],[-.04,2.19,.16],[.09,2.39,.02],[.04,2.59,-.12]],
       [.09,.14,.085,.008],{seg:5});
+    for(const side of [-1,1])
+      fieldFacet(g.flame,tc,team==='blue'?'#b2ffff':'#ffbf53',
+        [side*.13,2.12,0],[0,0,-side*.09],[0,.13,0],[side*.15,.23,-.09]);
     for (const z of [-.25,.25])
       plate(g.body.color(tc),[[-.17,.91],[.17,.91],[.14,.42],[0,.23],[-.14,.42]],.035,M.translate(0,0,z));
   } else {
@@ -2875,13 +2908,16 @@ export function minion(variant, team) {
     const name=side<0 ? 'armL' : 'armR', arm=g[name], leg=side<0 ? g.legL : g.legR;
     const x=shoulder*side;
     pivots[name]=[x,SHOULDER_Y,0];
-    arm.color(dark).cyl(.105,.125,.53,6,x,.60,0);
+    arm.color(dark).cyl(.105,.125,.53,5,x,.60,0);
     const cap=big ? .32 : ranged ? .13 : .23;
-    lathe(arm.color(armor),[[cap*.83,1.02],[cap,1.10],[cap*.89,1.21],[cap*.50,1.30]],{seg:7,x});
-    arm.color(tc).cyl(cap*.86,cap,.075,7,x,1.03,0);
+    lathe(arm.color(armor),[[cap*.83,1.02],[cap,1.10],[cap*.89,1.21],[cap*.50,1.30]],{seg:6,x});
+    arm.color(tc).cyl(cap*.86,cap,.075,6,x,1.03,0,{caps:false});
+    if(big) for(let k=0;k<3;k++)
+      fieldFacet(arm,armor,'#e2b64e',[x+side*.18,1.23,(k-1)*.14],
+        [.17,0,0],[0,0,-.11],[side*.12,.13-.03*Math.abs(k-1),0]);
     leg.color(dark).cyl(.12,.14,.40,6,side*.17,.12,0,{caps:false})
       .color('#434755').box(.25,.16,.34,side*.17,0,.04);
-    lathe(leg.color(armor),[[.13,.12],[.16,.28],[.14,.39]],{seg:6,x:side*.17});
+    lathe(leg.color(armor),[[.13,.12],[.16,.28],[.14,.39]],{seg:6,x:side*.17,caps:false});
   }
   const m=M.chain(M.translate(shoulder,.60,.04),M.rotX(ranged ? 2.12 : 1.67));
   if (ranged) {
@@ -2897,6 +2933,9 @@ export function minion(variant, team) {
     const outline=[[-.32,.34],[.32,.34],[.29,-.14],[0,-.44],[-.29,-.14]];
     plate(g.armL.color(dark),outline,.07,shield);
     plate(g.armL.color(tc),outline,.04,M.chain(shield,M.translate(0,0,.065),M.scale(.88,.88,1)));
+    for(const side of [-1,1]) for(const row of [0,1])
+      fieldFacet(g.armL,armor,'#e2b64e',[-.48+side*.157,.85+.14*row,.38],
+        [.115,.083*side,0],[0,.051,0],[0,0,.037]);
     g.armL.color('#e2b64e').at(M.chain(shield,M.translate(0,0,.09),M.rotX(Math.PI/2)))
       .cyl(.146,.045,.09,4).at(null);
   }
@@ -2906,12 +2945,19 @@ export function minion(variant, team) {
 export function siegeCart(team) {
   const body=new Geo(), slide=new Geo(), groups={body,slide}, pivots={body:[0,0,0],slide:[0,1.1,0]};
   const tc=TEAM[team] || TEAM.neutral;
+  const armor=team==='blue' ? '#e0edff' : '#ab202e';
   lathe(body.color(tc),[[.48,.43,.55],[.60,.55,.70],[.52,.51,.82]],{seg:8,smooth:false});
   body.color('#39394c').box(.31,.18,1.62,0,.80,0);
   for (const side of [-1,1]) {
     body.color(tc).box(.085,.12,1.56,side*.18,.94,0);
-    tube(body.color(tc),[[0,1,.54],[side*.53,1.17,.40],[side*.89,1.13,-.17]],[.145,.12,.057]);
-    tube(body.color('#e2d5ad'),[[side*.89,1.13,-.17],[0,1.10,-.52]],.025);
+    tube(body.color(tc),[[0,1,.54],[side*.53,1.17,.40],[side*.89,1.13,-.17]],[.145,.12,.057],{seg:6});
+    for(let k=0;k<4;k++) {
+      const f=k/4;
+      fieldFacet(body,armor,k%2?tc:'#e2b64e',[side*(.15+.65*f),1.14+.10*Math.sin(f*Math.PI),.51-.48*f],
+        [.12,0,-side*.08],[0,0,-.14],[0,.107,0]);
+    }
+    fieldFacet(slide,tc,armor,[side*.07,1.12,-.56],[.09,0,0],[0,0,-.20],[side*.055,.11,-.08]);
+    tube(body.color('#e2d5ad'),[[side*.89,1.13,-.17],[0,1.10,-.52]],.025,{seg:4,caps:false});
     for (const front of [true,false]) {
       const x=side*.44,z=front ? .46 : -.46;
       const name=(front?'legF':'legB')+(side<0?'L':'R');
@@ -2919,7 +2965,7 @@ export function siegeCart(team) {
       const leg=groups[name]=new Geo();
       lathe(leg.color('#555361'),[[.16,0],[.18,.09],[.11,.17],[.105,.39],[.19,.52],[.15,.69]],
         {seg:6,x,z,smooth:false});
-      leg.color(tc).cyl(.17,.19,.14,6,x,.39,z);
+      leg.color(tc).cyl(.17,.19,.14,6,x,.39,z,{caps:false});
     }
   }
   tube(slide.color('#ecd1a6'),[[0,1.12,-.72],[0,1.12,.91]],.052);
@@ -2947,23 +2993,45 @@ function quadruped(variant) {
       [0,hy-.21,hz-.13],[0,hy,hz]],[.51,.39,.29,.24,.22],{seg:9});
   } else tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*.83],[0,hy,hz]], [w*.78,w*.56,w*.41]);
   pivots.head = [0,hy,hz-.1];
-  head.color(fur).sphere(w*.67,d*.71,w*.78,0,hy,hz)
-    .color(dark).sphere(w*.47,d*.36,w*.67,0,hy-d*.18,hz+w*.55);
+  head.color(fur).sphere(w*.67,d*.71,w*.78,0,hy,hz,10,6)
+    .color(dark).sphere(w*.47,d*.36,w*.67,0,hy-d*.18,hz+w*.55,8,5);
   for (const side of [-1,1]) {
-    head.color(light,.4).sphere(.053,.047,.065,side*w*.55,hy+.025,hz+w*.38,7,4);
-    head.color(dark).sphere(w*.22,d*.33,.09,side*w*.49,hy+d*.54,hz-.09,7,5);
+    head.color(light,.4).sphere(.053,.047,.065,side*w*.55,hy+.025,hz+w*.38,6,3);
+    head.color(dark).sphere(w*.22,d*.33,.09,side*w*.49,hy+d*.54,hz-.09,6,4);
     for (const front of [true,false]) {
       const x=side*w*.65, z=l*(front?.56:-.56);
       const name=(front?'legF':'legB')+(side<0?'L':'R'), leg=groups[name]=new Geo();
       pivots[name]=[x,hip,z];
-      tube(leg.color(fur), [[x,hip+.05,z],[x,hip*.54,z+(front?-.09:.13)],[x,.10,z]], [paw*1.24,paw*.83,paw*.65]);
+      tube(leg.color(fur), [[x,hip+.05,z],[x,hip*.54,z+(front?-.09:.13)],[x,.10,z]], [paw*1.24,paw*.83,paw*.65],{seg:6,caps:false});
       leg.color(dark).cyl(paw,paw*.85,.12,7,x,0,z+.035);
       if (variant==='ember_golem') for(const toe of [-1,0,1])
-        leg.color(light).sphere(.032,.032,.082,x+toe*.085,.041,z+paw*.90,6,4);
+        leg.color(light).sphere(.032,.032,.082,x+toe*.085,.041,z+paw*.90,5,3);
     }
+    // Swept cheek fur and overlapping rows following the mantle ellipse.
+    const bear=variant==='ember_golem', stag=variant==='frost_golem';
+    const rows=drake?7:bear?5:4;
+    for(let row=0;row<rows;row++) {
+      const f=row/(rows-1), z=l*(.48-1.15*f);
+      for(let band=0;band<2;band++) {
+        const u=.39+.29*band, h=Math.sqrt(Math.max(.04,1-u*u-(z/l)**2));
+        const tip=drake?'#84daca':bear?(row%2?'#ce5735':'#a74631'):stag?light:'#abc763';
+        fieldFacet(body,band?fur:mantle,tip,
+          [side*w*u,shoulder+d*(h+.11),z],[w*.23,-side*d*.15,0],[0,0,-l*.19],
+          [side*w*.16,d*(bear?.45:.26),-l*(drake?.21:.13)]);
+      }
+    }
+    for(let k=0;k<3;k++)
+      fieldFacet(head,fur,drake?mantle:light,[side*w*.55,hy+d*(.32-k*.25),hz+w*.22],
+        [0,0,-side*w*.32],[0,d*.19,0],[side*w*(.24-.035*k),-d*.24,-w*.29]);
     if (variant==='frost_golem') {
       const base=[side*.16,hy+.18,hz], fork=[side*.41,hy+.48,hz-.09];
       tube(head.color(light,.35),[base,fork,[side*.60,hy+.78,hz-.25]], [.084,.059,.012],{seg:5});
+      for(let k=0;k<3;k++) {
+        const x=side*(.22+.095*k);
+        tube(head.color('#659ada'),[[x,hy+.27+.11*k,hz-.035*k],
+          [x-side*.06,hy+.48+.15*k,hz-.16-.07*k]],[.047,.004],
+          {seg:4,caps:false,c0:hex('#659ada'),c1:hex(light)});
+      }
       const tine=[side*.53,hy+.64,hz-.18];
       tube(head,[tine,[side*.77,hy+.88,hz-.11]],[.055,.008],{seg:5});
       tube(head,[fork,[side*.48,hy+.71,hz+.18]], [.054,.008],{seg:5});
@@ -2971,7 +3039,11 @@ function quadruped(variant) {
       tube(head.color(light),[[side*.12,hy+.19,hz-.09],[side*.29,hy+.11,hz+.07],
         [side*.26,hy+.04,hz+.27],[side*.19,hy-.03,hz+.47]],[.06,.078,.075,.025],{seg:6});
       for (let i=0;i<3;i++) {
-        body.color(i%2?'#8da155':'#627e46').sphere(.245,.14,.25,side*.22,shoulder+d*.93,-.40+i*.28,7,4);
+        body.color(i%2?'#8da155':'#627e46').sphere(.245,.14,.25,side*.22,shoulder+d*.93,-.40+i*.28,6,3);
+        const z=-.40+i*.28;
+        for(let k=0;k<3;k++)
+          fieldFacet(body,'#527137','#c3d66b',[side*.21,shoulder+d*1.23,z],
+            [.068,0,0],[0,0,-.085],[side*(.13-.08*k),.12+.055*k,(k-1)*.17]);
       }
     } else if (variant==='abyss_drake') {
       tube(head.color(light), [[side*.2,hy+.16,hz],[side*.39,hy+.47,hz-.31]], [.11,.008],{seg:5});
@@ -2991,6 +3063,11 @@ function quadruped(variant) {
   if (variant==='ember_golem') {
     for (const side of [-1,1]) {
       body.color(mantle).sphere(.38,.46,.48,side*.48,shoulder+.11,.46,8,5);
+      for(let k=0;k<6;k++) {
+        const angle=k*.54;
+        fieldFacet(body,dark,k%2?'#f86c32':light,[side*.69,shoulder+.10+.31*Math.sin(angle),.46+.34*Math.cos(angle)],
+          [0,0,-side*.15],[0,.16,0],[side*.25,.12,-.13]);
+      }
       for (let i=0;i<3;i++) body.color(dark).crystal(.12,.33,5,side*(.19+.06*i),shoulder+d*.90,.4-.20*i);
     }
     body.color(dark).cyl(.40,.33,.21,9,0,shoulder+d*.85,.18)
@@ -2998,10 +3075,17 @@ function quadruped(variant) {
     for(const x of [-.14,.04,.18]) body.color(light,.72).crystal(.093,.29-Math.abs(x)*.5,5,x,shoulder+d*.85+.25,.18);
   }
   if (variant==='abyss_drake') {
-    tube(body.color(fur),[[0,shoulder,-.87],[.07,.65,-1.55],[.27,.45,-2.16],[.61,.46,-2.62],[.79,.56,-3.00],[.81,.69,-3.37]], [.31,.22,.16,.11,.06,.012]);
+    const tail=[[0,shoulder,-.87],[.07,.65,-1.55],[.27,.45,-2.16],[.61,.46,-2.62],[.79,.56,-3.00],[.81,.69,-3.37]], radii=[.31,.22,.16,.11,.06,.012];
+    tube(body.color(fur),tail,radii);
+    for(let i=1;i<tail.length-1;i++) {
+      const [x,y,z]=tail[i], r=radii[i];
+      for(const side of [-1,1])
+        fieldFacet(body,mantle,light,[x+side*r*.59,y+r*.62,z],
+          [r*.72,0,0],[0,0,-r*1.25],[side*r,.17,-.28]);
+    }
     for(let i=0;i<5;i++) body.color(light).crystal(.11,.33-i*.03,5,0,shoulder+d*(1.1-i*.09),.55-i*.30);
   } else {
-    body.color(dark).sphere(.15,.14,.22,0,shoulder,-l,8,5);
+    body.color(dark).sphere(.15,.14,.22,0,shoulder,-l,7,4);
   }
   return {groups,pivots,variant,height:Math.max(hy+(variant==='frost_golem'?.78:d), shoulder+d*.85+(variant==='ember_golem'?.54:0))};
 }
@@ -3009,23 +3093,37 @@ function quadruped(variant) {
 function moth() {
   const body=new Geo(), head=new Geo(), groups={body,head}, y=.85;
   const pivots={body:[0,0,0],head:[0,y,.23]};
-  body.color('#e8e0c8').sphere(.18,.17,.27,0,y,.07);
-  for(let i=0;i<3;i++) body.color(i%2?'#7e627c':'#baa5b0').sphere(.15-i*.026,.14-i*.018,.17,0,y-i*.038,-.18-i*.17,8,5);
-  head.color('#f6edd7').sphere(.155,.15,.15,0,y+.05,.30);
+  body.color('#e8e0c8').sphere(.18,.17,.27,0,y,.07,9,5);
+  for(let i=0;i<3;i++) body.color(i%2?'#7e627c':'#baa5b0').sphere(.15-i*.026,.14-i*.018,.17,0,y-i*.038,-.18-i*.17,7,4);
+  head.color('#f6edd7').sphere(.155,.15,.15,0,y+.05,.30,8,5);
   for(const side of [-1,1]) {
     head.color('#365164').sphere(.054,.069,.052,side*.115,y+.07,.39,7,4);
     tube(head.color('#796781'), [[side*.08,y+.16,.33],[side*.19,y+.33,.46],[side*.28,y+.37,.53]], [.028,.021,.007],{seg:5});
     for(const hind of [false,true]) {
       const key=(hind?'hind':'wing')+(side<0?'L':'R'), wing=groups[key]=new Geo();
       const z=hind?-.18:.13, span=hind?.73:.92, base=pivots[key]=[side*.11,y,z];
-      const tip=[side*span,y+.26,z+(hind?-.50:.40)], corner=[side*span*.81,y+.14,z-.27];
+      const tip=[side*span,y+.26,z+(hind?-.50:.40)], corner=[side*span*.81,y+.14,z+(hind?.015:-.27)];
       if (hind) {
         tube(wing.color('#9981ab'),[tip,[side*.79,y+.17,-.97],[side*.69,y+.11,-1.20]],
           [.09,.065,.008],{seg:5});
       }
-      wing.color(hind?'#9981ab':'#d7c6cb').tri(base,tip,corner);
+      // Scalloped trailing edge and veins share the same attachment point.
+      const root=hex('#766183'), rim=hex(hind?'#baa5cf':'#ffe3cc');
+      let prev=tip;
+      for(let k=1;k<=6;k++) {
+        const edge=tip.map((v,i)=>v+(corner[i]-v)*k/6);
+        if(k%2) edge[0]+=side*.105;
+        const vein=edge.map((v,i)=>v+.16*(prev[i]-v));
+        wing.tri(base,prev,vein,null,null,null,root,rim,rim);
+        wing.color('#766183').tri(base,vein,edge);
+        prev=edge;
+      }
       tube(wing.color('#766183'),[base,tip,corner],[.029,.023,.012],{seg:5});
-      wing.color('#93eada',.55).sphere(.115,.024,.073,side*span*.73,y+.16,z+.01,8,4);
+      const alongWing=f=>base.map((v,i)=>v+f*((tip[i]+corner[i])*.5-v));
+      for(let k=0;k<3;k++)
+        fieldFacet(wing,'#5b4974','#93eada',alongWing(.32+.15*k),
+          [.057,0,0],[0,0,-.064],[0,.043,0]);
+      wing.color('#93eada',.55).sphere(.092,.024,.062,...alongWing(.84),6,3);
     }
   }
   return {groups,pivots,variant:'glimwing',height:1.25};
@@ -3035,19 +3133,24 @@ function colossus() {
   const g=newGroups(), stone='#5c5174', edge='#9a86a8', gold='#ffd76a';
   body(g,{skin:stone,torso:stone,torso2:'#423b58',chest:edge,arm:'#493e5c',glove:stone,leg:stone,boot:edge,shoulder:edge,bulk:1.35});
   g.body.color(gold,.8).crystal(.19,.42,6,0,.80,.40);
-  g.body.color('#be9657').at(M.chain(M.translate(0,1.04,.46),M.rotX(Math.PI*.43))).ring(.23,.28,12).at(null);
+  g.body.color('#be9657').at(M.chain(M.translate(0,1.04,.46),M.rotX(Math.PI*.43))).ring(.23,.28,10).at(null);
   g.body.color(gold,.50).at(M.chain(M.translate(0,1.04,.46),M.rotY(.77),M.rotX(1.05)))
-    .ring(.25,.29,14).at(null);
+    .ring(.25,.29,10).at(null);
   g.head.color(stone).crystal(.36,.57,6,0,1.32,0).color(gold,.65).box(.26,.06,.06,0,1.62,.27);
   g.head.color(gold,.45).at(M.chain(M.translate(0,1.90,-.22),M.rotX(1.12))).ring(.34,.39,12).at(null);
   for(const side of [-1,1]) {
     const arm=side<0?g.armL:g.armR;
     for (const z of [-.22,.19])
       g.body.color(edge).crystal(.15,.27,5,side*.40,.34,z);
-    arm.color(stone).box(.48,.15,.43,side*.60,1.08,0);
+    for(let k=0;k<3;k++) {
+      fieldFacet(arm,stone,k===1?gold:edge,[side*(.51+.12*k),1.28-.065*k,0],
+        [.16,0,0],[0,0,-.23],[side*.105,.19,-.05]);
+      fieldFacet(arm,'#423b58',edge,[side*.63+.155*(k-1),.57,.293],
+        [.092,0,0],[0,.185,0],[0,.025,.095]);
+    }
     arm.color(edge).crystal(.31,.36,5,side*.62,1.06,0)
-      .color(stone).box(.52,.40,.51,side*.63,.39,.04)
-      .color(gold,.45).box(.30,.05,.05,side*.63,.52,.30);
+      .color(stone).box(.52,.40,.51,side*.63,.39,.04);
+    fieldFacet(arm,edge,gold,[side*.89,.59,.05],[0,0,-side*.175],[0,.16,0],[side*.095,0,0]);
   }
   return {groups:g,pivots:PIVOTS,height:2.28,variant:'star_colossus'};
 }
@@ -3081,7 +3184,39 @@ const BEAST_GAIT = {
   abyss_drake: { stride:.25, reach:.23, nod:.34 },
   glimwing:    { stride:0,   reach:.16, nod:.15 }
 };
-export function fieldUnitPose(variant, {walk, move, atk, t}) {
+// World units per second at full stride (sim.js MINIONS / MONSTERS).
+const FIELD_SPEED = {melee:4, ranged:4, super:4, siege:3.8, mossback:4.6, glimwing:4.8,
+  frost_golem:4.4, ember_golem:4.4, abyss_drake:4, star_colossus:3.8};
+const walkSamples = new WeakMap();
+function fieldMotion(variant, {speed, walk=0, t=0, blendState, move}) {
+  const nominal=FIELD_SPEED[variant] ?? 4;
+  if(Number.isFinite(speed)) return clamp(speed/nominal,0,1);
+  // Canvas supplies pre-sampled sprite frames without a persistent entity.
+  if(!blendState) return clamp(move ?? 0,0,1);
+  // Renderer3D._state integrates distance * 1.75 into unwrapped walk.
+  // Its per-entity blendState survives fresh pose inputs and repeated passes.
+  let sample=walkSamples.get(blendState);
+  if(!sample) {
+    walkSamples.set(blendState,{walk,t,amount:0});
+    return 0;
+  }
+  if(t===sample.t) return sample.amount;
+  const dt=t-sample.t;
+  sample.amount=dt>0 ? clamp((walk-sample.walk)/(1.75*dt*nominal),0,1) : 0;
+  sample.t=t;
+  sample.walk=walk;
+  return sample.amount;
+}
+
+export function fieldUnitPose(variant, input) {
+  const {walk=0, atk=-1, t=0, standards}=input;
+  const move=fieldMotion(variant,input);
+  if(standards) {
+    let sample=standardMotion.get(standards);
+    if(!sample) standardMotion.set(standards,sample={});
+    sample.t=t;
+    sample.move=move;
+  }
   const step = Math.sin(walk) * move, strike = atk >= 0 ? Math.sin(Math.PI * atk) : 0;
   if (variant === 'siege') {
     const stride=.28*step;
@@ -3091,8 +3226,8 @@ export function fieldUnitPose(variant, {walk, move, atk, t}) {
   const gait = BEAST_GAIT[variant];
   if (gait) {
     const moth = variant === 'glimwing', stride = step*gait.stride;
-    const flap = moth ? .18 + .66*Math.sin(t*16) : .12 + .27*Math.sin(t*3);
-    const hind = .12 + .48*Math.sin(t*16-.43);
+    const flap = moth ? .18 + (.56+.10*move)*Math.sin(t*16) : .12 + (.21+.06*move)*Math.sin(t*3);
+    const hind = .12 + (.40+.08*move)*Math.sin(t*16-.43);
     const beast = QUADRUPEDS[variant];
     const lift = moth ? .07*Math.sin(t*4) : groundLift(stride, beast.hip, .035 + beast.paw*Math.sin(2*TAU/7));
     return { lift, reach:gait.reach*strike,
