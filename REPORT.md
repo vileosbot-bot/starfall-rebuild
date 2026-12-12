@@ -923,3 +923,45 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r121 特效事件批续派（GAP-394~403）· 2026-12-13
+请求 `starfall-polish-r121-vfx-events-20261213-b`，基线 `polish-batch-20261213-0002`。
+
+### 原版依据与核对说明
+- 本机沙盒不存在 `orig-ref` 原版源码/美术材料，因此本轮事件名、分组与行为约束以简报（`polish-r121-vfx-events-brief.md`）及仓库现有台账/代码约定（`dist/vfx.js` 图元体系、`dist/render3d.js` L3124–3417 与 `dist/render.js` L721–993 渲染契约、`dist/sim.js` L3726–3766 现有事件发出点）为准。
+- 全部视觉均采用程序化图元与配色（`ring`/`ripple`/`swirl`/`cracks`/`pillar`/`hoop`/`glow` 丝带与 `mote`/`dust`/`flash`/`glint`/`ember`/`streak`/`debris`/`stone`/`rock` 粒子），无任何原版美术资产入库。
+
+### `dist/sim.js` 事件缺口盘点（按纪律未修改 `sim`）
+当前 `dist/sim.js`（L3726–3766）对五类事件的结构化产出缺口如下，供后续 sim 批补齐：
+1. **野怪死亡 `monster_slain`（GAP-394/395）**：`sim.js` 对非史诗野怪（`mossback`、`glimwing`、`frost_golem`、`ember_golem`）死亡仅发通用 `death` effect（L3672），未向 `world.events` 发出任何 `monster_slain` 结构化事件；建议后续补发 `{ type: 'monster_slain', unitId, variant, campId, x, y, radius, killerId, team }`。
+2. **Buff 获得 `buff_gain`（GAP-396/397）**：`sim.js`（L3752–3753）仅发 `{ type: 'buff', text: '<名> 获得蓝/红色增益', team }`，缺少 `type: 'buff_gain'` 以及 `unitId`、`buffType`（`'blue'|'red'|'epic'`）、`x`、`y`、`duration` 字段。
+3. **史诗击杀 `epicSlain`（GAP-398/399）**：`sim.js`（L3760–3763）发 `type: 'monster'` + `announce(key: 'epic_slain', killerId, monsterName, variant)`，缺少独立 `type: 'epicSlain'`（或结构化坐标 `x, y, unitId`）；当前 VFX 侧已通过死亡实体/河道营地 `world.camps`/击杀者回退解析坐标。
+4. **防御塔摧毁 `tower_destroyed`（GAP-400/401）**：`sim.js`（L3729–3733）发 `type: 'tower'` + `announce(key: 'tower_destroyed', killerId, lane, tier, towerName)`，`team` 为攻击方阵营且缺 `x, y, unitId, targetTeam`；当前 VFX 侧通过实体表反查对应死亡防御塔坐标并自动去重。
+5. **水晶摧毁 `core_destroyed`（GAP-402/403）**：`sim.js`（L3739–3740）仅发 `type: 'victory'` + `announce(key: 'victory'|'defeat')`，未发出 `type: 'core_destroyed'` 且缺 `x, y, unitId, targetTeam`；当前 VFX 侧兼容消费 `core_destroyed` 与现有 `victory` 事件并自动去重。
+
+### 白名单改动清单
+1. `dist/vfx.js`：
+   - 新增导出 `VFX_EVENT_TYPES`（L472）、`VFX_EVENT_PALETTES`（L480）与纯防御性标准化器 `normalizeVfxEvent(ev, world)`（L549），统一消费结构化事件与当前 `sim.js` 既有/播报事件，对 `null`/未知类型/缺坐标/`NaN`/`Infinity` 输入零崩溃安全跳过。
+   - `VfxController` 增加 `seenEventId`、无 `id` 测试桩对象去重集合 `_seenEventObjs`、跨别名时间窗去重表 `_recentEventKeys` 及五类计数 `stats.{monsterSlain, buffGains, epicSlain, towerDestroyed, coreDestroyed}`，`reset(world)` 同步清理。
+   - `update()` 新增 `_consumeEvents()`（L1008、L3171）并暴露 `triggerEvent()`（L3195），实现五类专用特效且严格使用 3D/2D 双渲染器已支持图元与 6 位 hex 色彩，支持 `quality === 'low'` 缩放与确定性种子 RNG：
+     - `_spawnMonsterSlain`（L3220）：按野怪变体配色（`mossback`/`glimwing`/`frost_golem`/`ember_golem`）生成扩散灵环、灵力漩涡、升腾光柱、核心闪光、灵尘/尘雾及指向击杀者的灵力牵引丝带。
+     - `_spawnBuffGain`（L3284）：按 `blue`/`red`/`epic`/`generic` 配色生成跟随目标的扩散环、符文旋纹、升腾光柱、双层错峰光环、向内盘旋上升轨道灵尘与中心星芒。
+     - `_spawnEpicSlain`（L3337）：区分 `abyss_drake`（青金）与 `star_colossus`（星紫金），两阶段爆发（t=0 裂地、冲击环、14m 天柱、光环、放射射线、盘旋星尘、击杀者牵引丝带及存活队友祝福光环；t=0.22s 二次涟漪、高空光环与余烬）。
+     - `_spawnTowerDestroyed`（L3437）：按失守阵营配色（蓝/红），两阶段倒塌（t=0 裂地、冲击环、8.5m 能量柱、护环、爆闪、带重力反弹石块碎屑、扩散烟尘与火花；t=0.28s 二次余震涟漪与落石烟幕）。
+     - `_spawnCoreDestroyed`（L3529）：按失守阵营配色，三阶段终局晶爆（t=0 7.5r 裂纹、10.5r 冲击环、18m 水晶天柱、横纵双光环、强闪/星芒、高速射线与飞溅晶块；t=0.30s 13r 冲击涟漪与烟浪；t=0.65s 14.5r 终幕星环与升落星屑）。
+2. `tests/vfx-events.test.mjs`（新增）：8 项定点测试覆盖全部 GAP-394~403 五类结构化测试桩 + 真实 `World` 击杀兼容、跨别名去重、防御性非法输入、`followId` 跟随、分阶段延时爆发、低画质缩放、生命周期零泄漏回收、世界重置与双渲染器图元契约校验。
+3. `HANDOVER.md` / `REPORT.md`：按纪律落盘交接与本轮汇总。未触碰 `dist/sim.js` 及其他白名单外文件，未操作 Git。
+
+### 本地验证
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查退出码 0）。
+- 相关单文件测试（`node --test`）：共 79 项通过，0 失败，0 跳过：
+  - `tests/vfx-events.test.mjs`：8/8
+  - `tests/dash-vfx.test.mjs`：9/9
+  - `tests/status-vfx.test.mjs`：5/5
+  - `tests/env-fx.test.mjs`：26/26
+  - `tests/render-ring-float.test.mjs`：12/12
+  - `tests/render-xray-decal.test.mjs`：10/10
+  - `tests/render-attach-prewarm.test.mjs`：9/9
+- 未运行全量测试、visual 或 character 全套，未执行任何 Git 提交/推送。
+
+DONE
