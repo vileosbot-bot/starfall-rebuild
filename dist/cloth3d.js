@@ -85,9 +85,18 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
     state.h = 0;
   }
   const h = clamp(dt,0,1/24);
-  const damping = Math.pow(rig.drag,60*h) * (state.h ? h/state.h : 0);
+  // Match the authored 60 Hz Verlet step. The old rest blend attenuated
+  // velocity too. Integrate that combined retention over fractional frames,
+  // scaling spring and gravity together so equilibrium is independent of h.
+  const frames = 60*h;
+  const free = Math.exp(-rig.stiffness/60);
+  const retention = rig.drag*free;
+  const decay = Math.pow(retention,frames);
+  const impulse = retention === 1 ? frames : (1-decay)/(1-retention);
+  const damping = state.h ? decay*h/state.h : 0;
+  const attraction = (1-free)*frames*impulse;
+  const forceStep = free*h*impulse/60;
   const wind = rig.wind*windScale*(.55+.45*Math.sin(2.3*time+phase+1.7*chainIndex)+.25*Math.sin(7.1*time+2*phase+chainIndex));
-  const attraction = 1-Math.exp(-rig.stiffness*h);
   const drift = move * 7;
   const acc = [.82*wind*scale-frame[8]*drift,-rig.gravity*scale-frame[9]*drift,-.57*wind*scale-frame[10]*drift];
   for (let k=0;k<3;k++) state.p[0][k] = rest[0][k];
@@ -107,8 +116,10 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
     const py = parent[1]*dx + parent[5]*dy + parent[9]*dz;
     const pz = parent[2]*dx + parent[6]*dy + parent[10]*dz;
     for (let k=0;k<3;k++) {
-      const prediction = p[k]-root[k]+(p[k]-prev[k])*damping+acc[k]*h*h;
-      dir[k] = prediction*(1-attraction) + (parent[k]*dx+parent[k+4]*dy+parent[k+8]*dz)*length*attraction;
+      const offset = p[k]-root[k];
+      const target = parent[k]*dx+parent[k+4]*dy+parent[k+8]*dz;
+      dir[k] = offset + (p[k]-prev[k])*damping + acc[k]*forceStep
+        + (target*length-offset)*attraction;
       if (h) prev[k] = p[k];
     }
     const size = Math.sqrt(dot(dir,dir));
@@ -167,14 +178,17 @@ const hips = (y,z,r) => ['hips',0,y,z,r];
 // Bind points lie on the authored mesh seams. Paired panels share the centerline.
 export const CAPES = {
   tank: clothRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
-  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.92,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
-  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.92,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
-  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.93,5,80,3.4,[chest(1.15,0,.24)]),
-  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.91,8,70,2.4,[chest(1.17,0,.22),hips(.77,0,.26)]),
+  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.89,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
+  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.89,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
+  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.90,5,80,3.4,[chest(1.15,0,.24)]),
+  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.89,8,70,2.4,[chest(1.17,0,.22),hips(.77,0,.26)]),
 };
 
 export const plumeRig = clothRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);
 export const tasselRig = clothRig([[0,0,0],[0,-.15,0],[0,-.31,0]],2.5,.9,14,150,1.2);
+
+// Leave a small gap between free particles and the posed body in bind units.
+const clothClearance = .005;
 
 export function clothSpheres(rig, joints, scale, out = []) {
   out.length = rig.spheres.length;
@@ -182,7 +196,7 @@ export function clothSpheres(rig, joints, scale, out = []) {
     const [joint,x,y,z,r] = rig.spheres[i], frame = joints[joint];
     const center = out[i] ??= [0,0,0,0];
     for (let k=0; k<3; k++) center[k] = frame[k]*x + frame[4+k]*y + frame[8+k]*z + frame[12+k];
-    center[3] = r*scale;
+    center[3] = (r+clothClearance)*scale;
   }
   return out;
 }
