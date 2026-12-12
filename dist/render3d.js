@@ -6,7 +6,7 @@ import { HEROES, MAP } from './sim.js';
 import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
 
 export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
 export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
@@ -1668,6 +1668,17 @@ class GLBase {
       const k = finalQ.bowScale;
       M.mul(W.weaponL, M.pivot(P.weaponL, M.scale(k, k, k), loc), W.weaponL);
     }
+    if (st.attachId != null) {
+      const leftWeapon = model.id === 'mage' || model.id === 'marksman';
+      const record = {};
+      for (const [name, spec] of Object.entries(ATTACH_POINTS)) {
+        const joint = leftWeapon && (name === 'weapon' || name === 'muzzle') ? 'weaponL' : spec.joint;
+        const piv = P[joint], o = spec.offset;
+        const w = M.project(W[joint], piv[0] + o[0], piv[1] + o[1], piv[2] + o[2]);
+        record[name] = [w[0], w[1], w[2]];
+      }
+      (this.attachPoints ??= new Map()).set(st.attachId, record);
+    }
     const cloth = st.cloth;
     const scale = Math.hypot(root[0],root[1],root[2]);
     const step = (rig, frame, index) => {
@@ -2156,11 +2167,13 @@ export class Renderer3D extends GLBase {
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
+    this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
     this.stats = { drawCalls: 0, frameMs: 0 };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS); this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS); this._init(); this.lost = false; });
+    canvas.addEventListener('webglcontextrestored', () => { this.models.clear(); this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS); this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS); this._init(); this._prewarmed = false; this.lost = false; this.prewarm(); });
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
+    this.prewarm();
   }
   _init() {
     const gl = this.gl;
@@ -2171,6 +2184,47 @@ export class Renderer3D extends GLBase {
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
+  }
+  // GAP-316: warm every program + hero model build at load (orig prewarm @705777:
+  // force-visible + no frustum cull + 2 empty frames, then restore state).
+  prewarm() {
+    const plan = prewarmPlan({ lost: !!this.lost, done: !!this._prewarmed });
+    if (!plan) return false;
+    const gl = this.gl;
+    try {
+      for (let frame = 0; frame < plan.frames; frame++) {
+        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+        gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+        // ground program (same uniforms/textures as draw())
+        const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, this.clock); gl.uniform2f(G.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye, this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, 1);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
+        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2);
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
+        gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+        // mesh program, both modes, bypassing near() culling
+        this._useMesh(0); if (this.chunks[0]) this._draw(this.chunks[0].mesh, IDENT);
+        this._useMesh(1); this._draw(this.decals, IDENT);
+        // hero models (lazy build + upload) and outline program, parked below ground
+        this._useMesh(0);
+        for (const id of ['tank', 'fighter', 'mage', 'assassin', 'marksman']) {
+          const model = this._hero(id, 'blue');
+          this._drawModel(model, M.translate(0, -100, 0), { walk: 0, stride: 2.6, move: 0, atk: -1, t: 0, dead: 0, spawnT: 1, cloth: null });
+        }
+        // fx program via one billboard quad through the real flush path
+        gl.enable(gl.BLEND); gl.depthMask(false);
+        gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
+        this._bill(this.fx.glow, 0, -100, 0, 1, BLOB, [1, 1, 1, 1]);
+        this._flush(this.fx.glow, true);
+      }
+    } finally {
+      gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
+      gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
+    this._prewarmed = true;
+    return true;
   }
   _fxBuffer(quads) {
     const gl = this.gl, data = new Float32Array(quads * 6 * 9), vao = gl.createVertexArray(), buf = gl.createBuffer();
@@ -2437,7 +2491,7 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
     this._blessing = world._blessing || null;
     for (const team of ['blue', 'red']) this._rimFlash[team] = Math.max(0, this._rimFlash[team] - dt);
     for (const f of this._rewardFloats) f.age += dt;
@@ -2758,6 +2812,7 @@ export class Renderer3D extends GLBase {
       spawnT: isHero ? st.spawnT : 1,
       hitAmp: isHero && e.alive ? computeHitPoseAmp(this.time - st.lastFlashStart) : 0,
       blendState: st.blendState,
+      attachId: !xray && isHero && e.alive ? e.id : null,
     };
     const blessingLeft = this._blessing && (e.team === 'blue' || e.team === 'red') ? Math.max(0, (this._blessing[e.team] || 0) - this.time) : 0;
     const rimInfo = e.alive ? computeRim({ blessingLeft, rimLeft: this._rimFlash?.[e.team] || 0, isMinion: e.type === 'minion' }) : null;

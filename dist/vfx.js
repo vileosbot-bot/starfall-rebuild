@@ -303,6 +303,54 @@ export function shieldBodyPlan({ kind = 'hero', team = 'blue', radius = .6, shie
   return { baseY, radius: radius * (1 + .25 * breakT), height, segments, color: SHIELD_BODY_COLORS[team] || SHIELD_BODY_COLORS.blue, alpha: .36 * strength * clamp(opacity, 0, 1) * (1 - breakT), strength };
 }
 
+// 原版 attach 挂点表（orig-ref/index.html @1160830/@1177054/@1193722）：语义名 -> 关节 + 关节局部偏移。
+export const ATTACH_POINTS = {
+  chest:  { joint: 'torso',   offset: [0, .08, 0] },
+  head:   { joint: 'head',    offset: [0, .25, 0] },
+  handL:  { joint: 'foreL',   offset: [0, -.07, 0] },
+  handR:  { joint: 'foreR',   offset: [0, -.07, 0] },
+  // +z 向前，折中采用 orig-ref/index.html @1193722 weapon .95 与 @1230535 muzzle .9。
+  weapon: { joint: 'weaponR', offset: [0, 0, .45] },
+  muzzle: { joint: 'weaponR', offset: [0, 0, .9] },
+};
+export const ATTACH_FALLBACK = {
+  chest:  { forward: 0, side: 0, height: .55 },
+  head:   { forward: 0, side: 0, height: .92 },
+  handL:  { forward: .3, side: -.35, height: .5 },
+  handR:  { forward: .3, side: .35, height: .5 },
+  weapon: { forward: 1, side: 0, height: .5 },
+  muzzle: { forward: 1, side: 0, height: .5 },
+};
+
+export function attachFallback(unit, name) {
+  const spec = typeof name === 'string' && Object.hasOwn(ATTACH_FALLBACK, name) ? ATTACH_FALLBACK[name] : ATTACH_FALLBACK.chest;
+  const x = Number.isFinite(unit?.x) ? unit.x : 0;
+  const y = Number.isFinite(unit?.y) ? unit.y : 0;
+  const facing = Number.isFinite(unit?.facing) ? unit.facing : 0;
+  const radius = Number.isFinite(unit?.radius) && unit.radius > 0 ? unit.radius : .6;
+  const height = Number.isFinite(unit?.height) && unit.height > 0 ? unit.height : 2.8;
+  // orig-ref/index.html @826902
+  const dist = name === 'weapon' || name === 'muzzle' ? radius * 1.3 + .6 : spec.forward;
+  const dx = Math.cos(facing), dy = Math.sin(facing);
+  return { x: x + dx * dist - dy * spec.side, y: height * spec.height, z: y + dy * dist + dx * spec.side };
+}
+
+export function resolveAttachPoint(record, unit, name) {
+  const r = typeof name === 'string' && Object.hasOwn(ATTACH_POINTS, name) ? record?.[name] : null;
+  if (Array.isArray(r) && r.length === 3 && Number.isFinite(r[0]) && Number.isFinite(r[1]) && Number.isFinite(r[2])) {
+    return { x: r[0], y: r[1], z: r[2], source: 'attach' };
+  }
+  return { ...attachFallback(unit, name), source: 'fallback' };
+}
+
+// 原版 prewarm 空渲染 2 帧（orig-ref/index.html @705777）。
+export const PREWARM_FRAMES = 2;
+export const PREWARM_STEPS = ['ground', 'mesh', 'meshFlat', 'hero', 'fx'];
+export function prewarmPlan({ lost = false, done = false } = {}) {
+  if (lost || done) return null;
+  return { frames: PREWARM_FRAMES, steps: [...PREWARM_STEPS] };
+}
+
 export function prepareFloatingTexts(effects = [], { excludeGold = false } = {}) {
   const raw = [];
   for (const fx of effects) {
@@ -404,6 +452,7 @@ export class VfxController {
     this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
     this.spinAuras = new Map(); // unitId -> { unitId, x, y, team, radius, age, duration, phase, coneHeight, coneSpin, haloSpeed, particleAcc, rng }
     this.delayed = []; // scheduled render-side callbacks { at, fn }
+    this.attachResolver = null;
     this.stats = {
       magicCirclesSpawned: 0,
       castsDispatched: 0,
@@ -455,6 +504,7 @@ export class VfxController {
       envLandSplashes: 0,
       envLandDust: 0,
       lastArrowLandings: [],
+      attachHits: 0, attachFallbacks: 0,
     };
   }
 
@@ -494,6 +544,13 @@ export class VfxController {
       alpha: vanished ? Math.max(.08, (1 - t) * .35) : 1,
       active: true,
     };
+  }
+
+  attachPoint(fx, name, fallbackUnit) {
+    const record = this.attachResolver && fx?.unitId != null ? this.attachResolver(fx.unitId) : null;
+    const pt = resolveAttachPoint(record, fallbackUnit || fx, name);
+    if (pt.source === 'attach') this.stats.attachHits++; else this.stats.attachFallbacks++;
+    return pt;
   }
 
   _cap(quality) {
@@ -1840,9 +1897,10 @@ export class VfxController {
     const yaw = fx.facing || 0;
     const dx = Math.cos(yaw), dy = Math.sin(yaw);
     const ox = fx.x + dx * .8, oz = fx.y + dy * .8;
+    const weapon = this.attachPoint(fx, 'weapon', { x: fx.x, y: fx.y, facing: yaw, radius: fx.radius });
 
     // Moon-white flash + expanding vertical sonic hoop + dual moon-white arcs + 4 parallel golden strings + ground streak
-    this._addParticle({ kind: 'flash', x: ox, y: 1.45, z: oz, life: .14, size0: .75, size1: 1.4, color: '#ffffff', color2: P.glow }, quality);
+    this._addParticle({ kind: 'flash', x: weapon.x, y: weapon.y, z: weapon.z, life: .14, size0: .75, size1: 1.4, color: '#ffffff', color2: P.glow }, quality);
     this._addShape({
       kind: 'hoop', vertical: true, x: ox, y: 1.45, z: oz,
       vx: dx * 8, vy: 0, vz: dy * 8, yaw, scale0: .28, scale1: 1.15, life: .26,
@@ -2437,9 +2495,10 @@ export class VfxController {
     const yaw = fx.facing || 0;
     const dx = Math.cos(yaw), dy = Math.sin(yaw);
     const ox = fx.x + dx * .85, oz = fx.y + dy * .85;
+    const muzzle = this.attachPoint(fx, 'muzzle', { x: fx.x, y: fx.y, facing: yaw, radius: fx.radius });
 
     // 1. Bow muzzle y=1.4 white->bright-cyan flash + upright bowstring vibration arc
-    this._addParticle({ kind: 'flash', x: ox, y: 1.4, z: oz, life: .15, size0: .85, size1: 1.7, color: '#ffffff', color2: P.hot }, quality);
+    this._addParticle({ kind: 'flash', x: muzzle.x, y: muzzle.y, z: muzzle.z, life: .15, size0: .85, size1: 1.7, color: '#ffffff', color2: P.hot }, quality);
     this._addShape({
       kind: 'bowArc', x: ox, y: 1.4, z: oz, yaw,
       scale0: 1.15, scale1: 1.55, life: .22, color: P.hot, color2: P.accent,
