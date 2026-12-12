@@ -3478,7 +3478,7 @@ export class World {
     for (const e of this._near(center.x, center.y, radius + 2)) {
       if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
-      if (status.pull && e.alive && !this._controlImmune(e)) {
+      if (status.pull && e.alive && !this._controlImmune(e) && !this._isEpicMonster(e)) {
         const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
       }
     }
@@ -3580,26 +3580,14 @@ export class World {
       }
       if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
     }
-    if (target.type === 'monster' && source) {
-      target._aggroAt = this.time;
-      // orig-ref/index.html DW @1886925: only live, non-neutral attackers wake idle camp members.
-      if (source.alive && source.team !== 'neutral') {
-        const camp = this._camps.find(c => c.id === target.campId);
-        for (const id of camp?.members ?? []) {
-          const m = this.getEntity(id);
-          if (m?.alive && !m.targetId && !m._returning) { m.targetId = source.id; m._aggroAt = this.time; }
-        }
-        // orig-ref/index.html zW @1887000: retain a live target; retarget on a hit only if it is gone.
-        if (!target._returning && !this.getEntity(target.targetId)?.alive) target.targetId = source.id;
-      }
-    }
+    if (target.type === 'monster' && source?.alive && source.team !== 'neutral') this._wakeCamp(target, source);
     if (source?.type === 'hero') source._lastCombat = this.time;
     const hitType = critical ? 'crit' : dtype === 'magic' ? 'magic' : 'physical';
     const dirAngle = source ? Math.atan2(target.y - source.y, target.x - source.x) : 0;
     this._effect('hit', target, { life: critical ? .26 : .2, color: critical ? '#ffcf5c' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: critical ? 1.15 : .75, hitType, dtype, critical, dirAngle, sourceId: source?.id ?? null, targetId: target.id, heroId: source?.heroId || null, isHeroTarget: target.type === 'hero' || target.type === 'monster' });
     if ((source?.isPlayer || target.isPlayer) && amount >= 1) this._effect('text', target, { life: .75, text: String(Math.round(amount)), amount: Math.round(amount), color: target.isPlayer ? '#ff9c9c' : critical ? '#ffd866' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: .1, critical, dtype, sourceId: source?.id ?? null, targetId: target.id, createdAt: this.time });
     if (reason === 'attack' && source && !reflected) {
-      if (target.items?.includes('guardian_plate')) { source._crippledUntil = this.time + 2; }
+      if (target.items?.includes('guardian_plate') && !this._isEpicMonster(source)) { source._crippledUntil = this.time + 2; }
       if (target.items?.includes('thorn_mail')) this._damage(target, source, amount * .18, 'magic', 'reflect', true);
       if (source.lifesteal > 0 && !structure) source.hp = Math.min(source.maxHp, source.hp + hpDamage * source.lifesteal);
     }
@@ -5333,11 +5321,26 @@ export class World {
     const target = this.getEntity(e.targetId); if (target) this._basicAttack(e, target);
     if (e.type === 'core' && this.time - e.lastHitTime > PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
   }
+  // orig-ref/index.html DW @1886925, zW @1887000: each camp member keeps its own live target.
+  _wakeCamp(target, source) {
+    const camp = this._camps.find(c => c.id === target.campId);
+    for (const id of camp?.members ?? [target.id]) {
+      const m = id === target.id ? target : this.getEntity(id);
+      if (!m?.alive || m._returning) continue;
+      const current = m.targetId == null ? null : this.getEntity(m.targetId);
+      if (m === target) m._aggroAt = this.time;
+      if (current?.alive && (distance(current, m._home) <= 11 || distance(source, m._home) > 11)) continue;
+      m.targetId = source.id;
+      m._aggroAt = this.time;
+      // A hit can arrive between monster ticks. Later hits must not postpone the cast.
+      if (m.variant === 'abyss_drake' && m._specialAt < 0) m._specialAt = this.time + 4;
+    }
+  }
   _tickMonster(e, dt) {
     // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
-    if (e._breathUntil > this.time) { e.facing = e._breathFacing; return; }
+    if (e._breathUntil > this.time + 1e-8) { e.facing = e._breathFacing; return; }
     let target = this.getEntity(e.targetId);
-    if (target && (!target.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
+    if (e.targetId != null && (!target?.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
     if (e._returning) {
       // orig-ref/index.html zW @1887000: leaving combat resets the drake's first-breath timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
@@ -5354,7 +5357,7 @@ export class World {
     // orig-ref/index.html zW @1887000: start the four-second timer on the first combat tick.
     if (e.variant === 'abyss_drake' && e._specialAt < 0) e._specialAt = this.time + 4;
     // orig-ref/index.html PW @1886399 and zW @1887000: resolve breath before normal combat.
-    if (e.variant === 'abyss_drake' && this.time >= e._specialAt && distance(e, target) < 8) {
+    if (e.variant === 'abyss_drake' && this.time + 1e-8 >= e._specialAt && distance(e, target) < 8) {
       e._specialAt = this.time + 12; const facing = Math.atan2(target.y - e.y, target.x - e.x);
       // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
       e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
