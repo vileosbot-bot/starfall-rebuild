@@ -1,7 +1,9 @@
-# r97 合批接线
-状态：DONE
-已完成：r88 地图三件替换、r92 窥视与标记转发、r93 鼠标偏移及小地图右键。仰角断言改为 46°，容差 .01。
-验收：npm run check 通过，9 个定点文件 84 通过，0 失败，0 跳过。
-关键数字：this.triangles 81732/90000，净减 8043，余 8268。窥视 14/s，跟随 9/s，鼠标上限 1 世界单位。
-进行中：无。标记沿用 world.ping/alerts，未增加生产方。
-下一步：经理重建视觉基线，CI 全量验收。本地未跑视觉或全量，未提交或推送。
+# r98 野怪仇恨体系
+request-id: starfall-polish-r98-monster-20261212-01
+同目录 handover-2305 变更已保留，验证覆盖合并状态。
+GAP-050/051/052/064/066/075 已覆盖，测试见 tests/monster-aggro.test.mjs。
+移速减速保留，护甲重铠减攻速按非移速控制处理。
+目录无 REGISTER.md，REPORT.md 原版偏移沿用 sim.js 注释。
+npm run check 通过，monster-aggro 8/8、monster-behavior 10/10、skill-timing 8/8。
+未操作 Git，全量由 CI 验收。
+DONE

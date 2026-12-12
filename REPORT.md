@@ -761,92 +761,20 @@ DONE
 
 DONE
 
-## r88 地图 Blender 二路
-已读简报并写入首条交接。基线按简报为 1d98e1f，接线留合并轮。
+## r98 野怪仇恨体系 · starfall-polish-r98-monster-20261212-01
 
-### 管线与现场计数
-读取 r84 gen_map_pieces.py、loader.js.in、生成文件与定点测试。保留 14 浮点布局和 25 KiB 整包断言。Blender 4.5.0。用本地 Node 内存计数（仅在读取的源码副本拦截调用，GL 桩，比较 Geo.count/3 前后差），Renderer3D._buildScenery 种子 20261122 含 r84 实测 89775。dist/render3d.js:2358 bush 内草簇 411×15+443×18=14139，:2353 野区散石 64×76=4864，:2334 墙顶树 25×88+120×190=25000。来源 dist/models3d.js:3173/3191/3200，参考尺度与色系，三件几何原创。计划保留 25 棵针叶树，只换 120 棵阔叶。
+1. 已先 grep dist/sim.js。目录内未找到 REGISTER.md，出处按现有 sim.js 的 orig-ref/index.html 注释记录。GAP-050/051/052 对应 DW @1886925、zW @1887000，GAP-064/066 对应 zW @1887000、PW @1886399，GAP-075 对应 iS @1902619。基线已有闲置回血、营地唤醒、保留活目标、首轮计时、吐息独占、眩晕免疫。发现范围拉拽仍能移动史诗怪，营地成员对失效目标的判断也不一致。
 
-### 建模与编码
-已写入可调种子的原创建模函数。草墙用 .695 间距单元，岩石带两块碎石，树采用外扩树根、偏斜树干和四簇错层树冠。模板内部按小端表还原四位小数，保留外部接口。
+## r98 野怪仇恨体系 · starfall-polish-r98-handover-20261212-2305
 
-### 首次生成
-Blender 导出后 JS 24081 字节。旧两件解码 JSON 的 SHA-256 与修改前完全相同。五件逐三角法向点积均正。新件 16、59、136 面。首轮 PNG 含 Blender 自动写入的日期与渲染耗时，下一轮剔除这些非像素元数据以便复核。
+- 2026-12-12 23:05:05 CST 已接手，已完整阅读简报，范围为 GAP-050/051/052/064/066/075。
+- 2026-12-12 23:05:29 CST 已检索 sim.js 与 monster-behavior.test.mjs。未找到本地 REGISTER.md 和原版文件，出处沿用 sim.js 注释中 orig-ref/index.html 偏移。GAP-050/051/052 对应 zW @1887000、DW @1886925，064/066 对应 zW @1887000、PW @1886399，075 对应 iS @1902619。基线已有六项主体逻辑，尚存在拉拽穿透免疫、同营地旧目标失效处理不一致和计时边界问题。
+- 2026-12-12 23:05:55 CST 已修改 dist/sim.js。营地逐只处理失效目标，保留有效仇恨与归巢保护。巨龙受击入战立即起算 4 秒，施放和解锁按模拟时钟容差判断。范围拉拽复用史诗怪判定，减速仍生效。
+- r98 monster-20261212-01 新增 tests/monster-aggro.test.mjs，发现同目录 handover-2305 并行更新，保留其 sim.js 修正。首次定点 6/8，史诗怪两例均失败在护甲重铠减攻速。按 iS @1902619 的 slow 例外限定为移动减速，攻速削减 cripple 单独拦截。
+- 已在护甲重铠被动入口复用 _isEpicMonster，普通野怪仍受 2 秒减攻速影响。未改移速减速、伤害或装备数据。
 
-### 首轮预览与测试
-12 张 PNG 与三份清单齐全。扩展 tests/blender-assets.test.mjs，检查五件绕序、顶点数、面数、公开数组 SHA-256、清单、包围盒、单件体积、替换净额及原整包限制。首轮定点 6/6 通过。
+### r98 monster-20261212-01 验收汇总
 
-### 语法检查
-npm run check 通过。未跑 character 全套、visual 或全量测试。
-
-### 合并轮接线与替换清单（本路未修改 render3d.js）
-以下行号指简报基线。dist/render3d.js:2316 的 _buildScenery 中，在各投放循环前一次性 BlenderAssets.load('grassWall'/'jungleRock'/'jungleTree')，缺 loader 则沿用原分支。复用 :2373–2389 的 place 思路，改为接受已有 cell、种植高度、yaw 和统一缩放。按 14 浮点步长向 cell.geo.resetStyle().at(M.trs(x,y,z,yaw,size)) 写入 Geo.tri 的位置、法线、RGB，结束 at(null)，grow 按缩放后半径扩展。静态树石合入 chunks，草合入 tufts。沿用 :2402–2405 的 bake、剔除和计数，不增加独立 draw call。保留既有台阶和河岸。
-
-|替换点|原面数|新面数 × 实例|净变化|单件嵌入字节|
-|---|---:|---:|---:|---:|
-|:2358 草丛多边形内 addGrassTuft → grassWall|411×15 + 443×18 = 14139|16 × 854 = 13664|-475|1280|
-|:2353 野区 k < .2 的 addRock → jungleRock|76 × 64 = 4864|59 × 64 = 3776|-1088|3192|
-|:2334 墙顶 plantTree 阔叶分支 → jungleTree|190 × 120 = 22800|136 × 120 = 16320|-6480|7552|
-
-保留 :2335–2336 墙顶石草、:2348 边界、:2360 散草及 25 棵墙顶针叶。原位置、高度、尺寸和随机流都要保留，否则实例数会漂移。以下随机数均从调用实参求值完成后算起。
-- 草沿用 .695 步距及边缘高度。按原 n=5+floor(r()*2) 再消费 3n 次，首个角度用于 yaw。写入新增顶点的第 9 偏移为 2+clamp(世界顶点高度-种植高度,0,1.2)，保留根部与风动。
-- 石保留三次随机取值，依次用于亮度、yaw、倾角。
-- 树保留 trees.push([x,z,size]) 的遮阴记录。依次取亮度、yaw、树种三个随机值。第三值 < .20 时向原 addWindTree 回放这三个值，避免再次推进 r。其余换阔叶，按 :1587–1594 对新顶点回填风动，smooth(.95,3,(世界高度-y)/size) 为正时偏移 9 写入 2+.75*size*该值。
-- 合并后复核 this.triangles。预计 89775 - 41803 + 33760 = 81732，净减 8043，余 8268。未接线时仍为 89775。
-
-### 最终验收与改动汇总
-- 重建命令：BLENDER_BIN=$HOME/tools/blender/blender npm run build:blender -- -- --r88-only。使用 package.json 的 factory-startup 和 python-exit-code 1，额外参数仅跳过旧两件预览。省略额外参数可重建全部。脚本路径相对解析。
-- 本地 Blender 4.5.0 两轮核对，首轮去掉耗时等 PNG 元数据后与脚本第二轮生成的 12 张图、3 份清单和 JS 共 16 个文件 SHA-256 全部一致。JS SHA-256 为 e1991f4d4c3f58ba71778d1a6c9620f5b81d286c3ad74af1960c2500e7f100c8。预览内容边界按背景亮度差 >25 检查均在画幅内。清单外部文件缺失与 NaN 均为 0。
-- 改动 tools/blender/{gen_map_pieces.py,loader.js.in}、dist/blender-assets.js、assets/preview/{grassWall,jungleRock,jungleTree}/{hero.png,front.png,side.png,top.png,manifest.json}、tests/blender-assets.test.mjs、REPORT.md、HANDOVER.md。
-- npm run check 通过，node --test tests/blender-assets.test.mjs 最终 6/6 通过。整包 24081/25600 字节。三件 16/59/136 面，替换计划合计新增 33760、移除 41803，预计净减 8043，合并轮接线后预计 81732/90000。未动渲染器或 Git。
-
-DONE
-
-## r89 镜头对齐 · starfall-polish-r89-camera-20261212-01
-- 已核实本地 render3d.js resize 原为 40°、45° 和身高反解距离，跟随使用 pPos，app.js 传 options.aim，vfx.js 的 aimGeometry 提供限距落点。保留震动、手动平移和投影符号语义。
-- 来源为 BRIEF.md 的 GAP-109/110/111/112/119。本地未找到对应台账偏移及 orig-ref，原版字节偏移待核。
-- GAP-109/110/111/112：移除身高反解。宽屏 32°、27.5、46°，窄屏 44°、54°，中心射线落地偏移 -2.87 至 -6.36。保留 1.2 高度并补偿落地点，手动平移居中。震动使用实时 FOV 和俯角。
-- 待核：按本地默认 1280×720 及其转置做线性插值，窄屏按基础视野的正方形水平跨度下限拉远，9:16 封顶约 34.70。断点、插值、lead 与宽高比的关系和拉远公式为本地实现，非原版实测。
-- GAP-119：按插值后玩家位置指向 aim.x/y 或存活锁定目标，复用 aimGeometry 的射程和目标解析，取消/死亡回落，平移和重置清空。待核：取限距后半程、以上述 lead 绝对值封顶，沿用本地跟随指数系数 9/s。未改 project、箭头和小地图代码。
-- 新增 tests/camera-align.test.mjs，直接校验投影矩阵、中心射线落地点、瞄准方向与限距、平移重置、震动及 w 符号。
-- 首轮 camera-align 5/5 通过。
-- npm run check 通过。render3d 3/3、minimap-peek 5/5、minimap-markers 14/14、hud-guide-toast 26/26。camera-shake 首轮 4 通过、1 项路径解析失败、2 项因缺 Playwright 跳过，正在核实运行时。
-- 系统 Node 18 缺少 import.meta.dirname，改用本地 Node 24.22.3 复测 camera-shake，5 通过，0 失败，2 项浏览器测试跳过。
-- 增补平板边界用例，768×1024 前向瞄准 14 单位可使英雄脚下范围越出画面，修正前 5/6 通过。
-- 由俯角、FOV、距离与注视点高度求下沿地面跨度，给英雄半径留空间，保持瞄准方向等比缩短 reach。camera-align 6/6 通过。本地 Playwright Core 和 Chromium 已启动，hitShakes 端到端通过。
-- 本地 Node 24.22.3 加 PLAYWRIGHT_MODULE 和 CHROMIUM_PATH 复测 camera-shake 7/7，含 3D 与 2D 震动和四种视口，0 跳过。平板修正后再次执行 npm run check 以及 render3d、小地图、引导单文件均通过。
-
-### r89 交付汇总
-- 文件：dist/render3d.js（仅镜头）、tests/camera-align.test.mjs、REPORT.md、HANDOVER.md。
-- 宽屏 FOV 32°、距离 27.5、俯角 46°、lead -2.87。9:16 FOV 44°、距离约 34.70、俯角 54°、lead -6.36。reach 取限距后半程，受 lead 和屏幕下沿约束。原版偏移、插值与 reach 公式待核。
-- npm run check 通过。单文件 camera-align 6、camera-shake 7、render3d 3、minimap-peek 5、minimap-markers 14、hud-guide-toast 26，共 61 通过，0 失败，0 跳过。全量交 CI，未跑 visual 或 character 全套，未操作 Git。
-
-DONE
-
-## r90 环境特效 · starfall-polish-r90-envfx-20261212-01
-1. 已先写交接并 grep。基线 dist/vfx.js:1–71、201–225、584–619 已有四项通道。render3d.js:2676–2687、2706–2715 将可见英雄插值位置、河道和草丛几何、_roll 及动作传入跟踪器并消费环参数。sim.js:3333–3342、3417、4014–4017 提供技能与翻滚状态，无统一环境触发事件，沿用渲染侧快照差分。保留现有角色分工与计数。选择扩展 tests/env-fx.test.mjs，复用已有快照构造和事件断言。
-2. dist/vfx.js 实现完毕。由相邻可见帧的地图位移取单位方向，水纹后移 0.35 倍半径，水滴向后、叶片顺势散出。跳跃离地视作离草，掠过不触发，落入草丛再触发。死亡、消失或离开视野清理历史。修正 60 Hz 周期舍入，拒绝非有限 dt。dash/roll 落地保留前向速度，leap 水花和尘土上抛更高。友敌沿用 ±0.42 rad 缺口与半角 0.20 rad 的扇形箭头，玩家 halo 透明度随环同步在 0.14–0.18 间变化。无新增几何或粒子数量，未引用原版代码或美术。
-3. 已扩展 tests/env-fx.test.mjs，新增 7 项，覆盖 60 Hz、方向差分、腾空与接地、不可见历史、落地速度、粒子预算和环参数。
-4. 验证通过。npm run check 成功，node --test tests/env-fx.test.mjs 26/26，node --test tests/render-ring-float.test.mjs 12/12，均无失败、跳过。按简报未跑全量、character 全套或 visual，全量留给 CI。快照差分只覆盖相邻可见帧，完全跨帧的动作或草丛穿越无法可靠推断，不补猜触发。
-
-### r90 交付汇总
-- 文件：dist/vfx.js、tests/env-fx.test.mjs、REPORT.md、HANDOVER.md。未操作 Git，未修改 sim 或其他渲染文件。
-- GAP-306 至 309 完成。语法检查通过，定点测试合计 38/38。
-- 相对基线，新增面数及粒子上限增量均为 0。单英雄单帧环境发射最多 18 粒（6 叶 + 最多 4 次 × 3 水滴）及 4 个波纹贴花。落水 10 滴或大体型落地 8 尘，可同帧另有 6 叶。全局共用粒子池低/中/高 200/320/440，贴花池 160。玩家 12 刻度以 0.9 rad/s 旋转。
-DONE
-
-## r97 合批接线（starfall-polish-r97-handover-20261212-2305）
-
-- 2026-12-12 23:05:05 CST 已接手并通读简报。按禁用 Git 要求从本地文件读取接线说明。
-
-## r97 合批接线 · starfall-polish-r97-wiring-20261212-01
-1. 按 23:02 补充要求，仅将 tests/visual.test.mjs 相机仰角断言与提示从 45° 改为 r89 的 46°，容差仍为 .01。未跑视觉、未生成基线，交经理处理。
-- 23:05:35 已核对三个相邻本地工作区的报告及当前接口。原有小地图测试假定按下立即跳转，需改为验证按帧逼近。
-2. r88 已接入墙顶阔叶、野区石和草丛内草，保留针叶随机回放、树影坐标、边界和散草、风动与无资产回退。tests/blender-assets.test.mjs 7/7，通过真实 _buildScenery 和模拟 GL 上传实测 this.triangles = 81732/90000，相比 89775 减少 8043，余 8268；无资产 89049。两次树影记录一致，草减少 475 面。首轮测试发现草根最低 -0.0274，测试按要求补上高度下限 0 后逐顶点通过。
-3. r92 已接 createMinimapPeek，所属指针按下、移动、释放与失捕获走控制器，锁定、离场、C 键和跟随按钮取消窥视。绘制前按秒 step，冻结传 0。常规与 advance 的小地图第四参转发 world.time/ping/alerts，未新增标记生产。minimap-peek 6/6（含冻结及 0.1 秒插值），hud-stats-lock 5/5（含锁定取消）。
-4. r93 已接鼠标局部 y/height，取 pointerPan 默认幅度上限 1 世界单位，落点偏移、技能拖动和触控时为 0。非手动跟随及超过 45 的回位均取同一 targetY。小地图空闲右键走 minimapMoveCommand，非阻塞时静默移动，成功才显示波纹，阻止 contextmenu。minimap-peek 8/8、camera-align 7/7，含源码接入、CSS 坐标、右键拒绝和镜头数值。
-5. 最终验收：npm run check 通过。逐文件 node --test：blender-assets 7、env-fx 26、minimap-peek 8、minimap-system 6、minimap-markers 14、hud-stats-lock 5、camera-align 7、controls-align 7、controls 4。合计 84 通过，0 失败，0 跳过。
-
-汇总：dist/render3d.js、dist/app.js 接通 r88 场景（实测 81732/90000）、r92 窥视及标记转发、r93 鼠标镜头与小地图右键。扩展 tests/{blender-assets,minimap-peek,hud-stats-lock,camera-align}.test.mjs。tests/visual.test.mjs 仅修正仰角断言到 46°。更新 REPORT.md、HANDOVER.md。未运行全量、character 全套或视觉，未修改基线，待经理重建基线并由 CI 验证。未提交或推送。
+六项已覆盖。闲置近身不索敌、每秒回血 2.5%，有效受击唤醒同营地并保留有效目标，归巢不响应。巨龙入战 4 秒后距离小于 8 才吐息，出战清时钟，吐息锁向 1.7 秒、4 段、间隔 0.2 秒、冷却 12 秒。双史诗怪免疫眩晕、击飞、共鸣控制、拉拽和攻速削减，保留移速减速。并行变更合并状态下 npm run check 通过，逐文件 node --test 验证 monster-aggro 8/8、monster-behavior 10/10、skill-timing 8/8，均无跳过。全量留 CI，未操作 Git。
 
 DONE
