@@ -831,3 +831,23 @@ DONE
   - 注：全量测试与 CI 视觉基线更新留 CI；未操作 Git。
 
 DONE
+
+## r102 合批返工 · CI 48995238204
+
+已定位 logic-1 两个用例在 tests/hud-system-r99.test.mjs，两个 visual 作业共用 tests/visual.test.mjs 的出生点占比断言。
+
+- Node v24.22.1 默认 node --test tests/hud-system-r99.test.mjs 只报文件失败，追加 --test-isolation=none 定点复现 2/4 失败。GAP-367 的 VM 仍注入 panPointer，实际 app.js 声明 peek=null。GAP-371 在自动攒钱时解引用空模型，实际 updateAutoBuy 会隐藏按钮并提前返回。两处都是测试过时。
+- 已改 tests/hud-system-r99.test.mjs。GAP-367 将 VM 的旧指针变量替换为 peek:null，保留锁定、淡出断言。GAP-371 将钱袋报价与小药丸分开检查，沿用 hudState → updateShopbar → autoBuyModel 调用顺序，覆盖自动攒钱、资金足够但尚未成交、手动推荐、自动升级提示及 3.2 秒窗口后隐藏、出装完成。node --test --test-isolation=none tests/hud-system-r99.test.mjs 通过 4/4。
+- 已改 tests/visual.test.mjs。visual-ui 与 visual-scenes 共用的旧断言要求 9%–11%，与 r89 的 46° 横屏构图不符，定性为测试旧断言。该断言守卫出生点缩放，仰角另有独立断言。按 dist/render3d.js 的 960×540 相机参数（46°、垂直视场 32°、距离 27.5、目标高度 1.2、前移量 -2.87、地面偏移 1.2/tan(46°)）投影高度 2.5×1.12 的头脚差，手算复核为 0.12419391，与 CI 的 0.12419390756035113 一致，约 67.06 px。取 67±2 个参考像素（约 ±3%），即 65/540–69/540（12.04%–12.78%），限制拉远和拉近，保留仰角、跟随和透视收敛检查。
+
+### r102 验证与交付
+
+- 修后默认命令 node --test tests/hud-system-r99.test.mjs 也通过。node --check tests/visual.test.mjs 与 npm run check 均退出 0。
+- 未在本地运行 visual、character-* 全套、帧耗或全量 CI。visual-ui、visual-scenes 的浏览器结果留 CI 判定。未改运行时代码、视觉基线或工作流，未操作 Git。
+- 改动文件清单
+  - tests/hud-system-r99.test.mjs
+  - tests/visual.test.mjs
+  - REPORT.md
+  - HANDOVER.md
+
+DONE
