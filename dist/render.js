@@ -1,5 +1,5 @@
 import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
-import { M, VERTEX_STRIDE } from './glkit.js';
+import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
@@ -201,6 +201,11 @@ export class Renderer {
       const x = rnd() * 130 - 65, y = rnd() * 130 - 65, size = rnd() * 1.6 + .15;
       ellipse(c, x, y, size, size * (.4 + rnd()), ['#75994e','#83a25d','#8ba665','#6d934f','#a1ad66','#608848'][Math.floor(rnd() * 6)]);
     }
+    const clearings = MAP.camps.map(campTerrain);
+    for (const {trail} of clearings) {
+      const pts = trail.map(p => [p.x,p.y]);
+      line(c,pts,'#9b935955',2.8); line(c,pts,'#b69b6b88',1.6);
+    }
     // Soft organic river banks, then clear cyan water and a light caustic texture.
     const river = (MAP.river?.path || MAP.river || [[-57,-57],[0,0],[57,57]]);
     const riverPoints = (Array.isArray(river) ? river : [[-57,-57],[0,0],[57,57]]).map(p => { const q = point(p); return [q.x,q.y]; });
@@ -208,7 +213,10 @@ export class Renderer {
     line(c, riverPoints, '#b3b687', Number(MAP.riverWidth || 10.6) + 2);
     line(c, riverPoints, '#6fb7b8', Number(MAP.riverWidth || 10.6) + .8);
     line(c, riverPoints, '#3b9ba6', Number(MAP.riverWidth || 10.6));
-    line(c, riverPoints, '#2d8796', Number(MAP.riverWidth || 10.6) * .47);
+    const width = Number(MAP.riverWidth || 10.6);
+    const water = c.createLinearGradient(-width*.35355,width*.35355,width*.35355,-width*.35355);
+    for (const [stop, tint] of [[0,'#8dcec0'],[.13,'#429fa5'],[.38,'#277f93'],[.55,'#216f87'],[.82,'#39969e'],[1,'#85c9ba']]) water.addColorStop(stop,tint);
+    line(c, riverPoints, water, width);
     for (let i = 0; i < 650; i++) {
       const v = rnd() * 118 - 59, off = rnd() * 5.5 - 2.75, fl = .45 + rnd() * .9;
       line(c, [[v + off, v - off], [v + off + fl, v - off + fl]], rnd() > .4 ? '#70c7c7' : '#44aab2', .025 + rnd() * .04);
@@ -216,11 +224,13 @@ export class Renderer {
     // Foam dashes hug both banks (shore band), broken up so the edge never reads as a straight line.
     const foamRnd = random(4451);
     for (let i = 0; i < 420; i++) {
-      const v = foamRnd() * 118 - 59, side = i % 2 ? 1 : -1, off = side * (4.55 + foamRnd() * .75), fl = .35 + foamRnd() * .8;
+      const v = foamRnd() * 104 - 52, side = i % 2 ? 1 : -1, off = side * (4.55 + foamRnd() * .75), fl = .35 + foamRnd() * .8;
       const x = v + off * .7071, y = v - off * .7071;
+      ellipse(c,x+side*.45,y-side*.45,.12+fl*.16,.10,i%3?'#56785166':'#d6cb9899');
       line(c, [[x, y], [x + fl * .7071, y + fl * .7071]], foamRnd() > .35 ? '#eefbf2' : '#cfeee4', .05 + foamRnd() * .07);
     }
     // The roads follow the exact three lane paths from the simulation.
+    const wear = random(8203);
     for (const path of paths) {
       const pts = path.map(p => [p.x,p.y]);
       line(c, pts, '#567a50', 8.2); line(c, pts, '#a4a57e', 7.5); line(c, pts, '#b8b494', 6.5); line(c, pts, '#c7bea1', 5.85);
@@ -232,6 +242,15 @@ export class Renderer {
           for (let row = -1; row <= 1; row++) {
             const yy = row*1.78 + (rnd()-.5)*.16, xx=(rnd()-.5)*.12;
             polygon(c, [[xx-.73,yy-.78],[xx+.7,yy-.76],[xx+.78,yy+.78],[xx-.72,yy+.8]], ['#c4bba0','#bab69b','#ccc5aa','#b9b29a','#d0c7ac'][Math.floor(rnd()*5)], '#8f9276', .07);
+            const chip = .05 + wear()*.22;
+            line(c,[[xx-.65,yy-.66],[xx-.65,yy+.68-chip],[xx-.65+chip,yy+.68]],'#eee4c699',.07);
+            line(c,[[xx+.64,yy-.65],[xx+.69,yy+.68]],'#766f5b88',j%2?.06:.12);
+            if(Math.abs(x-y)*.7071<5.3) ellipse(c,xx,yy,.72,.71,'#286a7926');
+            if(row){
+              const verge = row*(3.28+wear()*.42);
+              ellipse(c,xx,verge,.2+wear()*.46,.12+wear()*.16,'#71844999');
+              ellipse(c,xx+.4,verge-row*.24,.12,.08,'#e0d7b3');
+            }
             if(rnd()>.78) line(c, [[xx-.3,yy-.76],[xx-.15,yy-.25],[xx+.2,yy+.1]], '#7e8468', .04);
             ellipse(c,xx+(((j*7+row*3)%5)-2)*.22,yy+(((j*3-row*5)%5)-2)*.24,.07,.05,'#a49c84');
           }
@@ -296,7 +315,26 @@ export class Renderer {
       this.decorations.push({kind:'bush',x:p.x,y:p.y,size,height:.75,seed:4000+i});
     }
     // Camps have recognizable circular earthen clearings.
-    for(const camp of MAP.camps||[]){const p=point(camp.pos||camp.position||camp);ellipse(c,p.x,p.y,camp.radius||3.0,camp.radius||3.0,'#929c70','#70895b',.12);ellipse(c,p.x,p.y,1.8,1.8,null,'#b9b98d',.08);}
+    const soil = random(8202);
+    MAP.camps.forEach(({x,y,radius,side},i) => {
+      const R = radius+.7, earth = c.createRadialGradient(x,y,0,x,y,R);
+      earth.addColorStop(0,'#aa9066'); earth.addColorStop(.76,'#897652'); earth.addColorStop(1,'#87935333');
+      c.save();
+      if(side==='neutral') c.globalAlpha=.38;
+      ellipse(c,x,y,R,R,earth);
+      ellipse(c,x,y,radius,radius,null,'#d0b789',.08);
+      for(let j=0;j<75;j++){
+        const a=soil()*TAU,d=Math.sqrt(soil())*(R+.5);
+        ellipse(c,x+d*Math.cos(a),y+d*Math.sin(a),.05+soil()*.13,.07,d>R?'#527132':'#60482f55');
+      }
+      for(const p of clearings[i].stones){
+        c.save(); c.translate(p.x,p.y); c.rotate(p.angle);
+        ellipse(c,0,.05,p.size,p.size*1.3,'#645f48');
+        ellipse(c,0,-.03,p.size*.85,p.size*1.18,'#b6ad90');
+        c.restore();
+      }
+      c.restore();
+    });
     this.decorations.sort((a,b)=>a.y-b.y);
     this.miniTerrain = canvasOf(256,256); const mc=this.miniTerrain.getContext('2d');const margin=(E-this.bound)*r;mc.drawImage(this.terrain,margin,margin,this.bound*2*r,this.bound*2*r,0,0,256,256);
   }
@@ -316,9 +354,14 @@ export class Renderer {
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
     // Moving highlights are intentionally sparse; texture is cached.
     ctx.globalAlpha=.16;ctx.strokeStyle='#d6fff0';ctx.lineWidth=.04;
-    for(let i=0;i<24;i++){const v=(i*5.7+(this.time*.38)%5.7)-65;ctx.beginPath();ctx.ellipse(v+1.5,v-1.5,1.6,.32,Math.PI/4,0,Math.PI);ctx.stroke();}
+    for(let i=0;i<32;i++){
+      const v=(i*3+this.time*.48)%96-48, off=2.3*Math.sin(i*4.3);
+      if(Math.abs(v)<4.5)continue;
+      ctx.globalAlpha=.06+.16*Math.pow(Math.sin(this.time*1.2+i),4);
+      ctx.beginPath();ctx.ellipse(v+off,v-off,.65+.55*Math.sin(i*7),.14,Math.PI/4,0,Math.PI);ctx.stroke();
+    }
     ctx.strokeStyle='#eefbf2';ctx.lineWidth=.06;
-    for(let i=0;i<18;i++){const v=i*7.3-62,side=i%2?1:-1,off=side*(4.7+.25*Math.sin(this.time*1.795+i*1.7));ctx.globalAlpha=.10+.08*(.5+.5*Math.sin(this.time*1.795+i*1.7));ctx.beginPath();ctx.ellipse(v+off*.7071,v-off*.7071,.9,.22,Math.PI/4,0,Math.PI);ctx.stroke();}
+    for(let i=0;i<18;i++){const v=i*7.3-62,side=i%2?1:-1,off=side*(4.7+.25*Math.sin(this.time*1.795+i*1.7));if(Math.abs(v)<4||Math.abs(v)>44)continue;ctx.globalAlpha=.10+.08*(.5+.5*Math.sin(this.time*1.795+i*1.7));ctx.beginPath();ctx.ellipse(v+off*.7071,v-off*.7071,.9,.22,Math.PI/4,0,Math.PI);ctx.stroke();}
     ctx.globalAlpha=1;
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
       const f=point(fountain), pal=PALETTE[team]||PALETTE.blue;ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
