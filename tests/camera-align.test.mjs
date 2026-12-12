@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { M } from '../dist/glkit.js';
+import { Renderer3D } from '../dist/render3d.js';
+
+const hero = { x: 12, y: -8, alive: true };
+function camera() {
+  const r = Object.create(Renderer3D.prototype);
+  Object.assign(r, {
+    canvas: {}, camera: { x: hero.x, y: hero.y }, bound: 57.5, manualTime: 0,
+    view: M.ident(), vp: M.ident(), ivp: M.ident(),
+    cameraShake: { enabled: true, trauma: 0, time: 0, offset: {} },
+  });
+  r.resize(1280, 720);
+  return r;
+}
+
+function close(actual, expected, tolerance = 1e-5) {
+  assert.ok(Math.abs(actual - expected) < tolerance, `${actual} expected ${expected}`);
+}
+
+function center(r, x, z) {
+  const ground = r.screenToWorld(r.width / 2, r.height / 2);
+  close(ground.x, x, .001);
+  close(ground.y, z, .001);
+}
+
+test('wide camera uses 32 degrees, fixed distance and ground lead across resolutions', () => {
+  const r = camera();
+  for (const width of [1280, 1920, 2560]) {
+    r.resize(width, 720, 2);
+    close(2 * Math.atan(1 / r.proj[5]) * 180 / Math.PI, 32);
+    close(r.distance, 27.5);
+    close(r.pitchDegrees, 46);
+    center(r, hero.x, hero.y - 2.87);
+  }
+});
+
+test('narrowing the viewport interpolates pitch, FOV and lead and pulls back in portrait', () => {
+  const r = camera();
+  r.resize(337, 288); // midpoint of 16:9 and 9:16
+  close(r.pitchDegrees, 50);
+  close(2 * Math.atan(1 / r.projY) * 180 / Math.PI, 38);
+  center(r, hero.x, hero.y - 4.615);
+  for (const width of [720, 540]) {
+    r.resize(width, 1280);
+    close(r.pitchDegrees, 54);
+    close(2 * Math.atan(1 / r.proj[5]) * 180 / Math.PI, 44);
+    close(r.distance, 34.7, .01);
+    center(r, hero.x, hero.y - 6.36);
+  }
+  r.resize(1280, 720);
+  close(r.distance, 27.5);
+  center(r, hero.x, hero.y - 2.87);
+});
+
+test('reach follows the range-limited aim vector and eases back on cancel', () => {
+  const r = camera();
+  const aim = { x: 18, y: 0, range: 4 };
+  r._stepReach(aim, hero, hero, [], Math.log(2) / 9);
+  r._updateCamera();
+  center(r, hero.x + .6, hero.y - 2.87 + .8);
+  r._stepReach(aim, hero, hero, [], 2);
+  r._updateCamera();
+  center(r, hero.x + 1.2, hero.y - 2.87 + 1.6);
+  r._stepReach({ ...aim, cancel: true }, hero, hero, [], 2);
+  r._updateCamera();
+  center(r, hero.x, hero.y - 2.87);
+});
+
+test('locked target, reach cap, manual pan and reset use independent camera offsets', () => {
+  const r = camera();
+  const aim = { castType: 'target', targetId: 2, x: 13, y: -8, range: 10 };
+  const entities = [{ id: 2, alive: true, x: 12, y: -16 }];
+  r._stepReach(aim, hero, hero, entities, 2);
+  r._updateCamera();
+  center(r, 12, -8 - 2 * 2.87);
+  r.panTo(4, 5);
+  r._stepReach(aim, hero, hero, entities, 2);
+  r._updateCamera();
+  center(r, 4, 5);
+  r.resetCamera(hero);
+  center(r, hero.x, hero.y - 2.87);
+});
+
+test('resize preserves shake and signed projection behind the camera', () => {
+  const r = camera();
+  r.shake(.4);
+  const offset = r._stepShake(1 / 60);
+  r.resize(720, 1280);
+  assert.deepEqual(r.getCameraShakeOffset(), offset);
+  const eye = r.eye;
+  r.clearShake();
+  close(Math.hypot(...r.eye.map((v, i) => v - eye[i])), Math.hypot(offset.x, offset.y));
+  assert.ok(r.project(hero.x, 0, hero.y).w > 0);
+  assert.ok(r.project(r.eye[0], r.eye[1], r.eye[2] + 1).w < 0);
+});
+
+test('long forward aim keeps the hero inside the near edge on a tablet', () => {
+  const r = camera();
+  r.resize(768, 1024);
+  const player = { ...hero, radius: .7 };
+  r._stepReach({ x: hero.x, y: hero.y - 14, range: 14 }, player, hero, [], 2);
+  r._updateCamera();
+  assert.ok(r.reachZ < 0);
+  assert.ok(r.project(hero.x, 0, hero.y + player.radius).y <= r.height + .001);
+});

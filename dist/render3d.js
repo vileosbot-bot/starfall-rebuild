@@ -8,9 +8,10 @@ import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, M
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
 
-export const CAMERA_PITCH = Math.PI / 4;      // elevation fixed at 45 degrees (brief section D)
-export const CAMERA_FOV = 40 * Math.PI / 180; // vertical field of view
-export const HERO_SCREEN_FRACTION = 1 / 10;   // a hero is ~1/10 of the viewport height
+export const CAMERA_PITCH = 46 * Math.PI / 180;
+export const CAMERA_FOV = 32 * Math.PI / 180;
+const CAMERA_DISTANCE = 27.5, CAMERA_TARGET_HEIGHT = 1.2;
+export const HERO_SCREEN_FRACTION = 1 / 10;   // legacy reference only
 export const SHAKE_DECAY = 2.4;               // trauma/s; aligned with original WL.update (2.4/s)
 // Hit flash & character pose constants (aligned with original s4/YO @1333982, Rm @1118162, Yo @1120702, Wh/jh @1119247).
 export const HIT_FLASH_DURATION = 0.16;
@@ -2414,26 +2415,58 @@ export class Renderer3D extends GLBase {
     const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
     if (this.overlay && (this.overlay.width !== ow || this.overlay.height !== oh)) { this.overlay.width = ow; this.overlay.height = oh; }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
-    const aspect = this.width / this.height, span = HERO_HEIGHT * Math.cos(CAMERA_PITCH) / HERO_SCREEN_FRACTION; // view height at the hero, perpendicular to the view axis
-    // keep at least ~15 world units visible across narrow (portrait) screens
-    this.proj = M.perspective(CAMERA_FOV, aspect, 1, 160);
+    const aspect = this.width / this.height;
+    // Interpolate between landscape and portrait framing. Keep the square
+    // viewport's base horizontal span on phones, bounded for extreme ratios.
+    const narrow = clamp((16 / 9 - aspect) / (16 / 9 - 9 / 16), 0, 1);
+    this.fov = lerp(CAMERA_FOV, 44 * DEG, narrow);
+    this.pitch = lerp(CAMERA_PITCH, 54 * DEG, narrow);
+    this.lead = lerp(-2.87, -6.36, narrow);
+    this.groundOffset = CAMERA_TARGET_HEIGHT / Math.tan(this.pitch);
+    const halfSpan = Math.tan(this.fov / 2);
+    this.distance = CAMERA_DISTANCE * Math.max(1, Math.tan(CAMERA_FOV / 2) / (Math.max(aspect, 9 / 16) * halfSpan));
+    // Ground distance from viewport center to its bottom edge.
+    const groundDistance = this.distance + CAMERA_TARGET_HEIGHT / Math.sin(this.pitch);
+    this.nearGroundSpan = groundDistance * halfSpan / (Math.sin(this.pitch) + halfSpan * Math.cos(this.pitch));
+    this.proj = M.perspective(this.fov, aspect, 1, 160);
     this.projY = this.proj[5];
-    // solve the distance at which a hero (feet to crest) covers exactly the target fraction, perspective included
-    const savedOffset = this.cameraShake.offset;
-    this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
-    let lo = 4, hi = 80;
-    for (let i = 0; i < 28; i++) { this.distance = (lo + hi) / 2; this._updateCamera(); if (this.heroScreenFraction() > HERO_SCREEN_FRACTION) lo = this.distance; else hi = this.distance; }
-    // keep at least ~11 world units visible across narrow (portrait) screens
-    const minSpan = Math.max(span, 11 / aspect); this.distance = Math.max(this.distance, minSpan / (2 * Math.tan(CAMERA_FOV / 2)));
-    this.viewSpan = this.distance * 2 * Math.tan(CAMERA_FOV / 2); this.scale = this.height / this.viewSpan;
-    this.cameraShake.offset = savedOffset;
+    this.viewSpan = this.distance * 2 * halfSpan;
+    this.scale = this.height / this.viewSpan;
     this._updateCamera();
   }
+  _stepReach(aim, player, pos, entities, dt) {
+    let x = 0, z = 0;
+    if (aim && !aim.cancel && aim.castType !== 'self' && player?.alive && !this.manualTime) {
+      const g = aimGeometry(aim, { ...pos, alive: true, facing: player.facing }, entities);
+      const dx = (g.targetEntity?.x ?? aim.x) - pos.x;
+      const dz = (g.targetEntity?.y ?? aim.y) - pos.y;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 0 && Number.isFinite(distance)) {
+        // Frame the midpoint, respecting both the cast range and the lead budget.
+        let reach = Math.min(Math.min(distance, g.range) / 2, -this.lead);
+        if (dz < 0) {
+          const room = Math.max(0, this.nearGroundSpan + this.lead - (player.radius || 0));
+          reach = Math.min(reach, room * distance / -dz);
+        }
+        x = dx / distance * reach;
+        z = dz / distance * reach;
+      }
+    }
+    const k = 1 - Math.exp(-dt * 9);
+    this.reachX = lerp(this.reachX ?? 0, x, k);
+    this.reachZ = lerp(this.reachZ ?? 0, z, k);
+  }
   _updateCamera() {
-    const tx = this.camera.x, tz = this.camera.y, ty = 1.2, d = this.distance;
+    const pitch = this.pitch ?? CAMERA_PITCH, d = this.distance;
+    const tx = this.camera.x + (this.reachX || 0), ty = CAMERA_TARGET_HEIGHT;
+    // The lookAt point is above the ground. Offset it along the view ray so
+    // the center pixel hits the intended ground point even as pitch changes.
+    const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : this.lead ?? 0) + (this.reachZ || 0);
+    const tz = this.targetZ = groundZ + (this.groundOffset ?? 0);
+    this.targetX = tx;
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
-    const dx = ox, dy = oy * Math.cos(CAMERA_PITCH), dz = -oy * Math.sin(CAMERA_PITCH);
-    this.eye = [tx + dx, ty + Math.sin(CAMERA_PITCH) * d + dy, tz + Math.cos(CAMERA_PITCH) * d + dz];
+    const dx = ox, dy = oy * Math.cos(pitch), dz = -oy * Math.sin(pitch);
+    this.eye = [tx + dx, ty + Math.sin(pitch) * d + dy, tz + Math.cos(pitch) * d + dz];
     M.lookAt(this.eye, [tx, ty, tz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
@@ -2464,12 +2497,12 @@ export class Renderer3D extends GLBase {
   }
   _stepShake(dt) {
     const aspect = this.width / Math.max(1, this.height);
-    const unit = (this.distance || 26) * Math.tan(CAMERA_FOV / 2) * Math.min(1, aspect) / 10.4;
+    const unit = (this.distance || CAMERA_DISTANCE) * Math.tan((this.fov ?? CAMERA_FOV) / 2) * Math.min(1, aspect) / 10.4;
     return stepCameraShake(this.cameraShake, dt, unit);
   }
   /** Fraction of the viewport height covered by a hero standing at the camera target. */
   heroScreenFraction() { const a = this.project(this.camera.x, 0, this.camera.y), b = this.project(this.camera.x, HERO_HEIGHT, this.camera.y); return Math.abs(a.y - b.y) / this.height; }
-  get pitchDegrees() { const dy = this.eye[1] - 1.2, dz = this.eye[2] - this.camera.y; return Math.atan2(dy, Math.hypot(dz, this.eye[0] - this.camera.x)) * 180 / Math.PI; }
+  get pitchDegrees() { const dy = this.eye[1] - CAMERA_TARGET_HEIGHT, dz = this.eye[2] - this.targetZ; return Math.atan2(dy, Math.hypot(dz, this.eye[0] - this.targetX)) * 180 / Math.PI; }
   project(x, y, z) { const c = M.project(this.vp, x, y, z), w = c[3] || 1e-6; return { x: (c[0] / w * .5 + .5) * this.width, y: (1 - (c[1] / w * .5 + .5)) * this.height, w: c[3] }; }
   worldToScreen(x, y) { const p = this.project(x, groundY(x, y), y); return { x: p.x, y: p.y, behind: p.w <= 0 }; }
   screenToWorld(px, py) {
@@ -2478,7 +2511,7 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  resetCamera(player) { this.reachX = this.reachZ = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
   snapshot(world) {
     if (!world?.entities) return;
     if (this.fxWorld !== world) this.prevPos.clear();
@@ -2499,7 +2532,7 @@ export class Renderer3D extends GLBase {
     if (dx * dx + dy * dy > 9) return { x: e.x, y: e.y };
     return { x: prev.x + dx * alpha, y: prev.y + dy * alpha };
   }
-  panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
+  panTo(x, y) { this.reachX = this.reachZ = 0; this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
   follow() { this.manualTime = 0; }
   setClock(t) { this.clock = t; }
   /** Ground-plane footprint of the viewport, used by the minimap view frame. */
@@ -2630,6 +2663,7 @@ export class Renderer3D extends GLBase {
       if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = pPos.y; }
       else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }
     }
+    this._stepReach(aim, p, pPos, world.entities, dt);
     this._stepShake(dt);
     this._updateCamera();
     // Test conservative world bounds against the four sides of the actual view.
