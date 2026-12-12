@@ -2825,7 +2825,7 @@ export class World {
       Object.assign(hero, { heroId: def.id, role: def.role, color: def.color, lane: def.lane, radius: def.radius,
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
         items: [null, null, null, null, null, null], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
-        respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: this.options.autoBuy !== false,
+        respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: team === 'blue' && i === 0 ? this.options.autoBuy !== false : false, _aiAutoBuy: (this.options.aiAutoBuy ?? this.options.autoBuy) !== false, spawn: { x: hero.x, y: hero.y },
         _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
@@ -2894,8 +2894,7 @@ export class World {
     const sum = { hp: 0, mana: 0, ad: 0, ap: 0, apPct: 0, armor: 0, mr: 0, attackSpeedPct: 0, moveSpeed: 0, cdr: 0, critChance: 0, critDamage: 0, armorPen: 0, magicPen: 0, lifesteal: 0 };
     for (const id of h.items) { const item = ITEM_BY_ID.get(id); if (item) for (const [k, v] of Object.entries(item.stats)) sum[k] = (sum[k] || 0) + v; }
     const levelAttackSpeed = b.attackSpeed * (1 + g.attackSpeedPct * level);
-    const equippedAttackSpeed = h.heroId === 'marksman' ? levelAttackSpeed * (1 + sum.attackSpeedPct)
-      : b.attackSpeed * (1 + g.attackSpeedPct * level + sum.attackSpeedPct);
+    const equippedAttackSpeed = levelAttackSpeed * Math.max(.2, 1 + sum.attackSpeedPct);
     Object.assign(h, { maxHp: b.hp + g.hp * level + sum.hp, maxMp: b.mp + g.mana * level + sum.mana,
       ad: b.ad + g.ad * level + sum.ad, ap: sum.ap * (1 + sum.apPct), armor: b.armor + g.armor * level + sum.armor,
       mr: b.mr + g.mr * level + sum.mr, attackSpeed: Math.min(2.5, equippedAttackSpeed),
@@ -3196,18 +3195,36 @@ export class World {
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
   }
   _purchase(h, id, auto = false) {
-    const item = ITEM_BY_ID.get(id); if (!item) return { ok: false, message: '没有这件装备' };
+    const item = ITEM_BY_ID.get(id);
+    if (!item) {
+      // unknown is a local extension to the original rejection categories.
+      const reason = 'unknown', message = '没有这件装备';
+      if (h.isPlayer && !auto) this._event('reject', message, h.team, { itemId: id, reason, auto: false });
+      return { ok: false, reason, message };
+    }
     let replacement = -1, price = item.price;
     if (item.category === 'boots') {
       replacement = h.items.findIndex(other => ITEM_BY_ID.get(other)?.category === 'boots');
       if (replacement >= 0) {
         const previous = ITEM_BY_ID.get(h.items[replacement]);
-        if (previous.id === id || item.tier === 1) return { ok: false, message: '已拥有鞋类装备' };
+        if (previous.id === id || item.tier === 1) {
+          const reason = previous.id === id ? 'boots_same' : 'boots_owned', message = '已拥有鞋类装备';
+          if (h.isPlayer && !auto) this._event('reject', message, h.team, { itemId: id, reason, auto: false });
+          return { ok: false, reason, message };
+        }
         price -= Math.floor(previous.price * .6);
       }
     }
-    if (replacement < 0 && h.items.filter(Boolean).length >= 6) return { ok: false, message: '装备栏已满' };
-    if (h.gold + 1e-7 < price) return { ok: false, message: `还差 ${Math.ceil(price - h.gold)} 金币` };
+    if (replacement < 0 && h.items.filter(Boolean).length >= 6) {
+      const reason = 'full', message = '装备栏已满';
+      if (h.isPlayer && !auto) this._event('reject', message, h.team, { itemId: id, reason, auto: false });
+      return { ok: false, reason, message };
+    }
+    if (h.gold + 1e-7 < price) {
+      const reason = 'gold', message = `还差 ${Math.ceil(price - h.gold)} 金币`;
+      if (h.isPlayer && !auto) this._event('reject', message, h.team, { itemId: id, reason, auto: false });
+      return { ok: false, reason, message };
+    }
     h.gold -= price;
     if (replacement >= 0) h.items[replacement] = id;
     else {
@@ -3223,12 +3240,12 @@ export class World {
     if (!Number.isInteger(slot) || slot < 0 || slot > 5 || !h.items[slot]) return { ok: false, message: '请选择已装备的物品' };
     const item = ITEM_BY_ID.get(h.items[slot]), value = Math.floor(item.price * .6);
     h.items[slot] = null; h.gold += value;
-    if (HERO_BY_ID.get(h.heroId).build.includes(item.id)) h.autoBuy = false;
+    if (h.isPlayer && HERO_BY_ID.get(h.heroId).build.includes(item.id)) h.autoBuy = false;
     this._recalculate(h); this._event('sell', `已出售 ${item.name}，获得 ${value} 金币`, h.team);
     return { ok: true, message: `出售获得 ${value} 金币` };
   }
   _autoPurchase(h) {
-    if (!h.autoBuy) return;
+    if (h.isPlayer ? !h.autoBuy : !h._aiAutoBuy) return;
     for (const id of HERO_BY_ID.get(h.heroId).build) {
       const item = ITEM_BY_ID.get(id), boot = h.items.find(i => ITEM_BY_ID.get(i)?.category === 'boots');
       if (item.category === 'boots') { if (boot && (ITEM_BY_ID.get(boot).tier === 2 || item.tier === 1)) continue; }
@@ -3563,7 +3580,8 @@ export class World {
     h.shieldTimer = h._shields.length ? Math.max(...h._shields.map(pool => pool.until)) - this.time : 0;
   }
   _earnGold(h, amount, reason = null, pos = null) {
-    const value = Math.round(amount); h.gold += value; h.goldEarned += value;
+    const value = Math.round(amount); if (!(value > 0)) return;
+    h.gold += value; h.goldEarned += value;
     if (value > 0 && reason) {
       this._event('gold', '', h.team, { unitId: h.id, amount: value, reason, x: pos?.x ?? h.x, y: pos?.y ?? h.y, isPlayer: !!h.isPlayer });
       if (h.isPlayer) this._effect('text', h, { life: .9, text: '+' + value, amount: value, color: '#ffd866', radius: .1, critical: false, dtype: 'gold', sourceId: null, targetId: h.id, createdAt: this.time });
@@ -3927,7 +3945,7 @@ export class World {
       h._pendingCast = null;
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
       if (h.respawnTimer <= 0) {
-        const fountain = MAP.fountains[h.team]; h.x = fountain.x; h.y = fountain.y; h.alive = true; h.hp = h.maxHp; h.mp = h.maxMp;
+        const spawn = h.spawn || MAP.fountains[h.team]; h.x = spawn.x; h.y = spawn.y; h.alive = true; h.hp = h.maxHp; h.mp = h.maxMp;
         h.invulnerableTimer = 2; h.stunTimer = 0; h.slowTimer = 0; h._retreating = false; h._burn = null; h._frostUntil = 0; h._burnUntil = 0;
         h.facing = h.team === 'blue' ? -Math.PI/4 : Math.PI*3/4;
         this._stop(h); h.targetId = null; h._attackOrder = false;
