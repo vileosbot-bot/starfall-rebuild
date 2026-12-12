@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
+import { buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -767,7 +767,11 @@ function updateHUD(){
     $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
   }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
-  if(modalType==='shop'&&Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
+  updateQuickBuy();
+  if(modalType==='shop'){
+    if(p.items.join()!==shopInventoryKey)renderShop();
+    else if(Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
+  }
   if(modalType==='scoreboard'&&world.time-lastBoard>.25){updateScoreboard();lastBoard=world.time;}
   if(tutorialStep===0&&tutorialStart&&Math.hypot(p.x-tutorialStart.x,p.y-tutorialStart.y)>2)advanceTutorial('move');
   for(const fx of world.effects){if(fx.id<=lastSoundEffect)continue;lastSoundEffect=fx.id;if(Math.hypot(fx.x-p.x,fx.y-p.y)<18){
@@ -902,28 +906,75 @@ function syncFullscreenButton(){
 $('#fullscreen-button').addEventListener('click',()=>{clickSound();toggleBattleFullscreen();});
 document.addEventListener('fullscreenchange',()=>{syncFullscreenButton();resize();});
 
+const quickButton=$('#quick-buy');
+function updateQuickBuy(){
+  const offer=quickPurchase(world,modalType);
+  quickButton.hidden=!offer;
+  if(!offer)return;
+  const {item,price,tag}=offer;
+  if(quickButton.dataset.id===item.id && Number(quickButton.dataset.price)===price)return;
+  quickButton.dataset.id=item.id;
+  quickButton.dataset.price=price;
+  quickButton.innerHTML=`${iconSVG(item.id,{color:item.color})}<strong>${escape(item.name)}</strong><span>${tag} · ◈ ${price}</span>`;
+}
+quickButton.addEventListener('click',()=>{
+  const offer=quickPurchase(world,modalType);
+  if(!offer || offer.item.id!==quickButton.dataset.id || offer.price!==Number(quickButton.dataset.price))return;
+  const result=command({type:'purchase',itemId:offer.item.id});
+  if(result.ok){notify(result.message,'good');updateHUD();}
+});
+
+let shopInventoryKey='';
 const shopCategories=[['全部','全部'],['推荐','推荐'],['attack','攻击'],['magic','法术'],['defense','防御'],['boots','移动']];
 function openShop(){
-  if(!world||world.winner)return;clickSound();aimSlot=null;showModal('shop','<div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
+  if(!world||world.winner)return;clickSound();aimSlot=null;showModal('shop','<div id="shop-prog" class="sf-hud__shop-prog"></div><div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
 }
-function itemPrice(item){if(!world)return item.price;const old=world.player.items.map(getItem).find(i=>i?.category==='boots');return item.category==='boots'&&item.tier>1&&old&&old.id!==item.id?Math.max(0,item.price-Math.floor(old.price*.6)):item.price;}
+function renderShopCard(item,steps){
+  const card=shopCard(world.player,item,steps);
+  const number=card.number?`<b class="item-number">${card.number}</b>`:'';
+  const shoes=card.shoeTier?`<span class="shoe-stage" aria-label="${card.shoeTier}阶鞋">${card.shoeTier===1?'●○':'●●'}</span>`:'';
+  return `<button class="item-card ${card.owned?'owned':''} ${item.id===shopItemId?'selected':''}" data-item="${item.id}">
+    <span class="item-meta">${number}${shoes}<span class="item-status">${card.status}</span></span>
+    <span class="item-art">${iconSVG(item.id,{color:item.color})}</span><strong>${escape(item.name)}</strong>
+    <span class="item-use">${escape(card.use)}</span><small>◈ ${card.price}</small></button>`;
+}
 function renderShop(){
   if(modalType!=='shop'||!world)return;
   $('#shop-categories').innerHTML=shopCategories.map(([id,label])=>`<button data-category="${id}" class="${id===shopCategory?'active':''}">${label}</button>`).join('');
-  const build=getHero(world.player.heroId).build||[];
-  const items=ITEMS.filter(i=>shopCategory==='全部'||(shopCategory==='推荐'?build.includes(i.id):i.category===shopCategory));
+  const player=world.player, steps=buildSteps(player), next=steps.find(s=>s.next);
+  shopInventoryKey=player.items.join();
+  const done=steps.filter(s=>s.done).length;
+  const hint=next?`下一件 · ${next.item.name} ◈ ${shopOffer(player,next.item).price}`:done===steps.length?'出装完成':'装备栏已满';
+  $('#shop-prog').innerHTML=`<strong>推荐出装 ${done}/${steps.length}</strong><span class="steps">${steps.map(s=>
+    `<i class="${s.done?'is-done':s.next?'is-next':''}" title="${escape(s.item.name)}">${s.done?'✓':s.number}</i>`).join('')}</span><span>${escape(hint)}</span>`;
+  const items=shopCategory==='推荐'?steps.map(s=>s.item):ITEMS.filter(i=>shopCategory==='全部'||i.category===shopCategory);
   if(!items.some(i=>i.id===shopItemId))shopItemId=items[0]?.id||ITEMS[0].id;
-  $('#shop-grid').innerHTML=items.map(i=>`<button class="item-card ${world.player.items.includes(i.id)?'owned':''} ${i.id===shopItemId?'selected':''}" data-item="${i.id}" aria-label="${escape(i.name)}，${i.price}金币"><span class="item-art">${iconSVG(i.id,{color:i.color||'#e1cf95'})}</span><strong>${escape(i.name)}</strong><small>◈ ${i.price}</small></button>`).join('');
+  $('#shop-grid').innerHTML=items.map(i=>renderShopCard(i,steps)).join('');
   const item=getItem(shopItemId);
-  $('#item-detail').innerHTML=`<span class="item-art">${iconSVG(item.id,{color:item.color||'#ead58e'})}</span><h3>${escape(item.name)}</h3><p>${escape(item.description)}${item.passive?`<br><br><span style="color:#c3cfe2">${escape(item.passive.name||'装备效果')}</span>`:''}</p><div class="item-price" id="item-price">◈ ${itemPrice(item)}</div><button class="primary" id="buy-item">购买装备</button>`;
+  $('#item-detail').innerHTML=`<span class="item-art">${iconSVG(item.id,{color:item.color||'#ead58e'})}</span><h3>${escape(item.name)}</h3><p>${escape(item.description)}${item.passive?`<br><br><span style="color:#c3cfe2">${escape(item.passive.name||'装备效果')}</span>`:''}</p><div class="item-price" id="item-price"></div><progress class="dt-save" aria-label="攒钱进度" max="1"></progress><button class="primary" id="buy-item">购买装备</button>`;
   $('#shop-inventory').innerHTML='<span>当前装备</span>'+Array.from({length:6},(_,i)=>{const item=getItem(world.player.items[i]);return `<button data-sell="${i}" ${item?'':'disabled'} title="${item?escape(`出售 ${item.name}，返还 ${Math.floor(item.price*.6)} 金币`):'空装备栏'}" aria-label="${item?escape(`出售 ${item.name}`):'空装备栏'}">${item?iconSVG(item.id,{color:item.color||'#ecd79c'})+'<small>出售</small>':''}</button>`;}).join('');
-  $$('[data-category]').forEach(b=>b.addEventListener('click',()=>{shopCategory=b.dataset.category;renderShop();}));
-  $$('[data-item]').forEach(b=>b.addEventListener('click',()=>{shopItemId=b.dataset.item;audio.play('ui');renderShop();}));
+  $$('[data-category]').forEach(b=>b.addEventListener('click',()=>{shopCategory=b.dataset.category;if(shopCategory==='推荐'&&next)shopItemId=next.item.id;renderShop();}));
+  $$('#shop-grid [data-item]').forEach(b=>b.addEventListener('click',()=>{shopItemId=b.dataset.item;audio.play('ui');renderShop();}));
   $('#buy-item').addEventListener('click',()=>{const r=command({type:'purchase',itemId:shopItemId});if(r.ok){notify(r.message,'good');renderShop();updateHUD();}});
   $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>{const r=command({type:'sell',slot:Number(b.dataset.sell)});if(r.ok){settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message,'good');renderShop();updateHUD();}}));
   lastShopBalance=-1;updateShopMoney();
 }
-function updateShopMoney(){if(modalType!=='shop'||!world)return;lastShopBalance=Math.floor(world.player.gold);$('#shop-balance').textContent=`◈ ${lastShopBalance}`;const item=getItem(shopItemId);if(!item)return;const price=itemPrice(item),boot=world.player.items.map(getItem).find(i=>i?.category==='boots'),sameBoot=item.category==='boots'&&!!boot&&(boot.id===item.id||item.tier===1),full=world.player.items.filter(Boolean).length>=6&&!(item.category==='boots'&&boot);$('#item-price').textContent=`◈ ${price}`;$('#buy-item').disabled=sameBoot||full||world.player.gold<price;$('#buy-item').textContent=sameBoot?'已装备鞋类':full?'装备栏已满':world.player.gold<price?`还差 ${Math.ceil(price-world.player.gold)}`:'购买装备';}
+function updateShopMoney(){
+  if(modalType!=='shop'||!world)return;
+  const player=world.player, steps=buildSteps(player);
+  lastShopBalance=Math.floor(player.gold);
+  $('#shop-balance').textContent=`◈ ${lastShopBalance}`;
+  const {price,ratio,reason}=shopOffer(player,getItem(shopItemId));
+  $('#item-price').textContent=`◈ ${price}`;
+  $('.dt-save').value=ratio;
+  $('#buy-item').disabled=!!reason;
+  $('#buy-item').textContent=reason||'购买装备';
+  $$('#shop-grid [data-item]').forEach(button=>{
+    const label=button.querySelector('.item-status');
+    const {status}=shopCard(player,getItem(button.dataset.item),steps);
+    if(label.textContent!==status)label.textContent=status;
+  });
+}
 $('#gold-chip').addEventListener('click',openShop);$('#shop-bag').addEventListener('click',openShop);
 
 function boardHTML(live=true){

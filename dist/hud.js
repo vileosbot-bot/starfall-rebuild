@@ -1,5 +1,5 @@
 // Pure HUD text helpers (no DOM): objective banner, wave countdown, death and kill banners.
-import { MAP } from './sim.js';
+import { MAP, ITEMS, HEROES } from './sim.js';
 
 export const LANE_NAMES = { top: '上路', mid: '中路', bot: '下路', jungle: '野区' };
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -318,4 +318,62 @@ export function newItemSlots(prevItems,items){
     if(items[i]&&items[i]!==prevItems[i])slots.push(i);
   }
   return slots;
+}
+
+// Shop previews mirror World._purchase. Only the existing purchase command spends gold.
+const shopItems = new Map(ITEMS.map(item => [item.id, item]));
+const itemUses = {
+  boots:'跑得更快', boots_guard:'少吃物理伤害', boots_arcane:'更快再放技能', boots_fury:'普攻出手更快',
+  starfall_blade:'追击残血更疼', sunchaser_bow:'普攻附带法伤', blood_scythe:'边普攻边回血',
+  piercing_spear:'打高护甲更疼', phantom_edge:'暴击更狠', astral_staff:'多放几轮技能',
+  void_crown:'打高魔抗更疼', winter_scepter:'技能减速留人', sage_codex:'大幅提高法强',
+  guardian_plate:'让对手攻速变慢', starweave_cloak:'残血开盾保命', undying_heart:'脱战自动回血', thorn_mail:'挨普攻能反伤',
+};
+
+export function savingRatio(gold, price) {
+  return price <= 0 ? 1 : Math.min(1, Math.max(0, gold / price));
+}
+
+export function shopOffer(player, item) {
+  const boot = item.category === 'boots' && player.items.map(id => shopItems.get(id)).find(i => i?.category === 'boots');
+  const blocked = boot && (item.tier === 1 || boot.id === item.id);
+  const full = !boot && player.items.filter(Boolean).length >= 6;
+  const price = item.price - (boot && !blocked ? Math.floor(boot.price * .6) : 0);
+  const short = player.gold + 1e-7 < price ? Math.ceil(price - player.gold) : 0;
+  const reason = blocked ? '已装备鞋类' : full ? '装备栏已满' : short ? `还差 ${short}` : '';
+  return { price, reason, ratio:savingRatio(player.gold, price), full, blocked:!!blocked };
+}
+
+export function buildSteps(player) {
+  const build = HEROES.find(h => h.id === player.heroId)?.build || [];
+  const boots = player.items.map(id => shopItems.get(id)).find(i => i?.category === 'boots');
+  let found = false;
+  return build.map((id, index) => {
+    const item = shopItems.get(id);
+    // Any tier-two pair satisfies both shoe steps, as in _autoPurchase.
+    const done = item.category === 'boots' ? (boots?.tier || 0) >= item.tier : player.items.includes(id);
+    const next = !done && !found && !shopOffer(player, item).full;
+    if (next) found = true;
+    return { item, number:index + 1, done, next };
+  });
+}
+
+export function shopCard(player, item, steps) {
+  const step = steps.find(s => s.item === item);
+  const offer = shopOffer(player, item);
+  const owned = player.items.includes(item.id);
+  const status = owned ? '已装备' : step?.done ? '已达成' : offer.blocked ? '已有鞋' :
+    offer.full ? '已满' : step?.next ? '下一件' : offer.reason ? '攒钱中' : '可购买';
+  return { ...offer, owned, status, number:step?.number, use:itemUses[item.id], shoeTier:item.category === 'boots' ? item.tier : 0 };
+}
+
+export function quickPurchase(world, modalOpen) {
+  const p = world?.player;
+  const base = MAP.fountains[p?.team];
+  if (!p?.alive || !base || p.autoBuy || modalOpen || world.paused || world.winner ||
+      !(dist(p, base) <= MAP.fountainRadius)) return null;
+  const step = buildSteps(p).find(s => s.next);
+  if (!step) return null;
+  const { price, reason } = shopOffer(p, step.item);
+  return reason ? null : { item:step.item, price, tag:price < step.item.price ? '升级' : '快购' };
 }

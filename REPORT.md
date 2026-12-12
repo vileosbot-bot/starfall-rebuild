@@ -367,3 +367,14 @@ touch 单文件增加上述第 26 帧的确切阻挡落点回归。实机多点�
 Chromium touch 第一次完整复跑 3/3，零跳过。
 Chromium touch 第二次完整复跑 3/3，零跳过。
 Chromium touch 第三次完整复跑 3/3，零跳过。三轮均由真实 Chromium 执行两个浏览器用例，同文件的种子 1122 阻挡落点用例也均通过。全套 logic、browser（含视觉）及帧耗按本轮口径留给 PR CI。
+
+## r65 HUD · starfall-polish-r65-hud-20261212-01
+1. 开工核对（只读本地引用，未执行 Git 命令）。worktree HEAD 与 main 均为 5d81b28651302e7b7df4c81da971bdce5353221d。沙盒未找到 orig-ref/index.html，U-16/U-17 待核。按简报摘录与 dist/sim.js 的 _purchase、_autoPurchase 规则实现。
+2. dist/hud.js 统一计算实际应付价、状态、推荐步骤和用途。U-16 假设仅存活、己方泉水内（含边界）、手动购买、无弹窗、未暂停未结束且买得起下一件时展示。满栏跳过不能购买的步骤，仍可升级鞋。U-17 假设攒钱比例为当前金币除以应付价，限制在 0–1，零价视为已攒够。换鞋减去旧鞋价格的 60% 向下取整，二阶鞋满足两个鞋步骤。
+3. dist/index.html 与 dist/app.js 接入手动快购，点击复核门禁、装备和价格，复用 command。商店按推荐顺序展示步骤、卡片与详情，余额变化刷新价格状态，背包变化重算出装。卡片点击监听限于商店网格。
+4. dist/hud.css 窄屏静态核对：320px 竖屏气泡限于 86px 小地图列，图标上置。568×320 横屏气泡移到小地图右侧，避让下方摇杆。竖屏或宽度 ≤520px 商店分类横排，卡片网格按 90px 最小列宽换行并纵向滚动，竖屏攒钱条独占一行。下一步闪烁尊重减少动态效果设置。未在本地运行浏览器。
+5. 本地终验完成。新增 tests/shop-quick-progress.test.mjs，覆盖气泡边界、满栏升级实际扣款、全英雄步骤、攒钱比例、卡片字段及源码接入。npm run check 通过，node --test tests/shop-quick-progress.test.mjs 通过 6/6，失败 0，跳过 0。
+
+**改动文件**：dist/app.js、dist/hud.js、dist/hud.css、dist/index.html、tests/shop-quick-progress.test.mjs、REPORT.md、HANDOVER.md。未改模拟、公共样式或视觉基线。
+
+**未决项**：U-16 原版触发门禁和 U-17 原版比例边界待取得原版后核对。当前采用第 2 步假设，装备用途按本地属性概括，序号只标推荐出装位置。全量与视觉验证交由 CI，窄屏仅静态核对。未提交或推送。
