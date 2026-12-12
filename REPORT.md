@@ -775,3 +775,16 @@ DONE
 - 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
+
+## r92 小地图 · starfall-polish-r92-minimap-20261212-01
+
+1. 已核对 dist/minimap.js 的 campMarker、pingModel、alertModel 和 Canvas 绘制入口。基线已有六类营地、双波纹和闪烁告警。sim.js:2883 的 camps 省略总时长，app.js:1296 只传三个参数，模拟层未提供 ping 或告警。app.js:364–387 已做指针归属和松手跟随，但 panTo 直接跳转。沿用本地实现，未复制原版代码或美术。
+2. GAP-171/172/173 沿用现有形状、外环和标记模型。按 sim.js 的 MAP.camps 同 id、同 variant 补齐首刷与复活时长，显式 respawnTotal 优先。drawMinimap 第四参省略时可读 world.ping 和 world.alerts，显式 null 隐藏。标记绘制保存和恢复画布状态，告警淡出叠乘原透明度。
+3. GAP-116/117 新增 createMinimapPeek(renderer)。begin/move 只设目标，step(dt) 按 1−exp(−14dt) 逼近，目标先限于 renderer.bound。每次 panTo 后保持 manualTime=Infinity，end 只接受所属指针，cancel 主动结束。松手立即调用 follow，由原渲染器按 9/s 跟随英雄，距离超过 45 时沿用其直接回位行为。
+   - app.js:5 导入工厂，创建 renderer 后初始化控制器。用 peek.pointerId 替代 62、127、364–387 的 panPointer。保留 miniToMap 换算和指针捕获，down 调 peek.begin(e.pointerId,m)，成功后捕获，move 调 peek.move(e.pointerId,m)，up/cancel/lostpointercapture 调 peek.end(e.pointerId)。followHero 中若 peek.cancel() 未处理则调用 renderer.follow()，覆盖按钮、C 键与离开战斗。
+   - app.js:1293 在 renderer.draw 前同分支调用 peek.step(frozen ? 0 : renderTime)，单位秒。删除 panMinimap 原直接 panTo 和计时写入。1296 可给 drawMinimap 第四参传 {now:world.time,ping,alerts}，标记为世界坐标 {x,y,t0}，t0 与 now 同秒钟，ping 可带 fromX/fromY，清除时置 null，告警 kind 可省略或为 alert。当前应用尚无生产方。按简报未改 app.js，现有输入仍直接跳转。
+4. 新增 tests/minimap-system.test.mjs 六项，记录 Canvas 前景调用并用实际 2D Renderer 原型验证指针和镜头。app.js:227 的 renderer 初始化后可同步初始化控制器。
+5. npm run check 通过。逐个运行 node --test tests/minimap-system.test.mjs（6/6）、node --test tests/minimap-markers.test.mjs（14/14）、node --test tests/minimap-peek.test.mjs（5/5），共 25 通过、0 失败、0 跳过。全量与视觉留 CI。
+汇总：仅改 dist/minimap.js、tests/minimap-system.test.mjs、REPORT.md、HANDOVER.md。六种营地，存活外环 0–2 层。ping 双波周期 1.2 秒，告警 2.4 秒、每秒切换 6 次。窥视 14/s，0.1 秒逼近约 75.34%，分 1、3、6、12 帧结果一致。未操作 Git。应用侧输入与标记生产仍需按第 3 条接入。
+
+DONE
