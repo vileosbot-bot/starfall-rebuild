@@ -618,6 +618,12 @@ DONE
 - GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
 - 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
 - npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
+## r81 · GAP-294 · starfall-polish-r81-result-20261212-01
+
+1. 已用 grep 核实 World._damage。每名英雄从零累计 heroDamage、damageTaken、structureDamage，直接使用返回口径 hpDamage（减免、扣盾后实际扣血，排除过量）。承伤含所有来源，建筑含塔和水晶。未改伤害计算。
+2. showResult 直接展开击杀 VS、时长、双方推塔数和十人表，复用六格装备渲染。三列各按全场十人同项峰值归一，全零列为空条。推塔伤害含水晶，推塔数只计已毁敌塔。U-14 评分公式未摘录，无原版依据，省略评分列。
+3. 仅调整结算样式。窄屏行内分层、保留三项标签，内容区纵向滚动，底部按钮常驻。预期结算摘要、表格、页脚及窄屏布局视觉基线漂移，本机未重拍。
+4. 新增 tests/result.test.mjs，覆盖实际扣血、免疫与过量、承伤来源、建筑保护、十人行、装备槽位、摘要、胜负及三列归一。npm run check 通过，node --test tests/result.test.mjs 通过 5/5，0 失败、0 跳过。旧断言未改，全量留 CI，未操作 Git。
 ## r78 GAP-373 状态特效（starfall-polish-r78-fx-20261212-01）
 1. grep 核实 dist/sim.js。无定身字段，root 仅预留。接入 stunTimer、slowTimer / _shieldSlowUntil（_spinUntil 免减速）、hasteTimer / 射手满层被动、recallTimer（5 秒）、_restore.ticksLeft、_towerFocus、_untargetableUntil、_unstoppableUntil 共八种。多塔标记取未过期最高层，不跨塔累加。
 
