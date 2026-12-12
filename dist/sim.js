@@ -2842,6 +2842,7 @@ export class World {
       const hero = this._unit('hero', team, base.x + (team === 'blue' ? o[0] : o[1]), base.y + (team === 'blue' ? o[1] : o[0]), def.name);
       Object.assign(hero, { heroId: def.id, role: def.role, color: def.color, lane: def.lane, radius: def.radius,
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
+        heroDamage: 0, damageTaken: 0, structureDamage: 0,
         items: [null, null, null, null, null, null], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: team === 'blue' && i === 0 ? this.options.autoBuy !== false : false, _aiAutoBuy: (this.options.aiAutoBuy ?? this.options.autoBuy) !== false, spawn: { x: hero.x, y: hero.y },
         _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _castAt: [-999,-999,-999], _streak: 0, _deathStreak: 0,
@@ -3549,6 +3550,11 @@ export class World {
       this._effect('ring', target, { team: target.team, color: '#ffc44e', radius: 2.2, life: .45, vfx: 'tank_shield_break', heroId: 'tank', unitId: target.id });
     }
     const hpDamage = Math.min(target.hp, Math.max(0, amount - shield)); target.hp = Math.max(0, target.hp - (amount - shield));
+    // Track actual HP lost after mitigation, shields and the overkill cap.
+    if (target.type === 'hero') {
+      target.damageTaken += hpDamage;
+      if (source?.type === 'hero') source.heroDamage += hpDamage;
+    } else if (structure && source?.type === 'hero') source.structureDamage += hpDamage;
     const skillHit = reason === 'skill' && source?.type === 'hero';
     if (skillHit || (reason === 'attack' && source && (critical || target.isPlayer))) {
       const kind = skillHit ? 'skill' : source.type === 'tower' ? 'tower' : 'basic';

@@ -620,6 +620,12 @@ grep 定位到 tests/ai-behavior.test.mjs 两项、tests/hud.test.mjs 一项，�
 3. 节奏局（1122，法师，30 Hz）全 AI 蓝胜 855.70 秒（14:15）→ 917.20 秒（15:17），挂机红胜 617.43 秒（10:17）→ 554.83 秒（9:14）。挂机比分 1:12 → 0:16，蓝方均掉 5 塔、红方均未掉塔。挂机缩短约 10%，仍在约十分钟量级。两模式前后均为败方水晶 0、胜方 19000。仅挂机下限从 600 调至 540 秒，较本次结果余 14.83 秒。全 AI 下限 600、共同上限 1200、胜方及水晶断言保留。窗口为回归标尺，未独立测量原版。
 
 npm run check 通过。分别运行 node --test，ai-behavior 33/33、hud 15/15、ai-jungle-support 14/14，零失败、零跳过。未跑全量，未操作 Git。
+## r81 · GAP-294 · starfall-polish-r81-result-20261212-01
+
+1. 已用 grep 核实 World._damage。每名英雄从零累计 heroDamage、damageTaken、structureDamage，直接使用返回口径 hpDamage（减免、扣盾后实际扣血，排除过量）。承伤含所有来源，建筑含塔和水晶。未改伤害计算。
+2. showResult 直接展开击杀 VS、时长、双方推塔数和十人表，复用六格装备渲染。三列各按全场十人同项峰值归一，全零列为空条。推塔伤害含水晶，推塔数只计已毁敌塔。U-14 评分公式未摘录，无原版依据，省略评分列。
+3. 仅调整结算样式。窄屏行内分层、保留三项标签，内容区纵向滚动，底部按钮常驻。预期结算摘要、表格、页脚及窄屏布局视觉基线漂移，本机未重拍。
+4. 新增 tests/result.test.mjs，覆盖实际扣血、免疫与过量、承伤来源、建筑保护、十人行、装备槽位、摘要、胜负及三列归一。npm run check 通过，node --test tests/result.test.mjs 通过 5/5，0 失败、0 跳过。旧断言未改，全量留 CI，未操作 Git。
 ## r78 GAP-373 状态特效（starfall-polish-r78-fx-20261212-01）
 1. grep 核实 dist/sim.js。无定身字段，root 仅预留。接入 stunTimer、slowTimer / _shieldSlowUntil（_spinUntil 免减速）、hasteTimer / 射手满层被动、recallTimer（5 秒）、_restore.ticksLeft、_towerFocus、_untargetableUntil、_unstoppableUntil 共八种。多塔标记取未过期最高层，不跨塔累加。
 
