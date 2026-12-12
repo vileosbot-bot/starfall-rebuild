@@ -274,6 +274,10 @@ export class GameAudio {
     this.master=null;
     this.sfxGain=null;
     this.musicGain=null;
+    this.explorationGain=null;
+    this.battleLayerGain=null;
+    this.explorationLevel=1;
+    this.battleLayerLevel=1;
     this.musicDelay=null;
     this.musicDelayLp=null;
     this.musicDelayFb=null;
@@ -327,6 +331,13 @@ export class GameAudio {
         this.musicGain.gain.value=this.musicVolume;
         this.sfxGain.connect(this.master);
         this.musicGain.connect(this.master);
+        // Both layers pass through the same volume and duck envelope, including the delay send.
+        this.explorationGain=this.ctx.createGain();
+        this.explorationGain.gain.value=this.explorationLevel;
+        this.explorationGain.connect(this.musicGain);
+        this.battleLayerGain=this.ctx.createGain();
+        this.battleLayerGain.gain.value=this.battleLayerLevel;
+        this.battleLayerGain.connect(this.musicGain);
         if(typeof this.ctx.createDelay==='function') {
           const cfg=TRACK_CONFIG[this.track]||TRACK_CONFIG.menu;
           this.musicDelay=this.ctx.createDelay(1.5);
@@ -424,12 +435,28 @@ export class GameAudio {
       }
     }
   }
+  /** Apply normalized layer gains supplied by the combat music policy. */
+  setBattleMusicMix({exploration,battle}={}) {
+    if(this.track!=='battle') return;
+    const now=this.ctx?.currentTime;
+    const explorationLevel=clampVolume(exploration,this.explorationLevel);
+    const battleLevel=clampVolume(battle,this.battleLayerLevel);
+    if(explorationLevel!==this.explorationLevel) {
+      this.explorationLevel=explorationLevel;
+      this.explorationGain?.gain.setTargetAtTime(explorationLevel,now,MASTER_CHAIN.smoothing);
+    }
+    if(battleLevel!==this.battleLayerLevel) {
+      this.battleLayerLevel=battleLevel;
+      this.battleLayerGain?.gain.setTargetAtTime(battleLevel,now,MASTER_CHAIN.smoothing);
+    }
+  }
   /** Switch between 'menu' (66 BPM) and 'battle' (108 BPM) with a ~0.3s crossfade. */
   setTrack(track) {
     const next=track==='battle'?'battle':'menu';
     if(next===this.track) return;
     this.track=next;
     this._fadeOutMusic(.3);
+    if(next==='battle') this.setBattleMusicMix({exploration:1,battle:1});
     this.musicStep=0;
     this.musicBar=0;
     this.nextMusic=0;
@@ -944,45 +971,45 @@ export class GameAudio {
     this.musicBar=bar;
     if(r===0) {
       const padDur=(isLast?s*8:s*16)*.92;
-      chord.pad.forEach((n,i)=>this._tone(midiToFreq(n),padDur,'triangle',.048*fade,delay+i*.01,null,'music'));
-      this._tone(midiToFreq(chord.bass),s*14,'triangle',.17*fade,delay,null,'music');
+      chord.pad.forEach((n,i)=>this._tone(midiToFreq(n),padDur,'triangle',.048*fade,delay+i*.01,null,'music',this.explorationGain));
+      this._tone(midiToFreq(chord.bass),s*14,'triangle',.17*fade,delay,null,'music',this.explorationGain);
     }
     if(isLast&&r===8) {
-      TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*8*.92,'triangle',.048*fade,delay+i*.01,null,'music'));
+      TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*8*.92,'triangle',.048*fade,delay+i*.01,null,'music',this.explorationGain));
     }
     if(r===8&&bar%2===1&&!isLast) {
-      this._tone(midiToFreq(chord.bass+7),s*6,'triangle',.085*fade,delay,null,'music');
+      this._tone(midiToFreq(chord.bass+7),s*6,'triangle',.085*fade,delay,null,'music',this.explorationGain);
     }
     if((r&1)===0) {
       const pos8=pos>>1, r8=r>>1;
       if(!(cycle%4===2&&bar<4)) {
         for(const note of MELODY_BY_STEP[pos8]) {
           const dur=note[2]*s8;
-          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(.55,dur*1.15),'triangle',note[3]*.075*fade,delay,null,'music');
-          else this._tone(midiToFreq(note[1]-12),dur*.92,'sine',note[3]*.09*fade,delay,null,'music');
+          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(.55,dur*1.15),'triangle',note[3]*.075*fade,delay,null,'music',this.explorationGain);
+          else this._tone(midiToFreq(note[1]-12),dur*.92,'sine',note[3]*.09*fade,delay,null,'music',this.explorationGain);
         }
       }
       if(cycle>0||bar>=4) {
         const pat=ARP_PATTERNS[(cycle+(bar>>2))%ARP_PATTERNS.length];
         const arpMidi=chord.pad[pat[r8]]+12;
         const vel=r8%2===0?.55:.38;
-        this._tone(midiToFreq(arpMidi),.28,'triangle',vel*.105*fade,delay,null,'music');
+        this._tone(midiToFreq(arpMidi),.28,'triangle',vel*.105*fade,delay,null,'music',this.explorationGain);
       }
     }
     // Battle percussion: kick on every beat, snare on beats 2 & 4, eighth-biased highpass hi-hat
     if(r%4===0) {
-      this._tone(150,.18,'sine',.22*fade,delay,50,'music');
+      this._tone(150,.18,'sine',.22*fade,delay,50,'music',this.battleLayerGain);
     }
     if(r===4||r===12) {
-      this._noise(.12,.11*fade,1600,delay,'music','bandpass');
-      this._tone(195,.075,'triangle',.075*fade,delay,125,'music');
+      this._noise(.12,.11*fade,1600,delay,'music','bandpass',this.battleLayerGain);
+      this._tone(195,.075,'triangle',.075*fade,delay,125,'music',this.battleLayerGain);
     }
     if(r%4===2) {
-      this._noise(.045,.052*fade,7000,delay,'music','highpass');
+      this._noise(.045,.052*fade,7000,delay,'music','highpass',this.battleLayerGain);
     } else if(r%4===0) {
-      this._noise(.032,.034*fade,7000,delay,'music','highpass');
+      this._noise(.032,.034*fade,7000,delay,'music','highpass',this.battleLayerGain);
     } else if(r===7||r===15) {
-      this._noise(.03,.022*fade,7500,delay,'music','highpass');
+      this._noise(.03,.022*fade,7500,delay,'music','highpass',this.battleLayerGain);
     }
   }
   /** Called from the render loop. Uses AudioContext time; no timers are needed. */
