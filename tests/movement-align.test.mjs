@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { World } from '../dist/sim.js';
+import { MAP, World } from '../dist/sim.js';
 
 const scene = () => new World({ noBots: true, noSpawns: true, autoBuy: false, heroId: 'mage' });
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} != ${b}`);
@@ -20,7 +20,7 @@ test('GAP-258: partial stick travels at full speed above the dead zone', () => {
   assert.equal(h.y, y);
 });
 
-test('GAP-259: a blocked walk keeps facing for path and stick movement', () => {
+test('GAP-259/354: a blocked path keeps facing while a blocked stick turns', () => {
   const w = scene(), h = w.player;
   const core = w.entities.find(e => e.type === 'core' && e.team === 'blue');
   // Starting inside a live core guarantees every segment intersects it.
@@ -35,7 +35,7 @@ test('GAP-259: a blocked walk keeps facing for path and stick movement', () => {
   w._directMove(h, 1, 0, .1);
   assert.equal(h.x, core.x);
   assert.equal(h.y, core.y);
-  assert.equal(h.facing, 1.23);
+  assert.equal(h.facing, 0);
   assert.equal(h.moving, false);
 });
 
@@ -106,4 +106,34 @@ test('GAP-263: a casting lock blocks stick movement until it expires', () => {
   h._castingUntil = w.time;
   w.step(.05);
   assert.ok(h.x > 0);
+});
+
+test('GAP-355: flash keeps its aim when the landing shifts sideways', () => {
+  const w = scene(), h = w.player;
+  Object.assign(h, { x: -41.45, y: 35, facing: 0 });
+  const { x, y } = h;
+  assert.ok(w.command({ type: 'flash', x: x - 5, y }).ok);
+  assert.ok(h.x < x && h.y > y + .7);
+  near(h.facing, Math.PI);
+});
+
+test('GAP-356: only the home fountain refreshes the marker for 0.3 seconds', () => {
+  const w = scene(), h = w.player;
+  assert.equal(h._fountainUntil, 0);
+  Object.assign(h, MAP.fountains[h.team]);
+  w.step(.05);
+  near(h._fountainUntil, w.time + .3);
+  const first = h._fountainUntil;
+  w.step(.05);
+  const refreshed = h._fountainUntil;
+  assert.ok(refreshed > first);
+  near(refreshed, w.time + .3);
+
+  Object.assign(h, MAP.fountains[h.team === 'blue' ? 'red' : 'blue']);
+  for (let i = 0; i < 5; i++) w.step(.05);
+  assert.equal(h._fountainUntil, refreshed);
+  assert.ok(h._fountainUntil > w.time);
+  w.step(.05);
+  w.step(.05);
+  assert.ok(h._fountainUntil <= w.time);
 });
