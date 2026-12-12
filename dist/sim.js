@@ -2829,7 +2829,7 @@ export class World {
         _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _castAt: [-999,-999,-999], _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
-        _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: this.options.noBots ? 55+i*5 : 55+this.random()*25 });
+        _burnUntil: 0, _frostUntil: 0, _fountainUntil: 0, _shieldProcAt: -100, _gankAt: this.options.noBots ? 55+i*5 : 55+this.random()*25 });
       this._recalculate(hero, true); this.entities.push(hero);
       if (hero.isPlayer) this.player = hero;
     });
@@ -3060,7 +3060,7 @@ export class World {
     const dx = x*scale, dy = y*scale;
     const startX = e.x, startY = e.y;
     this._walk(e, dx, dy, true);
-    if (Math.hypot(e.x-startX, e.y-startY) > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
+    e.facing = Math.atan2(y, x);
     e.moving = e.x !== startX || e.y !== startY;
   }
   _dashEnd(e, x, y, maxRange, passWalls) {
@@ -3194,6 +3194,7 @@ export class World {
     if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
     this._cancelRecall(h); h.flashCooldown = 110;
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._dash(h, end.x, end.y, 5, true);
+    h.facing = angle; // A corrected landing can be off the aim axis.
     if (h.isPlayer) this.hitShakes.push({ x: end.x, y: end.y, kind: 'flash', amount: .08, critical: false, sourceId: h.id, targetId: h.id });
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); return { ok: true };
   }
@@ -3978,6 +3979,7 @@ export class World {
       if (--restore.ticksLeft === 0) h._restore = null;
     }
     if (distance(h, MAP.fountains[h.team]) <= MAP.fountainRadius) {
+      h._fountainUntil = this.time + .3;
       h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .12 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
     }
     if (h._roll) {

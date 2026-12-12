@@ -124,3 +124,13 @@ DONE
 6. 修正新测试的片段定位后，node --test tests/minimap-peek.test.mjs 退出 0，5 通过、0 失败、0 跳过。npm run check 已通过。未修改旧测试、小地图绘制或渲染器，未操作 Git。全量留 CI。
 
 DONE
+
+## r71 逻辑路 · starfall-polish-r71-logic-20261212-01
+
+1. 按开工工作区核对实现和旧测，指定单文件 tests/movement-align.test.mjs。遵照简报不操作 Git，未独立核对 origin/main。
+2. GAP-354 完成。_directMove 超过死区后按输入角转向，moving 仍依实际位移判断。唯一直接冲突的旧断言为 tests/movement-align.test.mjs 原第 38 行，完全受阻向右输入的朝向预期由 1.23 改为 0，同步更新用例标题。GAP-259 路径实现和断言保留。
+3. GAP-355 完成。闪现成功后恢复原始瞄准角，保留 GAP-100 落点搜索和通用 _dash。新增向左瞄准、实际落点侧移的回归用例。
+4. GAP-356 完成。英雄 _fountainUntil 初值为 0，己方泉水内每次更新设为当前时间加 0.3 秒，离开后按时间戳自然过期。未改回血回蓝公式。未发现提示或教程读取该标记的入口，HUD 快购独立按距离判定，本轮只落标记。测试覆盖刷新、敌方泉水不刷新及过期。
+5. npm run check 通过。node --test tests/movement-align.test.mjs 共 9 项通过，0 失败、0 跳过。全量留 CI。仅修改 dist/sim.js、上述测试和两份记录，未操作 Git。
+
+DONE
