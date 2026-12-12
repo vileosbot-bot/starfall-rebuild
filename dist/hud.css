@@ -295,7 +295,14 @@
 @media(pointer:coarse){.sk kbd,.hud-top-right .icon-button small{display:none}}
 
 /* recall channel, death screen */
-.channel{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 104px)}
+.channel{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 104px);width:max(200px,calc(250 * var(--u)));text-shadow:0 1px 3px #000,0 0 5px #00182b}
+.channel-label{display:flex;align-items:baseline;justify-content:space-between;font-weight:700;color:#dcffff}
+.channel-label small{font-size:11px;font-weight:500;color:#c1edf5}
+.channel .channel-bar{margin-top:4px;border-color:#70dce8}
+.channel b{width:100%;transform-origin:left;transform:scaleX(var(--p,0));background:linear-gradient(90deg,#0da9c9,#58f5ed,#d6ffff)}
+.channel.is-on{animation:recall-in .2s ease-out}
+@keyframes recall-in{from{opacity:0;transform:translate(-50%,6px)}to{opacity:1;transform:translate(-50%,0)}}
+@media(prefers-reduced-motion:reduce){.channel.is-on{animation:none}}
 .death{position:absolute;inset:0;z-index:5;display:grid;place-items:center;background:#3a3f4a73;pointer-events:none!important;text-align:center}
 .death-center{display:flex;flex-direction:column;align-items:center;gap:6px;margin-top:-4vh}
 .death h3{font-size:clamp(28px,6.2vmin,52px);font-weight:900;letter-spacing:.2em;color:#f2f2f2;text-shadow:0 3px 0 #000,0 0 22px #000}
@@ -696,3 +703,57 @@
 .sf-hud__ripple::before,.sf-hud__ripple::after{content:"";position:absolute;inset:0;border:2px solid var(--col);border-radius:50%;box-shadow:0 0 6px var(--col),inset 0 0 4px var(--col);animation:move-ring .5s ease-out both}
 .sf-hud__ripple::after{animation-delay:.1s}
 @keyframes move-ring{from{transform:scale(.2);opacity:1}to{transform:scale(1);opacity:0}}
+
+/* 战况面板 */
+.sb-head{display:flex;align-items:center;justify-content:space-between;padding:4px 10px 8px;color:#f6df9c;font-variant-numeric:tabular-nums}
+.sb-hint{color:#aabcd0}
+.sb-short,.sb-rolei{display:none}
+@media(orientation:portrait){
+  .scoreboard-modal .modal-body{padding:0 4px}
+  .sb-hint,.sb-long{display:none}
+  .sb-short{display:inline}
+  .sb-rolei{display:inline-flex;vertical-align:middle;color:#ead89e;margin-right:3px}
+  .modal .team-heading{padding:0 4px;font-size:12px}
+  .modal .score-table,.modal .score-table :is(thead,tbody){display:block}
+  .modal .score-table tr{display:grid;grid-template-columns:minmax(0,1fr) 9% 25% 10% 16%;align-items:center;border-bottom:1px solid #6d89b226}
+  .modal .score-table tr :is(th,td):nth-child(n){width:auto;height:auto;padding:2px 1px;font-size:11px;border:0}
+  .modal .score-table th:nth-child(5){display:none}
+  .modal .score-table td:first-child{display:flex;gap:1px;flex-wrap:wrap}
+  .modal .score-avatar{width:23px;height:23px;margin-right:2px}
+  .modal .score-name,.modal .score-respawn{font-size:11px}
+  .modal .score-respawn{margin-left:0;padding:0 3px}
+  .modal .score-table .score-items{grid-row:2;grid-column:1/-1;text-align:left;padding:0 0 3px 26px}
+  .modal .score-slot{width:19px;height:19px}
+}
+@media(orientation:landscape) and (max-height:470px){
+  .scoreboard-modal .modal-header{height:36px}
+  .scoreboard-modal .modal-header h2{font-size:17px}
+  .sb-head{padding:1px 6px;font-size:12px}
+  .modal .team-heading{min-height:20px;font-size:12px}
+  .modal .team-heading.red{margin-top:4px}
+  .modal .score-table th{padding:1px;font-size:10px}
+  .modal .score-table td{height:calc(31 * var(--u));padding:0 1px;font-size:11px}
+  .modal .score-avatar,.modal .score-slot{width:calc(27 * var(--u));height:calc(27 * var(--u))}
+  .modal .score-name,.modal .score-respawn,.modal .score-table td:is(:nth-child(3),:last-child){font-size:11px}
+}
+
+/* 横屏比分与右上操作区 */
+@media(orientation:landscape) and (max-width:920px){
+  .sb-team>span,.hud-top-right .hud-cs,.hud-top-right .icon-button small{display:none}
+  .sb-team{gap:3px;padding:2px 6px}
+  .sb-team b{font-size:18px}
+  .sb-clock{padding:2px 8px}
+  .sb-clock b{font-size:16px}
+  .hud-top-right,.hud-tr-stats,.hud-tr-actions{gap:4px}
+  .hud-top-right .kda,.hud-top-right .gold-chip{min-width:0;padding:3px 5px;font-size:11px}
+  .hud-top-right .icon-button{width:30px;height:30px}
+}
+@media(orientation:landscape) and (max-width:700px){
+  .scorebar .sb-icon,.scorebar .sb-wave{display:none}
+  .scorebar{padding:0}
+  .sb-team,.sb-clock{padding:2px 5px}
+  .sb-team b,.sb-clock b{font-size:15px}
+  .hud-top-right{flex-direction:column;align-items:flex-end;gap:3px}
+  .hud-tr-stats,.hud-tr-actions{display:flex;align-items:center;gap:3px}
+  .hud-top-right .icon-button{width:27px;height:27px}
+}

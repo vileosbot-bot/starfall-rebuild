@@ -812,7 +812,10 @@ function updateHUD(){
   }});
   hudPrevItems=[...p.items];
   $$('#team-strip .ts-mate').forEach(el=>{const m=world.getEntity(Number(el.dataset.mate));if(!m)return;el.classList.toggle('down',!m.alive);el.querySelector('b').style.width=`${clamp(m.hp/m.maxHp*100,0,100)}%`;el.querySelector('em').textContent=m.alive?'':Math.ceil(m.respawnTimer||0);});
-  $('#channel').hidden=!(p.recallTimer>0);if(p.recallTimer>0)$('#channel b').style.width=`${(1-p.recallTimer/5)*100}%`;
+  const channel=$('#channel'),recalling=p.recallTimer>0;
+  channel.hidden=!recalling;
+  channel.classList.toggle('is-on',recalling);
+  if(recalling)channel.style.setProperty('--p',1-p.recallTimer/5);
   const dead=!p.alive&&!world.winner;
   if(dead&&$('#respawn').hidden){
     const d=deathLines(world,settings.autoBuy), assists=$('#death-assists');
@@ -1076,16 +1079,20 @@ $('#gold-chip').addEventListener('click',openShop);$('#shop-bag').addEventListen
 
 function boardHTML(live=true){
   if(!world)return '';
-  return ['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
-    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th>击杀 / 阵亡 / 助攻</th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
+  const roleIcons={坦克:'shield',战士:'sword',法师:'magic',射手:'bow',刺客:'dagger'};
+  const head=live?`<div class="sb-head"><time>${fmt(world.time)}</time><small class="sb-hint">松开 Tab 关闭</small></div>`:'';
+  return head+['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
+    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th><span class="sb-long">击杀 / 阵亡 / 助攻</span><span class="sb-short">K/D/A</span></th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
       const state=scoreboardRowState(h);
+      const roleIcon=roleIcons[h.role];
+      const role=roleIcon?`<span class="sb-rolei" role="img" aria-label="${escape(h.role)}">${iconSVG(roleIcon,{size:14})}</span>`:'';
       const slots=state.slots.map(id=>{
         const item=id?getItem(id):null;
         const label=item?escape(item.name):'空装备栏';
         return `<span class="score-slot${item?'':' is-empty'}" title="${label}" aria-label="${label}">${item?iconSVG(item.id,{color:item.color||'#e1cf95'}):''}</span>`;
       }).join('');
       return `<tr class="${state.dead?'is-dead':''}">
-        <td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span><span class="score-name">${escape(h.name)}${h.isPlayer?' · 你':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
+        <td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span>${role}<span class="score-name">${escape(h.name)}${h.isPlayer?'<span class="sb-long"> · 你</span>':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
         <td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td>
         <td class="score-items" aria-label="装备 ${state.itemCount}/6"><span class="score-slots">${slots}</span></td>
         <td>${Math.floor(h.goldEarned||h.gold)}</td>
