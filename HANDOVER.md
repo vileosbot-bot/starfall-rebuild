@@ -214,3 +214,9 @@ DONE
 5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
 
 DONE
+
+## r77 返工 · PR #107 · starfall-polish-r77-hud3-20261212-02
+
+GAP-368 误取新增的 FPS 竖屏媒体块，已在 tests/scoreboard-death-feed.test.mjs 按 .scoreboard-modal 定位战况表。断言与实现未改。npm run check 通过，战况测试 14/14、FPS 与商店测试 4/4 通过，零跳过。详见 REPORT.md 末尾。待总管提交推送并复验 CI。
+
+DONE

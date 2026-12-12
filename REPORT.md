@@ -610,3 +610,12 @@ DONE
 5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
 
 DONE
+
+## r77 返工 · PR #107 · starfall-polish-r77-hud3-20261212-02
+
+- grep 定位后单跑 tests/scoreboard-death-feed.test.mjs，13/14 通过。GAP-368 在第 144 行检查隐藏提示与长表头时失败。
+- 旧测试用 lastIndexOf 取最后一个竖屏媒体块。GAP-370 新增的 FPS 指引避让规则排在战况表之后，测试因此读错块。dist/hud.css 中战况表的提示隐藏、职业图标显示和装备独占第二行规则均保留，与 #shop-bag 圆钮和进度环无关。
+- 仅修改 GAP-368 的 CSS 取样，定位以 .scoreboard-modal 开头的竖屏媒体块。原断言和产品实现均未改。
+- npm run check 通过。node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，均零跳过。未操作 Git。
+
+DONE
