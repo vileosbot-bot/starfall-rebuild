@@ -4922,33 +4922,34 @@ export class World {
     if (cover.tankers > 0 && cover.tankHp > 500 && foeStruct.targetId !== h.id) return false;
     return !(foeDist + h.range + (e.radius || 0) > foeStruct.range + 1.6);
   }
-  _aoeCenter(h, target, aoe, maxDist) {
-    if (aoe <= 0) return { x: target.x, y: target.y, hits: 1 };
-    const enemies = this.entities.filter(e => e.alive && e.type === 'hero' && e.team !== h.team);
-    const candidates = [{ x: target.x, y: target.y }];
+  _predict(h, target, delay, speed, difficulty, base = target) {
+    let vx = target._vx || 0, vy = target._vy || 0;
+    if (Math.hypot(vx, vy) > 12 || target.stunTimer > .05) vx = vy = 0;
+    const lead = Math.min(1, delay + (speed ? distance(h, target) / speed : 0)) * BOT[difficulty].aimLead;
+    return { x: base.x + vx * lead, y: base.y + vy * lead };
+  }
+
+  _aoeCenter(h, target, aoe, maxDist, delay = 0, difficulty = 'normal') {
+    const origin = this._predict(h, target, delay, 0, difficulty);
+    if (aoe <= 0) return { ...origin, hits: 1 };
+    const enemies = this.entities.filter(e => e.alive && e.type === 'hero' && e.team !== h.team)
+      .map(e => ({ ...this._predict(h, e, delay, 0, difficulty), radius: e.radius }));
+    const hitsAt = p => enemies.reduce((n, e) => n + (distance(p, e) <= aoe + e.radius * .5), 0);
+    let best = { ...origin, hits: hitsAt(origin) };
     for (const e of enemies) {
-      const p = { x: (target.x + e.x) / 2, y: (target.y + e.y) / 2 };
-      if (distance(p, target) <= aoe * .8 && distance(h, p) <= maxDist) candidates.push(p);
-    }
-    let best = null, bestDist = Infinity;
-    for (const p of candidates) {
-      const hits = enemies.filter(e => distance(p, e) <= aoe + e.radius * .5).length;
-      const dist = distance(p, target);
-      if (!best || hits > best.hits || (hits === best.hits && dist < bestDist)) {
-        best = { ...p, hits }; bestDist = dist;
-      }
+      const p = { x: (origin.x + e.x) / 2, y: (origin.y + e.y) / 2 };
+      if (distance(p, origin) > aoe * .8 || distance(h, p) > maxDist) continue;
+      const hits = hitsAt(p);
+      if (hits > best.hits) best = { ...p, hits };
     }
     return best;
   }
 
   _aimPoint(h, target, skill, difficulty, base) {
     const d = distance(h, target);
-    let vx = target._vx || 0, vy = target._vy || 0;
-    if (Math.hypot(vx, vy) > 12 || target.stunTimer > .05) vx = vy = 0;
     const directional = skill.castType === 'direction' || skill.castType === 'cone';
     const proj = directional ? (HERO_BY_ID.get(h.heroId).projectileSpeed || 24) : 0;
-    const leadTime = Math.min(1, (skill.castTime || 0) + (proj ? d / proj : 0)) * BOT[difficulty].aimLead;
-    const pred = { x: base.x + vx * leadTime, y: base.y + vy * leadTime };
+    const pred = this._predict(h, target, skill.castTime || 0, proj, difficulty, base);
     if (directional) {
       const ang = Math.atan2(pred.y - h.y, pred.x - h.x) + (this.random() * 2 - 1) * BOT[difficulty].aimError;
       const len = distance(h, pred);
@@ -4973,25 +4974,62 @@ export class World {
     return { tank: [1], fighter: [0], mage: [0, 1], marksman: [0], assassin: [1] }[h.heroId] || [0];
   }
 
+  _botCast(h, slot, aim, difficulty) {
+    if (!this._cast(h, slot, aim.x, aim.y).ok) return false;
+    const roll = h.heroId === 'marksman' && slot === 1;
+    h._nextCastAt = this.time + (roll ? .5 : BOT[difficulty].comboGap);
+    return true;
+  }
+
+  _dashClear(h, target, end, adv, difficulty, defensive = false) {
+    if (!clearLine(h, end, Math.min(h.radius, .72), this._buildings, h.radius)) return false;
+    const cover = this._covering(h, end);
+    return !cover || (!defensive && this._diveOk(h, target, cover, adv, BOT[difficulty]));
+  }
+
+  _defensiveRoll(h, difficulty) {
+    let foe, nearest = 3.4;
+    for (const e of this.entities) {
+      if (!e.alive || e.type !== 'hero' || e.team === h.team) continue;
+      const d = distance(h, e);
+      if (d < nearest) { nearest = d; foe = e; }
+    }
+    if (!foe || foe.range >= 4) return false;
+    const away = Math.atan2(h.y - foe.y, h.x - foe.x);
+    for (const offset of [0, .5, -.5, 1, -1]) {
+      const end = { x: h.x + 5 * Math.cos(away + offset), y: h.y + 5 * Math.sin(away + offset) };
+      if (this._dashClear(h, foe, end, 0, difficulty, true)) return this._botCast(h, 1, end, difficulty);
+    }
+    return false;
+  }
+
   _aiSkills(h, target, heroFight, difficulty, adv = 0, slots, poke = false) {
-    if (h._nextCastAt > this.time || h.mp / h.maxMp < .18) return;
-    const d = distance(h, target), def = HERO_BY_ID.get(h.heroId);
     const tactical = heroFight && !slots;
-    const order = slots ?? (heroFight ? ({ mage: [1, 2, 0], assassin: [2, 1, 0], marksman: [1, 0, 2] }[h.heroId] || [2, 0, 1]) : [0, 1]);
+    if (tactical && h.heroId === 'marksman' && h.skillLevels[1] > 0 && h.cooldowns[1] <= 0 &&
+        this._defensiveRoll(h, difficulty)) return true;
+    if (h._nextCastAt > this.time || (!tactical && h.mp / h.maxMp < .18)) return;
+    const d = distance(h, target), def = HERO_BY_ID.get(h.heroId);
+    const order = slots ?? (heroFight ? ({ mage: [1, 2, 0], assassin: [2, 1, 0], marksman: [0, 2, 1] }[h.heroId] || [2, 0, 1]) : [0, 1]);
     const hpRatio = h.hp / h.maxHp, tRatio = target.hp / target.maxHp;
     const ember = h._burnUntil > this.time;
-    const inRange = d <= h.range + target.radius;
-    if (tactical && h.heroId === 'fighter' && ember && inRange && h.attackTimer < .35 && !(h._spinUntil > this.time)) return;
+    const inRange = d <= h.range + target.radius + .4;
+    if (tactical && h.heroId === 'fighter') {
+      if (d > 3.2 && d <= 8.2 && h.skillLevels[1] > 0 && h.cooldowns[1] <= 0) {
+        const aim = this._predict(h, target, def.skills[1].castTime, 0, difficulty);
+        const scale = Math.min(1, def.skills[1].range / (distance(h, aim) || 1));
+        const end = { x: h.x + (aim.x - h.x) * scale, y: h.y + (aim.y - h.y) * scale };
+        if (this._dashClear(h, target, end, adv, difficulty) && this._botCast(h, 1, aim, difficulty)) return true;
+      }
+      if (ember && inRange && h.attackTimer < .35 && !(h._spinUntil > this.time)) return;
+    }
     for (const slot of order) {
       const skill = def.skills[slot];
-      // A self shield and a directional roll need not reach the target itself.
-      const tacticalRange = tactical && slot === 1 && (h.heroId === 'tank' || h.heroId === 'marksman');
-      if (h.skillLevels[slot] <= 0 || h.cooldowns[slot] > 0 || (!tacticalRange && d > skill.range + .7)) continue;
+      if (h.skillLevels[slot] <= 0 || h.cooldowns[slot] > 0 || (!tactical && d > skill.range + .7)) continue;
       if (skill.castType === 'self' && !(h.heroId === 'tank' && slot === 1) && d > skill.radius + target.radius) continue;
       const roll = h.heroId === 'marksman' && slot === 1;
       if (roll && !heroFight) continue;
       if (roll && slots && d > 4) continue;
-      let aimBase = null, aimExact = null;
+      let aimExact = null;
       let rollAim = roll ? { x: 2 * h.x - target.x, y: 2 * h.y - target.y } : null;
       if (poke) {
         const reserve = h.heroId === 'mage' && slot === 1 ? .5 : .35;
@@ -5010,27 +5048,29 @@ export class World {
       if (tactical) {
         if (h.heroId === 'tank') {
           if (slot === 2) {
-            if (d < 3 || d > 13) continue;
-            const center = this._aoeCenter(h, target, skill.radius || 3, skill.range);
+            if (d <= 3 || d > 13) continue;
+            const center = this._aoeCenter(h, target, skill.radius, skill.range, skill.values.leapTime, difficulty);
             const allyNear = this.entities.some(e => e !== h && e.alive && e.type === 'hero' && e.team === h.team && distance(h, e) <= 10);
             if (!(center.hits >= 2 || (center.hits === 1 && (tRatio < .6 || adv >= 1.5 || allyNear)))) continue;
-            if (this._covering(h, center)) continue;
-            aimBase = center;
+            const cover = this._covering(h, center);
+            if (cover && !this._diveOk(h, target, cover, adv, BOT[difficulty])) continue;
+            aimExact = center;
           } else if (slot === 0) {
             if (d > 9.6 || target.stunTimer >= .35) continue;
           } else if (slot === 1) {
-            if (d > 4.3 + target.radius && !(hpRatio < .55 && this.time - (h._lastHeroHitAt || -99) < 2)) continue;
+            if (d > 4.3 + target.radius && !(hpRatio < .55 && this.entities.some(e =>
+              e.alive && e.type === 'hero' && e.team !== h.team && e.targetId === h.id))) continue;
           }
         } else if (h.heroId === 'fighter') {
           if (slot === 2) {
             if (d > 4.4) continue;
-            const nearEnemies = this.entities.filter(e => e.alive && e.type === 'hero' && e.team !== h.team && distance(h, e) <= 4.2).length;
+            const nearEnemies = this.entities.filter(e => e.alive && e.type === 'hero' && e.team !== h.team && distance(h, e) <= 4.2 + e.radius).length;
             if (!(nearEnemies >= 2 || tRatio < .7 || adv >= 1.4 || hpRatio < .5)) continue;
           } else if (slot === 0) {
             if (d > 5.4) continue;
           } else if (slot === 1) {
-            if (d < 3.2 || d > 8.2) continue;
-            if (inRange && !(!ember && tRatio > .25 && h.cooldowns[0] > 1.5)) continue;
+            if (!inRange || ember || tRatio <= .25 || h.cooldowns[0] <= 1.5) continue;
+            aimExact = target;
           }
         } else if (h.heroId === 'mage') {
           if (slot === 1) {
@@ -5038,45 +5078,55 @@ export class World {
             if (d < 4.5 && target.range < 4) aimExact = { x: (h.x + target.x) / 2, y: (h.y + target.y) / 2 };
             else {
               const aoe = skill.radius || 2.5;
-              aimBase = this._aoeCenter(h, target, aoe, 9 + aoe * .5);
+              aimExact = this._aoeCenter(h, target, aoe, skill.range, skill.values.delay, difficulty);
+              if (distance(h, aimExact) > skill.range + aoe * .5) continue;
             }
           } else if (slot === 2) {
             if (d > 15) continue;
-            const center = this._aoeCenter(h, target, skill.radius || 4, skill.range);
+            const center = this._aoeCenter(h, target, skill.radius, skill.range, skill.values.delay + .3, difficulty);
             if (!(center.hits >= 2 || (center.hits >= 1 && (target.stunTimer > .2 || target.slowTimer > 0 || tRatio < .6 || adv >= 1.4)))) continue;
-            aimBase = center;
+            aimExact = center;
           } else if (slot === 0 && d > 12.2) continue;
         } else if (h.heroId === 'marksman') {
           if (slot === 1) {
-            if (!(target.range < 4 && d < 3.4)) {
-              if (!(d >= h.range + .5 && d <= h.range + 5 && tRatio < .3 && adv >= 1.2)) continue;
-              rollAim = target;
-            }
+            const reach = h.range + target.radius;
+            if (!(d > reach + .5 && d < reach + 5 && tRatio < .3 && adv >= 1.2)) continue;
+            rollAim = target;
           } else if (slot === 0) {
             if (d > 13.2) continue;
           } else if (slot === 2) {
             if (d > 15) continue;
-            const center = this._aoeCenter(h, target, skill.radius || 3, skill.range);
+            const center = this._aoeCenter(h, target, skill.radius, skill.range, skill.values.delay + .3, difficulty);
             if (!(center.hits >= 2 || (center.hits >= 1 && (target.slowTimer > 0 || target.stunTimer > .2 || tRatio < .55 || adv >= 1.4)))) continue;
-            aimBase = center;
+            aimExact = center;
           }
         } else if (h.heroId === 'assassin') {
           if (slot === 2) {
-            if (d > 8.4) continue;
+            if (!target.alive || d > 8.4) continue;
             const dmg = botSkillDamage(h, 2, target), effectiveHp = target.hp + target.shield;
             if (!(dmg >= effectiveHp * .9 || (tRatio < .45 && dmg >= effectiveHp * .6 && h.cooldowns[0] > .5))) continue;
           } else if (slot === 1) {
-            if (d > 8.4 || (d >= 4.2 && this._minionBlocks(h, target))) continue;
-          } else if (slot === 0 && (d < 1.2 || d > 7.6)) continue;
+            if (d > 8.4) continue;
+            aimExact = this._predict(h, target, skill.castTime, skill.values.speed, difficulty);
+            if (d >= 4.2 && this._minionBlocks(h, aimExact)) continue;
+          } else if (slot === 0) {
+            if (d <= 1.2 || d > 7.6) continue;
+            aimExact = this._predict(h, target, skill.castTime, 0, difficulty);
+          }
         }
       }
       let aim = target;
       if (roll) aim = rollAim;
       else if (aimExact) aim = aimExact;
       else if (skill.castType !== 'target') {
-        aim = this._aimPoint(h, target, skill, difficulty, aimBase || target);
+        aim = this._aimPoint(h, target, skill, difficulty, target);
       }
-      if (MOBILITY_SLOTS[h.heroId]?.includes(slot)) {
+      if (tactical && (roll || (h.heroId === 'fighter' && slot === 1) || (h.heroId === 'assassin' && slot === 0))) {
+        const len = distance(h, aim) || 1;
+        const travel = h.heroId === 'assassin' ? Math.min(skill.range, len + 1) : skill.range;
+        const end = { x: h.x + (aim.x - h.x) * travel / len, y: h.y + (aim.y - h.y) * travel / len };
+        if (!this._dashClear(h, target, end, adv, difficulty)) continue;
+      } else if (!tactical && MOBILITY_SLOTS[h.heroId]?.includes(slot)) {
         const len = distance(h, aim) || 1;
         const travel = skill.castType === 'target' || h.heroId === 'tank' && slot === 2 ? Math.min(len, skill.range) : skill.range;
         const end = { x: h.x + (aim.x - h.x) * travel / len, y: h.y + (aim.y - h.y) * travel / len };
@@ -5085,10 +5135,7 @@ export class World {
         const cover = this._covering(h, end, h.radius);
         if (cover && (heroFight ? !this._diveOk(h, target, cover, adv, BOT[difficulty]) : this._towerCover(h, cover).unsafe)) continue;
       }
-      if (this._cast(h, slot, aim.x, aim.y).ok) {
-        h._nextCastAt = this.time + (roll ? .5 : BOT[difficulty].comboGap);
-        return true;
-      }
+      if (this._botCast(h, slot, aim, difficulty)) return true;
     }
   }
   _jungleDecision(h, difficulty, sense) {
