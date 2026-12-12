@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote } from './hud.js';
+import { buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -108,16 +108,33 @@ function leaveToast(id){
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
 function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
+function battleState(){return hudState(world,screen==='battle');}
+function syncBattleState(){
+  const {isOver,inputBlocked}=battleState();
+  if(inputBlocked&&!battle.classList.contains('is-locked')){
+    pressed.clear();joystick?.reset();autoAttackHeld=false;
+    aimSlot=null;aimDragging=aimCancel=flashAim=false;syncAimCancel();
+    // CSS cannot cancel a skill drag that already owns pointer capture.
+    for(const {btn,press} of skillPresses){
+      const id=press.pointerId;
+      if(id!==null&&btn.hasPointerCapture(id))btn.releasePointerCapture(id);
+    }
+    if(panPointer!==null)followHero();
+    if(world)world.input={x:0,y:0};
+  }
+  battle.classList.toggle('is-over',isOver);
+  battle.classList.toggle('is-locked',inputBlocked);
+}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
-  if(pauseForModal){world.paused=true;pressed.clear();world.input={x:0,y:0};}
+  if(pauseForModal){world.paused=true;syncBattleState();}
   $('#modal').className=`modal ${wide}`;$('#modal').setAttribute('aria-label',title||'游戏对话框');
   $('#modal').innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
   $('#overlay').hidden=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
   $('#modal').querySelector('button,select,input')?.focus({preventScroll:true});
 }
-function closeModal(){if(pauseForModal&&world)world.paused=false;pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
+function closeModal(){if(pauseForModal&&world){world.paused=false;syncBattleState();}pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
 function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
@@ -239,7 +256,8 @@ function setupPlayerUI(){
 }
 
 function command(cmd,{quiet=false}={}){
-  if(!world||world.winner||world.paused)return {ok:false};
+  const trade=cmd.type==='purchase'||cmd.type==='sell';
+  if(!world||world.winner||world.paused||(!trade&&battleState().inputBlocked))return {ok:false};
   const r=world.command(cmd)||{ok:true};
   if(!r.ok&&!quiet)notify(r.message||'暂时无法执行此操作','warn');
   if(r.ok){
@@ -263,7 +281,7 @@ function aimAt(auto=false){
   return {x:p.x+Math.cos(p.facing||-Math.PI/4)*8,y:p.y+Math.sin(p.facing||-Math.PI/4)*8};
 }
 function useSkill(slot,{instant=false}={}){
-  if(!world||world.paused||world.winner||!world.player.alive)return;
+  if(battleState().inputBlocked)return;
   const s=getHero(world.player.heroId).skills[slot],rank=world.player.skillLevels?.[slot]??1;
   if(!rank){notify(slot===2?'大招将在 4 级解锁':'二技能将在 2 级解锁','warn');return;}
   if(world.player.cooldowns[slot]>.05){notify('技能尚未冷却','warn');return;}
@@ -292,7 +310,7 @@ function updateMoveRipples(){
   }
 }
 function issueAt(x,y,button='left',touch=false){
-  if(!world||world.paused||modalType||world.winner)return;
+  if(modalType||battleState().inputBlocked)return;
   pointer=renderer.screenToWorld(x,y);pointerSeen=true;
   if(button==='right'&&(aimSlot!==null||flashAim)){aimSlot=null;flashAim=false;return;}
   if(aimSlot!==null){command({type:'cast',slot:aimSlot,...pointer});aimSlot=null;return;}
@@ -323,15 +341,16 @@ function bindCanvas(el){
 }
 bindCanvas(canvas);
 // Every control below owns its own pointerId (see touch.js), so they work simultaneously.
-$$('.sk-skill[data-skill]').forEach(btn=>{
+const skillPresses=$$('.sk-skill[data-skill]').map(btn=>{
   const slot=Number(btn.dataset.skill);
-  bindPress(btn,{
+  const press=bindPress(btn,{
     down:()=>{audio.unlock();},
-    drag:(dx,dy)=>{if(!world||!world.player.alive)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=isAimCancelDrag(dx,dy);aimDragging=true;syncAimCancel();pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
-    up:({dragged,event})=>{aimDragging=false;if(!world||modalType)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});syncAimCancel();},
+    drag:(dx,dy)=>{if(battleState().inputBlocked)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=isAimCancelDrag(dx,dy);aimDragging=true;syncAimCancel();pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
+    up:({dragged,event})=>{aimDragging=false;if(modalType||battleState().inputBlocked)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});syncAimCancel();},
     cancel:()=>{aimDragging=false;if(aimSlot===slot){aimSlot=null;aimCancel=false;}syncAimCancel();},
     key:()=>useSkill(slot)
   });
+  return {btn,press};
 });
 bindPress($('#attack-button'),{down:()=>{audio.unlock();basicAttack();autoAttackHeld=true;},up:()=>{autoAttackHeld=false;},cancel:()=>{autoAttackHeld=false;},key:()=>basicAttack()});
 bindPress($('#flash'),{down:()=>{audio.unlock();useFlash();},key:useFlash});
@@ -760,6 +779,7 @@ function dismissOpeningTips(){
 $('#close-tips').addEventListener('click',dismissOpeningTips);
 
 function updateHUD(){
+  syncBattleState();
   if(!world)return;const p=world.player;
   if(!openingTips.hidden&&(world.wave>0||world.winner))dismissOpeningTips();
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
@@ -769,6 +789,8 @@ function updateHUD(){
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
+  const stats=$('.hc-stats'),tip=statsTooltip(p);
+  if(stats.title!==tip)stats.title=tip;
   $('#player-level').textContent=p.level;$('#stat-offense-label').textContent=offense.label;$('#stat-ad').textContent=offense.value;$('#stat-armor').textContent=Math.round(p.armor);$('#stat-mr').textContent=Math.round(p.mr);$('#stat-speed').textContent=(Math.round(p.speed*10)/10).toFixed(1);
   if(levelUpTriggered(hudPrevLevel,p.level)){
     const card=$('#hero-card');card.classList.remove('is-up');void card.offsetWidth;card.classList.add('is-up');
@@ -829,7 +851,7 @@ function updateHUD(){
     $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
   }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
-  updateQuickBuy();
+  if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   if(modalType==='shop'){
     if(p.items.join()!==shopInventoryKey)renderShop();
     else if(Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
@@ -1124,7 +1146,7 @@ window.addEventListener('keydown',e=>{
   if(key==='escape'){
     e.preventDefault();if(aimSlot!==null||flashAim){aimSlot=null;flashAim=false;return;}
     if(modalType){if(modalType!=='result')closeModal();return;}
-    if(screen==='battle')openSettings();else if(screen==='selection')changeScreen('home');return;
+    if(screen==='battle'&&!world?.winner)openSettings();else if(screen==='selection')changeScreen('home');return;
   }
   if(modalType){if(key==='p'&&modalType==='shop')closeModal();return;}
   if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();$('#start').click();return;}
@@ -1132,7 +1154,8 @@ window.addEventListener('keydown',e=>{
     if(key==='enter'){startMatch();return;}
     if(['arrowleft','arrowright','arrowup','arrowdown'].includes(key))cycleHero(['arrowleft','arrowup'].includes(key)?-1:1);return;
   }
-  if(screen!=='battle'||!world||world.winner)return;
+  if(screen!=='battle'||!world||world.winner||world.paused)return;
+  if(battleState().inputBlocked&&!['p','tab','c'].includes(key))return;
   if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key))pressed.add(key);
   else if(key===' '){basicAttack();pressed.add(' ');}
   else if(['q','e','r'].includes(key))useSkill(['q','e','r'].indexOf(key));
@@ -1165,9 +1188,10 @@ function frame(now){
     let frameHitShake=0;
     const activeSim=!document.hidden&&!world.paused&&!world.winner&&!frozen;
     if(activeSim){
-      const v=modalType?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
+      const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
       accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
+      if(steps&&battleState().inputBlocked!==battle.classList.contains('is-locked'))syncBattleState();
       if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
     }
     if(!frozen)frameHitShake=Math.max(frameHitShake,drainHitShakes());

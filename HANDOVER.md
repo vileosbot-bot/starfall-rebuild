@@ -153,3 +153,13 @@ DONE
 5. npm run check 通过。node --test tests/movement-align.test.mjs 共 9 项通过，0 失败、0 跳过。全量留 CI。仅修改 dist/sim.js、上述测试和两份记录，未操作 Git。
 
 DONE
+
+## r75 HUD · starfall-polish-r75-hud-20261212-01
+
+1. 已核对 dist/sim.js 属性赋值和恢复逻辑，回蓝为 manaRegen，暴击为 critChance，穿透为比例。暂停和结算弹窗在 #battle 外。指定单文件 node --test tests/hud-stats-lock.test.mjs。基线按简报 5440b3f，未操作 Git。
+2. GAP-366 完成。statsTooltip 从实时英雄属性生成 15 行文本，注明冷却缩减上限 40% 和吸血只对普攻生效。HUD 仅在内容变化时更新 .hc-stats 原生 title。
+3. GAP-367 完成。#battle 统一切换 is-locked / is-over，锁定时屏蔽战场与 HUD 指针，清空持续输入并取消技能拖动。阵亡保留 P 键商店与弹窗交易。终局技能、摇杆、商店入口、快购、状态卡与增益栏在 0.5 秒内淡出。未修改结算调度。
+4. 新增 tests/hud-stats-lock.test.mjs，覆盖真实英雄字段、百分比与注释、锁定和恢复、双方胜利、CSS 与弹窗作用域。未修改旧断言。
+5. npm run check 通过。node --test tests/hud-stats-lock.test.mjs 共 4 项通过，0 失败、0 跳过。全量与浏览器视觉验证留 CI。终局截图可能因预期淡出出现差异，未在本机重拍基线。仅修改 dist/hud.js、dist/app.js、dist/hud.css、上述测试和两份记录。
+
+DONE
