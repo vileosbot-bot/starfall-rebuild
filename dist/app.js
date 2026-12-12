@@ -4,7 +4,7 @@ import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
-import { GameAudio, skillSoundName } from './audio.js';
+import { GameAudio, skillSoundName, scheduleAnnounces, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
@@ -556,7 +556,27 @@ function ensureAnnounceBannerWrap(){
   }
   return wrap;
 }
+let announceFreeAtSec=0;const announceQueueTimers=new Set();
+function playAnnounceBatch(batch,pendingBanner){
+  if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
+  const entries=batch.map(({event,pairedKill,prio})=>({key:event.key,priority:prio,event,pairedKill}));
+  // 本地 play 不接收延迟，使用 performance.now 与 setTimeout 配合调度。
+  const nowSec=performance.now()/1000;
+  const {plays,freeAtSec}=scheduleAnnounces(entries,nowSec,announceFreeAtSec);
+  announceFreeAtSec=freeAtSec;
+  let voiceDone=false;
+  for(const play of plays){
+    const spec=ANNOUNCE_BANNERS[play.key];if(!spec)continue;
+    const team=announceTone(play.entry.event.team)==='foe'?'red':'blue';
+    if(!voiceDone)voiceDone=audio.sayAnnounce(play.key,team,play.delaySec+ANNOUNCE_VOICE_DELAY_SEC);
+    const fire=()=>{if(screen!=='battle')return;audio.play(spec.sound,team);if(play.duck)audio.duck(.5,play.occupySec);};
+    if(play.delaySec<=0)fire();
+    else{const timer=setTimeout(()=>{announceQueueTimers.delete(timer);fire();},play.delaySec*1000);announceQueueTimers.add(timer);}
+  }
+}
 function clearAnnounceBanner(){
+  for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();announceFreeAtSec=0;
+  audio.voice?.stop();
   clearTimeout(announceBannerTimer);announceBannerTimer=null;
   clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
   activeAnnounce=null;
@@ -577,7 +597,6 @@ function showAnnounceBanner(e,pairedKill=null){
   wrap.hidden=false;
   $('#hud').classList.add('has-announce-banner');
   activeAnnounce={...b,endAt:performance.now()+b.duration+ANNOUNCE_OUT_MS};
-  audio.play(b.sound,b.tone==='foe'?'red':'blue');
   announceBannerTimer=setTimeout(()=>{
     announceBannerTimer=null;
     activeAnnounce=null;
@@ -743,7 +762,7 @@ function updateHUD(){
     else if(fx.vfx==='fighter_s1_slash'||fx.vfx==='assassin_ult_strike'){}
     else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team);
   }}
-  let pendingBanner=null,recentKill=null;
+  let pendingBanner=null,recentKill=null,pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
     if(e.type==='kill'){recentKill=e;audio.play(e.victimId===p.id?'death':'kill');
@@ -762,6 +781,7 @@ function updateHUD(){
         const actor=extractActorName(e.text);
         const paired=recentKill&&recentKill.team===e.team&&recentKill.time===e.time&&(!actor||world.getEntity(recentKill.killerId)?.name===actor)?recentKill:null;
         if(!pendingBanner||prio>=pendingBanner.prio)pendingBanner={event:e,pairedKill:paired,prio};
+        pendingAnnounces.push({event:e,pairedKill:paired,prio});
       }else if(e.text){announce(e.text);}
     }
     if(e.type==='tower'){
@@ -782,7 +802,7 @@ function updateHUD(){
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
-  if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
+  if(pendingAnnounces.length)playAnnounceBatch(pendingAnnounces,pendingBanner);
 }
 
 const tutorialSteps=[
@@ -940,7 +960,7 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
-document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();});
+document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();if(document.hidden)audio.voice?.stop();});
 
 const starCanvas=$('#stars'),starContext=starCanvas.getContext('2d');let stars=[],meteors=[],starWidth=0,starHeight=0;
 function setupStars(){starWidth=window.innerWidth;starHeight=window.innerHeight;const dpr=Math.min(devicePixelRatio||1,1.5);starCanvas.width=starWidth*dpr;starCanvas.height=starHeight*dpr;starContext.setTransform(dpr,0,0,dpr,0,0);let s=4181;const rand=()=>{s=(Math.imul(1664525,s)+1013904223)>>>0;return s/4294967296;};stars=Array.from({length:Math.min(390,Math.round(starWidth*starHeight/3400))},()=>({x:rand()*starWidth,y:rand()*starHeight,r:rand()<.06?1.5:rand()*.9+.2,a:rand(),phase:rand()*6.28}));meteors=[{x:.13,y:.65,len:.27,speed:.02,phase:0},{x:.88,y:.72,len:.18,speed:.012,phase:.4}];}

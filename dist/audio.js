@@ -106,6 +106,96 @@ export function skillSoundName(heroId, slot) {
   return hero && s ? `cast_${hero}_${s}` : 'cast';
 }
 
+export const ANNOUNCE_MAX_PER_BATCH=2;
+export const ANNOUNCE_MAX_WAIT_SEC=2.4;
+export const ANNOUNCE_LEN_FACTOR=.75;
+// 原版 orig-ref/index.html @23550 起，yi / At 的 len（秒）。
+export const ANNOUNCE_LEN=Object.freeze({match_start:2.8,minions_spawn:1.5,first_blood:1.9,double_kill:1.3,triple_kill:1.5,quadra_kill:2,penta_kill:3,killing_spree:1.3,unstoppable:1.6,legendary:2.6,shutdown:1.4,ace:3.2,tower_destroyed:2.2,epic_spawn:2.4,epic_slain:2.2,super_minions:1.7,victory:2.6,defeat:2.8});
+// app.js @52-54 三行字面量须与此一致，既有测试逐字锁定，保留逐行绑定。
+export const UNLOCK_GESTURES=Object.freeze(['pointerdown','touchend','keydown']);
+
+export function scheduleAnnounces(entries,nowSec,freeAtSec){
+  const plays=[];
+  if(!Number.isFinite(nowSec))nowSec=0;
+  if(!Number.isFinite(freeAtSec))freeAtSec=0;
+  if(!Array.isArray(entries)||!entries.length)return {plays,freeAtSec};
+  // 原版原地排序，这里在副本上稳定排序，保留调用方顺序和条目引用。
+  const priority=entry=>Number.isFinite(entry.priority)?entry.priority:0;
+  let wait=Math.max(0,freeAtSec-nowSec);
+  // 用绝对时刻识别跨批边界，避免 (100+2.4)-100 略大于 2.4。
+  if(freeAtSec===nowSec+ANNOUNCE_MAX_WAIT_SEC)wait=ANNOUNCE_MAX_WAIT_SEC;
+  for(const entry of entries.slice().sort((a,b)=>priority(b)-priority(a))){
+    if(plays.length>=ANNOUNCE_MAX_PER_BATCH||wait>ANNOUNCE_MAX_WAIT_SEC)break;
+    const key=entry.key;
+    const len=Number.isFinite(entry.len)&&entry.len>0?entry.len:ANNOUNCE_LEN[key];
+    if(!Number.isFinite(len))continue;
+    const occupySec=len*ANNOUNCE_LEN_FACTOR;
+    plays.push({entry,key,delaySec:wait,occupySec,duck:key!=='victory'&&key!=='defeat'});
+    wait+=occupySec;
+    // ace 的 3.2*.75 比 2.4 多一个浮点末位，仍应允许下一条。
+    if(Math.abs(wait-ANNOUNCE_MAX_WAIT_SEC)<=Number.EPSILON*ANNOUNCE_MAX_WAIT_SEC)wait=ANNOUNCE_MAX_WAIT_SEC;
+  }
+  return {plays,freeAtSec:plays.length?nowSec+wait:freeAtSec};
+}
+
+export function shouldResumeAudio(state,hidden){
+  return !!state&&state!=='running'&&state!=='closed'&&!hidden;
+}
+
+export const ANNOUNCE_VOICE_TEXT=Object.freeze({first_blood:'First blood!',double_kill:'Double kill!',triple_kill:'Triple kill!',quadra_kill:'Quadra kill!',penta_kill:'Penta kill!',killing_spree:'Killing spree!',unstoppable:'Unstoppable!',legendary:'Legendary!',shutdown:'Shut down!',ace:'Ace!',victory:'Victory!',defeat:'Defeat.'});
+export const ANNOUNCE_VOICE_NAMES=Object.freeze(['google uk english male','daniel','microsoft guy','microsoft david','microsoft ryan','microsoft george','alex','aaron','arthur','fred','male']);
+export const ANNOUNCE_VOICE_RATE=.92;
+export const ANNOUNCE_VOICE_DELAY_SEC=.12;
+
+export function pickAnnounceVoice(voices){
+  if(!Array.isArray(voices))return null;
+  const en=voices.filter(v=>/^en([-_]|$)/i.test(v?.lang||''));
+  if(!en.length)return null;
+  for(const name of ANNOUNCE_VOICE_NAMES){
+    const voice=en.find(v=>String(v.name||'').toLowerCase().includes(name));
+    if(voice)return voice;
+  }
+  return en.find(v=>/en[-_](us|gb)/i.test(v.lang))??en[0];
+}
+
+export function announceVoiceParams(key,team,volume){
+  const text=ANNOUNCE_VOICE_TEXT[key];
+  if(!text||!Number.isFinite(volume)||volume<=.01)return null;
+  return {text,rate:ANNOUNCE_VOICE_RATE,pitch:isEnemyVariant('ann_'+key,team)?.5:.75,volume:Math.max(0,Math.min(1,volume))};
+}
+
+export class AnnounceVoice {
+  constructor({synth,makeUtterance,setTimer,clearTimer}={}) {
+    this.synth=synth!==undefined?synth:(globalThis.speechSynthesis??null);
+    const Utterance=globalThis.SpeechSynthesisUtterance;
+    this.makeUtterance=makeUtterance??(Utterance?text=>new Utterance(text):null);
+    this.setTimer=setTimer??((fn,ms)=>globalThis.setTimeout(fn,ms));
+    this.clearTimer=clearTimer??(id=>globalThis.clearTimeout(id));
+    this.voice=null;this.volume=1;this.timers=new Set();this.disposed=false;
+    this.refreshVoice=()=>{try{this.voice=this.synth?pickAnnounceVoice(this.synth.getVoices()):null;}catch{this.voice=null;}};
+    if(this.synth){this.refreshVoice();try{this.synth.addEventListener?.('voiceschanged',this.refreshVoice);}catch{}}
+  }
+  get available(){return !this.disposed&&this.synth!==null&&this.makeUtterance!==null;}
+  // 与原版透传不同，NaN 保留上次有效音量。
+  setVolume(value){this.volume=clampVolume(value,this.volume);}
+  say(key,team='blue',delaySec=0){
+    const params=announceVoiceParams(key,team,this.volume);
+    if(!params||!this.available)return false;
+    const speak=()=>{if(!this.available)return;try{
+      const utterance=this.makeUtterance(params.text);
+      utterance.lang=this.voice?.lang??'en-US';
+      if(this.voice)utterance.voice=this.voice;
+      utterance.rate=params.rate;utterance.pitch=params.pitch;utterance.volume=params.volume;
+      this.synth.cancel();this.synth.speak(utterance);
+    }catch{}};
+    if(!(delaySec>.02))speak();
+    else{const timer=this.setTimer(()=>{this.timers.delete(timer);speak();},delaySec*1000);this.timers.add(timer);}
+    return true;
+  }
+  stop(){for(const timer of this.timers)this.clearTimer(timer);this.timers.clear();try{this.synth?.cancel();}catch{}}
+  dispose(){if(this.disposed)return;this.stop();try{this.synth?.removeEventListener?.('voiceschanged',this.refreshVoice);}catch{}this.disposed=true;}
+}
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -138,6 +228,7 @@ export class GameAudio {
     this.trimGain=null;
     this.waveshaper=null;
     this.outputGain=null;
+    this.voice=new AnnounceVoice();this._syncVoiceVolume();
   }
   _rand() {
     this.rngState=(Math.imul(this.rngState,1664525)+1013904223)>>>0;
@@ -201,7 +292,7 @@ export class GameAudio {
         let seed=731;
         for(let i=0;i<data.length;i++) { seed=(seed*1664525+1013904223)>>>0; data[i]=(seed/4294967296)*2-1; }
       }
-      if(this.ctx.state==='suspended') await this.ctx.resume();
+      if(shouldResumeAudio(this.ctx.state,globalThis.document?.hidden)) await this.ctx.resume();
       return this.ctx.state==='running';
     } catch { return false; }
   }
@@ -210,6 +301,7 @@ export class GameAudio {
     this.masterVolume=Number.isFinite(num)?Math.max(0,Math.min(1,num)):0;
     this.volume=this.masterVolume;
     this._gain();
+    this._syncVoiceVolume();
   }
   setVolumes({ master, sfx, music } = {}) {
     if(master!==undefined) {
@@ -228,8 +320,11 @@ export class GameAudio {
       }
     }
     this._gain();
+    this._syncVoiceVolume();
   }
-  setMuted(value) { this.muted=!!value; this._gain(); }
+  setMuted(value) { this.muted=!!value; this._gain(); this._syncVoiceVolume(); }
+  _syncVoiceVolume(){this.voice?.setVolume(this.muted?0:this.masterVolume*this.sfxVolume);}
+  sayAnnounce(key,team,delaySec){return this.voice?this.voice.say(key,team,delaySec):false;}
   _gain() {
     if(!this.ctx) return;
     const now=this.ctx.currentTime;
@@ -709,6 +804,7 @@ export class GameAudio {
   }
   /** Stops scheduled effects without closing the reusable audio context. */
   stop() {
+    this.voice?.stop();
     for(const source of this.active) { try { source.stop(); } catch {} }
     this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
   }
