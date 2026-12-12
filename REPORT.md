@@ -851,3 +851,75 @@ DONE
   - HANDOVER.md
 
 DONE
+
+
+## r110 地图 Blender 三路 · starfall-polish-r110-map-blender-20261213
+
+基线：`polish-batch-20261213-0002`（未操作 Git，未改 `dist/render3d.js`、`dist/models3d.js`、`package.json` 及既有 `tools/blender/`）。
+
+### 原版依据与原创口径
+
+- 原版材料不在本沙盒内；本轮以简报 `polish-r110-map-blender-brief.md` 与本仓库 `REPORT.md`（r84 节 604–640 / 730–750 行）及本地代码口径为准：
+  - 三路石阶与河道岸线布局：`dist/sim.js` `MAP`（L1237–L1351：`lanes`、`riverWidth`、`cores`、`fountains`、`towers`）与 `dist/render3d.js` `_buildScenery()`（L2322–L2444）。
+  - 野区草墙、岩石与树木替换点位：`dist/render3d.js` L2330–L2406（种子 `20261122`，854 处草丛网格单元、64 处空地岩块、120 处石墙树）。
+  - 基地水晶座与防御塔基座尺寸/挂点基准：`dist/models3d.js` `tower(team, tier)`（L3259–L3273，单塔基 408 面，`gemY = top + 1.2`）与 `core(team)`（L3274–L3285，单水晶座 552 面，`gemY = 1.25`，四角塔柱半径 2.75、顶高 1.90）；`dist/render3d.js` `_unit()`（L2935–L2946）。
+- 美术全部为 `scripts/blender/gen_map_r110.py` 程序化原创低多边形风格（倒角石阶+两侧收边路缘石、护坡石砌收边+脚部抛石+岸边蒲草、12 叶双环高密度草墙单元、层理苔石+石缝蕨草、板根扶岩树+5 簇多色冠层、16 边形星辉阶梯祭坛水晶座、八角双金环护壁哨塔基座），未原样搬用任何原版模型或第三方素材，全部使用 `COLOR_0` 顶点色，无外部贴图。
+
+### 7 件交付明细与面数/替换账本
+
+统一源脚本：[gen_map_r110.py](scripts/blender/gen_map_r110.py)，导出至 [blender-assets.js](dist/blender-assets.js)（93,393 字节，SHA-256 `6cdb5ffe41efb2d24ac05ee39ddbead14d32c48484db9e3875c4c946a7f40bb0`，重复运行逐字节一致），每件均在 `assets/preview/<name>/` 产出 960×540 Cycles 四视角预览（`hero/front/side/top.png`）与 `manifest.json`。
+
+| 资产名 | 类别 | 单件预算 | 种子 | 导出顶点 | 单件三角面 | 实例数 | 实例总面数 | 被替换原面数 | 净增量 | 导出字节 | 接线状态 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `laneSteps` | 地图静态 | ≤2000 | 11001 | 498 | 222 | 3 | 666 | 270 (r84) | +396 | 11,416 | 已生效（原地升级） |
+| `riverBank` | 地图静态 | ≤2000 | 11002 | 377 | 165 | 6 | 990 | 456 (r84) | +534 | 8,788 | 已生效（原地升级） |
+| `grassWall` | 草丛实例 | ≤500 | 11003 | 44 | 16 | 854 | 13,664 | 14,139 (proc) | -475 | 1,284 | 已生效（替换原低模） |
+| `jungleRock` | 地图静态 | ≤2000 | 11004 | 172 | 74 | 64 | 4,736 | 4,864 (proc) | -128 | 4,060 | 已生效（替换原低模） |
+| `jungleTree` | 地图静态 | ≤2000 | 11005 | 366 | 152 | 120 | 18,240 | 22,800 (proc) | -4,560 | 8,856 | 已生效（替换原低模） |
+| `crystalPedestal` | 建筑 | ≤5000 | 11006 | 1,446 | 800 | 2 | 1,600 | 1,104 (`core.base`) | +496 | 35,712 | 待合并轮接线 |
+| `towerBase` | 建筑 | ≤5000 | 11007 | 776 | 394 | 18 | 7,092 | 7,344 (`tower.base`) | -252 | 18,716 | 待合并轮接线 |
+
+- **静态场景实测总面数**（`Renderer3D.prototype._buildScenery`，种子 `20261122`）：
+  - 纯程序化回退基线：89,049
+  - r110 实测：`89,049 + (666 + 990) + (13,664 + 4,736 + 18,240) - (14,139 + 4,864 + 22,800)` = **85,542 / 90,000**（较程序化基线净减 **-3,507** 面，距 90,000 上限余量 **4,458** 面）。
+  - 较 r88 静态基线（81,732）增加 +3,810 面（来自三路石阶收边 +396、河岸护石与蒲草收边 +534、岩石成组 +960、树岩成组 +1,920；草墙单元保持 16 面/格但叶片数由 8 片增至 12 片、密度 +50%）。
+- **建筑替换总账**（2 座水晶 + 18 座防御塔）：
+  - 新 Blender 基座总计 `1,600 + 7,092 = 8,692` 面，替换原低模 `1,104 + 7,344 = 8,448` 面，净增量仅 **+244** 面（其中 `towerBase` 单塔 394 面低于原低模 408 面，18 座净减 -252 面）。
+  - 即便将建筑净增量并入 90,000 静态预算口径，总计 `85,542 + 244 = 85,786 / 90,000`，仍保留 **4,214** 面余量。
+
+### `render3d.js` 与构建脚本接线缺口（本轮按纪律未改运行时）
+
+1. **`dist/render3d.js` `_unit()`（L2935–L2946）基地建筑替换接线**：
+   - 当前仅调用 `models3d.js` 的 `tower(e.team, e.tier || 1)` 与 `core(e.team)`。
+   - 合并轮建议在创建缓存模型 `m` 时优先检查 `globalThis.BlenderAssets`：
+     - 水晶座：`const pedestal = globalThis.BlenderAssets?.load('crystalPedestal');` 替换 `src.base`（外径 3.58、中心托台顶高 `1.25` 精确对齐 `core().gemY = 1.25`，四角塔柱位于半径 2.75、顶高 `1.90` 精确衔接原 4 枚阵营角晶；保留 `src.gem` 与 `src.ruin`；如需保留原四角阵营小晶体，可在合并轮将其保留在 `src.gem` 或独立小件中叠加 4×10=40 面）。
+     - 防御塔基：`const tb = globalThis.BlenderAssets?.load('towerBase');` 替换 `src.base`（八角基座外径 1.78、顶冠高 4.40–4.80、金座高 4.68，直接对齐一塔 `gemY = 5.05`；二/三塔可在上传或绘制矩阵对 Y 轴乘以 `1 + (tier - 1) * 0.08` 保持与现有 `k` 梯次高度一致；保留 `src.gem` 与 `src.ruin`）。
+2. **`package.json` `build:blender` 脚本路径**：
+   - 当前仍指向 `tools/blender/gen_map_pieces.py`；本轮严格遵守白名单未改 `package.json` 与 `tools/blender/`。
+   - 本轮完整复现命令：
+     ```sh
+     ~/tools/blender/blender -b --factory-startup --python-exit-code 1 --python scripts/blender/gen_map_r110.py
+     npm run check
+     node --test tests/blender-assets.test.mjs
+     ```
+   - 合并轮可将 `package.json` 的 `build:blender` 切换至 `scripts/blender/gen_map_r110.py`。
+3. **视觉回归基线提示**：
+   - `laneSteps`、`riverBank`、`grassWall`、`jungleRock`、`jungleTree` 已随 `dist/blender-assets.js` 原地生效；已尽量沿用原地图暖石/苔绿/河土配色与包络，若 CI `visual.test.mjs` 的 `river.png` 差异因岸石/草墙细节提升超过旧阈值，合并轮按流程复核截图并更新视觉基线。
+
+### 本地验证结果与改动清单
+
+- 复现确定性验证：连续两次无界面 Blender 导出，`dist/blender-assets.js` SHA-256 完全一致（`6cdb5ffe41efb2d24ac05ee39ddbead14d32c48484db9e3875c4c946a7f40bb0`）。
+- 四视角与清单：`assets/preview/{laneSteps,riverBank,grassWall,jungleRock,jungleTree,crystalPedestal,towerBase}/` 共 28 张 960×540 PNG + 7 份 `manifest.json`，全部通过头校验、绕序校验、零 NaN、零缺失外链与面数预算检查，并已人工检视成图完成二轮精修。
+- 本地命令结果（未跑全量/visual/character 全套）：
+  - `npm run check`：通过（exit 0）。
+  - `node --test tests/blender-assets.test.mjs`：**7/7 通过**（实测 `Renderer3D.this.triangles = 85542`）。
+  - `node --test tests/map-terrain.test.mjs`：**10/10 通过**。
+  - `node --test tests/render3d.test.mjs`：**3/3 通过**。
+- 改动文件清单：
+  - `scripts/blender/gen_map_r110.py`（新增）
+  - `dist/blender-assets.js`（重生成，7 件资产）
+  - `assets/preview/{laneSteps,riverBank,grassWall,jungleRock,jungleTree,crystalPedestal,towerBase}/{hero,front,side,top}.png` 及 `manifest.json`（更新/新增）
+  - `tests/blender-assets.test.mjs`（更新覆盖全部 7 件资产、预算、替换账本与建筑挂点对齐）
+  - `HANDOVER.md`、`REPORT.md`
+
+DONE
