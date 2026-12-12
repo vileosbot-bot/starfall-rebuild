@@ -379,9 +379,13 @@ for (const [id, slot] of [['tank', 0], ['tank', 2], ['fighter', 1], ['marksman',
         if (!held) assert.equal(h.x, 3);
       }
       if (id === 'marksman') advance(w, 6/30);
+      if (h._dash) advance(w, .4);
       const range = HEROES.find(hero => hero.id === id).skills[slot].range;
       if (held) assert.ok(Math.hypot(h.x + range, h.y) < 1e-8);
-      else assert.ok(h.x > 2.9 && Math.abs(h.y - h.x * t.y / t.x) < 1e-8);
+      else if (id === 'tank' && slot === 0) {
+        assert.ok(h.x > 0 && h.x < t.x && t.stunTimer > 0);
+        assert.ok(Math.abs(h.y - h.x * t.y / t.x) < 1e-8);
+      } else assert.ok(h.x > 2.9 && Math.abs(h.y - h.x * t.y / t.x) < 1e-8);
     }
   });
 }
@@ -391,7 +395,9 @@ test('tank charge stays on its axis at an off-centre impact; assassin finisher r
   colocate(w, h, enemy(w), 0, 0, 3, .6);
   w.input.x = 1;
   assert.ok(w.command({ type: 'cast', slot: 0 }).ok);
-  assert.equal(h.x, 3); assert.equal(h.y, 0);
+  w.input.x = 0;
+  advance(w, .2);
+  assert.ok(h.x > 0 && h.x < 3 && enemy(w).stunTimer > 0); assert.equal(h.y, 0);
   const a = fixture({ heroId: 'assassin' }), attacker = a.player, t = enemy(a);
   colocate(a, attacker, t);
   attacker.skillLevels[2] = 1; a.input.x = -1;
@@ -422,12 +428,16 @@ test('battle keyboard and two-finger skill buttons use input at press time', asy
       target.x = 2; target.y = 0; target.visibleTo.blue = true;
       w._buildGrid();
     });
-    const x = () => page.evaluate(() => window.__starfall.world.player.x);
+    const x = () => page.evaluate(() => {
+      const w = window.__starfall.world;
+      for (let i = 0; i < 5 && w.player._dash; i++) w.step(.05);
+      return w.player.x;
+    });
     for (const key of ['ArrowLeft', 'a']) {
       await reset();
       await page.keyboard.down(key);
       await page.keyboard.press('e'); await page.keyboard.press('e');
-      assert.equal(await x(), -5.5);
+      assert.ok(Math.abs(await x() + 5.5) < 1e-8);
       await page.keyboard.up(key);
       await reset();
       await page.keyboard.press('f');
@@ -444,9 +454,11 @@ test('battle keyboard and two-finger skill buttons use input at press time', asy
       send(skill, 'pointerdown', 22, 10, 10);
       send(stick, 'pointerup', 21, cx, cy);
       send(skill, 'pointerup', 22, 10, 10);
-      return window.__starfall.world.player.x;
+      const w = window.__starfall.world;
+      for (let i = 0; i < 5; i++) w.step(.05);
+      return w.player.x;
     });
-    assert.equal(result, -5.5);
+    assert.ok(Math.abs(result + 5.5) < 1e-8);
     assert.deepEqual(errors, []);
   } finally { await browser.close(); await server.close(); }
 });

@@ -73,3 +73,14 @@ request-id: starfall-polish-r106-camera-assert-20261213
 已改 tests/visual.test.mjs，保留横向 <3 px，纵向改为向下 65.28 ± 2 px@540p。
 npm run check 通过，camera-align 7/7。新断言定点验证通过，能拦截零/反向 lead 和两轴各 ±0.1 单位偏移。
 DONE · 仅改测试与两份交接文档，未动运行时代码或 Git。未跑 visual/全量，待 CI 验证 visual-ui 与 visual-scenes。
+
+--- merged polish-r107-dash-vfx handover ---
+# r107 冲刺特效跟随实际落点
+请求 `starfall-polish-r107-dash-vfx-20261213`，基线 `polish-r103-dash`（`2e0fe0b`）。
+- 已完整阅读简报与 r103 交接。模拟已有坦克实际冲击事件，穿透命中则逐帧追加到施放对象，结束时回写落点。
+- `dist/vfx.js` 按实际冲击事件播一次坦克冲击，战士和刺客按施放对象索引逐个播放新增命中。穿透收尾读取实际落点。
+- `tests/dash-vfx.test.mjs` 9 项覆盖提前停止、途中移入、命中去重、冲满、跨模拟帧、缓冲闪现与死亡取消。
+- `npm run check` 通过，相关单文件定点测试 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。
+- `REPORT.md` 已追加 r107 小节，记录方案与穿透冲刺缺少独立结束或取消事件的边界。`dist/sim.js` 未修改，未提交或推送。
+
+DONE

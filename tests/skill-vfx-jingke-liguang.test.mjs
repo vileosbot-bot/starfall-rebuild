@@ -73,12 +73,12 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
   world._buildGrid();
   const hpBeforeS1 = enemy.hp;
   assert.ok(world.command({ type: 'cast', slot: 0, x: 7, y: 0 }).ok);
-  assert.ok(enemy.hp < hpBeforeS1, 's1 damage settlement unchanged');
+  assert.equal(enemy.hp, hpBeforeS1, 'dash damage waits for contact');
   vfx.update(world, 1 / 60, 'high', 'blue');
 
   const dashMid = vfx.visualPos(player);
   assert.equal(dashMid.active, true, 's1 visually interpolates dash');
-  assert.ok(dashMid.x > 0 && dashMid.x < player.x, `s1 intermediate x=${dashMid.x} between 0 and ${player.x}`);
+  assert.ok(dashMid.x > 0 && dashMid.x < 6.5, 'dash visual is between start and maximum range');
 
   const s1Stroke = vfx.decals.find(d => d.kind === 'inkStroke');
   assert.ok(s1Stroke, 's1 stamps ground inkStroke decal');
@@ -92,7 +92,11 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
   assert.ok(s1InkDots.length >= 10, `s1 emits at least 10 splashed ink dots (got ${s1InkDots.length})`);
 
   // Finish dash -> endpoint flash, forward ink dots & cooldown refund glint
-  for (let i = 0; i < 20; i++) vfx.update(world, 1 / 60, 'high', 'blue');
+  for (let i = 0; i < 20; i++) {
+    world.step(1 / 60);
+    vfx.update(world, 1 / 60, 'high', 'blue');
+  }
+  assert.ok(enemy.hp < hpBeforeS1, 'dash damage settles on contact');
   assert.equal(vfx.stats.assassinS1Dashes, 1);
   assert.equal(vfx.stats.assassinS1Refunds, 1, 's1 hero hit triggers cooldown-refund cold glint');
 
@@ -344,7 +348,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const s1HasInkStroke = r.vfx.decals.some(d => d.kind === 'inkStroke' && d.width === 1.24);
           const s1InkDots = r.vfx.particles.filter(pt => pt.kind === 'inkDot').length;
-          for (let i = 0; i < 18; i++) r.draw(w, { quality: 'high', dt: 1 / 60 });
+          for (let i = 0; i < 18; i++) { w.step(1 / 60); r.draw(w, { quality: 'high', dt: 1 / 60 }); }
 
           // s2 3 daggers (center truncated at x=6.0, sides full 9m -> stuck)
           p.cooldowns[1] = 0; p._castingUntil = 0; p.x = 0; p.y = 0; enemy.x = 6.0; enemy.y = 0;
