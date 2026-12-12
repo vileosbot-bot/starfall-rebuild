@@ -775,3 +775,13 @@ DONE
 - 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
+
+## r94 · GAP-185 · starfall-polish-r94-portraits-20261212-01
+- 核对 dist/app.js:167–170、178–190 和 starfall-3d-single.html:8474、8508 起，均只有生存、输出、机动、控制，未查到原版第五项名称或分值。保留 app.js:184 的四项原值。第五项推定为难度，按 dist/sim.js:23、216、406、592、773 的 difficulty 和 app.js:147 的三星上限，半径取星级 / 3，等价于五分制乘 5/3，不另打分。
+- dist/portraits.js 提供五轴及原始分值，dist/render.js 统一计算顶点、网格、标签与无障碍说明。因 app.js 禁改，监听 #hero-detail 直接子节点更新，按 #roster 选中项替换嵌套 SVG，保留技能事件。
+- 复核并微调五张本地 SVG 头像：樊哙怒发加暖色边光，程咬金铁盔加冷灰反光，王昭君白绒帽沿加起伏阴影，李广双鹖尾加金色羽轴，荆轲发髻和白布加紫灰明暗。沿用现有构图与配色，未引入原版美术，未改 WebGL 头像。
+- 新增 tests/portraits-radar.test.mjs，检查五英雄分值、头像名称、顶点方向与半径、SVG 结构及模拟详情刷新。
+- 验证通过：npm run check，node --test tests/portraits-radar.test.mjs 4/4。选人刷新使用模拟 DOM，未跑 visual、character 全套或全量，浏览器效果待 CI 核验。
+- 汇总：仅改 dist/portraits.js、dist/render.js、tests/portraits-radar.test.mjs、REPORT.md、HANDOVER.md。5 位英雄、5 张 SVG、4 → 5 维、72° 间隔、3 层网格。难度为本地推导，原版第五维尚未证实。
+
+DONE
