@@ -667,3 +667,15 @@ DONE
 4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
 
 DONE
+
+## r86 音频 starfall-polish-r86-audio-20261212-01
+
+1. grep 核实本地已有 locate、StereoPanner、低通和法师拨弦，世界 fx 已传坐标。简报所列原版偏移为 locate @120100、tickPlayerBeds @131000、atk_panyue_swing @30329，未直接读取原版。sim.js 的 slash 无来源 ID，projectile 与 basic 任务同序，hit 含来源及目标 ID。
+
+2. 沿用 @120100 对应的衰减、声像和低通。简报未列各键半径，本地取蓄力 12、普攻命中 16、大招 24、其余 18，支持事件 range。按 @131000 线性插值并用模拟时间调度双脉冲。按 @30329 起的分段口径合成 12 键，未提供的键名和音色按本地英雄设计。移除按键通用声，保留法师拨弦。无独立蓄力事件，发射时启动蓄力，35 ms 后出声。
+
+3. 扩展 tests/audio-spatial.test.mjs，首轮 npm run check 和单文件 16/16 通过。复核发现 castFx.range 来自技能 def.range，需与音效半径分离。
+
+4. 最终由 soundRange 或 play 第五参指定音效范围，忽略施法距离。玩家大招延迟音也使用落点和当前听者位置。近战依赖当步挥击位置、朝向和 attackFlash 识别，远程依赖 basic 到期及来源/目标匹配，同帧同源同目标多次伤害可能有歧义。npm run check 通过，node --test tests/audio-spatial.test.mjs 17/17 通过，0 失败、0 跳过。未做浏览器试听，全量留 CI。未操作 Git。
+
+DONE
