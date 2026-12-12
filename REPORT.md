@@ -601,6 +601,44 @@ r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战
 
 DONE
 
+## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
+
+1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
+
+2. 已写 bpy 建模脚本。三路共用三排错缝石阶，按 7.8 宽路面遮罩留边。河岸沿 X 延伸 6 单位，两端土坡截面一致，四块岸石错落分布。埋地底面省略。按面角法线、高度及固定种子的边缘色差写 COLOR_0，导出时转 Y 向上。
+
+3. Blender 4.5.0 导出成功。生成脚本把索引 JSON 嵌入 loader.js.in，输出 dist/blender-assets.js。index.html 在 app.js 前仅新增一行经典脚本，注册 globalThis.BlenderAssets。原始数组冻结，按需校验和展开，不依赖 Blender 运行时。
+
+4. 新增 tests/blender-assets.test.mjs。npm run check 通过，node --test tests/blender-assets.test.mjs 通过 4/4。覆盖坏数据拒绝、与 Geo.tri 输出逐值对齐、实物面数与绕序、独立缓冲及预算。全量留 CI，未接线或实机验画。
+
+### 复现与交付
+
+在仓库根目录执行
+
+```sh
+npm run build:blender
+npm run check
+node --test tests/blender-assets.test.mjs
+```
+
+脚本通过 bpy 建网格，按 loop 三角化结果提取 positions/normals/colors/indices，按位置、法线、RGB 组合去重。索引 JSON 为 21,576 字节，含加载器的 JS 共 24,021 字节（未压缩）。选择 JSON 是因为这里仅有两件静态网格，浏览器直接解析字面量，加载时按属性和索引线性校验、展开，无需额外请求或解析 glTF 的节点、accessor、bufferView。GLB 的二进制数组适合大批量资产，内联为 Base64 会增加约三分之一编码体积并需解码。本次未实测 GLB 对照。单文件合并时需让 scripts/build-single.mjs 也用函数替换新标签，将 JS 原文内联在 app 模块之前，当前打包器会保留外链。
+
+| 模块 | Blender 点 | 导出顶点 | 展开顶点 | 三角面 | 单份缓冲字节 |
+|---|---:|---:|---:|---:|---:|
+| laneSteps | 66 | 156 | 270 | 90 | 15,120 |
+| riverBank | 59 | 172 | 228 | 76 | 12,768 |
+
+### 合并轮接线
+
+在 dist/render3d.js 的 _buildScenery() 中、bake(chunks) 前加载。单行调用示例为 `const steps = globalThis.BlenderAssets.load('laneSteps');`，河岸用 riverBank。每种只展开一次。返回值可直接传给 mesh(this.gl, steps)。若单独上传，需另计各实例面数。推荐沿用 chunk(chunks,x,z)，将每 42 个浮点拆成三个顶点，以 Geo.at(变换矩阵).tri(...) 依次传三位置、三法线、三颜色，结束后 at(null) 并 grow 更新范围，沿用原有裁剪和计面。顶点依次为位置 3、法线 3、RGB 3、发光 0、材质 0、队伍权重 0、轮廓 1、AO 1。局部 Y 向上，石阶朝 -Z 升高，河岸沿 X，+Z 临水。合并时复核脚底与最高 0.17 的阶面、河岸与路口遮挡。
+
+当前只加载脚本，新增绘制面数为 0。按简报约 89,049 面估算，三路各一组、两岸各三段共增加 3×90 + 6×76 = 726 面，约 89,775 面，余 225 面。若三路两端都铺且保留六段河岸，将达 90,045 面。合并 r82 后须按实际基线重算，优先替换现有场景件。
+
+### 结论
+
+建议保留为可选离线工具。错缝、缺角、明暗磨边和湿土到草地的过渡可复用，运行时无需纹理或新依赖。预算只够局部点缀，硬边会增加导出顶点，维护还需固定 Blender 版本并同步加载器模板与 Geo 布局。视觉收益待接线后同机位对比。下一批优先试野区营地石圈、树根与岩壁，再试野怪背甲和角、英雄肩甲和头饰。涉及骨骼和蒙皮时再评估 glTF。
+
+## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
 
 1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
@@ -686,5 +724,24 @@ DONE
 3. GAP-019 据 @1934233，荆轲出刀复用不可选中截止时间，保留更长的已有保护，沿用双方存活检查与出刀时已损生命计算。GAP-025 据 @1927470，程咬金缴械复用旋转截止时间，普攻门禁按模拟时间容差到期。
 4. 扩展 tests/skill-timing.test.mjs，覆盖四项精确时点、空中位置、牵引和临出刀死亡。首次 npm run check 通过，单文件 7/8，荆轲 0.35 秒出刀当帧仍不可选中，定位到倒计时浮点残余。
 5. 将免伤倒计时小于 1e-8 秒的残余归零，验证荆轲出刀当帧恢复可选中。复跑 npm run check 通过，node --test tests/skill-timing.test.mjs 8/8 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
+## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
+
+已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
+
+- [x] 四视角。Blender 4.5.0 后台 Cycles，固定正交机位、面光源和环境光，960×540。两件均输出 hero、front、side、top PNG，预览材质读取 COLOR_0。
+- [x] 脚本生成 [石阶清单](assets/preview/laneSteps/manifest.json) 和 [河岸清单](assets/preview/riverBank/manifest.json)。各 1 个网格对象、1 个预览材质，有顶点色，缺失外部文件和 NaN 均为 0。运行时 XYZ 尺寸分别为 7.7 × 0.215 × 2.56 和 6 × 0.6606 × 2.35。
+- [x] 接线与实机。r82 石路与水边由地表遮罩和着色器绘制，选点没有可直接替换的同类网格。_buildScenery 在 bake 前每件展开一次，经 Geo.tri 写入静态分块并扩展裁剪范围。三路各一组，沿河镜像两排各三段。保留地表、碰撞及寻路。单页构建以函数替换在模块前内联资产，grep 确认 17 处字面量 `$$` 保留。esbuild 提示 dist/hud.css 第 802 行媒体查询缺少右花括号，已确认与 main 一致，本路未修改。
+- [x] 实例面数。Chromium WebGL2 的 renderer.triangles 按 chunks 与 tufts 的 geo.count / 3 累计。基线 89,049，石阶 3 × 90 = 270，河岸 6 × 76 = 456，总增量 726。接线后两个机位均为 89,775 / 90,000，余 225。生成脚本保存此次实测基线，按网格索引和实例数计算清单总量。地图变化后需重测基线。
+- [x] 重建用 npm run build:blender，读取 BLENDER_BIN，默认从 PATH 调用 blender。npm run check 通过，npm run check:blender 单跑 tests/blender-assets.test.mjs，5/5 通过。验证无需 Blender，覆盖结构、清单、面数、预览头和体积。资产 JS 为 24,021 字节，本轮以 25 KiB 作体积回归上限。全量留 PR CI。
+- [x] 出处。参考简报所指原版战场的三路石板路与斜向河道岸线。原版不在本机，本轮简报未列这两件的原版字符偏移。用 grep 核对本地 sim.js 的 MAP、render3d.js 的 maskCanvases 与 RIVER、glkit.js 的 GROUND_FS。错缝缺角、石块轮廓、土坡截面和磨损色均为 bpy 程序化原创，无第三方素材。
+
+### 同机位实机对比
+
+Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera。两组分别在同一坐标拍摄，页面无报错。
+
+| 机位 | 接入前 | 接入后 |
+|---|---|---|
+| 中路 (−5, 4) | [石板路](docs/shots/r84-mid-before.png) | [横向石阶](docs/shots/r84-mid-after.png) |
+| 河道 (−11, −11) | [水线](docs/shots/r84-bank-before.png) | [岸石与土坡](docs/shots/r84-bank-after.png) |
 
 DONE

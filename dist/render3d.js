@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
-import { campTerrain, Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -2308,6 +2308,36 @@ export class Renderer3D extends GLBase {
       for (let i=0;i<4;i++) {
         const angle=i*TAU/4+.38, x=c.x+Math.cos(angle)*c.radius*1.08, z=c.y+Math.sin(angle)*c.radius*1.08;
         const block=chunk(chunks,x,z); block.geo.color('#736757').cyl(.24,.17,.22,5,x,0,z); grow(block,x,z,.3);
+      }
+    }
+    // Bake the vertex-coloured pieces into the same culling cells as the terrain props.
+    if (globalThis.BlenderAssets) {
+      const steps = globalThis.BlenderAssets.load('laneSteps');
+      const bank = globalThis.BlenderAssets.load('riverBank');
+      const place = (data, x, z, yaw, radius) => {
+        const cell = chunk(chunks, x, z);
+        const geo = cell.geo.resetStyle().at(M.trs(x, 0, z, yaw));
+        const triple = i => data.subarray(i, i + 3);
+        for (let i = 0; i < data.length; i += 3 * VERTEX_STRIDE) {
+          const j = i + VERTEX_STRIDE, k = j + VERTEX_STRIDE;
+          geo.tri(triple(i), triple(j), triple(k),
+            triple(i + 3), triple(j + 3), triple(k + 3),
+            triple(i + 6), triple(j + 6), triple(k + 6));
+        }
+        geo.at(null);
+        grow(cell, x, z, radius);
+      };
+      place(steps, MAP.lanes.top[0].x, -35, 0, 4.1);
+      place(steps, -5, 5, -Math.PI / 4, 4.1);
+      place(steps, 35, MAP.lanes.bot[0].y, -Math.PI / 2, 4.1);
+      // Mirror two 18-unit runs along the diagonal. Local +Z faces the water.
+      const shore = MAP.riverWidth * .86 / 2;
+      for (const side of [-1, 1]) {
+        for (const along of [9, 15, 21]) {
+          const x = side * (shore - along) * Math.SQRT1_2;
+          const z = side * (-shore - along) * Math.SQRT1_2;
+          place(bank, x, z, side > 0 ? -Math.PI / 4 : 3 * Math.PI / 4, 3.3);
+        }
       }
     }
     const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));

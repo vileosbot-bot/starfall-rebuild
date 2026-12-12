@@ -1,0 +1,22 @@
+{
+  "name": "laneSteps",
+  "objects": 1,
+  "triangles": 90,
+  "materials": 1,
+  "dimensionsXYZ": [
+    7.7,
+    0.215,
+    2.56
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 3,
+  "instanceTriangles": 270,
+  "scenery": {
+    "baseline": 89049,
+    "added": 726,
+    "total": 89775,
+    "budget": 90000
+  }
+}
