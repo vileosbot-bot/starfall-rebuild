@@ -64,7 +64,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const cam = await page.evaluate(() => { const r = window.__starfall.renderer, w = window.__starfall.world, p = w.player, a = r.worldToScreen(p.x, p.y), b = r.worldToScreen(p.x + 1, p.y), c = r.worldToScreen(p.x, p.y - 1), d = r.worldToScreen(p.x, p.y - 6), e = r.worldToScreen(p.x + 1, p.y - 6);
       return { kind: document.querySelector('#battle').dataset.renderer, is3D: !!r.is3D, pitch: r.pitchDegrees, hero: r.heroScreenFraction(), back: r.screenToWorld(a.x, a.y), p: { x: p.x, y: p.y }, a, unitNear: b.x - a.x, unitFar: e.x - d.x, up: a.y - c.y, h: innerHeight, w: innerWidth, tris: r.triangles }; });
     assert.equal(cam.kind, 'webgl2'); assert.equal(cam.is3D, true);
-    assert.ok(Math.abs(cam.pitch - 45) < .01, `camera elevation is 45 degrees (${cam.pitch})`);
+    assert.ok(Math.abs(cam.pitch - 46) < .01, `camera elevation is 46 degrees (${cam.pitch})`);
     assert.ok(Math.abs(cam.hero - 1 / 10) < .01, `hero covers 1/10 of the viewport height (${cam.hero})`);
     assert.ok(Math.abs(cam.a.x - cam.w / 2) < 3 && Math.abs(cam.a.y - cam.h / 2) < cam.h * .12, 'camera follows the hero');
     // 1/10 camera (approved 2026-11-22): pulling the camera back weakens perspective

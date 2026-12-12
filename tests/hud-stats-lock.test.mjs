@@ -93,11 +93,11 @@ test('多指操作和阵亡保留摇杆，进入暂停、终局或离场时各�
     pointerId, clientX:84, clientY:50
   }));
   const world = {player:{alive:true}, paused:false};
-  let resets = 0;
+  let resets = 0, followCalls = 0;
   const ctx = {
     world, screen:'battle', hudState, battle:{classList}, pressed:new Set(),
     joystick:{reset(){ resets++; joystick.reset(); }},
-    syncAimCancel(){}, skillPresses:[], panPointer:null
+    syncAimCancel(){}, skillPresses:[], peek:{pointerId:6}, followHero(){ followCalls++; }
   };
   runInNewContext(app.slice(app.indexOf('function battleState('), app.indexOf('function changeScreen(')), ctx);
   const sync = ctx.syncBattleState;
@@ -119,6 +119,7 @@ test('多指操作和阵亡保留摇杆，进入暂停、终局或离场时各�
   sync(); sync();
   assert.equal(joystick.pointerId, null);
   assert.equal(resets, 1);
+  assert.equal(followCalls, 1);
   world.paused = false;
   world.player.alive = true;
   sync();

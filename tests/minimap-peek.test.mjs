@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { Renderer } from '../dist/render.js';
-import { miniToMap } from '../dist/minimap.js';
+import { miniToMap, createMinimapPeek } from '../dist/minimap.js';
+import { minimapMoveCommand, pointerPan } from '../dist/controls.js';
 import { createJoystick } from '../dist/touch.js';
 
 // Run the app's input handlers without booting the menu, audio or animation loop.
@@ -15,7 +16,7 @@ function section(start, end) {
 }
 const handlers = [
   section('function issueAt(', 'function moveVector('),
-  section('function bindCanvas(', 'bindCanvas(canvas);'),
+  section('let pointerY=', 'bindCanvas(canvas);'),
   'bindCanvas(canvas);',
   section('function followHero(', 'function setKillBannerVisible('),
   section("window.addEventListener('keydown',e=>{", "window.addEventListener('keyup'"),
@@ -39,12 +40,12 @@ function setup() {
   const map = element(), stick = element(), button = element(), canvas = element(), window = element();
   const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-follow': button };
   const renderer = Object.assign(Object.create(Renderer.prototype), {
-    camera: {}, bound: 57.5, screenToWorld: (x, y) => ({ x, y }),
+    camera: {x:0,y:0}, bound: 57.5, screenToWorld: (x, y) => ({ x, y }),
   });
   const moves = [];
   const state = {
-    window, canvas, renderer, $: id => elements[id], createJoystick, miniToMap,
-    world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), panPointer: null,
+    window, canvas, renderer, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
+    world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), peek: createMinimapPeek(renderer),
     battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
     command(cmd) { moves.push(cmd.type); return { ok: true }; }, showMoveRipple() {},
@@ -77,7 +78,7 @@ test('moving the hero preserves a held minimap view', () => {
 
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   test(type + ' ends even a short peek only for its owning pointer', () => {
-    const { map, renderer } = setup();
+    const { map, renderer, state } = setup();
     map.fire(type, 2);
     assert.ok(renderer.manualTime > 0);
     map.fire(type);
@@ -85,6 +86,7 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     map.fire('pointerdown', 3);
     map.fire('lostpointercapture', 1);
     map.fire('pointermove', 3, { clientX: 25 });
+    state.peek.step(.1);
     assert.ok(renderer.camera.x < 0 && renderer.manualTime > 0);
   });
 }
@@ -97,4 +99,67 @@ test('explicit follow cancels the gesture even before release', () => {
     map.fire('pointermove');
     assert.equal(renderer.manualTime, 0, via);
   }
+});
+
+test('the app steps peek before drawing and forwards world markers', () => {
+  assert.match(app, /peek\s*\?\?=createMinimapPeek\(renderer\)/);
+  assert.match(app, /drawMinimap\(minimap,world,renderer,\{now:world.time,ping:world.ping,alerts:world.alerts\}\)/);
+  const { state, renderer } = setup();
+  const frame = section('if(!modalType||renderTime>.1)', 'if(moveRipples.size)');
+  const draws = [];
+  renderer.draw = (_, options) => draws.push([renderer.camera.x, options.dt]);
+  Object.assign(state, { frozen:true, renderTime:.1, aim:null, settings:{}, alpha:1 });
+  runInNewContext(frame, state);
+  state.frozen = false;
+  state.renderTime = .1;
+  runInNewContext(frame, state);
+  assert.deepEqual(draws[0], [0, 0]);
+  assert.ok(Math.abs(draws[1][0] - miniToMap(75,50,100).x * (1-Math.exp(-1.4))) < 1e-9);
+  assert.equal(draws[1][1], .1);
+});
+
+test('right click moves quietly without capturing the map or stealing a peek', () => {
+  assert.match(app, /minimapMoveCommand\(e,minimap.getBoundingClientRect\(\),miniToMap\)/);
+  const { state, map, renderer } = setup();
+  const calls = [], ripples = [];
+  state.command = (cmd, options) => { calls.push([cmd, options.quiet]); return {ok:calls.length===1}; };
+  state.showMoveRipple = cmd => ripples.push(cmd);
+  map.setPointerCapture = () => assert.fail('right click captured');
+  map.getBoundingClientRect = () => ({left:10,top:20,width:200,height:100});
+  const click = () => map.fire('pointerdown', 2, {button:2,pointerType:'mouse',clientX:160,clientY:45});
+  click();
+  assert.equal(state.peek.pointerId, 1);
+  map.fire('pointerup');
+  click();
+  assert.deepEqual(calls, [[{type:'move', ...miniToMap(75,25,100)}, true]]);
+  assert.deepEqual(ripples, [calls[0][0]]);
+  click();
+  assert.equal(ripples.length, 1);
+  state.battleState = () => ({inputBlocked:true});
+  click();
+  assert.equal(calls.length, 2);
+  assert.equal(state.peek.pointerId, null);
+  assert.equal(renderer.manualTime, 0);
+  let prevented = false;
+  map.fire('contextmenu', 2, {preventDefault(){prevented=true;}});
+  assert.ok(prevented);
+});
+
+test('mouse pan uses viewport-local CSS pixels and yields to reach and touch', () => {
+  assert.match(app, /pointerPan\(pointerY,pointerHeight,/);
+  const { state, renderer, canvas, map } = setup();
+  map.fire('pointerup');
+  const frame = section('if(!modalType||renderTime>.1)', 'if(moveRipples.size)');
+  const offsets = [];
+  renderer.draw = (_, options) => offsets.push(options.panY);
+  Object.assign(state, {frozen:false, renderTime:.1, aim:null, settings:{}, alpha:1});
+  canvas.getBoundingClientRect = () => ({left:30,top:40,width:300,height:200});
+  canvas.fire('pointermove', 2, {pointerType:'mouse',clientY:90});
+  runInNewContext(frame, state);
+  state.aim = {castType:'position'};
+  runInNewContext(frame, state);
+  state.aim = null;
+  canvas.fire('pointerdown', 3);
+  runInNewContext(frame, state);
+  assert.deepEqual(offsets, [-.5, 0, 0]);
 });

@@ -105,3 +105,21 @@ test('long forward aim keeps the hero inside the near edge on a tablet', () => {
   assert.ok(r.reachZ < 0);
   assert.ok(r.project(hero.x, 0, hero.y + player.radius).y <= r.height + .001);
 });
+
+test('draw follows and snaps to the same pan target while manual peek takes priority', () => {
+  assert.match(Renderer3D.prototype.draw.toString(), /pPos\.y \+ \(options\.panY/);
+  const r = camera(), world = {player:hero};
+  const stop = new Error('stop after camera update');
+  Object.assign(r, {fxWorld:world, hasCamera:true, _rimFlash:{blue:0,red:0}, _rewardFloats:[],
+    _renderPos:p=>p, _updateCamera(){throw stop;}});
+  const frame = () => assert.throws(() => r.draw(world, {dt:.1, panY:-.75}), e=>e===stop);
+  frame();
+  close(r.camera.y, hero.y - .75*(1-Math.exp(-.9)));
+  r.camera.y = 42;
+  r.manualTime = Infinity;
+  frame();
+  close(r.camera.y, 42);
+  r.follow();
+  frame();
+  close(r.camera.y, hero.y - .75);
+});

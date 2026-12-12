@@ -1586,8 +1586,13 @@ export function environmentQuality(quality) {
 // Bake just the new tree into the same channel used by addGrassTuft.
 // Height is relative to the planting surface, including raised walls.
 export function addWindTree(geo, x, y, z, size, random) {
-  const start = geo.n, wind = .75 * size;
+  const start = geo.n;
   addTree(geo, x, y, z, size, random);
+  applyTreeWind(geo, start, y, size);
+}
+
+function applyTreeWind(geo, start, y, size) {
+  const wind = .75 * size;
   for (let i = start; i < geo.n; i += VERTEX_STRIDE) {
     const windByHeight = smooth(.95, 3, (geo.buf[i + 1] - y) / size);
     if (windByHeight > 0) geo.buf[i + 9] = 2 + wind * windByHeight;
@@ -2322,8 +2327,42 @@ export class Renderer3D extends GLBase {
     const open = (x, z, pad = 0) => Math.abs(x) < this.bound - 1 && Math.abs(z) < this.bound - 1 && !lanes.some(l => polyDist(x, z, l) < 5.2 + pad) && polyDist(x, z, RIVER) > 5.6 + pad &&
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
+    const assets = globalThis.BlenderAssets;
+    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree');
+    function bakePiece(geo, data, transform, brightness = 1) {
+      geo.resetStyle().at(transform);
+      const triple = i => data.subarray(i, i + 3);
+      const color = i => [data[i+6] * brightness, data[i+7] * brightness, data[i+8] * brightness];
+      for (let i = 0; i < data.length; i += 3 * VERTEX_STRIDE) {
+        const j = i + VERTEX_STRIDE, k = j + VERTEX_STRIDE;
+        geo.tri(triple(i), triple(j), triple(k),
+          triple(i + 3), triple(j + 3), triple(k + 3), color(i), color(j), color(k));
+      }
+      geo.at(null);
+    }
     const trees = [];
-    const plantTree = (geo,x,y,z,size) => { trees.push([x,z,size]); addWindTree(geo,x,y,z,size,r); };
+    function plantTree(geo, x, y, z, size) {
+      trees.push([x, z, size]);
+      if (!jungleTree || y === 0) return addWindTree(geo, x, y, z, size, r);
+      const light = r(), yaw = r(), species = r();
+      if (species < .20) {
+        const rolls = [light, yaw, species];
+        return addWindTree(geo, x, y, z, size, () => rolls.shift());
+      }
+      const start = geo.n;
+      bakePiece(geo, jungleTree, M.trs(x, y, z, yaw * TAU, size), .9 + light * .22);
+      applyTreeWind(geo, start, y, size);
+    }
+    function plantGrass(geo, x, y, z, size) {
+      if (!grassWall) return addGrassTuft(geo, x, y, z, size, r);
+      // Keep the original blade count and three draws per blade for later placements.
+      const blades = 5 + Math.floor(r() * 2), yaw = r() * TAU;
+      for (let i = 1; i < 3 * blades; i++) r();
+      const start = geo.n;
+      bakePiece(geo, grassWall, M.trs(x, y, z, yaw, size));
+      for (let i = start; i < geo.n; i += VERTEX_STRIDE)
+        geo.buf[i + 9] = 2 + clamp(geo.buf[i + 1] - y, 0, 1.2);
+    }
     // stone walls with trees and rocks planted on top (their footprint is impassable in the sim)
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
@@ -2351,12 +2390,18 @@ export class Renderer3D extends GLBase {
     // jungle dressing: rocks, red mushrooms, loose trees in open pockets
     for (let i = 0; i < 2600; i++) {
       const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()), k = r(); if (!open(x, z, .2)) continue; const c = chunk(chunks, x, z); grow(c, x, z, 1.5);
-      if (k < .2) addRock(c.geo, x, 0, z, .45 + r() * .7, r); else if (k < .42) addMushroom(c.geo, x, 0, z, .9 + r() * .9, r);
+      if (k < .2) {
+        const size = .45 + r() * .7;
+        if (jungleRock) {
+          const light = .8 + r() * .35, yaw = r() * TAU, tilt = (r() - .5) * .5;
+          bakePiece(c.geo, jungleRock, M.chain(M.trs(x, 0, z, yaw, size), M.rotZ(tilt)), light);
+        } else addRock(c.geo, x, 0, z, size, r);
+      } else if (k < .42) addMushroom(c.geo, x, 0, z, .9 + r() * .9, r);
     }
     // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts
     for (const b of bushes) {
       const xs = b.map(p => p.x), zs = b.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); addGrassTuft(c.geo, px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
+      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); plantGrass(c.geo, px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
     }
     for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(c.geo, x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
     // river: lily pads
@@ -2371,20 +2416,12 @@ export class Renderer3D extends GLBase {
       }
     }
     // Bake the vertex-coloured pieces into the same culling cells as the terrain props.
-    if (globalThis.BlenderAssets) {
-      const steps = globalThis.BlenderAssets.load('laneSteps');
-      const bank = globalThis.BlenderAssets.load('riverBank');
+    if (assets) {
+      const steps = assets.load('laneSteps');
+      const bank = assets.load('riverBank');
       const place = (data, x, z, yaw, radius) => {
         const cell = chunk(chunks, x, z);
-        const geo = cell.geo.resetStyle().at(M.trs(x, 0, z, yaw));
-        const triple = i => data.subarray(i, i + 3);
-        for (let i = 0; i < data.length; i += 3 * VERTEX_STRIDE) {
-          const j = i + VERTEX_STRIDE, k = j + VERTEX_STRIDE;
-          geo.tri(triple(i), triple(j), triple(k),
-            triple(i + 3), triple(j + 3), triple(k + 3),
-            triple(i + 6), triple(j + 6), triple(k + 6));
-        }
-        geo.at(null);
+        bakePiece(cell.geo, data, M.trs(x, 0, z, yaw));
         grow(cell, x, z, radius);
       };
       place(steps, MAP.lanes.top[0].x, -35, 0, 4.1);
@@ -2659,8 +2696,9 @@ export class Renderer3D extends GLBase {
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
     else if (pPos) {
-      const dx = pPos.x - this.camera.x, dy = pPos.y - this.camera.y;
-      if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = pPos.y; }
+      const targetY = pPos.y + (options.panY ?? 0);
+      const dx = pPos.x - this.camera.x, dy = targetY - this.camera.y;
+      if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = targetY; }
       else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }
     }
     this._stepReach(aim, p, pPos, world.entities, dt);

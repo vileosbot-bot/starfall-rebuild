@@ -2,10 +2,10 @@ import { HEROES, ITEMS, MAP, World } from './sim.js';
 import { canFullscreen, enterLandscape } from './display.js';
 import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
-import { drawMinimap, miniToMap } from './minimap.js';
+import { drawMinimap, miniToMap, createMinimapPeek } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
-import { pickEntityAt, nearestAimTarget } from './controls.js';
+import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
@@ -59,7 +59,7 @@ let guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
-let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, frozen=false;
+let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -124,7 +124,7 @@ function syncBattleState(){
       const id=press.pointerId;
       if(id!==null&&btn.hasPointerCapture(id))btn.releasePointerCapture(id);
     }
-    if(panPointer!==null)followHero();
+    if(peek?.pointerId!=null)followHero();
     if(world)world.input={x:0,y:0};
   }
   battle.classList.toggle('is-over',isOver);
@@ -224,7 +224,9 @@ async function startMatch(options={}){
     if(options.heroId)selectedHero=options.heroId;
     world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
     world.command({type:'autoBuy',enabled:settings.autoBuy});
-    renderer??=makeRenderer();renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    renderer??=makeRenderer();
+    peek??=createMinimapPeek(renderer);
+    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;resetTutorial();
     for(const ripple of moveRipples.keys())ripple.remove();
     moveRipples.clear();
@@ -344,10 +346,16 @@ function flashTarget(){
   return {x:p.x+Math.cos(p.facing||0)*6,y:p.y+Math.sin(p.facing||0)*6};
 }
 function useFlash(){if(world)command({type:'flash',...flashTarget()});}
+let pointerY=0, pointerHeight=0;
 function bindCanvas(el){
+  function localPoint(e){
+    const rect=el.getBoundingClientRect(), x=e.clientX-rect.left, y=e.clientY-rect.top;
+    if(e.pointerType==='mouse'){pointerY=y;pointerHeight=rect.height;}
+    return {x,y};
+  }
   el.addEventListener('contextmenu',e=>e.preventDefault());
-  el.addEventListener('pointermove',e=>{if(!renderer||e.pointerType!=='mouse')return;const r=el.getBoundingClientRect();pointer=renderer.screenToWorld(e.clientX-r.left,e.clientY-r.top);pointerSeen=true;lastPointerType='mouse';});
-  el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const r=el.getBoundingClientRect();issueAt(e.clientX-r.left,e.clientY-r.top,e.button===2?'right':'left',e.pointerType!=='mouse');});
+  el.addEventListener('pointermove',e=>{if(!renderer||e.pointerType!=='mouse')return;const {x,y}=localPoint(e);pointer=renderer.screenToWorld(x,y);pointerSeen=true;lastPointerType='mouse';});
+  el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const {x,y}=localPoint(e);issueAt(x,y,e.button===2?'right':'left',e.pointerType!=='mouse');});
 }
 bindCanvas(canvas);
 // Every control below owns its own pointerId (see touch.js), so they work simultaneously.
@@ -367,28 +375,31 @@ bindPress($('#flash'),{down:()=>{audio.unlock();useFlash();},key:useFlash});
 bindPress($('#heal'),{down:()=>{audio.unlock();command({type:'heal'});},key:()=>command({type:'heal'})});
 bindPress($('#recall'),{down:()=>{audio.unlock();command({type:'recall'});},key:()=>command({type:'recall'})});
 function followHero(){
-  panPointer=null;
-  renderer?.follow();
+  if(!peek?.cancel())renderer?.follow();
 }
 $('#camera-follow').addEventListener('click',()=>{followHero();canvas.focus({preventScroll:true});});
 joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
-function panMinimap(e){
-  if(!world||!renderer)return;
-  const rect=e.currentTarget.getBoundingClientRect(),m=miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);
-  renderer.panTo(m.x,m.y);
-  // panTo starts a 3.5 s countdown. A stationary pointer must hold the view until release.
-  renderer.manualTime=Infinity;
-}
 const minimap=$('#minimap');
+function minimapPoint(e){
+  const rect=minimap.getBoundingClientRect();
+  return miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);
+}
+minimap.addEventListener('contextmenu',e=>e.preventDefault());
 minimap.addEventListener('pointerdown',e=>{
-  if(panPointer!==null)return;
+  if(!world||!peek||peek.pointerId!==null)return;
   e.preventDefault();
-  panPointer=e.pointerId;
+  if(e.button===2){
+    const cmd=minimapMoveCommand(e,minimap.getBoundingClientRect(),miniToMap);
+    if(cmd&&!modalType&&!battleState().inputBlocked&&command(cmd,{quiet:true}).ok)showMoveRipple(cmd);
+    return;
+  }
+  if(!peek.begin(e.pointerId,minimapPoint(e)))return;
   try{minimap.setPointerCapture(e.pointerId);}catch{}
-  panMinimap(e);
 });
-minimap.addEventListener('pointermove',e=>{if(e.pointerId===panPointer)panMinimap(e);});
-function endPan(e){if(e.pointerId===panPointer)followHero();}
+minimap.addEventListener('pointermove',e=>{
+  if(e.pointerId===peek?.pointerId)peek.move(e.pointerId,minimapPoint(e));
+});
+function endPan(e){peek?.end(e.pointerId);}
 for(const type of ['pointerup','pointercancel','lostpointercapture'])minimap.addEventListener(type,endPan);
 
 function setKillBannerVisible(visible){
@@ -1320,10 +1331,18 @@ function frame(now){
       aim={slot:aimSlot,...pointer,range:sk.range,radius:sk.radius||1.4,width:sk.width||0,angle:sk.angle||0,castType:sk.castType||'position',targetId,cancel:aimCancel};
     }
     renderTime+=dt;
-    if(!modalType||renderTime>.1){renderer.draw(world,{aim,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:frozen?0:renderTime,alpha,showRanges:aimSlot!==null});renderTime=0;}
+    if(!modalType||renderTime>.1){
+      const drawTime=frozen?0:renderTime;
+      peek.step(drawTime);
+      const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
+      const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
+        ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
+      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      renderTime=0;
+    }
     if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
-    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap($('#minimap'),world,renderer);hudTime=0;}
+    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.update();requestAnimationFrame(frame);
@@ -1336,6 +1355,6 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
   hud:()=>updateHUD()
 };

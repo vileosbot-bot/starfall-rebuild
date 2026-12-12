@@ -834,3 +834,19 @@ DONE
 - GAP-306 至 309 完成。语法检查通过，定点测试合计 38/38。
 - 相对基线，新增面数及粒子上限增量均为 0。单英雄单帧环境发射最多 18 粒（6 叶 + 最多 4 次 × 3 水滴）及 4 个波纹贴花。落水 10 滴或大体型落地 8 尘，可同帧另有 6 叶。全局共用粒子池低/中/高 200/320/440，贴花池 160。玩家 12 刻度以 0.9 rad/s 旋转。
 DONE
+
+## r97 合批接线（starfall-polish-r97-handover-20261212-2305）
+
+- 2026-12-12 23:05:05 CST 已接手并通读简报。按禁用 Git 要求从本地文件读取接线说明。
+
+## r97 合批接线 · starfall-polish-r97-wiring-20261212-01
+1. 按 23:02 补充要求，仅将 tests/visual.test.mjs 相机仰角断言与提示从 45° 改为 r89 的 46°，容差仍为 .01。未跑视觉、未生成基线，交经理处理。
+- 23:05:35 已核对三个相邻本地工作区的报告及当前接口。原有小地图测试假定按下立即跳转，需改为验证按帧逼近。
+2. r88 已接入墙顶阔叶、野区石和草丛内草，保留针叶随机回放、树影坐标、边界和散草、风动与无资产回退。tests/blender-assets.test.mjs 7/7，通过真实 _buildScenery 和模拟 GL 上传实测 this.triangles = 81732/90000，相比 89775 减少 8043，余 8268；无资产 89049。两次树影记录一致，草减少 475 面。首轮测试发现草根最低 -0.0274，测试按要求补上高度下限 0 后逐顶点通过。
+3. r92 已接 createMinimapPeek，所属指针按下、移动、释放与失捕获走控制器，锁定、离场、C 键和跟随按钮取消窥视。绘制前按秒 step，冻结传 0。常规与 advance 的小地图第四参转发 world.time/ping/alerts，未新增标记生产。minimap-peek 6/6（含冻结及 0.1 秒插值），hud-stats-lock 5/5（含锁定取消）。
+4. r93 已接鼠标局部 y/height，取 pointerPan 默认幅度上限 1 世界单位，落点偏移、技能拖动和触控时为 0。非手动跟随及超过 45 的回位均取同一 targetY。小地图空闲右键走 minimapMoveCommand，非阻塞时静默移动，成功才显示波纹，阻止 contextmenu。minimap-peek 8/8、camera-align 7/7，含源码接入、CSS 坐标、右键拒绝和镜头数值。
+5. 最终验收：npm run check 通过。逐文件 node --test：blender-assets 7、env-fx 26、minimap-peek 8、minimap-system 6、minimap-markers 14、hud-stats-lock 5、camera-align 7、controls-align 7、controls 4。合计 84 通过，0 失败，0 跳过。
+
+汇总：dist/render3d.js、dist/app.js 接通 r88 场景（实测 81732/90000）、r92 窥视及标记转发、r93 鼠标镜头与小地图右键。扩展 tests/{blender-assets,minimap-peek,hud-stats-lock,camera-align}.test.mjs。tests/visual.test.mjs 仅修正仰角断言到 46°。更新 REPORT.md、HANDOVER.md。未运行全量、character 全套或视觉，未修改基线，待经理重建基线并由 CI 验证。未提交或推送。
+
+DONE

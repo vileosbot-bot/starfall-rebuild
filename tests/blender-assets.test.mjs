@@ -138,3 +138,43 @@ test('fixed seeds reproduce the reference geometry, normals, colors and indices'
     jungleTree: '9c02e1a95c26c572272b6192df587c7172357a3ca00b887b9df993ec4c0f235d',
   });
 });
+
+import { Renderer3D } from '../dist/render3d.js';
+import { MAP } from '../dist/sim.js';
+
+test('scenery bakes the three replacements without moving trees or loose grass', () => {
+  const source = Renderer3D.prototype._buildScenery.toString();
+  for (const [name] of replacements) assert.ok(source.includes(`load('${name}')`));
+  function build() {
+    const uploads = [];
+    const gl = {
+      createVertexArray(){}, createBuffer(){}, bindVertexArray(){}, bindBuffer(){},
+      enableVertexAttribArray(){}, vertexAttribPointer(){},
+      bufferData(_, data) { uploads.push(data); },
+    };
+    const renderer = { gl, bound: Number(MAP.bound) };
+    const trees = Renderer3D.prototype._buildScenery.call(renderer);
+    const grass = uploads.slice(renderer.chunks.length, -1);
+    return { trees, grass, triangles: renderer.triangles };
+  }
+  const baked = build(), assets = globalThis.BlenderAssets;
+  let fallback;
+  try {
+    delete globalThis.BlenderAssets;
+    fallback = build();
+  } finally { globalThis.BlenderAssets = assets; }
+  assert.equal(fallback.triangles, 89049);
+  assert.equal(baked.triangles, 81732);
+  assert.deepEqual(baked.trees, fallback.trees);
+  const count = buffers => buffers.reduce((n, data) => n + data.length / VERTEX_STRIDE / 3, 0);
+  assert.equal(count(fallback.grass) - count(baked.grass), 475);
+  let moving = 0;
+  for (const data of baked.grass) {
+    for (let i = 0; i < data.length; i += VERTEX_STRIDE) {
+      assert.ok(Math.abs(data[i+9] - (2 + Math.max(0, Math.min(1.2, data[i+1])))) < 1e-5);
+      if (data[i+9] > 2) moving++;
+    }
+  }
+  assert.ok(moving > 0);
+  console.log('Renderer3D.this.triangles', baked.triangles);
+});
