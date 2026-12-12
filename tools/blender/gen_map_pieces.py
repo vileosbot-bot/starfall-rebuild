@@ -104,9 +104,76 @@ def bank():
     return piece
 
 
+def preview(name, assets):
+    scene = bpy.context.scene
+    obj = bpy.data.objects[name]
+    for other in scene.objects:
+        other.hide_render = other != obj
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    attr = nodes.new("ShaderNodeVertexColor")
+    attr.layer_name = "COLOR_0"
+    shader = nodes.get("Principled BSDF")
+    shader.inputs["Roughness"].default_value = .88
+    mat.node_tree.links.new(attr.outputs["Color"], shader.inputs["Base Color"])
+    obj.data.materials.append(mat)
+
+    dest = HERE.parents[1] / "assets/preview" / name
+    dest.mkdir(parents=True, exist_ok=True)
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 12
+    scene.cycles.use_denoising = True
+    scene.render.resolution_x, scene.render.resolution_y = 960, 540
+    scene.render.resolution_percentage = 100
+    scene.world.use_nodes = True
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value = (.14, .18, .23, 1)
+    light = bpy.data.lights.new(name, "AREA")
+    light.energy, light.size = 1100, 6
+    lamp = bpy.data.objects.new(name + "Key", light)
+    scene.collection.objects.link(lamp)
+    lamp.location = (-3, -4, 7)
+    lamp.rotation_euler = (-lamp.location).to_track_quat('-Z', 'Y').to_euler()
+    camera = bpy.data.cameras.new(name)
+    camera.type = "ORTHO"
+    scene.camera = cam = bpy.data.objects.new(name + "Camera", camera)
+    scene.collection.objects.link(cam)
+    for view, eye, scale in [
+        ("hero", (4, -10, 7), 9.6), ("front", (0, -10, 0), 8.8),
+        ("side", (10, 0, 0), 3.5), ("top", (0, 0, 10), 8.8)
+    ]:
+        cam.location = Vector(eye) + Vector((0, 0, .12))
+        cam.rotation_euler = (-Vector(eye)).to_track_quat('-Z', 'Y').to_euler()
+        camera.ortho_scale = scale
+        scene.render.filepath = str(dest / (view + ".png"))
+        bpy.ops.render.render(write_still=True)
+
+    counts = {"laneSteps": 3, "riverBank": 6}
+    baseline = 89049  # Renderer.triangles measured on 4c8e008 before placement
+    delta = sum(counts[k] * (len(v["indices"]) // 3) for k, v in assets.items())
+    missing = [p for p in bpy.utils.blend_paths(absolute=True) if not Path(p).exists()]
+    manifest = dict(
+        name=name, objects=sum(o.type == 'MESH' and not o.hide_render for o in scene.objects),
+        triangles=len(obj.data.loop_triangles), materials=len(obj.data.materials),
+        dimensionsXYZ=[round(obj.dimensions[i], 4) for i in (0, 2, 1)],  # runtime Y-up
+        vertexColors="COLOR_0" in obj.data.color_attributes,
+        missingExternalFiles=len(missing),
+        nanCount=sum(v != v for values in assets[name].values() for v in values),
+        instances=counts[name], instanceTriangles=counts[name]*len(obj.data.loop_triangles),
+        scenery=dict(baseline=baseline, added=delta, total=baseline+delta, budget=90000))
+    if missing or manifest["nanCount"] or baseline+delta > 90000:
+        raise ValueError(manifest)
+    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False)+"\n")
+
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+scene.world = bpy.data.worlds.new("Studio")
 assets = {"laneSteps": stairs().export("laneSteps"), "riverBank": bank().export("riverBank")}
 payload = json.dumps(assets, separators=(",", ":"), allow_nan=False)
 template = (HERE / "loader.js.in").read_text(encoding="utf8")
 output = HERE.parents[1] / "dist/blender-assets.js"
 output.write_text(template.replace("__ASSETS__", payload), encoding="utf8")
 print(len(payload), "JSON bytes,", output.stat().st_size, "JS bytes")
+for name in assets:
+    preview(name, assets)

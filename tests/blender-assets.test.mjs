@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Geo, VERTEX_STRIDE } from '../dist/glkit.js';
@@ -52,4 +53,40 @@ test('generated meshes have consistent winding, counts and independent buffers',
 
 test('three stair modules and six bank sections fit the brief baseline', () => {
   assert.ok(89049 + 3*stats(pieces.laneSteps).triangles + 6*stats(pieces.riverBank).triangles <= 90000);
+});
+
+test('preview manifests agree with shipped meshes and measured scenery budget', () => {
+  let added = 0;
+  const manifests = [];
+  for (const [name, instances] of [['laneSteps', 3], ['riverBank', 6]]) {
+    const dir = new URL('../assets/preview/' + name + '/', import.meta.url);
+    const m = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+    manifests.push(m);
+    const piece = pieces[name], { triangles } = stats(piece);
+    assert.equal(m.name, name);
+    assert.equal(m.objects, 1);
+    assert.equal(m.materials, 1);
+    assert.equal(m.vertexColors, true);
+    assert.equal(m.nanCount, 0);
+    assert.equal(m.missingExternalFiles, 0);
+    assert.equal(m.triangles, triangles);
+    assert.equal(m.instances, instances);
+    assert.equal(m.instanceTriangles, triangles * instances);
+    added += m.instanceTriangles;
+    assert.deepEqual(m.dimensionsXYZ, [0, 1, 2].map(axis => {
+      const values = piece.positions.filter((_, i) => i % 3 === axis);
+      return Number((Math.max(...values) - Math.min(...values)).toFixed(4));
+    }));
+    for (const view of ['hero', 'front', 'side', 'top']) {
+      const png = readFileSync(new URL(view + '.png', dir));
+      assert.equal(png.readUInt32BE(0), 0x89504e47);
+      assert.equal(png.readUInt32BE(16), 960);
+      assert.equal(png.readUInt32BE(20), 540);
+    }
+  }
+  for (const m of manifests) {
+    assert.deepEqual(m.scenery, { baseline: 89049, added, total: 89049 + added, budget: 90000 });
+    assert.ok(m.scenery.total <= m.scenery.budget);
+  }
+  assert.ok(statSync(new URL('../dist/blender-assets.js', import.meta.url)).size <= 25 * 1024);
 });
