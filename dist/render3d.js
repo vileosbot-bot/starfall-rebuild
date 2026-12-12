@@ -2602,6 +2602,8 @@ export class Renderer3D extends GLBase {
       if (st.hidden) continue;
       const vp = e.type === 'hero' ? this.vfx.visualPos(e) : null;
       const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
+      const statuses = this.vfx.statusFx.get(e.id);
+      if (statuses) this._drawStatuses(statuses, fg, fa, vx, vy, lift, st.yaw, e);
       const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
       const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
       this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
@@ -2899,6 +2901,53 @@ export class Renderer3D extends GLBase {
     const r = Math.max(1.4, g.radius);
     this._flat(fg, g.x, g.y, r, BLOB, col(g.color, .26), 0, gy);
     this._flat(fg, g.x, g.y, r * 1.11, RING, bright, 0, gy + .01);
+  }
+  // Only called for visible units, using the same interpolated origin as their shadow.
+  _drawStatuses(statuses, fg, fa, x, z, lift, yaw, e) {
+    const gy = groundY(x, z), y = gy + lift;
+    const scale = e.type === 'hero' ? 1 : clamp((e.radius || .5) * 1.4, .55, 1.6);
+    for (const { kind, age, value } of statuses.values()) {
+      const pulse = 1 + .08 * Math.sin(age * 7);
+      if (kind === 'stun') {
+        for (let i = 0; i < 3; i++) {
+          const a = age * 4 + i * TAU / 3;
+          this._bill(fa, x + .65 * scale * Math.cos(a), y + (2.6 + .13 * Math.sin(a * 2)) * scale,
+            z + .65 * scale * Math.sin(a), .34 * scale, GLINT, [1, .78, .15, 1]);
+        }
+      } else if (kind === 'slow') {
+        this._flat(fg, x, z, 1.18 * scale, CRACKS, [.35, .72, 1, .85]);
+        this._flat(fa, x, z, 1.26 * scale, RING, [.28, .75, 1, .55 * pulse], 0, gy + .03);
+      } else if (kind === 'haste') {
+        const dx = Math.cos(yaw), dz = Math.sin(yaw);
+        for (const side of [-.48, .48]) {
+          const px = x - dz * side, pz = z + dx * side;
+          this._ribbon(fa, px, pz, px - dx * 1.55 * pulse, pz - dz * 1.55 * pulse,
+            y + .24, .12, [.32, 1, .72, .84]);
+        }
+      } else if (kind === 'recall') {
+        const r = .48 + 1.62 * clamp(value / 5, 0, 1);
+        this._flat(fa, x, z, r, LOCK_RING, [.25, .8, 1, .95], age * 1.6);
+        this._flat(fa, x, z, r, SWIRL, [.55, .9, 1, .65], -age * 2);
+        for (let i = 0; i < 2; i++) {
+          this._quad3d(fa, x, gy + 2.5, z, i ? r : 0, 0, i ? 0 : r, 0, 2.5, 0,
+            BLOB, [.18, .68, 1, .42 * pulse]);
+        }
+      } else if (kind === 'restore') {
+        for (let i = 0; i < 3; i++) {
+          const t = (age + i / 3) % 1, a = age * 2 + i * TAU / 3;
+          this._bill(fa, x + .78 * Math.cos(a), y + .2 + t * 2, z + .78 * Math.sin(a),
+            .32, GLINT, [.22, 1, .42, Math.sin(t * Math.PI)]);
+        }
+      } else if (kind === 'tower_focus') {
+        for (let i = 0; i < value; i++) {
+          this._bill(fa, x + (i - (value - 1) / 2) * .34, y + 3.15, z, .2 * pulse, SPARK, [1, .22, .06, 1]);
+        }
+      } else if (kind === 'untargetable') {
+        this._flat(fa, x, z, 1.1 * pulse, SWIRL, [.7, .42, 1, .68], -age * 6, y + .16);
+      } else if (kind === 'unstoppable') {
+        this._flat(fa, x, z, 1.28, SHIELD_MARK, [1, .68, .18, .85], yaw, y + .12);
+      }
+    }
   }
   _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null) {
     let decalVis = 1;
