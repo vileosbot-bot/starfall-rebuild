@@ -618,5 +618,13 @@ DONE
 - GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
 - 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
 - npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
+## r78 GAP-373 状态特效（starfall-polish-r78-fx-20261212-01）
+1. grep 核实 dist/sim.js。无定身字段，root 仅预留。接入 stunTimer、slowTimer / _shieldSlowUntil（_spinUntil 免减速）、hasteTimer / 射手满层被动、recallTimer（5 秒）、_restore.ticksLeft、_towerFocus、_untargetableUntil、_unstoppableUntil 共八种。多塔标记取未过期最高层，不跨塔累加。
+
+2. dist/vfx.js 已接入 STATUS_VFX 和控制器逐帧同步。按单位及状态复用实例，状态结束、死亡、离场和世界重置时移除，不创建延迟任务。
+
+3. dist/render3d.js 在可见单位阴影绘制旁接入独立方法，复用插值坐标与现有图集，绘制绕头星、冰裂双贴花、加速拖线、收缩符文与光柱、恢复星光、塔层数、不可选中旋纹和霸体盾纹。
+
+4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
 
 DONE
