@@ -775,3 +775,16 @@ DONE
 - 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
+
+## r93 操控与触屏对齐 · starfall-polish-r93-controls-20261212-01
+
+1. 首条交接后 grep dist/controls.js、touch.js。当前摇杆死区 <.14、半径宽度 × .34，技能拖动 >14 CSS px。app.js:353 以 9 px/世界单位限至技能射程，hud.js:224–229 以 dx>45 且 dy<−95 取消，hud.css:299–303 的实际圆区另有位置。movementAim 会让按下时的移动覆盖明确拖瞄。未找到 orig-ref 或 game-only.js，原版偏移、数值及方向优先级待核，未抄原版资源。
+2. GAP-120 接线：app.js:344–345 保存局部 clientY−rect.top 与 rect.height（现有 pointer 已转世界坐标），:1293 在鼠标瞄准时传入 pointerPan(y,height,{reach,maxOffset}) 的结果。render3d.js:2626–2634 在非手动跟随分支将偏移加到 pPos.y 目标后再算 dy，瞬移分支同用该目标。reach 为是否已启用落点偏移的布尔值，启用即返回 0。默认输出归一化，中心至上下边缘分别 smoothstep 到 −1/+1，越界饱和；曲线起点、符号及实际世界幅度待原版核对，未硬定镜头距离。
+3. GAP-118 接线：app.js:378 小地图 pointerdown 在空闲、preventDefault 后、占用 panPointer 前对 button===2 单独分支。用 minimapMoveCommand(e,minimap.getBoundingClientRect(),miniToMap)，非阻塞且返回非空时按 :326 发 command(cmd,{quiet:true})，成功后 showMoveRipple(cmd)，右键分支直接 return 并在小地图阻止 contextmenu。左键/触屏沿用 peek。注入 minimap.js:13 避免 sim 循环依赖，按 CSS 宽高独立归一，沿用地图边距。两个接口均未接入 app/渲染。
+4. dist/touch.js 摇杆用短边 × .34 限幅，中心、零尺寸安全归零。技能按下拷贝移动向量，拖动回到起点 14 px 内锁最后一次有效向量，抬手重算落点以覆盖漏发 move 和英雄位移；按实际 #aim-cancel 圆形边界额外取消。dist/controls.js 的 movementAim 对同槽拖动优先使用明确世界坐标，轻点仍用按下方向。原快捷取消和热态仍由 app.js:353、741 与 hud.js:227 维护，新增圆形命中只作用于释放，圆内热态可能不同步。以上为本地对齐策略，原版待核。
+5. 新增 tests/controls-align.test.mjs，node --test tests/controls-align.test.mjs 通过 7/7，覆盖曲线非线性、互斥、地图换算与拒绝条件、短边半径、双指、回中、快划、取消边界和丢捕获。
+6. npm run check 通过。逐文件 node --test：controls 4/4，minimap-peek 5/5，touch 1 通过、2 因 Playwright 未找到跳过，均 0 失败。
+7. 找到本机 /tmp/r80.SzlPeh6m/node_modules 的 playwright-core 和 /tmp/chromium。默认 Node 18.19.1 不满足该模块要求，改用本机 orca 自带 Node，设置 PLAYWRIGHT_MODULE、CHROMIUM_PATH 后单跑 tests/touch.test.mjs 3/3 通过（含 Chromium 多指与横竖屏 HUD，约 108 秒），已消除跳过。
+
+汇总：仅改 dist/controls.js、dist/touch.js、tests/controls-align.test.mjs、REPORT.md、HANDOVER.md。GAP-120 归一偏移 −1 至 +1、reach 时 0，GAP-118 右键 button=2，接线见第 2、3 条。摇杆死区 .14、半径短边 × .34，技能 >14 px 起拖。原版常数及取消热态限制见第 1、2、4 条。npm run check 通过，四个单文件最终 7+4+5+3=19 通过、0 失败、0 跳过。未跑全量、character 全套或 visual，未操作 Git。
+DONE
