@@ -991,12 +991,10 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
         const wrap = document.querySelector('#announce-banner-wrap');
         if (wrap) { wrap.innerHTML = ''; wrap.hidden = true; }
         document.querySelector('#hud').classList.remove('has-announce-banner');
-        const tut = document.querySelector('#tutorial');
-        tut.hidden = false;
-        document.querySelector('#tutorial-steps').textContent = '1/5';
-        document.querySelector('#tutorial-title').textContent = '移动';
-        document.querySelector('#tutorial-text').textContent = '按 W A S D 移动，或鼠标右键点地面。';
       });
+      await page.click('#pause-button');
+      await page.click('#tutorial-replay');
+      await page.click('#settings-done');
       const offTutLayout = await readLayout();
       assert.equal(offTutLayout.objective.hidden, true);
       assert.ok(offTutLayout.tutorial.w > 80 && offTutLayout.tutorial.h > 20, `tutorial pill rendered with objectiveHints OFF (${tag})`);
@@ -1007,7 +1005,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       assert.equal(await page.evaluate(() => document.querySelector('#setting-objective-hints').checked), false, `checkbox reflects persisted false (${tag})`);
       await page.click('#setting-objective-hints');
       await page.click('#settings-done');
-      await page.evaluate(() => { document.querySelector('#tutorial').hidden = true; });
+      await page.click('#close-tutorial');
       await showBanners();
       const restored = await readLayout();
       assert.equal(restored.saved.objectiveHints, true, `objectiveHints=true persisted after re-enable (${tag})`);
@@ -1052,7 +1050,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       await page.waitForFunction(() => window.__starfall.screen === 'battle' && !!window.__starfall.world, null, { timeout: 30000 });
     };
 
-    // Start match via real UI flow: tutorial shows at step 1/5
+    // Start match via real UI flow: tutorial shows at step 1/6
     await enterMatchFromHome();
     const match1Tut = await page.evaluate(() => ({
       hidden: document.querySelector('#tutorial').hidden,
@@ -1060,7 +1058,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       title: document.querySelector('#tutorial-title').textContent,
       objHidden: document.querySelector('#objective').hidden
     }));
-    assert.deepEqual(match1Tut, { hidden: false, steps: '1/5', title: '移动', objHidden: false }, 'tutorial displays normally on first match start');
+    assert.deepEqual(match1Tut, { hidden: false, steps: '1/6', title: '移动', objHidden: false }, 'tutorial displays normally on first match start');
 
     // Mid-match quit must NOT turn off tutorial
     await page.click('#pause-button');
@@ -1118,7 +1116,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
 
     await enterMatchFromHome();
     assert.equal(await page.evaluate(() => document.querySelector('#tutorial').hidden), false, 'manually re-enabled tutorial shows again in next match');
-    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-steps').textContent), '1/5');
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-steps').textContent), '1/6');
 
     // Persist objectiveHints=false across reload: verify #objective starts hidden on fresh boot
     await page.click('#pause-button');
