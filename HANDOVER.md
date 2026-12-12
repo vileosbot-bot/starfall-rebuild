@@ -276,12 +276,15 @@ npm run check 通过。Node 24 + 本地 Chromium 串行跑完 vfx，16/16 通过
 
 DONE
 
-## r85 大招时序（starfall-polish-r85-logic-20261212-01）
-1. grep 核实本地已有荆轲延时出刀与双方存活检查、樊哙落地回调、程咬金旋转缴械及普攻门禁。樊哙仍在起跳时瞬移，霸体缺落地余量。原版偏移均据简报，本机无原版。
-2. GAP-022/023 据 @1925012 fW，樊哙固定落点，0.65 秒内按时间更新坐标，空中跳过挤压、禁闪现，落地沿用统一回调。霸体延至落地后 0.1 秒（aq 暂估，待核），覆盖牵引、共鸣和普攻附带控制，保留伤害。
-3. GAP-019 据 @1934233，荆轲出刀复用不可选中截止时间，保留更长的已有保护，沿用双方存活检查与出刀时已损生命计算。GAP-025 据 @1927470，程咬金缴械复用旋转截止时间，普攻门禁按模拟时间容差到期。
-4. 扩展 tests/skill-timing.test.mjs，覆盖四项精确时点、空中位置、牵引和临出刀死亡。首次 npm run check 通过，单文件 7/8，荆轲 0.35 秒出刀当帧仍不可选中，定位到倒计时浮点残余。
-5. 将免伤倒计时小于 1e-8 秒的残余归零，验证荆轲出刀当帧恢复可选中。复跑 npm run check 通过，node --test tests/skill-timing.test.mjs 8/8 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
+## r86 音频 starfall-polish-r86-audio-20261212-01
+
+1. grep 核实本地已有 locate、StereoPanner、低通和法师拨弦，世界 fx 已传坐标。简报所列原版偏移为 locate @120100、tickPlayerBeds @131000、atk_panyue_swing @30329，未直接读取原版。sim.js 的 slash 无来源 ID，projectile 与 basic 任务同序，hit 含来源及目标 ID。
+
+2. 沿用 @120100 对应的衰减、声像和低通。简报未列各键半径，本地取蓄力 12、普攻命中 16、大招 24、其余 18，支持事件 range。按 @131000 线性插值并用模拟时间调度双脉冲。按 @30329 起的分段口径合成 12 键，未提供的键名和音色按本地英雄设计。移除按键通用声，保留法师拨弦。无独立蓄力事件，发射时启动蓄力，35 ms 后出声。
+
+3. 扩展 tests/audio-spatial.test.mjs，首轮 npm run check 和单文件 16/16 通过。复核发现 castFx.range 来自技能 def.range，需与音效半径分离。
+
+4. 最终由 soundRange 或 play 第五参指定音效范围，忽略施法距离。玩家大招延迟音也使用落点和当前听者位置。近战依赖当步挥击位置、朝向和 attackFlash 识别，远程依赖 basic 到期及来源/目标匹配，同帧同源同目标多次伤害可能有歧义。npm run check 通过，node --test tests/audio-spatial.test.mjs 17/17 通过，0 失败、0 跳过。未做浏览器试听，全量留 CI。未操作 Git。
 
 DONE
 ## r84 返工 02
@@ -291,11 +294,3 @@ DONE
 - 八张预览与两份清单已核对。两机位接线后均为 89,775，截图已保存。打包成功，grep 核对 17 处 $$。hud.css:802 既有括号警告留界面路处理。
 - npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
 - REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。
-
-## r85 逻辑返工 02
-- 同种子内存对照定位 AFK 变化到樊哙跳跃组，详见 REPORT。未切换工作树。
-- hud.test.mjs 15/15，1122 特定 AFK 败局下限按实测整秒设为 499，其余门禁保留。sim 和 fanwang 两个定向用例已通过，复跑含 Chromium 的单文件。
-- npm run check 与 skill-timing.test.mjs 8/8 通过。ai-behavior.test.mjs 34/34，拆出双人打龙中途缺员的固定场景，分别覆盖打野和上路。
-- Chromium 复跑 sim.test.mjs 54/54，skill-vfx-fanwang.test.mjs 7/7，含 WebGL2 与 Canvas2D，零跳过。预警、三环与落地震屏对齐，以事件位置避开落地后的碰撞分离。四项均更新测试，模拟保持原状。全量交 CI，未提交或推送。
-
-DONE

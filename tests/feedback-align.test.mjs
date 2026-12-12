@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { ANN_VARIANT_KEYS, GameAudio, jitterFor, resolvePitch, strumNote } from '../dist/audio.js';
 import { World } from '../dist/sim.js';
 
 const app = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
@@ -58,18 +59,40 @@ test('GAP-280: audio unlock listeners are permanent and capture all three gestur
 });
 
 test('GAP-277/279: enemy pitch variants are whitelisted and announcements have zero jitter', () => {
-  const variants = audio.match(/const ANN_VARIANT=new Set\(\[([\s\S]*?)\]\);/)?.[1];
-  assert.ok(variants);
-  assert.deepEqual([...variants.matchAll(/'([^']+)'/g)].map(m => m[1]), [
+  assert.deepEqual(ANN_VARIANT_KEYS, [
     'ann_first_blood', 'ann_double_kill', 'ann_triple_kill', 'ann_quadra_kill', 'ann_penta_kill',
     'ann_killing_spree', 'ann_unstoppable', 'ann_legendary', 'ann_shutdown', 'ann_ace',
     'ann_tower_destroyed', 'ann_epic_slain', 'ann_super_minions'
   ]);
-  assert.match(audio, /export function jitterFor\(key\) \{/); assert.match(audio, /if\(key\.startsWith\('ann_'\)\) return 0;/);
-  assert.match(audio, /const base=isEnemyVariant\(key,team\)\?\.84:1;/);
-  assert.match(audio, /const strummed=key==='attack'\s*&&\s*strumIndex!==null;/);
-  assert.match(audio, /const pitch=strummed\s*\?\s*1\s*:\s*resolvePitch\(key,team,this\.jitterRandom\(\)\);/);
-  assert.match(audio, /case 'attack':\s*if\(strummed\)\s*\{\s*pluck\(strumNote\(strumIndex\),/);
+  for (const key of [...ANN_VARIANT_KEYS, 'ann_match_start', 'ann_epic_spawn']) {
+    assert.equal(jitterFor(key), 0, key);
+    for (const random of [0, 1]) {
+      assert.equal(resolvePitch(key, 'blue', random), 1, key);
+      assert.equal(resolvePitch(key, 'red', random), ANN_VARIANT_KEYS.includes(key) ? .84 : 1, key);
+    }
+  }
+});
+
+test('attack and Xingli fire use fixed pitch only with a strum index', () => {
+  const player = new GameAudio();
+  player.ctx = { state: 'running', currentTime: 1 };
+  const tones = [];
+  player._tone = frequency => tones.push(frequency);
+  player._noise = () => {};
+  function firstTone(key, index = null) {
+    player.ctx.currentTime++;
+    tones.length = 0;
+    player.play(key, 'blue', null, null, 18, index);
+    return tones[0];
+  }
+  for (const random of [0, 1]) {
+    player.jitterRandom = () => random;
+    for (const key of ['attack', 'atk_xingli_fire']) {
+      assert.equal(firstTone(key, 2), strumNote(2), key);
+    }
+    assert.equal(firstTone('attack'), 230 * (random ? 1.03 : .97));
+    assert.equal(firstTone('atk_xingli_fire'), strumNote(0) * (random ? 1.02 : .98));
+  }
 });
 
 test('GAP-278: compressor and volume smoothing match the specified constants', () => {
