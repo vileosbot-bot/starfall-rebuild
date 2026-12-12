@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
-import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
+import { Geo, VERTEX_STRIDE, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -1557,7 +1557,43 @@ export function groundY(x, y) {
   return h;
 }
 
-const MESH_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
+// GAP-374/375. Static scenery shares a single mesh program with units.
+export const ENV_COLORS = {
+  sun: [1, .83, .58], sky: [.47, .72, .88], horizon: [.94, .85, .75],
+  zenith: [.25, .48, .75], cloud: [.98, .98, 1],
+};
+export const CLOUD_SEA = { size: 900, segments: 48, height: -6 };
+export function cloudSeaGeometry() {
+  const { size, segments, height } = CLOUD_SEA, geo = new Geo();
+  const step = size / segments;
+  for (let i = 0; i < segments; i++) for (let j = 0; j < segments; j++) {
+    const x = i * step - size / 2, z = j * step - size / 2;
+    geo.quad([x, height, z], [x, height, z + step], [x + step, height, z + step], [x + step, height, z]);
+  }
+  return geo;
+}
+
+const ENV_QUALITY = {
+  high:   { wind: 1, cloudLayers: 2, cloudShadow: .16 },
+  medium: { wind: 1, cloudLayers: 2, cloudShadow: .16 },
+  low:    { wind: 0, cloudLayers: 1, cloudShadow: 0 },
+};
+export function environmentQuality(quality) {
+  return ENV_QUALITY[quality] ?? ENV_QUALITY.high;
+}
+
+// Bake just the new tree into the same channel used by addGrassTuft.
+// Height is relative to the planting surface, including raised walls.
+export function addWindTree(geo, x, y, z, size, random) {
+  const start = geo.n, wind = .75 * size;
+  addTree(geo, x, y, z, size, random);
+  for (let i = start; i < geo.n; i += VERTEX_STRIDE) {
+    const windByHeight = smooth(.95, 3, (geo.buf[i + 1] - y) / size);
+    if (windByHeight > 0) geo.buf[i + 9] = 2 + wind * windByHeight;
+  }
+}
+
+const MESH_UNIFORMS = ['uWind', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
 const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
@@ -2182,13 +2218,35 @@ export class Renderer3D extends GLBase {
   }
   _init() {
     const gl = this.gl;
-    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye']);
+    this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
+      'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
+    this.cloudSea = mesh(gl, cloudSeaGeometry());
+    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     const trees = this._buildScenery();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
+  }
+  // Draw after opaque terrain so covered pixels fail depth before sampling fbm.
+  // The ground pass already has the procedural noise bound on texture unit 2.
+  _drawCloudSea(layers) {
+    const gl = this.gl, { p, u } = this.cloudP;
+    gl.useProgram(p);
+    gl.uniformMatrix4fv(u.uVP, false, this.vp);
+    gl.uniform3fv(u.uEye, this.eye);
+    gl.uniform1f(u.uHeight, CLOUD_SEA.height);
+    gl.uniform1i(u.uNoise, 2);
+    gl.uniform1f(u.uTime, this.clock);
+    gl.uniform1i(u.uLayers, layers);
+    gl.uniform3fv(u.uSun, ENV_COLORS.sun);
+    gl.uniform3fv(u.uSky, ENV_COLORS.sky);
+    gl.uniform3fv(u.uHorizon, ENV_COLORS.horizon);
+    gl.uniform3fv(u.uZenith, ENV_COLORS.zenith);
+    gl.uniform3fv(u.uCloud, ENV_COLORS.cloud);
+    gl.bindVertexArray(this.cloudSea.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, this.cloudSea.count);
   }
   // GAP-316: warm every program + hero model build at load (orig prewarm @705777:
   // force-visible + no frustum cull + 2 empty frames, then restore state).
@@ -2199,7 +2257,7 @@ export class Renderer3D extends GLBase {
     try {
       for (let frame = 0; frame < plan.frames; frame++) {
         gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-        gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
         // ground program (same uniforms/textures as draw())
         const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, this.clock); gl.uniform2f(G.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye, this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, 1);
@@ -2208,6 +2266,7 @@ export class Renderer3D extends GLBase {
         gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2);
         gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
         gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+        this._drawCloudSea(ENV_QUALITY.high.cloudLayers);
         // mesh program, both modes, bypassing near() culling
         this._useMesh(0); if (this.chunks[0]) this._draw(this.chunks[0].mesh, IDENT);
         this._useMesh(1); this._draw(this.decals, IDENT);
@@ -2226,7 +2285,7 @@ export class Renderer3D extends GLBase {
     } finally {
       gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
-      gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
     this._prewarmed = true;
     return true;
@@ -2247,7 +2306,7 @@ export class Renderer3D extends GLBase {
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
     const trees = [];
-    const plantTree = (geo,x,y,z,size) => { trees.push([x,z,size]); addTree(geo,x,y,z,size,r); };
+    const plantTree = (geo,x,y,z,size) => { trees.push([x,z,size]); addWindTree(geo,x,y,z,size,r); };
     // stone walls with trees and rocks planted on top (their footprint is impassable in the sim)
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
@@ -2537,10 +2596,12 @@ export class Renderer3D extends GLBase {
     const near = (x0,x1,z0,z1) => planes.every(([x,y,z,w]) =>
       x*(x>0 ? x1 : x0) + Math.max(y*10,-y) + z*(z>0 ? z1 : z0) + w >= 0);
 
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(.07, .16, .1, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height); gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    const env = environmentQuality(quality);
     // ground
     const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
+    gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
     if (!this.stoneTex && quality !== 'low') {
@@ -2549,11 +2610,14 @@ export class Renderer3D extends GLBase {
     }
     gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
     gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+    this._drawCloudSea(env.cloudLayers);
     // static scenery
-    this._useMesh(0); const I = IDENT; let calls = 1;
+    this._useMesh(0); const I = IDENT; let calls = 2;
+    gl.uniform1f(this.meshP.u.uWind, env.wind);
     for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
     if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
 
+    gl.uniform1f(this.meshP.u.uWind, 0);
     // gather visible units
     const units = [], seen = new Set();
     for (const e of world.entities || []) {

@@ -204,3 +204,14 @@ DONE
 5. 扩展 tests/scoreboard-death-feed.test.mjs，新增 3 项结构与样式检查，旧断言未改。npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。全量留 CI。战况表头、竖屏战况及结算表格、矮横屏行高、回城条和窄横屏比分区域可能导致预期视觉基线漂移，本地未做截图验证或重拍。未操作 Git。
 
 DONE
+
+## r79 环境 · starfall-polish-r79-env-20261212-01
+1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
+
+2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
+
+3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
+
+4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
+
+DONE

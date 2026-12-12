@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { EnvFxTracker, VfxController, ENV_FX } from '../dist/vfx.js';
+import { Geo, VERTEX_STRIDE, rng, windOffset, MESH_VS, CLOUD_FS, GROUND_FS } from '../dist/glkit.js';
+import { ENV_COLORS, CLOUD_SEA, cloudSeaGeometry, environmentQuality, addWindTree } from '../dist/render3d.js';
 
 const snap = (over = {}) => ({ id: 1, x: 0, y: 0, radius: .58, alive: true, moving: false, inRiver: false, bushId: -1, motion: null, vanished: false, ...over });
 const ofType = (events, type) => events.filter(e => e.type === type);
@@ -187,4 +189,57 @@ test('GAP-308: emit one ripple, ten splash droplets and eight dust particles', (
   assert.equal(vfx.stats.envLandDust, 8);
   assert.equal(vfx.stats.envRipples, 0);
   assert.equal(vfx.stats.envDroplets, 0);
+});
+
+test('GAP-374: gust and flutter add along X, cross wind moves Z, weights pin roots', () => {
+  for (const [x, z, t] of [[0, 0, .5], [-4, 7, 1.25], [31, -12, 4]]) {
+    const gust = .08 * Math.sin(1.8*t + .5*x + .4*z);
+    const flutter = .018 * Math.sin(6.7*t + 2.3*x - 1.7*z);
+    const cross = .035 * Math.sin(1.1*t - .35*x + .62*z);
+    const [dx, dz] = windOffset(x, z, t, .8, .5);
+    assert.ok(Math.abs(dx - .4*(gust + flutter)) < 1e-10);
+    assert.ok(Math.abs(dz - .4*cross) < 1e-10);
+    for (const args of [[0, 1], [1, 0]]) assert.ok(windOffset(x, z, t, ...args).every(v => v === 0));
+  }
+  assert.match(MESH_VS, /w\.xz \+= windOffset\(w\.xz, uTime\).*uWind.*aCol\.a - 2\.0/);
+});
+
+test('GAP-374: wall trees bend relative to planting height and leave earlier scenery rigid', () => {
+  const g = new Geo();
+  g.tri([0, 8, 0], [1, 8, 0], [0, 8, 1]);
+  const start = g.n, before = g.buf.slice(0, start);
+  addWindTree(g, 1, 3, 2, 1, rng(42));
+  assert.deepEqual(g.buf.slice(0, start), before);
+  let roots = 0, crowns = 0;
+  for (let i = start; i < g.n; i += VERTEX_STRIDE) {
+    if (g.buf[i + 1] < 3.5) { roots++; assert.ok(g.buf[i + 9] < 2); }
+    if (g.buf[i + 1] > 5) { crowns++; assert.ok(g.buf[i + 9] > 2); }
+  }
+  assert.ok(roots && crowns);
+});
+
+test('GAP-375: cloud sea covers 900 units with 48 subdivisions and a five-color sky', () => {
+  const g = cloudSeaGeometry();
+  assert.equal(g.count, 48 * 48 * 6);
+  assert.ok(CLOUD_SEA.height < 0);
+  assert.deepEqual([...g.buf.slice(0, 3)], [-450, CLOUD_SEA.height, -450]);
+  assert.deepEqual([...g.buf.slice(g.n - VERTEX_STRIDE, g.n - VERTEX_STRIDE + 3)], [450, CLOUD_SEA.height, 431.25]);
+  for (const key of ['sun', 'sky', 'horizon', 'zenith', 'cloud']) {
+    assert.equal(ENV_COLORS[key].length, 3);
+    assert.ok(ENV_COLORS[key].every(c => c >= 0 && c <= 1));
+  }
+  assert.match(CLOUD_FS, /density = fbm[\s\S]*uLayers > 1[\s\S]*wisps = fbm/);
+  assert.match(CLOUD_FS, /uSun, .*rim/);
+  assert.match(GROUND_FS, /uCloudShadow > 0\..*cloudUV\(vW\)/);
+});
+
+test('GAP-374/375: low quality skips wind, second cloud layer and shadow', () => {
+  for (const quality of ['high', 'medium']) {
+    assert.deepEqual(environmentQuality(quality), { wind: 1, cloudLayers: 2, cloudShadow: .16 });
+  }
+  assert.deepEqual(environmentQuality('low'), { wind: 0, cloudLayers: 1, cloudShadow: 0 });
+  const source = readFileSync(new URL('../dist/render3d.js', import.meta.url), 'utf8');
+  assert.match(source, /uCloudShadow, env\.cloudShadow/);
+  assert.match(source, /this\._drawCloudSea\(env\.cloudLayers\)/);
+  assert.match(source, /uWind, env\.wind[\s\S]*this\.tuftChunks[\s\S]*uWind, 0/);
 });
