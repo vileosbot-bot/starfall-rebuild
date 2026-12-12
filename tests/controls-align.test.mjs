@@ -24,8 +24,8 @@ test('minimap right down uses CSS coordinates and the existing map margins', () 
   assert.deepEqual(move(230, 10), { type: 'move', ...miniToMap(100, 0, 100) });
 });
 
-test('peek, touch, off-map and invalid geometry produce no movement', () => {
-  for (const args of [[80, 85, 0], [80, 85, 1], [80, 85, 2, 'touch'],
+test('only an in-bounds mouse right click can produce a move command', () => {
+  for (const args of [[80, 85, 0], [80, 85, 1], [80, 85, 2, 'touch'], [80, 85, 2, 'pen'], [80, 85, 2, ''],
     [29, 10], [130, 111], [NaN, 10], [30, 10, 2, 'mouse', { ...rect, width: 0 }]]) {
     assert.equal(move(...args), null);
   }

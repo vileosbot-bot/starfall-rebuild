@@ -14,6 +14,7 @@ export function mapToMini(x, y, size) { return { x: (x + B) / (2 * B) * size, y:
 export function miniToMap(px, py, size) { return { x: Math.max(-B, Math.min(B, px / size * 2 * B - B)), y: Math.max(-B, Math.min(B, py / size * 2 * B - B)) }; }
 
 export const PEEK_RATE = 14;
+const PEEK_SNAP_DISTANCE = 45;
 
 // One controller per renderer. Pointer events only set a world-space target.
 // Step before renderer.draw, independently of the minimap refresh interval.
@@ -46,8 +47,13 @@ export function createMinimapPeek(renderer) {
     step(dt) {
       if (!target || !Number.isFinite(dt) || dt <= 0) return false;
       const { x, y } = renderer.camera;
-      const k = -Math.expm1(-PEEK_RATE * dt);
-      renderer.panTo(x + (target.x - x) * k, y + (target.y - y) * k);
+      const dx = target.x - x, dy = target.y - y;
+      if (dx * dx + dy * dy > PEEK_SNAP_DISTANCE ** 2) {
+        renderer.panTo(target.x, target.y);
+      } else {
+        const k = -Math.expm1(-PEEK_RATE * dt);
+        renderer.panTo(x + dx * k, y + dy * k);
+      }
       renderer.manualTime = Infinity; // panTo resets this to 3.5 seconds.
       return true;
     },

@@ -106,13 +106,33 @@ function setup() {
 test('peek approaches at 14/s independently of frame subdivision and clamps before smoothing', () => {
   for (const frames of [1, 3, 6, 12]) {
     const { renderer, peek } = setup();
+    renderer.camera.x = 25;
     assert.ok(peek.begin(0, { x: 100, y: -24 }));
     for (const dt of [0, -1, NaN, Infinity]) assert.equal(peek.step(dt), false);
-    assert.deepEqual(renderer.camera, { x: 2, y: -4 });
+    assert.deepEqual(renderer.camera, { x: 25, y: -4 });
     for (let i = 0; i < frames; i++) peek.step(.1 / frames);
-    near(renderer.camera.x, 2 + (MAP.bound - 2) * (1 - Math.exp(-1.4)));
+    near(renderer.camera.x, 25 + (MAP.bound - 25) * (1 - Math.exp(-1.4)));
     near(renderer.camera.y, -4 - 20 * (1 - Math.exp(-1.4)));
   }
+});
+
+test('peek snaps beyond 45 units and still smooths at the threshold', () => {
+  const atThreshold = setup();
+  assert.ok(atThreshold.peek.begin(0, { x: 29, y: 32 }));
+  atThreshold.peek.step(.01);
+  near(atThreshold.renderer.camera.x, 2 + 27 * (1 - Math.exp(-.14)));
+  near(atThreshold.renderer.camera.y, -4 + 36 * (1 - Math.exp(-.14)));
+
+  const far = setup();
+  assert.ok(far.peek.begin(0, { x: 29, y: 33 }));
+  assert.deepEqual(far.renderer.camera, { x: 2, y: -4 });
+  assert.equal(far.peek.step(0), false);
+  far.peek.step(.01);
+  assert.deepEqual(far.renderer.camera, { x: 29, y: 33 });
+  assert.equal(far.renderer.manualTime, Infinity);
+  assert.ok(far.peek.move(0, { x: 30, y: 33 }));
+  far.peek.step(.01);
+  near(far.renderer.camera.x, 29 + (1 - Math.exp(-.14)));
 });
 
 test('only owner may drag or release, stationary hold persists and follow cancels stale input', () => {
