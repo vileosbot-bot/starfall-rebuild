@@ -1,7 +1,23 @@
-# r100 音频交接
+# r101 自动购买小药丸与 HUD 全面半透明化 · 交接（2026-12-12）
 
-- GAP-365 两层共用 musicGain 的一次播报 duck。队列入口 dist/app.js:649。原版已有引用 Ny.duck @92606。
-- GAP-129 对局旋律、鼓组独立增益，共用 108 BPM 调度。audio.setBattleMusicMix({exploration,battle}) 接口默认保留原混音。
-- 接线位于 dist/app.js:1298、1339 每次 world.step 后。按台账和原版计算增益再传入。未改受保护文件。
-- 工作区缺 GAP-129 台账和 orig-ref。情绪升降条件、官方分层目标、出处偏移及情绪边界测试待补。
-- npm run check、audio-layers 3/3、audio-spatial 17/17、audio-variant 10/10。旧 audio-music 8/9，本机 Node 18 不支持 import.meta.dirname，CI 用 Node 24。
+状态：已完成本地实现、定点测试与无头 Chromium 改前/改后实拍验证，未动 Git，待总管合批与 CI 全量验收。
+
+## 改动文件（严格白名单）
+- `dist/hud.js`：`autoBuyNote(true)` 对齐原版文案；新增 `AUTOBUY_PILL_SEC` / `recentAutoPurchase` 并重构 `autoBuyModel`（去掉常驻攒钱大卡，仅在自动购买/升鞋发生后 3.2s 内弹出瞬时小药丸，手动模式下仅可购买时显示小按钮）；`buildSteps` 与 `hudState` 仅补充同帧玩家/事件上下文传递，返回值不变。
+- `dist/hud.css`：在 `L782` 前集中追加单一 `/* r101: ... */` 区块（未改前半段旧规则以最小化与 r99 合并冲突，且位于 `L802` 未闭合媒体查询之前），实现原版尺寸/半透明小药丸（桌面 `44px`、`pointer-events: none`；移动横屏 `36px` 贴左侧 `#shop-bag` 下方，距摇杆 `15.6px` 无遮挡）及全战斗 HUD 覆盖层统一半透明化，同时错开横屏 `#opening-tips` 与 `.toast` 纵向位置避免重叠。
+- `tests/hud-skill-state.test.mjs`：同步更新 `autoBuyModel` 两条测试。
+- `tests/hud-autobuy-ui.test.mjs`：新增 4 项单测（设置文案、真实 `World` 自动购买/满栏升鞋瞬时弹窗与消失、手动购买不误触、CSS 药丸尺寸与全 HUD 半透明契约）。
+- `shots/`：保存改前/改后 5 组对比截图（`before-*.png` / `after-*.png`）。
+- `REPORT.md`：末尾追加完整 r101 段落，含原版偏移、改动段落清单、DOM/CSS 对比表、截图路径与验证结果。
+- 未触碰 `sim.js`、`app.js`、`render3d.js`、`audio.js`、`style.css`、`index.html`，未执行任何 Git 命令。
+
+## 验证摘要
+- `npm run check`：通过。
+- 定点单测：`hud-autobuy-ui` 4/4、`hud-skill-state` 6/6、`shop-quick-progress` 6/6、`hud-fps-shopbar` 4/4、`hud-stats-lock` 5/5、`scoreboard-death-feed` 14/14、`tips-ripple-settings` 4/4（+1 缺 Playwright 跳过），0 失败。
+- 无头 Chromium 158（SwiftShader WebGL2）实拍覆盖 `1280×720` 与 `844×390`（触屏横屏），已逐张肉眼复核无遮挡、无文字对比度下降。
+
+## 待办 / 交接提醒
+- 总管合批时注意与 r99（`dist/hud.css` / `dist/hud.js`）合并：本路 `dist/hud.css` 为单一尾部追加块（`L782` 前），可直接保留合入。
+- 因全战斗 HUD 覆盖层已统一半透明化且移除了常驻自动购买大卡，CI `visual.test.mjs` 基线预期会产生有意漂移，需按验收策略确认/更新。
+
+DONE

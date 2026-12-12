@@ -761,16 +761,73 @@ DONE
 
 DONE
 
-## r100 音频 · starfall-polish-r100-audio-20261212-01
 
-1. 已核对工作区内的音频、播报队列与现有测试。r74 已将 ann_* 的 duck 收敛到 app.js 的队列，胜负跳过 duck，普通重大音效仍保留独立 duck。原版定位沿用 dist/audio.js 已载的 Ny.duck @92606。当前工作区没有 GAP-129 台账或 orig-ref，简报也未给出其情绪升降条件、图层增益和偏移，已请求补充。读简报的并行检查误执行了一次只读 git status，未变更 Git 状态，后续仅用本地 shell 读写限定范围。
+## r101 自动购买小药丸与 HUD 全面半透明化（2026-12-12）
 
-## r100 音频双图层（2026-12-12）
-- 23:05:40 CST 已接手。简报任务号 starfall-polish-r100-audio-20261212-01，续派号 starfall-polish-r100-handover-20261212-2305。已完整阅读简报，开始核对音频实现与原版依据。
+响应卫勒 2026-12-12 23:38–23:39 实玩反馈，完成两项对齐与视觉优化：
+1. 将常驻、不透明、挡视野的自动购买大卡重构为原版式瞬时小药丸；
+2. 全面盘点战斗 HUD 覆盖层并统一半透明化，保持文字与图标可读对比度。
 
-2. 已在 dist/audio.js 将对局旋律（和弦、低音、主旋律、琶音）与鼓组接到独立 GainNode。两层共用 108 BPM 调度与 musicGain，干声和延迟发送均经过同一播报 duck 自动化。菜单直接走 musicGain。setBattleMusicMix({exploration,battle}) 接收外部计算的归一化目标增益，使用工程已有 .03 秒平滑常量。现有入口未送入对局状态时两层暂取原有单位增益，保留现有听感。该分层及接口仅据工作区代码实现，待原版核对情绪策略和目标增益。
+### 原版出处与核对口径
+本机沙盒无 `orig-ref/index.html`，按总管简报核实偏移与结构口径实现：
+- `orig-ref/index.html` CSS 偏移约 `@1723778`：自动购买提示为 HUD 流内 `position: relative` 小药丸（商店入口附近）、`height: max(40px, 46u)`、`padding: 0 13u 0 4u`、`border-radius: 9u`、`pointer-events: none`、深色暖金渐变底（`rgba(64,48,14,.94)`，按追加要求进一步降不透明度至 `.62 → .54`），默认隐藏，自动购买触发时带入场动画短暂显示后自动消失。
+- `orig-ref/index.html` JS 偏移约 `@1743171`：内部为图标槽（`38u`）+ 小字标签（`11u`，「已自动购买 / 已自动升级」）+ 装备名（`--sf-fs-sm`）。
+- 另设手动模式可购买时的「推荐 · 可购买」小按钮（可点击）；设置项 `autoBuy` 默认开，文案对齐「金币够了自动购买推荐出装的下一件，阵亡时也会买」。
 
-3. 新增 tests/audio-layers.test.mjs，覆盖实际合成音流向、共享节拍、混音切换时保留已排音符、预解锁及非法输入边界、重入对局回到基线增益、播报共享 duck 的一次下降与恢复以及胜负跳过。当前边界覆盖混音输入，情绪升降条件需由 GAP-129 依据补齐。
+### 改动文件与段落清单（最小面，规避 r99 冲突）
+仅修改白名单文件，**未碰** `dist/sim.js`、`dist/app.js`、`dist/render3d.js`、`dist/audio.js`、`dist/style.css`、`dist/index.html`：
+1. `dist/hud.js`（3 处局部改动）：
+   - `L9–11`：`autoBuyNote(true)` 文案对齐原版「金币够了自动购买推荐出装的下一件，阵亡时也会买」。
+   - `L365–412`：新增 `AUTOBUY_PILL_SEC = 3.2` 与纯函数 `recentAutoPurchase(world, windowSec)`；在 `buildSteps(player)` 记录当前刷新玩家引用；重构 `autoBuyModel(state, world)`——自动出装攒钱态返回 `null`（去掉常驻大卡，保留 `#shop-bag` 钱袋外圈攒钱进度环），仅在真实自动购买/升级事件发生后的 3.2 秒窗口内返回瞬时小药丸模型（`已自动购买` / `已自动升级`，`warn: false`），满栏自动升鞋同样弹出后自动消失；关闭自动出装且金币足够时返回小型可点击推荐按钮模型（`推荐 · 可购买`，`warn: true`）。
+   - `L453–458`：`hudState(world, enabled)` 同步缓存含事件列表的 `world` 快照供同帧 `autoBuyModel` 读取（返回值不变，隔离单元测试不串扰）。
+2. `dist/hud.css`（1 处集中新增区块，未改写前半段旧规则，避免与 r99 GAP-366/367/368/371 冲突；位于 `L782` 之前、避开 `L802` 既有未闭合竖屏媒体查询）：
+   - `L782–922`（`/* r101: original-aligned transient auto-buy pill & unified HUD translucency */`）：
+     - `#hud-autobuy.sf-hud__autobuy` 与 `#quick-buy.sf-hud__quick`：原版式紧凑小药丸（桌面高 `max(40px, calc(44 * var(--u)))`、图标槽 `34u`、`padding: 0 13u 0 4u`、`border-radius: 9u`；横屏小屏 `height: 36px`、图标 `26×26px`、位于左侧 `#shop-bag` 下方 HUD 流内，仅超矮屏 `max-height: 340px` 右移避让摇杆）；自动购买瞬时态 `pointer-events: none` + `autobuy-pill-in` 入场动画，手动可购态 `pointer-events: auto`；通过更高优先级覆盖 `style.css` L38–44 旧样式而不改动 `style.css`。
+     - 战斗 HUD 覆盖层全面半透明化（背景 alpha 统一压至 `0.22–0.64`，文字加 `text-shadow` 维持高对比度），同时分离横屏底部 `#opening-tips` 与 `.toast` 纵向间距消除重叠加盖。
+3. `tests/hud-skill-state.test.mjs`（`L5`、`L111–149`）：更新 `autoBuyModel` 两条断言以匹配去常驻大卡 + 瞬时自动购买药丸 / 手动可购按钮行为。
+4. `tests/hud-autobuy-ui.test.mjs`（新增）：覆盖原版设置文案、真实 `World` 自动购鞋/购成装/满栏自动升鞋的瞬时弹出与 3.2 秒自动消失、手动购买不误触、以及 r101 CSS 药丸尺寸 / `pointer-events: none` / 全覆盖层半透明契约。
 
-4. 首轮验证通过 npm run check、audio-layers 3/3、audio-spatial 17/17、audio-variant 10/10。旧 audio-music 8/9，唯一失败是本地 Node v18.19.1 缺少 import.meta.dirname，旧测试第 371 行在读 app.js 前报错。CI 配置使用 Node 24。全量留 CI。
-5. APP 接线点为 dist/app.js:1298 的每次 world.step(1/30) 后、audio.update()（1329）前。接入时按台账和原版计算两层目标，再调用 audio.setBattleMusicMix({exploration,battle})。调试推进路径 dist/app.js:1339 同步喂入。每局音轨在 dist/app.js:234 激活，播报仍在 dist/app.js:649 调用一次 duck。既有引用 orig-ref/game-only.js @95806（和弦）、@96265（旋律）、@96933（琶音）只对应素材表，GAP-365 的 Ny.duck @92606 来自工作区已有注释。尚无 GAP-129 原版情绪计算或分层增益偏移。
+### HUD 覆盖层半透明盘点与改前/改后实测数值
+
+实测方式：本地 `/tmp/chromium`（Chromium 158.0.8127.0，SwiftShader WebGL2，CDP `--remote-debugging-pipe`），种子 `1122`，英雄 `fighter`（程咬金），同场景对比：
+
+| 覆盖层 / 元素 | 改前（计算样式 / 尺寸） | 改后（计算样式 / 尺寸） |
+|---|---|---|
+| `#hud-autobuy` 攒钱态（844×390） | 常驻大卡 `156.4, 150.4` `123.6×42px`，`pe=auto`，全不透明 `rgb(34,59,80)→rgb(16,29,53)`，伸入战场中左部 | **隐藏**（`display: none`），仅小地图下 `#shop-bag` 环形进度提示攒钱 |
+| `#hud-autobuy` 自动购买瞬时（844×390） | 立即跳下一件常驻大卡，全不透明 `pe=auto` | 小药丸 `10, 198.4` `136×36px`，`pe=none`，`rgba(64,48,14,.62)→rgba(14,22,40,.54)`，「已自动购买 · ◈ 1800 / 吸血环首刀」，3.2s 后自动消失 |
+| `#hud-autobuy` 自动购买瞬时（1280×720） | `10, 319.8` `144.2×45px`，全不透明 `pe=auto` | 小药丸 `10, 319.8` `167.9×44px`，`pe=none`，图标槽 `34×34px`，`rgba(64,48,14,.62)→rgba(14,22,40,.54)` |
+| `#hud-autobuy` 手动可购（844×390） | 伸入战场 `156.4, 150.4` `121.1×42px`，全不透明 | 贴角小药丸 `10, 198.4` `161×36px`，`pe=auto`，`rgba(72,52,16,.64)→rgba(16,28,50,.56)`，「推荐 · 可购买 · ◈ 1800」 |
+| `#opening-tips`（底部提示条） | `rgba(17,30,52,.93)→rgba(8,16,32,.91)`（近不透明，且与 toast 重叠） | `rgba(14,24,44,.50)→rgba(8,14,28,.46)`（半透明，与 toast 纵向错开无重叠） |
+| `.toast-item` | `#101b2ff0`（0.94 不透明） | `rgba(14,24,44,.54)` |
+| `#objective`（当前目标条） | `rgba(10,16,32,.56)`，徽标全不透明 | `rgba(10,16,32,.40)`，徽标 `rgba(.76)` |
+| `#scorebar` / `.sb-wave`（战况比分条） | `rgba(.56→.64)` / `rgba(.60)` | `rgba(.40→.46)` / `rgba(.42)` |
+| `.hud-top-right`（KDA / 金币 / 按钮） | `rgba(.56–.64)` | `rgba(.40–.48)` |
+| `#minimap` / `#shop-bag` / `.mini-follow` | `bg .68 op .84` / `rgba(.84–.86)` / `rgba(.58)` | `bg .48 op .76` / `rgba(.60–.64)` / `rgba(.40)` |
+| `#hero-card`（底部状态卡） | `rgba(.54–.64)`，血蓝槽 `.60`，装备格 `.56–.76` | `rgba(.38–.46)`，血蓝槽 `.44`，装备格 `.40–.58` |
+| `.sk-face`（普攻与全技能钮底） | `rgba(.70–.78)`，缺蓝态全不透明 | `rgba(.48–.58)`，缺蓝态 `rgba(.52–.58)` |
+| `#joystick`（摇杆盘与摇杆头） | `rgba(.36–.58)` / `rgba(.82–.88)` | `rgba(.22–.38)` / `rgba(.56–.64)` |
+| `.killfeed` / `.kill-banner` / `.announce-banner` | `rgba(.84–.90)` / `.74–.78` / `.82` | `rgba(.52–.60)` / `.56–.62` / `.60` |
+
+移动端横屏（`844×390`，触屏）防遮挡核验：
+- 小地图 `y: 10..150.4`，商店钱袋 `y: 156.4..192.4`，自动购买/手动可购小药丸 `x: 10, y: 198.4..234.4`（高 `36px`），摇杆顶边 `y: 250`（净间距 `15.6px`），技能区在右侧 `x: 649.9..830`——零重叠、不遮挡小地图/摇杆/技能键。
+
+### 截图对比（worktree `shots/`）
+- 移动端横屏攒钱态（大卡去除 + HUD 半透明）：`shots/before-mobile-saving-844x390.png` vs `shots/after-mobile-saving-844x390.png`
+- 移动端横屏自动购买瞬时弹出（小药丸贴角 + 不挡视野）：`shots/before-mobile-autobuy-844x390.png` vs `shots/after-mobile-autobuy-844x390.png`
+- 移动端横屏手动可购（推荐 · 可购买小药丸）：`shots/before-mobile-manual-844x390.png` vs `shots/after-mobile-manual-844x390.png`
+- 桌面横屏攒钱态：`shots/before-desktop-saving-1280x720.png` vs `shots/after-desktop-saving-1280x720.png`
+- 桌面横屏自动购买瞬时弹出：`shots/before-desktop-autobuy-1280x720.png` vs `shots/after-desktop-autobuy-1280x720.png`
+
+### 本地验证结果
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查通过）。
+- 单文件定点测试（Node v18.19.1）：
+  - `node --test tests/hud-autobuy-ui.test.mjs`：4/4 通过，0 失败，0 跳过。
+  - `node --test tests/hud-skill-state.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - `node --test tests/shop-quick-progress.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - `node --test tests/hud-fps-shopbar.test.mjs`：4/4 通过，0 失败，0 跳过。
+  - `node --test tests/hud-stats-lock.test.mjs`：5/5 通过，0 失败，0 跳过。
+  - `node --test tests/scoreboard-death-feed.test.mjs`：14/14 通过，0 失败，0 跳过。
+  - `node --test tests/tips-ripple-settings.test.mjs`：4/5 通过，0 失败，1 跳过（本地未装 Playwright 模块）。
+  - 注：全量测试与 CI 视觉基线更新留 CI；未操作 Git。
+
+DONE
