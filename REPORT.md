@@ -487,3 +487,20 @@ DONE
 3. timeout 60 node --test tests/hud.test.mjs tests/minimap-markers.test.mjs 退出 0，两文件均通过，0 失败、0 跳过，耗时 19.81 秒。镜头浏览器用例留 CI。未操作 Git。
 
 DONE
+
+## r73 GAP-362 小地图窥视 · starfall-polish-r73-peek-20261212-01
+
+1. grep 核对 dist/app.js，以下为修改前全部六处 follow() 及处理理由。
+   - 304 右键或触屏移动，移除。移动指令不应改变镜头。
+   - 341 跟随按钮，保留。用户明确请求回跟随。
+   - 342 摇杆非零向量，移除。另一只手可同时移动英雄。
+   - 346 endPan，保留回跟随，去掉 260 ms 门槛。短按与长按都应在所属指针结束时退出。
+   - 1122 WASD 和方向键，移除。键盘移动与窥视独立。
+   - 1130 C 键，保留。显式回跟随快捷键。
+2. 只读核对两个渲染器，panTo 均设 manualTime 为 3.5，逐帧减 dt，follow 清零。选用 Infinity 保持静止长按，退出时由 follow 清零。未发现与本轮语义冲突的旧断言。指定单文件为 node --test tests/minimap-peek.test.mjs。
+3. 已修改 dist/app.js。移动三路只处理移动，按钮、C 键和所属指针三种结束事件共用 followHero，清除指针归属及手动计时。主动跟随后旧指针继续滑动不会重新进入窥视。
+4. 新增 tests/minimap-peek.test.mjs。在 Node VM 中加载 app.js 输入处理片段，模拟 DOM 事件，调用实际摇杆、地图坐标转换和 2D 镜头方法。覆盖移动、指针归属、三种结束、显式回跟随。静止长按以 manualTime 超过默认 3.5 秒验证，未做浏览器实时时长测量。
+5. npm run check 退出 0。单文件初跑因测试截取 keydown 时匹配到音频解锁注册，重复加载 minimap 声明，5 项均在初始化失败。将定位限定到战斗按键处理函数。
+6. 修正新测试的片段定位后，node --test tests/minimap-peek.test.mjs 退出 0，5 通过、0 失败、0 跳过。npm run check 已通过。未修改旧测试、小地图绘制或渲染器，未操作 Git。全量留 CI。
+
+DONE
