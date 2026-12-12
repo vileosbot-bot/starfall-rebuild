@@ -760,3 +760,44 @@ DONE
 - visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
 
 DONE
+
+## r88 地图 Blender 二路
+已读简报并写入首条交接。基线按简报为 1d98e1f，接线留合并轮。
+
+### 管线与现场计数
+读取 r84 gen_map_pieces.py、loader.js.in、生成文件与定点测试。保留 14 浮点布局和 25 KiB 整包断言。Blender 4.5.0。用本地 Node 内存计数（仅在读取的源码副本拦截调用，GL 桩，比较 Geo.count/3 前后差），Renderer3D._buildScenery 种子 20261122 含 r84 实测 89775。dist/render3d.js:2358 bush 内草簇 411×15+443×18=14139，:2353 野区散石 64×76=4864，:2334 墙顶树 25×88+120×190=25000。来源 dist/models3d.js:3173/3191/3200，参考尺度与色系，三件几何原创。计划保留 25 棵针叶树，只换 120 棵阔叶。
+
+### 建模与编码
+已写入可调种子的原创建模函数。草墙用 .695 间距单元，岩石带两块碎石，树采用外扩树根、偏斜树干和四簇错层树冠。模板内部按小端表还原四位小数，保留外部接口。
+
+### 首次生成
+Blender 导出后 JS 24081 字节。旧两件解码 JSON 的 SHA-256 与修改前完全相同。五件逐三角法向点积均正。新件 16、59、136 面。首轮 PNG 含 Blender 自动写入的日期与渲染耗时，下一轮剔除这些非像素元数据以便复核。
+
+### 首轮预览与测试
+12 张 PNG 与三份清单齐全。扩展 tests/blender-assets.test.mjs，检查五件绕序、顶点数、面数、公开数组 SHA-256、清单、包围盒、单件体积、替换净额及原整包限制。首轮定点 6/6 通过。
+
+### 语法检查
+npm run check 通过。未跑 character 全套、visual 或全量测试。
+
+### 合并轮接线与替换清单（本路未修改 render3d.js）
+以下行号指简报基线。dist/render3d.js:2316 的 _buildScenery 中，在各投放循环前一次性 BlenderAssets.load('grassWall'/'jungleRock'/'jungleTree')，缺 loader 则沿用原分支。复用 :2373–2389 的 place 思路，改为接受已有 cell、种植高度、yaw 和统一缩放。按 14 浮点步长向 cell.geo.resetStyle().at(M.trs(x,y,z,yaw,size)) 写入 Geo.tri 的位置、法线、RGB，结束 at(null)，grow 按缩放后半径扩展。静态树石合入 chunks，草合入 tufts。沿用 :2402–2405 的 bake、剔除和计数，不增加独立 draw call。保留既有台阶和河岸。
+
+|替换点|原面数|新面数 × 实例|净变化|单件嵌入字节|
+|---|---:|---:|---:|---:|
+|:2358 草丛多边形内 addGrassTuft → grassWall|411×15 + 443×18 = 14139|16 × 854 = 13664|-475|1280|
+|:2353 野区 k < .2 的 addRock → jungleRock|76 × 64 = 4864|59 × 64 = 3776|-1088|3192|
+|:2334 墙顶 plantTree 阔叶分支 → jungleTree|190 × 120 = 22800|136 × 120 = 16320|-6480|7552|
+
+保留 :2335–2336 墙顶石草、:2348 边界、:2360 散草及 25 棵墙顶针叶。原位置、高度、尺寸和随机流都要保留，否则实例数会漂移。以下随机数均从调用实参求值完成后算起。
+- 草沿用 .695 步距及边缘高度。按原 n=5+floor(r()*2) 再消费 3n 次，首个角度用于 yaw。写入新增顶点的第 9 偏移为 2+clamp(世界顶点高度-种植高度,0,1.2)，保留根部与风动。
+- 石保留三次随机取值，依次用于亮度、yaw、倾角。
+- 树保留 trees.push([x,z,size]) 的遮阴记录。依次取亮度、yaw、树种三个随机值。第三值 < .20 时向原 addWindTree 回放这三个值，避免再次推进 r。其余换阔叶，按 :1587–1594 对新顶点回填风动，smooth(.95,3,(世界高度-y)/size) 为正时偏移 9 写入 2+.75*size*该值。
+- 合并后复核 this.triangles。预计 89775 - 41803 + 33760 = 81732，净减 8043，余 8268。未接线时仍为 89775。
+
+### 最终验收与改动汇总
+- 重建命令：BLENDER_BIN=$HOME/tools/blender/blender npm run build:blender -- -- --r88-only。使用 package.json 的 factory-startup 和 python-exit-code 1，额外参数仅跳过旧两件预览。省略额外参数可重建全部。脚本路径相对解析。
+- 本地 Blender 4.5.0 两轮核对，首轮去掉耗时等 PNG 元数据后与脚本第二轮生成的 12 张图、3 份清单和 JS 共 16 个文件 SHA-256 全部一致。JS SHA-256 为 e1991f4d4c3f58ba71778d1a6c9620f5b81d286c3ad74af1960c2500e7f100c8。预览内容边界按背景亮度差 >25 检查均在画幅内。清单外部文件缺失与 NaN 均为 0。
+- 改动 tools/blender/{gen_map_pieces.py,loader.js.in}、dist/blender-assets.js、assets/preview/{grassWall,jungleRock,jungleTree}/{hero.png,front.png,side.png,top.png,manifest.json}、tests/blender-assets.test.mjs、REPORT.md、HANDOVER.md。
+- npm run check 通过，node --test tests/blender-assets.test.mjs 最终 6/6 通过。整包 24081/25600 字节。三件 16/59/136 面，替换计划合计新增 33760、移除 41803，预计净减 8043，合并轮接线后预计 81732/90000。未动渲染器或 Git。
+
+DONE
