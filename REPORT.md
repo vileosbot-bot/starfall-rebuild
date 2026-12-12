@@ -579,3 +579,24 @@ DONE
 r75 合并 origin/main（4f84514）时已解决三处文件冲突，保留 r74 播报单层 duck、王昭君 strum 和 r75 属性提示、收窄作用域后的 is-over / is-locked 状态逻辑。
 
 DONE
+
+## r76 界面二路 · starfall-polish-r76-hud2-20261212-01
+
+1. 已核对工作区。sim.js 提供五种英雄 role，portraits.js 的 iconSVG 已含对应图标，style.css 定义 --u。指定扩展 tests/scoreboard-death-feed.test.mjs。简报基线 origin/main 5440b3f，按要求未用 Git 核验。本地单页文件未找到 sb-rolei 和松开 Tab 文案，按简报描述适配。
+2. GAP-368 完成。实时战况复用 fmt(world.time)，结算不显示 sb-head。竖屏显示职业图标、缩短表头、隐藏提示、装备独占第二行。矮横屏 ≤470px 行高设为 31u，压缩头像、装备与标题。
+3. GAP-369 完成。副文根据 sim.js 中断逻辑选用「移动或受到伤害会中断」。沿用五秒计时，--p 驱动青色渐变条，is-on 入场 0.2 秒，减少动态效果模式关闭动画。宽度取 200px 和 250u 较大值。
+4. GAP-372 完成。横屏 ≤920px 隐藏蓝红队名、补刀及操作键小字，≤700px 进一步隐藏剑图标和兵线倒计时，比分牌留下击杀与时钟，右上统计和操作分行。
+5. 扩展 tests/scoreboard-death-feed.test.mjs，新增 3 项结构与样式检查，旧断言未改。npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。全量留 CI。战况表头、竖屏战况及结算表格、矮横屏行高、回城条和窄横屏比分区域可能导致预期视觉基线漂移，本地未做截图验证或重拍。未操作 Git。
+
+DONE
+
+## r76 返工 · PR #102 浏览器布局回归
+
+- tests/touch.test.mjs 的 HUD 边界检查覆盖 390×844、844×390、1280×720。844×390 命中 ≤920px 横屏规则，原先补刀容器 display:none 使 #cs 宽度归零。改为图标与数字共用网格，默认收起数字，按住、聚焦或悬停时可查看，保留实时更新。
+- tests/visual.test.mjs 要求四条击杀记录同时避开右上区、横幅和闪现。≤700px 横屏按两行各 27px、行距 3px、下方间隔 3px 定位。667×375 无安全区时，按 CSS 推算右上区底边为 67px，记录从 70px 开始，四条各 18px、间距 2px，底边为 148px。
+- 保留 GAP-372 两档比分压缩及右上分行。GAP-368 战况表和 GAP-369 回城条未改。同步更新 tests/scoreboard-death-feed.test.mjs 的 GAP-372 样式断言。
+- npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。浏览器几何与触控验证留 CI。未操作 Git。
+
+r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战斗控件锁定和终局淡出，确保这些状态规则独立于 r76 战况布局、回城条、比分条断点及 667×375 击杀记录避让规则。
+
+DONE

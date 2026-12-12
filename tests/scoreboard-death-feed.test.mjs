@@ -133,3 +133,38 @@ test('GAP-293 实时战况刷新橙色胶囊，结算关闭倒计时', () => {
   assert.match(app,/showModal\('result'.*boardHTML\(false\)/);
   assert.match(css,/\.score-respawn\{[^}]*rgba\(197,86,30,\.95\)[^}]*#FF8C00/);
 });
+
+test('GAP-368 实时表头、职业图标与竖屏装备行', () => {
+  assert.match(board,/head=live\?.*class="sb-head".*fmt\(world.time\).*松开 Tab 关闭/);
+  assert.match(board,/roleIcons\[h.role\][\s\S]*class="sb-rolei".*iconSVG\(roleIcon/);
+  for (const pair of ["坦克:'shield'","战士:'sword'","法师:'magic'","射手:'bow'","刺客:'dagger'"])
+    assert.ok(board.includes(pair));
+  assert.match(board,/sb-long.*击杀 .*sb-short.*K\/D\/A/);
+  const portrait = css.slice(css.lastIndexOf('@media(orientation:portrait){')).split('\n}')[0];
+  assert.match(portrait,/\.sb-hint,\.sb-long\{display:none/);
+  assert.match(portrait,/\.sb-rolei\{display:inline-flex/);
+  assert.match(portrait,/\.score-items\{grid-row:2;grid-column:1\/-1/);
+  assert.match(css,/@media\(orientation:landscape\) and \(max-height:470px\)\{[\s\S]*?\.score-table td\{height:calc\(31 \* var\(--u\)\)/);
+});
+
+test('GAP-369 回城主副文、入场与五秒进度', () => {
+  assert.match(html,/id="channel".*回城<small>移动或受到伤害会中断<\/small>.*class="channel-bar"><b><\/b>/);
+  assert.ok(app.includes("channel.classList.toggle('is-on',recalling)"));
+  assert.ok(app.includes("channel.style.setProperty('--p',1-p.recallTimer/5)"));
+  assert.match(css,/\.channel\{[^}]*width:max\(200px,calc\(250 \* var\(--u\)\)\)/);
+  assert.match(css,/\.channel b\{[^}]*transform-origin:left;transform:scaleX\(var\(--p,0\)\);background:linear-gradient/);
+  assert.match(css,/\.channel\.is-on\{animation:recall-in \.2s/);
+});
+
+test('GAP-372 横屏两档收起补刀数并为双行控件留出播报间距', () => {
+  const landscape = width => css.split(`@media(orientation:landscape) and (max-width:${width}px){`)[1]?.split('\n}')[0] || '';
+  assert.match(html,/class="hud-cs"[^>]*>.*id="cs"/);
+  assert.match(landscape(920),/\.sb-team>span,\.hud-top-right \.icon-button small\{display:none/);
+  assert.match(landscape(920),/\.hud-top-right \.hud-cs\{display:grid/);
+  assert.match(landscape(920),/\.hud-cs #cs\{width:100%[^}]*opacity:0/);
+  assert.match(landscape(920),/\.hud-cs:is\(:active,:focus,:hover\) #cs\{opacity:1/);
+  assert.match(landscape(700),/\.scorebar \.sb-icon,\.scorebar \.sb-wave\{display:none/);
+  assert.match(landscape(700),/\.hud-top-right\{flex-direction:column/);
+  assert.match(landscape(700),/\.killfeed\{top:calc\(max\(10px,env\(safe-area-inset-top\)\) \+ 60px\);gap:2px/);
+  assert.match(landscape(700),/\.killfeed \.feed-row\{padding-block:1px/);
+});
