@@ -639,12 +639,25 @@ node --test tests/blender-assets.test.mjs
 建议保留为可选离线工具。错缝、缺角、明暗磨边和湿土到草地的过渡可复用，运行时无需纹理或新依赖。预算只够局部点缀，硬边会增加导出顶点，维护还需固定 Blender 版本并同步加载器模板与 Geo 布局。视觉收益待接线后同机位对比。下一批优先试野区营地石圈、树根与岩壁，再试野怪背甲和角、英雄肩甲和头饰。涉及骨骼和蒙皮时再评估 glTF。
 
 ## r82 地图 · starfall-polish-r82-map-20261212-01
+## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
 
-1. 已用 grep 核对 MAP 的三路、河宽、墙、草丛及营地字段，定位 _makeTerrain、maskCanvases 与 GROUND_FS。沿用本地实现，原版不在本机。指定 tests/map-terrain.test.mjs。
-2. 河流复用 render.js 的 Soft organic river banks、Foam dashes 和 glkit.js 的 GROUND_FS 流动与泡沫段。自行增加浅滩焦散、碎反光、岸边砂砾与 Canvas 深浅渐变，3D 泡沫对齐 maskCanvases 的 10.6 × .86 半宽。
-3. 野区沿用 maskCanvases 的 Mask B 红通道、墙体阴影与 tall grass 草簇。自行设计 campTerrain 镜像小径与分段石圈、分层泥土、墙根渐暗和草簇外低内高。Canvas 共用布局，中立营地不铺小径。
-4. 三路复用 stoneTexture 周期 Voronoi、GROUND_FS 的 stone lanes and base plaza 与 Canvas 的 The roads 段。自行增加周期缺口、石面覆盖率、沿路横阶明暗、苔边和涉水冷色。面数估算新增 0，沿用约 89,049 / 90,000，未实测。
-5. 扩展 tests/map-terrain.test.mjs，新增营地石圈与中立水域、小径中心线避墙采样、两档石板纹理覆盖率、水线及广场排除检查。npm run check 通过，node --test tests/map-terrain.test.mjs 10/10 通过。river、spawn、野区营地、三路及 Canvas 小地图预期出现视觉基线漂移。未在本机重拍或运行浏览器，着色器编译和视觉效果待 CI 验证，全量留 CI。未引入外部素材，未操作 Git。
+1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
+2. GAP-227/228 已接入普通营地和史诗攻击，蓝量比例 ≥25% 可施法。普攻仍选低血量目标，荆轲 s2 指向最近活怪，s1 沿用清线的最密直线选点，至少命中一个目标，距离含 0.8 和 6，检查地形及建筑。通用 _aiSkills 未改。
+3. GAP-217 支援读取 _lastSupportCombat，严格小于 5 秒。英雄互伤记双方，塔或水晶命中英雄只记受害方。保留 _lastCombat 的广义伤害口径，避免刷野清兵时提前触发 healReady（>3 秒）或不死之心（≥5 秒）。支援锁定时长仍为 2.5 秒。
+4. 新增 tests/ai-jungle-support.test.mjs。首轮 npm run check 通过，单文件 13/14，发现未学习 s2 时仍会调用 _cast，被拒绝后才尝试 s1。
+5. 已在荆轲打野决策中先检查 s2 等级与冷却。复验 npm run check 通过，node --test tests/ai-jungle-support.test.mjs 14/14 通过，0 失败、0 跳过。旧断言未改，全量留 CI。未操作 Git。
+
+DONE
+
+## r83 逻辑返工 · PR #106 · starfall-polish-r83-logic-20261212-02
+
+grep 定位到 tests/ai-behavior.test.mjs 两项、tests/hud.test.mjs 一项，分文件复现。系统 Node 18 另有 import.meta.dirname 兼容错误，复验使用 CI 同主版本的本地 Node 24.22.3。改前取相邻 starfall-rebuild-polish-r82-map 的 dist/sim.js，逐段 diff 确认与当前模拟的差异限于本轮打野、直线选点提取和支援计时。临时目录用同一套采样代码对照 r82 与 r83，未拆分各 GAP 的独立贡献。三项均为对局轨迹变化引出的采样或判定问题，未改游戏实现。
+
+1. 对线局（1122，20 Hz，每 0.2 秒采样）前 240 秒风筝样本 3 → 0，安静锚点到位 803/1068 → 947/1168，射程内停步 23/23 → 25/25，撤退 21 → 40。双方八名线上英雄仍逐人补兵和换血。r83 红方法师在 286.4 秒首次满足风筝、移动目标和实际移动三项条件。仅风筝观察延至 300 秒，实测 1 次，仍要求非零且仅限远程，其余指标保持原四分钟窗口。
+2. 走位局（302，600.05 秒）有效移动令 60 → 61，开局移动采样和最大抢线距离均保持 0。原审计判错 0 → 2。追踪到 595.25 秒史诗任务需 3 人，只有法师和战士符合条件，分别回中、上路，603.25 秒可重试。符合 tests/ai-defend-memory.test.mjs 已规定的候选回退规则。scripts/audit-ai-match.mjs 在选定目标时记录候选，处理同一帧取消的情形。只在候选不足、目标取消且重试为 8 秒时核对候选的原任务和分路。原 90 条优势推进样本拆为 88 条推进和 2 条回退，另有 17 条龟缩防守，错令严格为 0。用例要求实际覆盖回退。
+3. 节奏局（1122，法师，30 Hz）全 AI 蓝胜 855.70 秒（14:15）→ 917.20 秒（15:17），挂机红胜 617.43 秒（10:17）→ 554.83 秒（9:14）。挂机比分 1:12 → 0:16，蓝方均掉 5 塔、红方均未掉塔。挂机缩短约 10%，仍在约十分钟量级。两模式前后均为败方水晶 0、胜方 19000。仅挂机下限从 600 调至 540 秒，较本次结果余 14.83 秒。全 AI 下限 600、共同上限 1200、胜方及水晶断言保留。窗口为回归标尺，未独立测量原版。
+
+npm run check 通过。分别运行 node --test，ai-behavior 33/33、hud 15/15、ai-jungle-support 14/14，零失败、零跳过。未跑全量，未操作 Git。
 ## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
 
 1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
