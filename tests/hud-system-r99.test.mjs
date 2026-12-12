@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { World, ITEMS } from '../dist/sim.js';
-import { statsTooltip, hudState, scoreboardRowState, buildSteps, shopOffer, autoBuyModel } from '../dist/hud.js';
+import { statsTooltip, hudState, scoreboardRowState, buildSteps, shopOffer, autoBuyModel, AUTOBUY_PILL_SEC } from '../dist/hud.js';
 
 const read = file => readFileSync(new URL('../dist/' + file, import.meta.url), 'utf8');
 const app = read('app.js'), html = read('index.html'), css = read('hud.css');
@@ -39,7 +39,7 @@ test('GAP-367 暂停只锁输入，胜负确定后全部购买入口和战斗控
   const ctx = {
     hudState, world:{player:{alive:true}}, screen:'battle', pressed:new Set(['w']),
     battle:{classList:{contains:key => classes.has(key), toggle:(key,on) => on ? classes.add(key) : classes.delete(key)}},
-    joystick:null, skillPresses:[], panPointer:null, syncAimCancel(){}
+    joystick:null, skillPresses:[], peek:null, syncAimCancel(){}
   };
   runInNewContext(section('function battleState(', 'function changeScreen('), ctx);
   for (const [paused,winner,expected] of [
@@ -86,7 +86,7 @@ test('GAP-368 双方十名英雄的战况表在竖屏分行，矮横屏压缩', 
   assert.match(short, /height:calc\(31 \* var\(--u\)\)/);
 });
 
-test('GAP-371 钱袋与推荐挂件同步切换手动、自动、可购买和完成状态', () => {
+test('GAP-371 钱袋显示购买进度，手动可买时显示推荐，自动购买后短暂显示小药丸', () => {
   assert.match(html, /id="shop-bag"[^>]*aria-haspopup="dialog"[^>]*aria-controls="modal"[^>]*aria-keyshortcuts="P"/);
   assert.match(css, /\.shopbar:focus-visible\{[^}]*outline-offset:6px/);
   assert.match(css, /\.shopbar\.is-ready::before\{[^}]*shop-ready 1\.4s/);
@@ -98,26 +98,44 @@ test('GAP-371 钱袋与推荐挂件同步切换手动、自动、可购买和完
   const ctx = {buildSteps, shopOffer, modalType:null, $:id => id === '#shop-bag' && button};
   runInNewContext(section('function shopbarState(', 'function updateHUD('), ctx);
   const p = {heroId:'tank', items:['boots','guardian_plate'], gold:280, autoBuy:true};
-  const sync = () => autoBuyModel(ctx.updateShopbar(p));
+  const world = {player:p, events:[], time:10};
+  const sync = () => {
+    hudState(world, true);
+    return ctx.updateShopbar(p);
+  };
   const upgrade = sync();
   assert.equal(upgrade.item.id, 'boots_guard');
-  assert.equal(upgrade.price, 560);
-  assert.equal(upgrade.tag, '自动购买');
+  assert.equal(upgrade.offer.price, 560);
+  assert.equal(autoBuyModel(upgrade), null);
   assert.equal(attrs['--p'], '0.5');
   assert.ok(classes.has('is-saving'));
   p.gold = 560;
-  assert.equal(sync().tag, '待自动购买');
+  assert.equal(autoBuyModel(sync()), null);
   assert.equal(attrs['--p'], '1');
   p.autoBuy = false;
   ctx.modalType = 'shop';
-  assert.equal(sync().tag, '可购买');
+  assert.equal(autoBuyModel(sync()).tag, '推荐 · 可购买');
   assert.deepEqual(classes, new Set(['is-ready','is-open']));
   assert.equal(attrs['aria-expanded'], 'true');
   p.gold = 559;
-  assert.equal(sync().tag, '手动购买');
-  p.items = buildSteps(p).slice(-6).map(step => step.item.id);
+  assert.equal(autoBuyModel(sync()), null);
+  assert.ok(!classes.has('is-ready'));
+
+  p.autoBuy = true;
   ctx.modalType = null;
-  assert.equal(sync(), null);
+  p.items[0] = upgrade.item.id;
+  p.gold = 0;
+  world.events.push({type:'purchase', auto:true, itemId:upgrade.item.id, time:world.time, text:'已自动升级'});
+  const pill = autoBuyModel(sync());
+  assert.equal(pill.item.id, 'boots_guard');
+  assert.equal(pill.price, 560);
+  assert.equal(pill.tag, '已自动升级');
+  world.time += AUTOBUY_PILL_SEC + 0.01;
+  assert.equal(autoBuyModel(sync()), null);
+
+  p.autoBuy = false;
+  p.items = buildSteps(p).slice(-6).map(step => step.item.id);
+  assert.equal(autoBuyModel(sync()), null);
   assert.equal(attrs['--p'], '0');
   assert.equal(attrs['aria-expanded'], 'false');
   assert.equal(classes.size, 0);
