@@ -1,3 +1,4 @@
+import { RADAR_AXES, heroRadarValues } from "./portraits.js";
 import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
 import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
@@ -1106,4 +1107,48 @@ export function drawHeroPortrait(canvas, heroId, team = 'blue') {
   const portraitRenderer = Object.create(Renderer.prototype); portraitRenderer.time = 0;
   portraitRenderer._hero(c,{heroId,id:heroId,team,facing:0},false);
   c.restore();
+}
+
+// Each axis starts at the center and reaches its own maximum at the outer ring.
+export function radarVertices(values, radius = 42) {
+  return RADAR_AXES.map(({ max }, i) => {
+    const angle = i * 2 * Math.PI / RADAR_AXES.length - Math.PI / 2;
+    const distance = radius * values[i] / max;
+    return { x: 60 + distance * Math.cos(angle), y: 60 + distance * Math.sin(angle) };
+  });
+}
+
+export function heroRadarSVG(hero) {
+  const values = heroRadarValues(hero);
+  const maxima = RADAR_AXES.map(axis => axis.max);
+  const points = vertices => vertices.map(({x,y}) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const description = RADAR_AXES.map(({label,max}, i) => `${label} ${values[i]}/${max}`).join('，');
+  const rings = [14,28,42].map(r =>
+    `<polygon points="${points(radarVertices(maxima,r))}" fill="none" stroke="#7f95c044"/>`).join('');
+  const spokes = radarVertices(maxima).map(({x,y}) =>
+    `<line x1="60" y1="60" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#7f95c033"/>`).join('');
+  const labels = radarVertices(maxima,56).map(({x,y}, i) =>
+    `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="10" fill="#b9c8e2" text-anchor="middle" dominant-baseline="middle">${RADAR_AXES[i].label}</text>`).join('');
+  return `<svg class="radar" viewBox="-14 -6 148 126" role="img" aria-label="${description}">${rings}${spokes}<polygon points="${points(radarVertices(values))}" fill="#e7bd5540" stroke="#f1cf7a" stroke-width="1.5"/>${labels}</svg>`;
+}
+
+// renderSelected replaces the direct children on both hero and skill changes.
+// Replacing only the nested SVG leaves the skill handlers intact and does not retrigger this observer.
+export function observeHeroRadar(root) {
+  const detail = root.getElementById('hero-detail');
+  if (!detail) return;
+  function refresh() {
+    const chart = detail.querySelector('.ability > svg.radar');
+    const selected = root.querySelector('#roster [data-hero][aria-selected="true"]');
+    const hero = HEROES.find(h => h.id === selected?.dataset.hero);
+    if (chart && hero) chart.outerHTML = heroRadarSVG(hero);
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(detail, { childList: true });
+  refresh();
+  return observer;
+}
+
+if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+  observeHeroRadar(document);
 }
