@@ -214,3 +214,11 @@ DONE
 5. 已在荆轲打野决策中先检查 s2 等级与冷却。复验 npm run check 通过，node --test tests/ai-jungle-support.test.mjs 14/14 通过，0 失败、0 跳过。旧断言未改，全量留 CI。未操作 Git。
 
 DONE
+
+## r83 逻辑返工 · PR #106 · starfall-polish-r83-logic-20261212-02
+
+本地完成。未改 dist/sim.js。tests/ai-behavior.test.mjs 仅将风筝采样延至五分钟，并要求覆盖史诗候选回退。scripts/audit-ai-match.mjs 单独核对两次合法回退，错令仍须为零。tests/hud.test.mjs 仅将挂机下限调至九分钟。对照数据见 REPORT.md 末尾。
+
+Node 24.22.3 下 npm run check 及三个单文件均通过（33 + 15 + 14），无跳过。系统默认 Node 18 不支持 HUD 测试使用的 import.meta.dirname。未操作 Git，待接续提交及全量 CI。
+
+DONE
