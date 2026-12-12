@@ -291,3 +291,11 @@ DONE
 - 八张预览与两份清单已核对。两机位接线后均为 89,775，截图已保存。打包成功，grep 核对 17 处 $$。hud.css:802 既有括号警告留界面路处理。
 - npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
 - REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。
+
+## r85 逻辑返工 02
+- 同种子内存对照定位 AFK 变化到樊哙跳跃组，详见 REPORT。未切换工作树。
+- hud.test.mjs 15/15，1122 特定 AFK 败局下限按实测整秒设为 499，其余门禁保留。sim 和 fanwang 两个定向用例已通过，复跑含 Chromium 的单文件。
+- npm run check 与 skill-timing.test.mjs 8/8 通过。ai-behavior.test.mjs 34/34，拆出双人打龙中途缺员的固定场景，分别覆盖打野和上路。
+- Chromium 复跑 sim.test.mjs 54/54，skill-vfx-fanwang.test.mjs 7/7，含 WebGL2 与 Canvas2D，零跳过。预警、三环与落地震屏对齐，以事件位置避开落地后的碰撞分离。四项均更新测试，模拟保持原状。全量交 CI，未提交或推送。
+
+DONE
