@@ -1,9 +1,12 @@
 import test from 'node:test';
+import { World } from '../dist/sim.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   GameAudio,
+  scheduleAnnounces,
+  STRUM_NOTES, strumNote,
   CHORD_PROGRESSION,
   MELODY_NOTES,
   ARP_PATTERNS,
@@ -314,8 +317,26 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
     audio.play('ui');
     assert.equal(audio.musicGain.gain.targets.length, 0, 'ui click does not duck music');
 
-    // Major SFX ('kill', 'tower', 'ann_first_blood', 'victory', 'defeat') duck and recover musicGain
-    for (const [key, expectedRatio] of [['kill', .65], ['tower', .65], ['ann_first_blood', .65], ['victory', .6], ['defeat', .6]]) {
+    for (const key of ['victory','defeat','first_blood']) {
+      audio.ctx.currentTime += 3;
+      const gain = audio.musicGain.gain;
+      gain.targets.length = 0;
+      const [play] = scheduleAnnounces([{key}],0,0).plays;
+      audio.play('ann_'+key);
+      assert.equal(gain.targets.length, 0, key+' has no inner duck');
+      if (play.duck) audio.duck(.5,play.occupySec);
+      const now = audio.ctx.currentTime;
+      if (key === 'first_blood') {
+        assert.deepEqual(gain.targets, [[.3,now,.04],[.6,now+play.occupySec,.12]]);
+      } else {
+        audio.play(key);
+        assert.deepEqual(gain.targets, [], key+' leaves music unchanged on both paths');
+      }
+    }
+    const app = fs.readFileSync(new URL('../dist/app.js',import.meta.url),'utf8');
+    assert.match(app,/if\(play\.duck\)audio\.duck\(\.5,play\.occupySec\)/);
+
+    for (const key of ['kill','tower','fx_tank_ult_land']) {
       audio.ctx.currentTime += 2;
       audio.musicGain.gain.targets.length = 0;
       const tNow = audio.ctx.currentTime;
@@ -324,11 +345,11 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
       assert.equal(targets.length, 2, `${key} schedules duck-down and recovery targets on musicGain`);
       const [downVal, downT, downTc] = targets[0];
       const [upVal, upT, upTc] = targets[1];
-      assert.ok(Math.abs(downVal - .6 * expectedRatio) < 1e-6, `${key} lowers musicGain by 35-40%`);
+      assert.ok(Math.abs(downVal - .6 * .65) < 1e-6, `${key} lowers musicGain by 35%`);
       assert.equal(downT, tNow, `${key} ducks immediately`);
       assert.ok(downTc <= .05, `${key} fast duck attack`);
       assert.ok(Math.abs(upVal - .6) < 1e-6, `${key} restores musicGain to full musicVolume`);
-      assert.ok(upT > downT && upT <= downT + .6, `${key} schedules recovery after brief hold`);
+      assert.ok(upT === downT + .24, `${key} schedules recovery after brief hold`);
       assert.ok(upTc <= .35, `${key} recovers smoothly within 0.35s time constant`);
     }
 
@@ -355,4 +376,40 @@ test('app.js defaults music to true while preserving explicit saved false and wi
   assert.match(app, /audio\.setTrack\('menu'\)/, 'return/settlement switches back to menu track');
   assert.match(app, /addEventListener\('pointerdown',unlockAudio/, 'first pointer gesture unlocks audio on title screen');
   assert.match(app, /addEventListener\('keydown',unlockAudio/, 'first key gesture unlocks audio on title screen');
+});
+
+test('strum counts per owner, includes three seconds, resets on timeout and rewind', () => {
+  const audio = new GameAudio();
+  const a = {}, b = {};
+  assert.deepEqual([audio.strum(a,1),audio.strum(a,4),audio.strum(b,4),audio.strum(a,6)], [0,1,0,2]);
+  assert.equal(audio.strum(a,9.001),0);
+  assert.equal(audio.strum(a,10),1);
+  assert.equal(audio.strum(a,9),0);
+  assert.deepEqual(STRUM_NOTES.map((_,i)=>strumNote(i+STRUM_NOTES.length)), STRUM_NOTES);
+});
+
+test('each mage basic launch plays one successive pluck, even alongside another ranged attacker', () => {
+  const world = new World({heroId:'mage', noBots:true, noSpawns:true});
+  const mage = world.player;
+  const ally = world.entities.find(e=>e.team===mage.team && e.heroId==='marksman');
+  const enemy = world.entities.find(e=>e.type==='hero' && e.team!==mage.team);
+  mage.x = ally.x = mage.y = ally.y = enemy.y = 0;
+  enemy.x = 2;
+  enemy.visibleTo[mage.team] = true;
+  world._buildGrid();
+  const audio = new GameAudio();
+  const {FakeAudioContext} = createFakeAudioEnv();
+  audio.ctx = new FakeAudioContext();
+  const notes = [];
+  audio._tone = (freq,duration,type)=>{ if(type==='triangle') notes.push(freq); };
+  assert.ok(world.command({type:'attack',targetId:enemy.id}).ok);
+  world.step(1/30);
+  assert.ok(world._basicAttack(ally,enemy));
+  audio.playMageBasics(world);
+  audio.playMageBasics(world);
+  assert.deepEqual(notes,[587.33]);
+  mage.attackTimer = 0;
+  world.step(1/30);
+  audio.playMageBasics(world);
+  assert.deepEqual(notes,[587.33,659.25]);
 });
