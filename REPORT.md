@@ -761,13 +761,16 @@ DONE
 
 DONE
 
-## r99 HUD · starfall-polish-r99-hud-20261212-01
+## r100 音频 · starfall-polish-r100-audio-20261212-01
 
-1. 基线按简报 origin/main ef34a72。初次读取简报时一并执行了只读 git status --short，无输出。此后不再调用 Git。已读 dist/hud.js、hud.css、index.html，核对 app.js 接线。四项已有实现，本目录未找到独立差距台账，采用本报告 r75 及其返工、r76、r77 的对应 GAP 记录和定点测试作本地依据。发现后加的 #hud-autobuy 未随商店入口淡出。
-2. 更正第 1 步初判，dist/style.css 已单独覆盖 #hud-autobuy 的 0.5 秒淡出，未重复定义。GAP-366 沿用 r75 的 15 行 title，增加帮助光标，数值来源为 sim.js _recalculate 和 _damage（冷却上限 .4、暴击伤害基础 2、普攻吸血）。GAP-367 保留 r75 返工后的锁定范围和暂停入口，增加 interactivity:inert 防止支持该属性的浏览器键盘激活战斗控件，原指针规则保留。GAP-368 按 r76 的 96vw / 92dvh 面板边界限制遮罩内距，≤470px 横屏 36px 标题清除垂直内距以容纳 35px 关闭按钮。GAP-371 保留 r77 的 1.4s 动画、进度与弹窗状态，增加弹窗关联和环外焦点轮廓。光标、焦点及内距修正为本地适配，非原版提取。
-3. 新增 tests/hud-system-r99.test.mjs，使用真实 World、app.js 局部函数和 DOM 替身核对属性、锁定切换、十人战况及换鞋 560 金币时自动与手动反馈，覆盖两份样式表的终局规则。
-4. npm run check 通过。r99 首跑 3/4，坦克仅有基础鞋时下一件是 guardian_plate（1900），测试误设为升级鞋。按 sim.js 第 189–197 行推荐顺序补齐夹具，新增 boots_guard 与 560 实付断言。
-5. 最终 npm run check 通过。逐个 node --test 通过 hud-system-r99 4/4、hud-stats-lock 5/5、scoreboard-death-feed 14/14、hud-fps-shopbar 4/4、hud-skill-state 6/6，共 33/33，无跳过。未跑全量或 visual，实机布局和浏览器键盘行为未验证。未在目录内找到可独立核验的原版，starfall-3d-single.html 未检出相关类名和提示文案。
-汇总：GAP-366、367、368、371 保留既有实现及参数，补充悬停提示光标、锁定时键盘限制、战况内距和商店焦点及弹窗关联。仅写入 dist/hud.css、dist/index.html、tests/hud-system-r99.test.mjs、REPORT.md、HANDOVER.md。未修改受保护文件，未提交推送。
+1. 已核对工作区内的音频、播报队列与现有测试。r74 已将 ann_* 的 duck 收敛到 app.js 的队列，胜负跳过 duck，普通重大音效仍保留独立 duck。原版定位沿用 dist/audio.js 已载的 Ny.duck @92606。当前工作区没有 GAP-129 台账或 orig-ref，简报也未给出其情绪升降条件、图层增益和偏移，已请求补充。读简报的并行检查误执行了一次只读 git status，未变更 Git 状态，后续仅用本地 shell 读写限定范围。
 
-DONE
+## r100 音频双图层（2026-12-12）
+- 23:05:40 CST 已接手。简报任务号 starfall-polish-r100-audio-20261212-01，续派号 starfall-polish-r100-handover-20261212-2305。已完整阅读简报，开始核对音频实现与原版依据。
+
+2. 已在 dist/audio.js 将对局旋律（和弦、低音、主旋律、琶音）与鼓组接到独立 GainNode。两层共用 108 BPM 调度与 musicGain，干声和延迟发送均经过同一播报 duck 自动化。菜单直接走 musicGain。setBattleMusicMix({exploration,battle}) 接收外部计算的归一化目标增益，使用工程已有 .03 秒平滑常量。现有入口未送入对局状态时两层暂取原有单位增益，保留现有听感。该分层及接口仅据工作区代码实现，待原版核对情绪策略和目标增益。
+
+3. 新增 tests/audio-layers.test.mjs，覆盖实际合成音流向、共享节拍、混音切换时保留已排音符、预解锁及非法输入边界、重入对局回到基线增益、播报共享 duck 的一次下降与恢复以及胜负跳过。当前边界覆盖混音输入，情绪升降条件需由 GAP-129 依据补齐。
+
+4. 首轮验证通过 npm run check、audio-layers 3/3、audio-spatial 17/17、audio-variant 10/10。旧 audio-music 8/9，唯一失败是本地 Node v18.19.1 缺少 import.meta.dirname，旧测试第 371 行在读 app.js 前报错。CI 配置使用 Node 24。全量留 CI。
+5. APP 接线点为 dist/app.js:1298 的每次 world.step(1/30) 后、audio.update()（1329）前。接入时按台账和原版计算两层目标，再调用 audio.setBattleMusicMix({exploration,battle})。调试推进路径 dist/app.js:1339 同步喂入。每局音轨在 dist/app.js:234 激活，播报仍在 dist/app.js:649 调用一次 duck。既有引用 orig-ref/game-only.js @95806（和弦）、@96265（旋律）、@96933（琶音）只对应素材表，GAP-365 的 Ny.duck @92606 来自工作区已有注释。尚无 GAP-129 原版情绪计算或分层增益偏移。
