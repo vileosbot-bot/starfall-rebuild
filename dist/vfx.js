@@ -198,10 +198,59 @@ export function aimGeometry(aim, player, entities = []) {
  * Merge same-source non-crit floating damage numbers within 0.3 s and compute anti-overlap stagger/lift
  * plus crit styling (31 px italic with '!'). (Ref: orig-ref Ez @923819).
  */
-export function prepareFloatingTexts(effects = []) {
+export const RING_GAP_HALF = 0.42;
+export const RING_TICK_COUNT = 12;
+export const RING_TICK_SPEED = 0.9;
+export const RING_TICK_R = 0.82;
+export const RING_TICK_HALF = 0.07;
+export const RING_TICK_WIDTH = 0.10;
+
+export function groundRingPlan({ role = 'ally', yaw = 0, time = 0 } = {}) {
+  if (role !== 'player' && role !== 'ally' && role !== 'enemy' && role !== 'minion') role = 'ally';
+  if (!Number.isFinite(yaw)) yaw = 0;
+  if (!Number.isFinite(time)) time = 0;
+  const player = role === 'player', minion = role === 'minion';
+  const style = player ? 3 : minion ? 1 : 2;
+  return {
+    style,
+    ringR: player ? 1.25 : minion ? 1.32 : 1.05,
+    pulse: player ? 1 + Math.sin(time * 4) * .04 : 1,
+    color: player ? [.35, 1, .45, .95] : minion ? null : role === 'enemy' ? [1, .32, .28, .75] : [.35, .65, 1, .75],
+    halo: player ? { rScale: 1.45, alpha: .16 } : minion ? { rScale: 1.35, alpha: .10 } : { rScale: 1.4, alpha: .13 },
+    gap: style === 2 ? { a0: yaw + RING_GAP_HALF, a1: yaw + Math.PI * 2 - RING_GAP_HALF } : null,
+    arrow: style === 2 ? { angle: yaw, rIn: 0.98, rOut: 1.34, half: 0.20 } : null,
+    ticks: player ? Array.from({ length: RING_TICK_COUNT }, (_, i) => time * RING_TICK_SPEED + i * Math.PI * 2 / RING_TICK_COUNT) : null,
+    fill: player ? { r: 1.05, color: [.3, 1, .4, .22], scale: 1.35 } : null,
+  };
+}
+
+export const GOLD_FLOAT_LIFE = 1.2;
+export const LEVEL_FLOAT_LIFE = 1.5;
+export const GOLD_FLOAT_PASSIVE_SCALE = 0.8;
+
+export function rewardFloatSpec(ev) {
+  if (!ev) return null;
+  if (ev.type === 'gold' && ev.isPlayer && Number.isFinite(ev.amount) && ev.amount > 0) {
+    return {
+      kind: 'gold', label: '+' + Math.round(ev.amount),
+      scale: ev.reason === 'share' || ev.reason === 'assist' ? GOLD_FLOAT_PASSIVE_SCALE : 1,
+      life: GOLD_FLOAT_LIFE, color: '#ffd866', icon: 'coin',
+    };
+  }
+  if (ev.type === 'level' && Number.isFinite(ev.level) && ev.level >= 2) {
+    return {
+      kind: 'level', label: 'Lv.' + Math.round(ev.level), scale: 1,
+      life: LEVEL_FLOAT_LIFE, color: '#ffe9a6', icon: null,
+    };
+  }
+  return null;
+}
+
+export function prepareFloatingTexts(effects = [], { excludeGold = false } = {}) {
   const raw = [];
   for (const fx of effects) {
     if (fx.kind !== 'text') continue;
+    if (excludeGold && fx.dtype === 'gold') continue;
     const maxLife = fx.maxLife || .75;
     const age = clamp(maxLife - (fx.life ?? maxLife), 0, maxLife);
     const createdAt = Number.isFinite(fx.createdAt) ? fx.createdAt : (fx.id || 0) * .01;
