@@ -44,7 +44,7 @@ function setup() {
   });
   const moves = [];
   const state = {
-    window, canvas, renderer, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
+    window, canvas, renderer, displayOptions:{quality:"high"}, fps:60, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
     world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), peek: createMinimapPeek(renderer),
     battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
@@ -129,11 +129,13 @@ test('right click moves quietly without capturing the map or stealing a peek', (
   const click = () => map.fire('pointerdown', 2, {button:2,pointerType:'mouse',clientX:160,clientY:45});
   click();
   assert.equal(state.peek.pointerId, 1);
-  map.fire('pointerup');
-  click();
   assert.deepEqual(calls, [[{type:'move', ...miniToMap(75,25,100)}, true]]);
   assert.deepEqual(ripples, [calls[0][0]]);
+  map.fire('pointerup', 2);
+  assert.equal(state.peek.pointerId, 1);
+  map.fire('pointerup');
   click();
+  assert.equal(calls.length, 2);
   assert.equal(ripples.length, 1);
   state.battleState = () => ({inputBlocked:true});
   click();
@@ -162,4 +164,22 @@ test('mouse pan uses viewport-local CSS pixels and yields to reach and touch', (
   canvas.fire('pointerdown', 3);
   runInNewContext(frame, state);
   assert.deepEqual(offsets, [-.5, 0, 0]);
+});
+
+test('middle mouse is ignored and pen barrel press peeks on a rectangular map', () => {
+  const { map, state, renderer, moves } = setup();
+  map.fire('pointerup');
+  const captures = [];
+  map.setPointerCapture = id => captures.push(id);
+  map.getBoundingClientRect = () => ({left:10, top:20, width:200, height:100});
+  map.fire('pointerdown', 2, {pointerType:'mouse', button:1});
+  assert.equal(state.peek.pointerId, null);
+  map.fire('pointerdown', 3, {pointerType:'pen', button:2, clientX:160, clientY:45});
+  assert.deepEqual(captures, [3]);
+  assert.deepEqual(moves, []);
+  state.peek.step(10);
+  assert.deepEqual(renderer.camera, miniToMap(.75, .25, 1));
+  map.fire('pointermove', 3, {pointerType:'pen', clientX:60, clientY:95});
+  state.peek.step(10);
+  assert.deepEqual(renderer.camera, miniToMap(.25, .75, 1));
 });
