@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast } from './hud.js';
+import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -648,17 +648,47 @@ function syncAimCancel(){
   const s=aimCancelState(aimDragging,aimSlot,aimCancel),el=$('#aim-cancel');
   el.classList.toggle('is-on',s.visible);el.classList.toggle('is-hot',s.hot);
 }
+let buffSig='';
+let hudPrevLevel=null,hudPrevItems=null,levelUpTimer=null;const newItemTimers=new Map();
+function updateBuffs(){
+  const box=$('#buffs'),list=buffModel(world);
+  const sig=list.map(b=>`${b.id}:${b.stacks}`).join('|');
+  if(sig!==buffSig){
+    buffSig=sig;box.replaceChildren();
+    for(const b of list){
+      const el=document.createElement('span');
+      el.className=`buff is-${b.kind}`;el.dataset.id=b.id;
+      el.innerHTML=`<i class="buff-ico"></i><b class="buff-stacks"></b>`;
+      el.querySelector('.buff-ico').textContent=b.icon;
+      box.appendChild(el);
+    }
+  }
+  list.forEach((b,i)=>{
+    const el=box.children[i];if(!el)return;
+    el.style.setProperty('--t',String(b.fraction));
+    el.title=buffTooltip(b);
+    el.querySelector('.buff-stacks').textContent=b.stacks>1?String(b.stacks):'';
+  });
+}
+
 let healthTrail=null,healthTrailAt=null;
 function updateHUD(){
   if(!world)return;const p=world.player;
   $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
-  updateGuideArrow();syncAimCancel();
+  updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#bag-gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
   $('#player-level').textContent=p.level;$('#stat-offense-label').textContent=offense.label;$('#stat-ad').textContent=offense.value;$('#stat-armor').textContent=Math.round(p.armor);$('#stat-mr').textContent=Math.round(p.mr);$('#stat-speed').textContent=(Math.round(p.speed*10)/10).toFixed(1);
+  if(levelUpTriggered(hudPrevLevel,p.level)){
+    const card=$('#hero-card');card.classList.remove('is-up');void card.offsetWidth;card.classList.add('is-up');
+    clearTimeout(levelUpTimer);levelUpTimer=setTimeout(()=>card.classList.remove('is-up'),LEVEL_UP_MS);
+  }
+  hudPrevLevel=p.level;
+  const passiveEl=$('#passive-icon');
+  if(passiveEl.dataset.hero!==p.heroId){const tip=passiveTooltip(getHero(p.heroId));passiveEl.dataset.hero=p.heroId;passiveEl.title=tip;passiveEl.setAttribute('aria-label',tip);}
   const health=healthBarModel(p);
   $('#health-fill').style.width=`${health.hpPct}%`;$('#mana-fill').style.width=`${clamp(p.mp/p.maxMp*100,0,100)}%`;
   const shieldEl=$('#health-shield');shieldEl.style.left=`${health.shieldLeftPct}%`;shieldEl.style.width=`${health.shieldPct}%`;
@@ -671,6 +701,7 @@ function updateHUD(){
   const healthBar=$('#health-bar');healthBar.classList.toggle('is-low',health.lowClass==='is-low');healthBar.classList.toggle('is-mid',health.lowClass==='is-mid');
   $('#lowhp').classList.toggle('is-on',health.lowHpOn);
   $('#xp-fill').style.width=`${p.level>=15?100:clamp((p.xp||0)/(p.xpToNext||1)*100,0,100)}%`;
+  const xpTip=xpTooltip(p);$('#xp-bar').title=xpTip;$('#player-level').title=xpTip;
   const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
   $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;
     const sDef=heroDef.skills[slot],baseCd=sDef?.cooldowns?.[Math.max(0,rank-1)]??sDef?.cooldown??1,maxCd=Math.max(.1,baseCd*(1-(p.cdr||0)));
@@ -681,7 +712,12 @@ function updateHUD(){
   for(const [id,cd,maxCd] of [['flash',p.flashCooldown,110],['heal',p.healCooldown,60]]){const b=$('#'+id),cooling=cd>.05;b.classList.toggle('on-cooldown',cooling);b.querySelector('.cooldown').textContent=cooling?cdText(cd):'';b.style.setProperty('--cd-pct',cooling?`${clamp(cd/maxCd*100,0,100).toFixed(1)}%`:'0%');b.setAttribute('aria-disabled',String(cooling||!p.alive));}
   $('#recall').classList.toggle('channeling',p.recallTimer>0);
   $('#skill-controls').classList.toggle('dead',!p.alive);battle.classList.toggle('player-dead',!p.alive&&!world.winner);
-  $$('#inventory button').forEach((btn,i)=>{const id=p.items[i]||'';if(btn.dataset.item!==id){btn.dataset.item=id;btn.classList.toggle('filled',!!id);btn.innerHTML=id?iconSVG(id,{color:'#e6cc8b'}):'';btn.title=id?getItem(id)?.name:'空装备栏';btn.setAttribute('aria-label',id?`${getItem(id)?.name}，查看商店`:`空装备栏 ${i+1}`);}});
+  const fresh=new Set(newItemSlots(hudPrevItems,p.items));
+  $$('#inventory button').forEach((btn,i)=>{const id=p.items[i]||'';if(btn.dataset.item!==id){btn.dataset.item=id;btn.classList.toggle('filled',!!id);btn.innerHTML=id?iconSVG(id,{color:'#e6cc8b'}):'';btn.title=itemTooltip(getItem(id));btn.setAttribute('aria-label',id?`${getItem(id)?.name}，查看商店`:`空装备栏 ${i+1}`);
+    if(fresh.has(i)){btn.classList.remove('is-new');void btn.offsetWidth;btn.classList.add('is-new');clearTimeout(newItemTimers.get(i));newItemTimers.set(i,setTimeout(()=>btn.classList.remove('is-new'),NEW_ITEM_MS));}
+    else{btn.classList.remove('is-new');clearTimeout(newItemTimers.get(i));}
+  }});
+  hudPrevItems=[...p.items];
   $$('#team-strip .ts-mate').forEach(el=>{const m=world.getEntity(Number(el.dataset.mate));if(!m)return;el.classList.toggle('down',!m.alive);el.querySelector('b').style.width=`${clamp(m.hp/m.maxHp*100,0,100)}%`;el.querySelector('em').textContent=m.alive?'':Math.ceil(m.respawnTimer||0);});
   $('#channel').hidden=!(p.recallTimer>0);if(p.recallTimer>0)$('#channel b').style.width=`${(1-p.recallTimer/5)*100}%`;
   const dead=!p.alive&&!world.winner;
