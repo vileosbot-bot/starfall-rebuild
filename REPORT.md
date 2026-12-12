@@ -761,20 +761,13 @@ DONE
 
 DONE
 
-## r98 野怪仇恨体系 · starfall-polish-r98-monster-20261212-01
+## r99 HUD · starfall-polish-r99-hud-20261212-01
 
-1. 已先 grep dist/sim.js。目录内未找到 REGISTER.md，出处按现有 sim.js 的 orig-ref/index.html 注释记录。GAP-050/051/052 对应 DW @1886925、zW @1887000，GAP-064/066 对应 zW @1887000、PW @1886399，GAP-075 对应 iS @1902619。基线已有闲置回血、营地唤醒、保留活目标、首轮计时、吐息独占、眩晕免疫。发现范围拉拽仍能移动史诗怪，营地成员对失效目标的判断也不一致。
-
-## r98 野怪仇恨体系 · starfall-polish-r98-handover-20261212-2305
-
-- 2026-12-12 23:05:05 CST 已接手，已完整阅读简报，范围为 GAP-050/051/052/064/066/075。
-- 2026-12-12 23:05:29 CST 已检索 sim.js 与 monster-behavior.test.mjs。未找到本地 REGISTER.md 和原版文件，出处沿用 sim.js 注释中 orig-ref/index.html 偏移。GAP-050/051/052 对应 zW @1887000、DW @1886925，064/066 对应 zW @1887000、PW @1886399，075 对应 iS @1902619。基线已有六项主体逻辑，尚存在拉拽穿透免疫、同营地旧目标失效处理不一致和计时边界问题。
-- 2026-12-12 23:05:55 CST 已修改 dist/sim.js。营地逐只处理失效目标，保留有效仇恨与归巢保护。巨龙受击入战立即起算 4 秒，施放和解锁按模拟时钟容差判断。范围拉拽复用史诗怪判定，减速仍生效。
-- r98 monster-20261212-01 新增 tests/monster-aggro.test.mjs，发现同目录 handover-2305 并行更新，保留其 sim.js 修正。首次定点 6/8，史诗怪两例均失败在护甲重铠减攻速。按 iS @1902619 的 slow 例外限定为移动减速，攻速削减 cripple 单独拦截。
-- 已在护甲重铠被动入口复用 _isEpicMonster，普通野怪仍受 2 秒减攻速影响。未改移速减速、伤害或装备数据。
-
-### r98 monster-20261212-01 验收汇总
-
-六项已覆盖。闲置近身不索敌、每秒回血 2.5%，有效受击唤醒同营地并保留有效目标，归巢不响应。巨龙入战 4 秒后距离小于 8 才吐息，出战清时钟，吐息锁向 1.7 秒、4 段、间隔 0.2 秒、冷却 12 秒。双史诗怪免疫眩晕、击飞、共鸣控制、拉拽和攻速削减，保留移速减速。并行变更合并状态下 npm run check 通过，逐文件 node --test 验证 monster-aggro 8/8、monster-behavior 10/10、skill-timing 8/8，均无跳过。全量留 CI，未操作 Git。
+1. 基线按简报 origin/main ef34a72。初次读取简报时一并执行了只读 git status --short，无输出。此后不再调用 Git。已读 dist/hud.js、hud.css、index.html，核对 app.js 接线。四项已有实现，本目录未找到独立差距台账，采用本报告 r75 及其返工、r76、r77 的对应 GAP 记录和定点测试作本地依据。发现后加的 #hud-autobuy 未随商店入口淡出。
+2. 更正第 1 步初判，dist/style.css 已单独覆盖 #hud-autobuy 的 0.5 秒淡出，未重复定义。GAP-366 沿用 r75 的 15 行 title，增加帮助光标，数值来源为 sim.js _recalculate 和 _damage（冷却上限 .4、暴击伤害基础 2、普攻吸血）。GAP-367 保留 r75 返工后的锁定范围和暂停入口，增加 interactivity:inert 防止支持该属性的浏览器键盘激活战斗控件，原指针规则保留。GAP-368 按 r76 的 96vw / 92dvh 面板边界限制遮罩内距，≤470px 横屏 36px 标题清除垂直内距以容纳 35px 关闭按钮。GAP-371 保留 r77 的 1.4s 动画、进度与弹窗状态，增加弹窗关联和环外焦点轮廓。光标、焦点及内距修正为本地适配，非原版提取。
+3. 新增 tests/hud-system-r99.test.mjs，使用真实 World、app.js 局部函数和 DOM 替身核对属性、锁定切换、十人战况及换鞋 560 金币时自动与手动反馈，覆盖两份样式表的终局规则。
+4. npm run check 通过。r99 首跑 3/4，坦克仅有基础鞋时下一件是 guardian_plate（1900），测试误设为升级鞋。按 sim.js 第 189–197 行推荐顺序补齐夹具，新增 boots_guard 与 560 实付断言。
+5. 最终 npm run check 通过。逐个 node --test 通过 hud-system-r99 4/4、hud-stats-lock 5/5、scoreboard-death-feed 14/14、hud-fps-shopbar 4/4、hud-skill-state 6/6，共 33/33，无跳过。未跑全量或 visual，实机布局和浏览器键盘行为未验证。未在目录内找到可独立核验的原版，starfall-3d-single.html 未检出相关类名和提示文案。
+汇总：GAP-366、367、368、371 保留既有实现及参数，补充悬停提示光标、锁定时键盘限制、战况内距和商店焦点及弹窗关联。仅写入 dist/hud.css、dist/index.html、tests/hud-system-r99.test.mjs、REPORT.md、HANDOVER.md。未修改受保护文件，未提交推送。
 
 DONE
