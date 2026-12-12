@@ -7,7 +7,7 @@ export function skillManaState(skill, rank, mp) {
 }
 
 export function autoBuyNote(enabled, player) {
-  if (enabled) return { text: '金币足够时自动购买当前英雄的推荐装备', warn: false };
+  if (enabled) return { text: '金币够了自动购买推荐出装的下一件，阵亡时也会买', warn: false };
   if (player && player.items.filter(Boolean).length < 6) {
     const owned = ITEMS.filter(item => player.items.includes(item.id));
     const build = HEROES.find(hero => hero.id === player.heroId)?.build || [];
@@ -362,7 +362,12 @@ export function shopOffer(player, item) {
   return { price, reason, ratio:savingRatio(player.gold, price), full, blocked:!!blocked };
 }
 
+export const AUTOBUY_PILL_SEC = 3.2;
+let lastHudWorld = null;
+let lastShopPlayer = null;
+
 export function buildSteps(player) {
+  lastShopPlayer = player || null;
   const build = HEROES.find(h => h.id === player.heroId)?.build || [];
   const boots = player.items.map(id => shopItems.get(id)).find(i => i?.category === 'boots');
   let found = false;
@@ -376,12 +381,35 @@ export function buildSteps(player) {
   });
 }
 
-// Share the shop ring's next step and discounted offer.
-export function autoBuyModel({ item, offer, saving }) {
-  if (!item || !offer || offer.blocked || offer.full) return null;
-  const warn = !offer.reason;
-  const tag = saving ? (warn ? '待自动购买' : '自动购买') : (warn ? '可购买' : '手动购买');
-  return { item, price: offer.price, warn, tag };
+export function recentAutoPurchase(world, windowSec = AUTOBUY_PILL_SEC) {
+  const events = world?.events;
+  if (!Array.isArray(events) || !Number.isFinite(world?.time)) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.type !== 'purchase' || !e.auto) continue;
+    const age = world.time - e.time;
+    if (!(age >= 0 && age <= windowSec)) return null;
+    const item = shopItems.get(e.itemId);
+    if (!item) return null;
+    const upgraded = typeof e.text === 'string' && e.text.startsWith('已自动升级');
+    const tag = upgraded ? '已自动升级' : '已自动购买';
+    const price = upgraded && item.category === 'boots' ? Math.max(0, item.price - Math.floor(250 * .6)) : item.price;
+    return { item, price, warn: false, tag, time: e.time, age };
+  }
+  return null;
+}
+
+// Original-aligned auto-buy pill: transient toast on auto-purchase; small manual button when auto-buy is off.
+export function autoBuyModel({ item, offer, saving } = {}, world) {
+  const liveWorld = world !== undefined ? world : (lastHudWorld && lastHudWorld.player === lastShopPlayer ? lastHudWorld : null);
+  if (!saving && item && offer && !offer.blocked && !offer.full && !offer.reason) {
+    return { item, price: offer.price, warn: true, tag: '推荐 · 可购买' };
+  }
+  if (saving || liveWorld?.player?.autoBuy || world !== undefined) {
+    const recent = recentAutoPurchase(liveWorld);
+    if (recent) return { item: recent.item, price: recent.price, warn: false, tag: recent.tag };
+  }
+  return null;
 }
 
 export function shopCard(player, item, steps) {
@@ -422,6 +450,7 @@ export function statsTooltip(p) {
 }
 
 export function hudState(world, enabled) {
+  lastHudWorld = world && Array.isArray(world.events) ? world : null;
   const isOver = !!world?.winner;
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };
