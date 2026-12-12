@@ -2936,12 +2936,13 @@ export class World {
     x = clamp(x, -56.6, 56.6); y = clamp(y, -56.6, 56.6);
     if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
     if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
+    e._dodgeDir = null;
     e.moveTarget = { x, y };
     e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
     if (!e._path.length) e._path = [{ x, y }];
     e._pathIndex = 0;
   }
-  _stop(e) { e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
+  _stop(e) { e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
   _moveSpeed(e) {
     const shieldSlow = e._shieldSlowUntil > this.time ? HERO_BY_ID.get('tank').passive.values.slow : 0;
     const slow = e._spinUntil > this.time ? 0 : Math.max(shieldSlow, e.slowTimer > 0 ? e.slowAmount : 0);
@@ -3035,7 +3036,9 @@ export class World {
     }
   }
   _move(e, dt) {
-    if (!e.moveTarget || e.stunTimer > 0 || e.recallTimer > 0 || e._castingUntil > this.time) return;
+    if (e.stunTimer > 0 || e.recallTimer > 0 || e._castingUntil > this.time) return;
+    if (e._dodgeDir) return this._directMove(e, e._dodgeDir.x, e._dodgeDir.y, dt);
+    if (!e.moveTarget) return;
     let goal = e._path[e._pathIndex];
     if (!goal) { this._stop(e); return; }
     const dx = goal.x - e.x, dy = goal.y - e.y, dist = Math.hypot(dx, dy);
@@ -3482,7 +3485,7 @@ export class World {
     if (h.isPlayer || e.isPlayer) this.hitShakes.push({ x: e.x, y: e.y, kind: 'skill', critical: false, sourceId: h.id, targetId: e.id });
   }
   _addZone(h, center, radius, duration, interval, amount, dtype, status, style, follow = false, delay = 0, extra = null) {
-    this._zones.push({ started: this.time, sourceId: h.id, startX: h.x, startY: h.y, x: center.x, y: center.y, radius, until: this.time + duration, next: this.time + delay, interval, amount, dtype, status, style, follow, remaining: Math.max(1, Math.round((duration - delay) / interval)), team: h.team });
+    this._zones.push({ kind: 'circle', at: this.time + delay, started: this.time, sourceId: h.id, startX: h.x, startY: h.y, x: center.x, y: center.y, radius, until: this.time + duration, next: this.time + delay, interval, amount, dtype, status, style, follow, remaining: Math.max(1, Math.round((duration - delay) / interval)), team: h.team });
     this._effect('ring', center, { team: h.team, radius, life: duration, color: h.color, zone: style, followId: follow ? h.id : undefined, delay, telegraph: delay > 0, heroId: h.heroId, unitId: h.id, ...(extra || {}) });
     if (this._zones.length > 64) this._zones.shift();
   }
@@ -3902,7 +3905,7 @@ export class World {
       const h = this.getEntity(z.sourceId); if (!h || (z.follow && !h.alive)) continue;
       if (z.follow) { z.x = h.x; z.y = h.y; }
       if (z.remaining > 0 && this.time + 1e-8 >= z.next) {
-        z.remaining--; z.next += z.interval; this._circleDamage(h, z, z.radius, z.amount, z.dtype, z.status);
+        z.remaining--; z.next += z.interval; z.at = z.next; this._circleDamage(h, z, z.radius, z.amount, z.dtype, z.status);
         const tickIdx = z.tickIdx || 0; z.tickIdx = tickIdx + 1;
         const spinFacing = z.style === 'spin' ? ((h.facing || 0) + tickIdx * 3.6) % (Math.PI * 2) : (h.facing || 0);
         this._effect(z.style === 'spin' ? 'slash' : 'cast', z, { team: z.team, color: h.color, radius: z.radius, life: z.style === 'mage' ? .48 : .35, zone: z.style, heroId: h.heroId, unitId: h.id, followId: z.follow ? h.id : undefined, facing: spinFacing, wave: z.remaining, tickIdx, startX: z.startX, startY: z.startY, vfx: z.style === 'mage' ? 'mage_ult_wave' : z.style === 'arrows' ? 'marksman_ult_wave' : z.style === 'spin' ? 'fighter_ult_tick' : undefined });
@@ -4395,6 +4398,7 @@ export class World {
     return best;
   }
   _thinkHero(h, difficulty) {
+    if (h._dodgeDir) this._stop(h);
     const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
     const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
     const sense = this._sense(h, profile), { foes, adv, danger } = sense;
@@ -4735,14 +4739,30 @@ export class World {
       h._nextCastAt = this.time + profile.comboGap;
       return true;
     }
+    if (this._escapeMobility(h, safe, profile)) return true;
+    const ok = h.heroId === 'marksman' && d < 7 && hp > .2 && this._cast(h, 0, foe.x, foe.y).ok;
+    if (ok) h._nextCastAt = this.time + profile.comboGap;
+    return ok;
+  }
+  _escapeMobility(h, safe, profile, danger = null) {
+    const hp = h.hp / h.maxHp;
     const slots = h.heroId === 'tank' && hp < .25 ? [0, 2] : MOBILITY_SLOTS[h.heroId]?.slice(0, 1) || [];
     for (const slot of slots) {
       if (!h.skillLevels[slot] || h.cooldowns[slot] > 0) continue;
-      const reach = HERO_BY_ID.get(h.heroId).skills[slot].range / (distance(h, safe) || 1);
+      const def = HERO_BY_ID.get(h.heroId).skills[slot];
+      const reach = def.range / (distance(h, safe) || 1);
       let end = { x: h.x + (safe.x-h.x)*reach, y: h.y + (safe.y-h.y)*reach };
       if (h.heroId === 'tank' && slot === 2) {
         end = this._nearestWalkable(h, end);
         if (!end) continue;
+      }
+      if (danger) {
+        // A tank charge stops on the first enemy hero, before the aimed point.
+        if (h.heroId === 'tank' && slot === 0 &&
+            this._lineTargets(h, h, end, def.width).some(e => e.type === 'hero')) continue;
+        const landing = this._dashEnd(h, end.x, end.y, def.range, h.heroId === 'tank' && slot === 2);
+        if (danger(landing) || this._unsafeApproach(h, landing) ||
+            !terrainFree(landing.x, landing.y, h.radius) || this._covering(h, landing)) continue;
       }
       if (terrainFree(end.x, end.y, h.radius) && structuresClear(end, end, h.radius, this._buildings) &&
           !this._covering(h, end) && this._cast(h, slot, end.x, end.y).ok) {
@@ -4750,9 +4770,7 @@ export class World {
         return true;
       }
     }
-    const ok = h.heroId === 'marksman' && d < 7 && hp > .2 && this._cast(h, 0, foe.x, foe.y).ok;
-    if (ok) h._nextCastAt = this.time + profile.comboGap;
-    return ok;
+    return false;
   }
   _safeSpot(h,sense) {
     if (this.time < h._safeUntil) return h._safe;
@@ -4776,25 +4794,60 @@ export class World {
     h._safe = safe; h._safeUntil = this.time+1;
     return safe;
   }
+  _willingToDodge(h, hazard, profile) {
+    hazard.dodges ??= new Map();
+    if (!hazard.dodges.has(h.id)) hazard.dodges.set(h.id,this.random()<profile.dodge);
+    return hazard.dodges.get(h.id);
+  }
+  // skill_hit currently stores only per-target hits. A free projectile also
+  // needs its speed and elapsed flight time before this calculation can run.
+  _projectileDodge(h, job, speed, elapsed, profile) {
+    if (job.kind !== 'skill_hit' || !job.line || job.targetId != null ||
+        !(speed > 0) || !(elapsed >= profile.reaction*.5)) return null;
+    const source = this.getEntity(job.sourceId);
+    if (!source || source.team === h.team) return null;
+    const { x1, y1, x2, y2, width } = job.line;
+    const length = Math.hypot(x2-x1, y2-y1);
+    if (!length) return null;
+    const ux = (x2-x1)/length, uy = (y2-y1)/length;
+    const along = (h.x-x1)*ux + (h.y-y1)*uy;
+    const ahead = along - speed*elapsed;
+    const offset = (h.y-y1)*ux - (h.x-x1)*uy;
+    const clearance = width/2 + h.radius + .3 - Math.abs(offset);
+    if (ahead <= 0 || along > length || clearance <= 0 ||
+        clearance/this._moveSpeed(h) > ahead/speed + .05 || !this._willingToDodge(h, job, profile)) return null;
+    const weight = (offset < 0 ? -1 : 1)*1.6*1.5;
+    return { x: -uy*weight, y: ux*weight };
+  }
   _dodgeArea(h, profile) {
     if (h._castingUntil > this.time) return false;
     const base = MAP.fountains[h.team], home = distance(base,h) || 1;
     let dx = 0, dy = 0;
-    const willing = hazard => {
-      hazard.dodges ??= new Map();
-      if (!hazard.dodges.has(h.id)) hazard.dodges.set(h.id,this.random()<profile.dodge);
-      return hazard.dodges.get(h.id);
-    };
+    const willing = hazard => this._willingToDodge(h, hazard, profile);
+    const zoneThreat = z => !z.follow && z.amount>0 && z.remaining!==0 && z.team!==h.team;
+    const circleThreat = z => z.kind==='circle' && z.team!==h.team;
+    const inside = (point,z) => distance(point,z)<z.radius+h.radius+.35;
+    const danger = point => this._zones.some(z => zoneThreat(z) && inside(point,z)) ||
+      this._pending.some(z => circleThreat(z) && inside(point,z));
     const avoid = z => {
       const d = distance(h,z), edge = z.radius+h.radius+.35;
-      if (d>=edge || this.time-z.started<profile.reaction || (z.kind === 'circle' &&
-          (edge-d)/h.speed > z.at-this.time+.12) || !willing(z)) return;
-      dx += d>.3 ? (h.x-z.x)/d : (base.x-h.x)/home;
-      dy += d>.3 ? (h.y-z.y)/d : (base.y-h.y)/home;
+      if (d>=edge || this.time-z.started<profile.reaction || !willing(z)) return false;
+      const x = d>.3 ? (h.x-z.x)/d : (base.x-h.x)/home;
+      const y = d>.3 ? (h.y-z.y)/d : (base.y-h.y)/home;
+      const left = z.at-this.time;
+      const walkTime = (edge-d)/this._moveSpeed(h);
+      if (z.kind==='circle' && walkTime > left+.12) {
+        if (profile.dodge>=.9 && left>.1 &&
+            this._escapeMobility(h, { x: h.x+x, y: h.y+y }, profile, danger)) return true;
+        // Even if the next tick is unavoidable, walking can prevent later hits.
+        if (!(z.remaining>1 && walkTime <= left+(z.remaining-1)*z.interval+.12)) return false;
+      }
+      dx += x; dy += y;
+      return false;
     };
-    for (const z of this._zones) if (!z.follow && z.amount>0 && z.team!==h.team) avoid(z);
+    for (const z of this._zones) if (zoneThreat(z) && avoid(z)) return true;
     for (const job of this._pending) {
-      if (job.kind === 'circle' && job.team!==h.team) avoid(job);
+      if (circleThreat(job) && avoid(job)) return true;
       if (job.kind !== 'breath' || this.time < job.at-.9+profile.reaction || distance(h,job)>7.5+h.radius) continue;
       const delta = Math.atan2(h.y-job.y,h.x-job.x)-job.facing;
       const angle = Math.atan2(Math.sin(delta),Math.cos(delta));
@@ -4804,9 +4857,12 @@ export class World {
     }
     if (!dx && !dy) return false;
     dx += .3*(base.x-h.x)/home; dy += .3*(base.y-h.y)/home;
-    const k = 3/(Math.hypot(dx,dy) || 1), point = { x: h.x+dx*k, y: h.y+dy*k };
+    // Check the distance this steering decision can actually cover.
+    const k = this._moveSpeed(h)*(profile.think ?? BOT.normal.think)/(Math.hypot(dx,dy) || 1), point = { x: h.x+dx*k, y: h.y+dy*k };
     if (!terrainFree(point.x,point.y,h.radius) || this._unsafeApproach(h,point)) return false;
-    this._setGoal(h,point.x,point.y,true); return true;
+    this._stop(h);
+    h._dodgeDir = { x: dx, y: dy };
+    return true;
   }
   _supportFight(h, sense, brain, profile) {
     if (h.hp < h.maxHp*.5) return false;
