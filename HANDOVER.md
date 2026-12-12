@@ -276,15 +276,15 @@ npm run check 通过。Node 24 + 本地 Chromium 串行跑完 vfx，16/16 通过
 
 DONE
 
-## r86 音频 starfall-polish-r86-audio-20261212-01
+## r87 HUD · starfall-polish-r87-hud-20261212-01
 
-1. grep 核实本地已有 locate、StereoPanner、低通和法师拨弦，世界 fx 已传坐标。简报所列原版偏移为 locate @120100、tickPlayerBeds @131000、atk_panyue_swing @30329，未直接读取原版。sim.js 的 slash 无来源 ID，projectile 与 basic 任务同序，hit 含来源及目标 ID。
+1. grep 核对发现已有 is-mana、技能变色与商店进度环。按简报 @1609714、@1611267、@1722789 补独立标记、按住提示和下一件挂件，沿用 manaCosts、buildSteps 与 shopOffer。
 
-2. 沿用 @120100 对应的衰减、声像和低通。简报未列各键半径，本地取蓄力 12、普攻命中 16、大招 24、其余 18，支持事件 range。按 @131000 线性插值并用模拟时间调度双脉冲。按 @30329 起的分段口径合成 12 键，未提供的键名和音色按本地英雄设计。移除按键通用声，保留法师拨弦。无独立蓄力事件，发射时启动蓄力，35 ms 后出声。
+2. GAP-163 抽取 skillManaState，按技能等级取消耗。水滴独立于冷却扇形与眩晕斜线，按住 350ms 显示警告，并同步无障碍名称。未改施法输入。
 
-3. 扩展 tests/audio-spatial.test.mjs，首轮 npm run check 和单文件 16/16 通过。复核发现 castFx.range 来自技能 def.range，需与音效半径分离。
+3. GAP-175 在小地图工具区复用快购布局与 iconSVG，共享商店进度环的推荐项和报价。自动与手动模式均提示，符合购买条件时显示琥珀边框和警告标签，无下一件时隐藏。点击查看推荐商店，泉水快购可用时原位接替。
 
-4. 最终由 soundRange 或 play 第五参指定音效范围，忽略施法距离。玩家大招延迟音也使用落点和当前听者位置。近战依赖当步挥击位置、朝向和 attackFlash 识别，远程依赖 basic 到期及来源/目标匹配，同帧同源同目标多次伤害可能有歧义。npm run check 通过，node --test tests/audio-spatial.test.mjs 17/17 通过，0 失败、0 跳过。未做浏览器试听，全量留 CI。未操作 Git。
+4. 按简报偏移核对口径（原版不在本机）：GAP-163 @1609714 缺蓝标记、@1611267 长按警告，GAP-175 @1722789 常驻推荐挂件及可购提醒。未引入原版美术。npm run check 通过，node --test tests/hud-skill-state.test.mjs 6/6 通过，覆盖等级、零消耗、法力阈值、冷却并存、自动/手动切换、实付价、满栏换鞋与出装完成。视觉基线预期漂移在技能缺蓝水滴、长按提示、小地图下方或侧边的推荐装备及快购警告样式。未重拍或做浏览器验证，全量留 CI。未操作 Git。
 
 DONE
 ## r84 返工 02

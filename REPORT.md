@@ -718,15 +718,15 @@ DONE
 
 DONE
 
-## r86 音频 starfall-polish-r86-audio-20261212-01
+## r87 HUD · starfall-polish-r87-hud-20261212-01
 
-1. grep 核实本地已有 locate、StereoPanner、低通和法师拨弦，世界 fx 已传坐标。简报所列原版偏移为 locate @120100、tickPlayerBeds @131000、atk_panyue_swing @30329，未直接读取原版。sim.js 的 slash 无来源 ID，projectile 与 basic 任务同序，hit 含来源及目标 ID。
+1. grep 核对发现已有 is-mana、技能变色与商店进度环。按简报 @1609714、@1611267、@1722789 补独立标记、按住提示和下一件挂件，沿用 manaCosts、buildSteps 与 shopOffer。
 
-2. 沿用 @120100 对应的衰减、声像和低通。简报未列各键半径，本地取蓄力 12、普攻命中 16、大招 24、其余 18，支持事件 range。按 @131000 线性插值并用模拟时间调度双脉冲。按 @30329 起的分段口径合成 12 键，未提供的键名和音色按本地英雄设计。移除按键通用声，保留法师拨弦。无独立蓄力事件，发射时启动蓄力，35 ms 后出声。
+2. GAP-163 抽取 skillManaState，按技能等级取消耗。水滴独立于冷却扇形与眩晕斜线，按住 350ms 显示警告，并同步无障碍名称。未改施法输入。
 
-3. 扩展 tests/audio-spatial.test.mjs，首轮 npm run check 和单文件 16/16 通过。复核发现 castFx.range 来自技能 def.range，需与音效半径分离。
+3. GAP-175 在小地图工具区复用快购布局与 iconSVG，共享商店进度环的推荐项和报价。自动与手动模式均提示，符合购买条件时显示琥珀边框和警告标签，无下一件时隐藏。点击查看推荐商店，泉水快购可用时原位接替。
 
-4. 最终由 soundRange 或 play 第五参指定音效范围，忽略施法距离。玩家大招延迟音也使用落点和当前听者位置。近战依赖当步挥击位置、朝向和 attackFlash 识别，远程依赖 basic 到期及来源/目标匹配，同帧同源同目标多次伤害可能有歧义。npm run check 通过，node --test tests/audio-spatial.test.mjs 17/17 通过，0 失败、0 跳过。未做浏览器试听，全量留 CI。未操作 Git。
+4. 按简报偏移核对口径（原版不在本机）：GAP-163 @1609714 缺蓝标记、@1611267 长按警告，GAP-175 @1722789 常驻推荐挂件及可购提醒。未引入原版美术。npm run check 通过，node --test tests/hud-skill-state.test.mjs 6/6 通过，覆盖等级、零消耗、法力阈值、冷却并存、自动/手动切换、实付价、满栏换鞋与出装完成。视觉基线预期漂移在技能缺蓝水滴、长按提示、小地图下方或侧边的推荐装备及快购警告样式。未重拍或做浏览器验证，全量留 CI。未操作 Git。
 ## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
 
 已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
@@ -749,16 +749,14 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 
 DONE
 
-## r86 返工 · PR #112 · 48966715233
+## r87 HUD 返工（02）
 
-本地单文件复现 CI 报告的 GAP-277/279 失败。旧正则要求只有 attack 可进入定音拨弦分支。对比 b88fce1，r86 在该分支增加星璃普攻 atk_xingli_fire，未修改 ANN_VARIANT、jitterFor 或 resolvePitch。
-
-将旧源码匹配改为行为断言。固定 13 项敌方变体名单，验证随机数两端的双方播报音高，并覆盖名单外播报。通过 GameAudio.play 检查两种普攻有拨弦索引时音高固定、无索引时保留各自抖动。未改 dist。npm run check 通过，feedback-align 8/8、audio-spatial 17/17、audio-variant 10/10。
-
-Node v24.22.3，本地按 .github/workflows/ci.yml 运行 tests/ci-shard.sh。原失败分片 logic-2 通过 303/303，跳过 0。
-logic-1 通过 315/315，跳过 0。合入 b88fce1 后新增 tests/blender-assets.test.mjs，按文件名交替分片，当前 feedback-align 位于 logic-1，日志第 145、146 项均通过。
-game 通过 81/81，跳过 0。
-vfx 通过 16/16，跳过 0。浏览器分片并发时 visual 首轮 5/8，截图 1 项、等待开场横幅隐藏 2 项超时。
-单独重跑完整 visual 分片 8/8 通过，未调整超时或阈值。Chromium 158，WebGL2 可用。五个分片最终共 723 项通过，0 失败，0 跳过。按简报未提交、未推送，结果来自本地，未触发远端 Actions。
+- npm run check 通过。node --test tests/hud-skill-state.test.mjs 通过 6/6。
+- 使用 Node 24、Playwright Core 和 Chromium 158。首次回归在 river 截图超时（page.screenshot: Timeout 30000ms exceeded）。960×540 下挂件 y=250–295，商店底边 244，摇杆顶边 383，无缺蓝标记。
+- 河道实拍 mean 6.150，bad 0.0329。同帧仅排除挂件矩形（10,250 到 160,295）的差异，按全图计 mean 降至 5.272。旧图还未包含已合入的 r82 河面和 r84 岸石。挂件使累计差异越过 6，文字完整、无重叠。分时隐藏挂件的对照受提示消失影响，未用于归因。
+- title 与 select 不含战斗 HUD，已还原。
+- UPDATE_VISUAL=1 单跑 tests/visual.test.mjs 已生成五张截图。spawn（mean 2.012，bad 0.0100）和 dead（5.674，0.0313）挂件正常，未超阈值，已还原。仅保留 river.png。本次生成时开场横幅和购鞋提示已消退。
+- 更新模式写完五张图后在 visual.test.mjs:168 的 Canvas2D 截图超时。关闭更新模式单独重跑 visual regression 通过，含 Canvas2D。五图 mean 依次为 title 0.006、select 2.416、spawn 2.015、river 0、dead 5.674。
+- visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
 
 DONE
