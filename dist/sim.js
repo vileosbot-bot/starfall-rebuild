@@ -2616,7 +2616,7 @@ function terrainFree(x, y, r = .58) {
 // Original hW uses 85% of the combat radius for mobile body contact.
 const BODY_SCALE = .85;
 function hasBody(e) {
-  return e.alive && e.type !== 'tower' && e.type !== 'core' && !e._roll;
+  return e.alive && e.type !== 'tower' && e.type !== 'core' && !e._roll && !e._leap;
 }
 function bodyWeight(e) {
   if (e.type === 'hero') return 2;
@@ -3185,6 +3185,7 @@ export class World {
     return best;
   }
   _flash(h, x, y) {
+    if (h._leap) return { ok: false, message: '跳跃中无法闪现' };
     if (h.flashCooldown > 0) return { ok: false, message: `闪现还有 ${Math.ceil(h.flashCooldown)} 秒` };
     const angle = this._mobilityAngle(h, x, y);
     x = h.x + Math.cos(angle) * 5; y = h.y + Math.sin(angle) * 5;
@@ -3321,10 +3322,16 @@ export class World {
         this._circleDamage(h, h, def.radius, v('damage'), 'magic', { slow: v('slow'), slowDur: v('slowDur') });
         this._effect('ring', h, { radius: def.radius, color: '#e6bf73', life: .65, vfx: 'tank_s2_burst', heroId: 'tank', slot: 1, unitId: h.id, followId: h.id });
       } else {
-        const line = this._dash(h, aim.x, aim.y, def.range, true, 'tank_ult_leap'); h._unstoppableUntil = this.time + v('leapTime');
-        castFx.startX = line.start.x; castFx.startY = line.start.y; castFx.toX = line.end.x; castFx.toY = line.end.y;
-        castFx.leapTime = v('leapTime'); castFx.zoneDur = v('zoneDur');
-        this._pending.push({ kind: 'tank_ult_land', at: this.time + v('leapTime'), sourceId: h.id, x: h.x, y: h.y, radius: def.radius, damage, knockup: v('knockup'), zoneDur: v('zoneDur'), slow: v('slow'), leapTime: v('leapTime'), startX: line.start.x, startY: line.start.y });
+        // fW @1925012: travel first, then resolve the impact at the fixed endpoint.
+        const end = this._dashEnd(h, aim.x, aim.y, def.range, true);
+        const leapTime = v('leapTime'), at = this.time + leapTime;
+        this._stop(h);
+        h._unstoppableUntil = at + .1; // aq estimate
+        Object.assign(castFx, { toX: end.x, toY: end.y, leapTime, zoneDur: v('zoneDur') });
+        this._effect('beam', h, { team: h.team, toX: end.x, toY: end.y, color: h.color, life: .3, radius: .7, vfx: 'tank_ult_leap', heroId: h.heroId, unitId: h.id });
+        h._leap = { kind: 'tank_ult_land', at, sourceId: h.id, x: end.x, y: end.y, radius: def.radius,
+          damage, knockup: v('knockup'), zoneDur: v('zoneDur'), slow: v('slow'), leapTime, startX: h.x, startY: h.y };
+        this._pending.push(h._leap);
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
@@ -3350,7 +3357,7 @@ export class World {
       } else {
         h._spinUntil = this.time + v('duration'); h.reductionTimer = v('duration'); h.reduction = v('reduction');
         h.slowTimer = 0; h.slowAmount = 0;
-        h._disarmUntil = this.time + v('duration');
+        h._disarmUntil = h._spinUntil;
         castFx.duration = v('duration'); castFx.tick = v('tick');
         const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._validTarget(h, e) && distance(e, h) <= def.radius + e.radius);
         this.hitShakes.push({ x: h.x, y: h.y, kind: 'ult', heroId: 'fighter', critical: false, sourceId: h.id, targetId: playerInRange ? this.player.id : h.id });
@@ -3434,11 +3441,11 @@ export class World {
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
         }
       } else {
-        h.invulnerableTimer = v('vanish'); h._untargetableUntil = this.time + v('vanish');
+        h.invulnerableTimer = Math.max(h.invulnerableTimer, v('vanish')); h._untargetableUntil = this.time + v('vanish');
         this._stop(h);
         castFx.startX = h.x; castFx.startY = h.y; castFx.toX = chosen.x; castFx.toY = chosen.y;
         castFx.targetX = chosen.x; castFx.targetY = chosen.y; castFx.targetId = chosen.id; castFx.vanish = v('vanish'); castFx.facing = h.facing;
-        this._pending.push({ kind: 'assassin_ult_strike', at: this.time + v('vanish'), sourceId: h.id, targetId: chosen.id, damage, missingRatio: v('missingRatio'), vanish: v('vanish'), startX: h.x, startY: h.y });
+        this._pending.push({ kind: 'assassin_ult_strike', at: h._untargetableUntil, sourceId: h.id, targetId: chosen.id, damage, missingRatio: v('missingRatio'), vanish: v('vanish'), startX: h.x, startY: h.y });
       }
     }
     if (this._pending.length > 256) this._pending.splice(0, this._pending.length - 256);
@@ -3453,16 +3460,17 @@ export class World {
     for (const e of this._near(center.x, center.y, radius + 2)) {
       if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
-      if (status.pull && e.alive) {
+      if (status.pull && e.alive && !this._controlImmune(e)) {
         const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
       }
     }
   }
   // orig-ref/index.html iS @1902619: epic monsters reject non-slow crowd control.
   _isEpicMonster(e) { return e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus'); }
+  _controlImmune(e) { return e._unstoppableUntil > this.time + 1e-8 || e._untargetableUntil > this.time + 1e-8; }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
-    if (!e.alive || e._unstoppableUntil > this.time || e._untargetableUntil > this.time) return;
+    if (!e.alive || this._controlImmune(e)) return;
     // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
     if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
     const slowImmune = e._spinUntil > this.time;
@@ -3480,7 +3488,7 @@ export class World {
     }
     e._marks.delete(h.id);
     // orig-ref/index.html iS @1902619: use the same epic immunity predicate for resonance.
-    if (!this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, v.stun);
+    if (!this._controlImmune(e) && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, v.stun);
     const damage = e.maxHp * v.hpRatio;
     this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
     this._effect('ring', e, { team: h.team, color: '#ffd98a', radius: 2.3, life: .6, vfx: 'mage_passive_burst', heroId: 'mage', unitId: e.id, sourceId: h.id });
@@ -3710,7 +3718,7 @@ export class World {
   }
 
   _basicAttack(source, target) {
-    if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time || !this._validTarget(source, target)) return false;
+    if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time + 1e-8 || !this._validTarget(source, target)) return false;
     if (distance(source, target) > source.range + target.radius + .12) return false;
     let attackSpeed = source.attackSpeed;
     if (source.attackBuffTimer > 0) attackSpeed *= 1 + source.attackBuff;
@@ -3783,13 +3791,15 @@ export class World {
     }
     if (shield && source.alive && ++source._passiveHits === shield.hits) {
       source._passiveHits = 0;
-      if (target.alive && !(target._spinUntil > this.time)) target._shieldSlowUntil = this.time + shield.slowDur;
+      if (target.alive && !this._controlImmune(target) && !(target._spinUntil > this.time)) target._shieldSlowUntil = this.time + shield.slowDur;
       this._effect('ring', target, { radius: 1.6, life: .35, color: '#e3bf75' });
     }
     if (!target.alive) return;
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
     if (!structure && source._burnUntil > this.time) {
-      target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
+      if (!this._controlImmune(target)) {
+        target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
+      }
       target._burn = { sourceId: source.id, until: this.time + 3, next: this.time + 1, damage: 14 + source.level * 3 };
     }
   }
@@ -3932,6 +3942,7 @@ export class World {
   }
   _timers(e, dt) {
     for (const key of ['attackTimer', 'attackFlash', 'stunTimer', 'slowTimer', 'hasteTimer', 'attackBuffTimer', 'reductionTimer', 'invulnerableTimer', 'invisibleTimer']) e[key] = Math.max(0, (e[key] || 0) - dt);
+    if (e.invulnerableTimer < 1e-8) e.invulnerableTimer = 0;
     if (e._shields?.length) this._syncShield(e);
     else if (e.shieldTimer > 0) { e.shieldTimer -= dt; if (e.shieldTimer <= 0) e.shield = 0; }
     if (e._burn && e._burn.until >= this.time && e._burn.next <= this.time) {
@@ -5365,6 +5376,19 @@ export class World {
         }
         this._blessing[team] = 0;
       }
+    }
+    // Update airborne positions before spatial queries and pending hits.
+    for (const h of this.entities) {
+      const leap = h._leap;
+      if (!leap) continue;
+      if (!h.alive || this.time + 1e-8 >= leap.at) {
+        h._leap = null;
+        if (h.alive) { h.x = leap.x; h.y = leap.y; }
+        continue;
+      }
+      const t = 1 - (leap.at - this.time) / leap.leapTime;
+      h.x = leap.startX + (leap.x - leap.startX) * t;
+      h.y = leap.startY + (leap.y - leap.startY) * t;
     }
     this._buildGrid();
     if (!this.options.noSpawns) {
