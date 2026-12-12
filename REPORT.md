@@ -544,9 +544,38 @@ DONE
 
 DONE
 
+## r75 HUD · starfall-polish-r75-hud-20261212-01
+
+1. 已核对 dist/sim.js 属性赋值和恢复逻辑，回蓝为 manaRegen，暴击为 critChance，穿透为比例。暂停和结算弹窗在 #battle 外。指定单文件 node --test tests/hud-stats-lock.test.mjs。基线按简报 5440b3f，未操作 Git。
+2. GAP-366 完成。statsTooltip 从实时英雄属性生成 15 行文本，注明冷却缩减上限 40% 和吸血只对普攻生效。HUD 仅在内容变化时更新 .hc-stats 原生 title。
+3. GAP-367 完成。#battle 统一切换 is-locked / is-over，锁定时屏蔽战场与 HUD 指针，清空持续输入并取消技能拖动。阵亡保留 P 键商店与弹窗交易。终局技能、摇杆、商店入口、快购、状态卡与增益栏在 0.5 秒内淡出。未修改结算调度。
+4. 新增 tests/hud-stats-lock.test.mjs，覆盖真实英雄字段、百分比与注释、锁定和恢复、双方胜利、CSS 与弹窗作用域。未修改旧断言。
+5. npm run check 通过。node --test tests/hud-stats-lock.test.mjs 共 4 项通过，0 失败、0 跳过。全量与浏览器视觉验证留 CI。终局截图可能因预期淡出出现差异，未在本机重拍基线。仅修改 dist/hud.js、dist/app.js、dist/hud.css、上述测试和两份记录。
+
+DONE
+
 ## r74 返工 · PR #100 CI logic
 
 1. 更新 tests/feedback-align.test.mjs 的 GAP-277/279 旧断言，保留 ann_* 零抖动、敌方变体白名单和 .84 倍音高检查。新增断言验证仅带非 null 索引的 attack 使用 strumNote 乐句，pitch 固定为 1，其余仍调用 resolvePitch。未改 dist/audio.js，未操作 Git。
 2. 默认 Node 18 下 GAP-277/279 已通过，audio-music 既有用例因 import.meta.dirname 不可用失败。切回本轮使用的 Node v24.22.3，npm run check 通过，node --test tests/feedback-align.test.mjs tests/audio-music.test.mjs 共 16 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 · PR #101 CI logic
+
+本地复现两项 peek 测试因缺少 battleState 报错。选择在 tests/minimap-peek.test.mjs 的 VM harness 中补充 battleState stub，按 hudState 的返回结构提供 { isOver: false, inputBlocked: false }，并将玩家设为存活。保留全部 peek 断言，未改 dist/app.js，未操作 Git。
+
+npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 9 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 2 · PR #101 CI browser
+
+1. 暂停与设置。移除对 #hud * 的强制禁用，is-locked 只屏蔽战场、小地图区、技能、摇杆、金币入口、状态卡和增益栏及其子元素。暂停按钮保留命中，暂停和结算弹窗仍在 #battle 外。
+2. 多指。当前 dist/hud.js 的 inputBlocked 包含阵亡，本地未找到原版源码独立核对。保留阵亡时的战斗指令限制和零移动输入，摇杆继续跟踪持有触点。仅在进入非战斗界面、缺少玩家、暂停或终局等全局锁定态时执行锁定清理，移除切屏时的重复重置。失焦和可见性变化的清理保留。新增测试用真实摇杆模块和模拟指针验证多指、阵亡后暂停、终局、离场及重复同步。
+3. 终局。is-over 淡出范围维持在战斗控件，播报容器层级升至 8，横幅本体可命中。未改结算时序。
+4. npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 10 项通过，0 失败、0 跳过。未改 minimap-peek 返工，未操作 Git。实际浏览器命中和三指时序留 CI 验证。
+
+r75 合并 origin/main（4f84514）时已解决三处文件冲突，保留 r74 播报单层 duck、王昭君 strum 和 r75 属性提示、收窄作用域后的 is-over / is-locked 状态逻辑。
 
 DONE

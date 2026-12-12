@@ -390,3 +390,26 @@ export function quickPurchase(world, modalOpen) {
   const { price, reason } = shopOffer(p, step.item);
   return reason ? null : { item:step.item, price, tag:price < step.item.price ? '升级' : '快购' };
 }
+
+// The hero stores rates as fractions and critDamage as the total multiplier.
+export function statsTooltip(p) {
+  const number = n => Math.round(n * 100) / 100;
+  const percent = n => number(n * 100) + '%';
+  return [
+    `物攻 ${number(p.ad)}`, `法强 ${number(p.ap)}`,
+    `护甲 ${number(p.armor)}`, `魔抗 ${number(p.mr)}`,
+    `攻速 ${number(p.attackSpeed)} 次/秒`, `移速 ${number(p.speed)}`,
+    `冷却缩减 ${percent(p.cdr)}（上限 40%）`,
+    `吸血 ${percent(p.lifesteal)}（只对普攻生效）`,
+    `暴击 ${percent(p.critChance)}`, `暴击伤害 ${percent(p.critDamage)}`,
+    `物穿 ${percent(p.armorPen)}`, `法穿 ${percent(p.magicPen)}`,
+    `回血 ${number(p.hpRegen)}/秒`, `回蓝 ${number(p.manaRegen)}/秒`,
+    `射程 ${number(p.range)}`
+  ].join('\n');
+}
+
+export function hudState(world, enabled) {
+  const isOver = !!world?.winner;
+  const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
+  return { isOver, inputBlocked };
+}
