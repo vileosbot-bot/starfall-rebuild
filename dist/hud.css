@@ -739,7 +739,13 @@
 
 /* 横屏比分与右上操作区 */
 @media(orientation:landscape) and (max-width:920px){
-  .sb-team>span,.hud-top-right .hud-cs,.hud-top-right .icon-button small{display:none}
+  .sb-team>span,.hud-top-right .icon-button small{display:none}
+  /* 补刀数与图标共用一个格子，按住或聚焦时查看数字，避免挤动旁边的按钮。 */
+  .hud-top-right .hud-cs{display:grid;place-items:center;min-width:3ch}
+  .hud-cs svg,.hud-cs #cs{grid-area:1/1}
+  .hud-cs #cs{width:100%;line-height:18px;text-align:center;opacity:0}
+  .hud-cs:is(:active,:focus,:hover) svg{opacity:0}
+  .hud-cs:is(:active,:focus,:hover) #cs{opacity:1}
   .sb-team{gap:3px;padding:2px 6px}
   .sb-team b{font-size:18px}
   .sb-clock{padding:2px 8px}
@@ -755,5 +761,9 @@
   .sb-team b,.sb-clock b{font-size:15px}
   .hud-top-right{flex-direction:column;align-items:flex-end;gap:3px}
   .hud-tr-stats,.hud-tr-actions{display:flex;align-items:center;gap:3px}
-  .hud-top-right .icon-button{width:27px;height:27px}
+  /* 两行各 27px，行间距 3px，下方再留 3px。 */
+  .hud-top-right .kda,.hud-top-right .gold-chip,.hud-top-right .icon-button{height:27px}
+  .hud-top-right .icon-button{width:27px}
+  .killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 60px);gap:2px}
+  .killfeed .feed-row{padding-block:1px}
 }
