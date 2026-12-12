@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_LEN_FACTOR, ANNOUNCE_LEN,
-  UNLOCK_GESTURES, scheduleAnnounces, shouldResumeAudio,
+  UNLOCK_GESTURES, scheduleAnnounces, planAnnounceBatch, shouldResumeAudio,
   ANNOUNCE_VOICE_TEXT, ANNOUNCE_VOICE_NAMES, ANNOUNCE_VOICE_RATE, ANNOUNCE_VOICE_DELAY_SEC,
   pickAnnounceVoice, announceVoiceParams, AnnounceVoice, GameAudio,
 } from '../dist/audio.js';
@@ -36,6 +36,34 @@ test('A3 跨批等待与过期占位',()=>{
   const entries=[{key:'ace',priority:90}];
   approx(scheduleAnnounces(entries,100,101).plays[0].delaySec,1);
   approx(scheduleAnnounces(entries,100,99).plays[0].delaySec,0);
+});
+
+test('跨批高优先级立即播放，胜利打断团灭并取消待播双杀',()=>{
+  const spree=planAnnounceBatch([{key:'killing_spree',priority:58}],100,[]);
+  const ace=planAnnounceBatch([{key:'ace',priority:90}],100,spree.slots);
+  const double=planAnnounceBatch([{key:'double_kill',priority:70}],100,ace.slots);
+  const victory=planAnnounceBatch([{key:'victory',priority:100}],100,double.slots);
+  const batches=[spree,ace,double,victory];
+  assert.deepEqual(batches.map(b=>b.interrupt),[false,true,false,true]);
+  assert.deepEqual(batches.flatMap(b=>b.plays.filter(p=>p.delaySec===0).map(p=>p.key)),
+    ['killing_spree','ace','victory']);
+  approx(double.plays[0].delaySec,2.4);
+  assert.deepEqual(victory.slots.map(s=>s.priority),[100]);
+});
+
+test('同级串行，已过期的高优先级不再保护队尾，空闲时无需打断',()=>{
+  const ace={key:'ace',priority:90},double={key:'double_kill',priority:70};
+  const first=planAnnounceBatch([ace],0,[]);
+  const equal=planAnnounceBatch([ace],0,first.slots);
+  assert.equal(equal.interrupt,false);
+  approx(equal.plays[0].delaySec,2.4);
+  const batch=planAnnounceBatch([double,ace],0,[]);
+  const incoming=[double,{key:'triple_kill',priority:75}];
+  assert.deepEqual(planAnnounceBatch(incoming,0,batch.slots).plays,[]);
+  assert.equal(planAnnounceBatch(incoming,2.4,batch.slots).interrupt,true);
+  const idle=planAnnounceBatch(incoming,4,batch.slots);
+  assert.equal(idle.interrupt,false);
+  assert.equal(idle.plays[0].delaySec,0);
 });
 
 test('A4 等待超过 2.4 秒才丢弃余下条目',()=>{

@@ -138,6 +138,21 @@ export function scheduleAnnounces(entries,nowSec,freeAtSec){
   return {plays,freeAtSec:plays.length?nowSec+wait:freeAtSec};
 }
 
+// 只比较仍在播放或排队的条目，队尾的结束时刻就是下一批可用的时间。
+export function planAnnounceBatch(entries,nowSec,slots){
+  const pending=slots.filter(slot=>slot.endSec>nowSec);
+  const interrupt=pending.length>0&&entries.some(entry=>pending.every(slot=>entry.priority>slot.priority));
+  const next=interrupt?[]:pending;
+  const announceFreeAtSec=next.at(-1)?.endSec??0;
+  const {plays,freeAtSec}=scheduleAnnounces(entries,nowSec,announceFreeAtSec);
+  for(const [i,play] of plays.entries()){
+    // 队尾沿用调度器修正过浮点误差的 2.4 秒边界。
+    const endSec=i===plays.length-1?freeAtSec:nowSec+plays[i+1].delaySec;
+    next.push({priority:play.entry.priority,endSec});
+  }
+  return {interrupt,plays,slots:next};
+}
+
 export function shouldResumeAudio(state,hidden){
   return !!state&&state!=='running'&&state!=='closed'&&!hidden;
 }

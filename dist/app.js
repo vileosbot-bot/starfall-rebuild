@@ -4,7 +4,7 @@ import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
-import { GameAudio, skillSoundName, scheduleAnnounces, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
+import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots } from './hud.js';
@@ -556,14 +556,15 @@ function ensureAnnounceBannerWrap(){
   }
   return wrap;
 }
-let announceFreeAtSec=0;const announceQueueTimers=new Set();
+let announceSlots=[];const announceQueueTimers=new Set();
 function playAnnounceBatch(batch,pendingBanner){
   if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
   const entries=batch.map(({event,pairedKill,prio})=>({key:event.key,priority:prio,event,pairedKill}));
   // 本地 play 不接收延迟，使用 performance.now 与 setTimeout 配合调度。
   const nowSec=performance.now()/1000;
-  const {plays,freeAtSec}=scheduleAnnounces(entries,nowSec,announceFreeAtSec);
-  announceFreeAtSec=freeAtSec;
+  const {interrupt,plays,slots}=planAnnounceBatch(entries,nowSec,announceSlots);
+  if(interrupt)clearAnnounceAudio();
+  announceSlots=slots;
   let voiceDone=false;
   for(const play of plays){
     const spec=ANNOUNCE_BANNERS[play.key];if(!spec)continue;
@@ -574,9 +575,12 @@ function playAnnounceBatch(batch,pendingBanner){
     else{const timer=setTimeout(()=>{announceQueueTimers.delete(timer);fire();},play.delaySec*1000);announceQueueTimers.add(timer);}
   }
 }
-function clearAnnounceBanner(){
-  for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();announceFreeAtSec=0;
+function clearAnnounceAudio(){
+  for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();announceSlots=[];
   audio.voice?.stop();
+}
+function clearAnnounceBanner(){
+  clearAnnounceAudio();
   clearTimeout(announceBannerTimer);announceBannerTimer=null;
   clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
   activeAnnounce=null;
