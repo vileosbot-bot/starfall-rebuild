@@ -600,3 +600,13 @@ DONE
 r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战斗控件锁定和终局淡出，确保这些状态规则独立于 r76 战况布局、回城条、比分条断点及 667×375 击杀记录避让规则。
 
 DONE
+
+## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
+
+1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
+2. GAP-370 已接入每秒帧率采样。宽横屏保留右下角，≤700px 横屏和竖屏随小地图工具栏排在商店下方。竖屏按指引箭头或新手引导可见判断，移至小地图右侧。
+3. GAP-371 将 #shop-bag 改成金色圆钮，保留钱袋 SVG、P 键和原点击接线，余额继续显示在右上角。手动模式下一件可负担时外圈 1.4s 呼吸，自动模式用 shopOffer.ratio 驱动 --p，无下一件清空环。商店打开时高亮。
+4. 新增 tests/hud-fps-shopbar.test.mjs，覆盖 FPS 阈值与布局规则、圆钮结构与点击、手动和自动切换、开关商店、满栏升级鞋、比例封顶及无推荐复位。旧断言未改。
+5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
+
+DONE
