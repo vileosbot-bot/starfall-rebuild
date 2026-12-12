@@ -7,10 +7,54 @@ import { MAP } from './sim.js';
 const TAU = Math.PI * 2, BOUND = Number(MAP.bound || 57.5);
 const B = BOUND + 3; // Half-width including the clickable minimap margin.
 const COLORS = { blue: '#3f9bff', red: '#f0483e', neutral: '#e2b53e' };
+const campSchedules = new Map(MAP.camps.map(c => [c.id, c]));
 let cache = null;
 
 export function mapToMini(x, y, size) { return { x: (x + B) / (2 * B) * size, y: (y + B) / (2 * B) * size }; }
 export function miniToMap(px, py, size) { return { x: Math.max(-B, Math.min(B, px / size * 2 * B - B)), y: Math.max(-B, Math.min(B, py / size * 2 * B - B)) }; }
+
+export const PEEK_RATE = 14;
+
+// One controller per renderer. Pointer events only set a world-space target.
+// Step before renderer.draw, independently of the minimap refresh interval.
+export function createMinimapPeek(renderer) {
+  let owner = null, target = null;
+  function setTarget(point) {
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point.y)) return false;
+    const bound = renderer.bound ?? BOUND;
+    const clamp = v => Math.max(-bound, Math.min(bound, v));
+    target = { x: clamp(point.x), y: clamp(point.y) };
+    return true;
+  }
+  function cancel() {
+    if (owner === null) return false;
+    owner = target = null;
+    renderer.follow();
+    return true;
+  }
+  return {
+    get pointerId() { return owner; },
+    begin(id, point) {
+      if (owner !== null || id == null || !setTarget(point)) return false;
+      owner = id;
+      renderer.manualTime = Infinity;
+      return true;
+    },
+    move(id, point) {
+      return owner !== null && id === owner && setTarget(point);
+    },
+    step(dt) {
+      if (!target || !Number.isFinite(dt) || dt <= 0) return false;
+      const { x, y } = renderer.camera;
+      const k = -Math.expm1(-PEEK_RATE * dt);
+      renderer.panTo(x + (target.x - x) * k, y + (target.y - y) * k);
+      renderer.manualTime = Infinity; // panTo resets this to 3.5 seconds.
+      return true;
+    },
+    end(id) { return id === owner && cancel(); },
+    cancel,
+  };
+}
 
 export const MINION_MARKER_COLORS = Object.freeze({ blue: '#7fc0ff', red: '#ff8a8a' });
 export const CAMP_MARKERS = Object.freeze({
@@ -29,7 +73,7 @@ export function minionMarker(team, size) {
   return { shape: 'square', color, side: Math.max(1.6, 2 * markerScale(size)) };
 }
 
-export function campMarker(camp, size) {
+export function campMarker(camp, size, now) {
   if (!camp) return null;
   const variant = camp.variant;
   const { shape, color } = Object.hasOwn(CAMP_MARKERS, variant) ? CAMP_MARKERS[variant] : { shape: 'dot', color: '#d9a441' };
@@ -42,10 +86,16 @@ export function campMarker(camp, size) {
     rings.push({ shape, radius: r + 2.4 * d, alpha: 1 });
     if (variant === 'star_colossus') rings.push({ shape, radius: r + 4.6 * d, alpha: .7 });
   }
-  // world.camps omits the total: dead camps show outlines and epic timers without an arc until respawnTotal is supplied.
-  const respawnProgress = !alive && Number.isFinite(camp.respawnTotal) && camp.respawnTotal > 0
-    ? Math.max(0, Math.min(1, 1 - camp.respawnIn / camp.respawnTotal)) : null;
-  const timerText = epic && !alive && camp.respawnIn > 0 ? campTimerText(camp.respawnIn) : null;
+  // Public camp snapshots omit durations. The first spawn has its own schedule.
+  let total = camp.respawnTotal;
+  if (!alive && total === undefined && Number.isFinite(now)) {
+    const schedule = campSchedules.get(camp.id);
+    if (schedule && schedule.variant === variant) total = now < schedule.firstSpawn ? schedule.firstSpawn : schedule.respawn;
+  }
+  const waiting = !alive && Number.isFinite(camp.respawnIn);
+  const respawnProgress = waiting && Number.isFinite(total) && total > 0
+    ? Math.max(0, Math.min(1, 1 - camp.respawnIn / total)) : null;
+  const timerText = epic && waiting && camp.respawnIn > 0 ? campTimerText(camp.respawnIn) : null;
   return { variant, shape, color, epic, alive, r, rings, respawnProgress, timerText };
 }
 
@@ -60,7 +110,7 @@ export const ALERT_DURATION = 2.4;
 export const ALERT_HZ = 6;
 
 export function pingModel(ping, now, size) {
-  if (!Number.isFinite(ping?.x) || !Number.isFinite(ping.y) || !Number.isFinite(ping.t0) || now < ping.t0) return null;
+  if (!Number.isFinite(now) || !Number.isFinite(ping?.x) || !Number.isFinite(ping.y) || !Number.isFinite(ping.t0) || now < ping.t0) return null;
   const { x, y, fromX, fromY } = ping;
   const age = now - ping.t0, d = markerScale(size);
   const phase = ((age / PING_PERIOD) % 1 + 1) % 1;
@@ -103,6 +153,8 @@ export function drawMinimapMarkers(c, world, markers, size) {
   if (!c || !markers) return;
   const now = Number.isFinite(markers.now) ? markers.now : (world?.time || 0);
   const d = markerScale(size), X = v => (v + B) * size / (2 * B);
+  c.save();
+  const baseAlpha = c.globalAlpha;
   const ping = markers.ping ? { ...markers.ping } : null;
   if (ping && (!Number.isFinite(ping.fromX) || !Number.isFinite(ping.fromY)) && world?.player) {
     ping.fromX = world.player.x; ping.fromY = world.player.y;
@@ -128,10 +180,10 @@ export function drawMinimapMarkers(c, world, markers, size) {
   for (const a of markers.alerts || []) {
     const m = alertModel(a, now, size);
     if (!m || !m.visible) continue;
-    c.globalAlpha = m.alpha; c.fillStyle = '#fff1f1';
+    c.globalAlpha = baseAlpha * m.alpha; c.fillStyle = '#fff1f1';
     for (const bar of m.bars) c.fillRect(X(m.x) + bar.dx, X(m.y) + bar.dy, bar.w, bar.h);
-    c.globalAlpha = 1;
   }
+  c.restore();
 }
 
 function terrain(size) {
@@ -159,7 +211,7 @@ export function drawMinimap(canvas, world, renderer, markers) {
   // Variant shapes with live rings and countdowns below waiting epic camps.
   c.textAlign = 'center'; c.textBaseline = 'middle';
   for (const camp of world.camps || []) {
-    const m = campMarker(camp, size);
+    const m = campMarker(camp, size, world.time);
     if (!m) continue;
     const x = X(camp.x), y = X(camp.y), d = markerScale(size);
     markerPath(c, m.shape, x, y, m.r);
@@ -198,6 +250,8 @@ export function drawMinimap(canvas, world, renderer, markers) {
       if (me) { c.beginPath(); c.arc(x, y, r + 3 * u, 0, TAU); c.strokeStyle = 'rgba(120,255,140,.9)'; c.lineWidth = 1.2 * u; c.stroke(); }
     }
   }
+  // An explicit overlay (including null to hide it) takes precedence over world data.
+  if (markers === undefined && (world.ping || world.alerts?.length)) markers = world;
   if (markers) drawMinimapMarkers(c, world, markers, size);
   // camera footprint
   const corners = renderer?.viewCorners?.();
