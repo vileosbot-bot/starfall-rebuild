@@ -205,22 +205,6 @@ DONE
 
 DONE
 
-## r79 环境 · starfall-polish-r79-env-20261212-01
-1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
-
-2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
-
-3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
-
-4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
-
-DONE
-
-## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
-
-已复现并修复地表 uniform 旧断言遗漏 GAP-375 云影参数 uCloudShadow 的问题。原有契约保留，渲染实现未改。npm run check 通过，map-terrain 6/6、env-fx 19/19 通过，均无跳过。详情见 REPORT.md 末尾。未操作 Git，待提交后由 CI 全量验证。
-
-## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
 
 1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
@@ -292,13 +276,14 @@ npm run check 通过。Node 24 + 本地 Chromium 串行跑完 vfx，16/16 通过
 
 DONE
 
-## r79 合并返工 · starfall-polish-r79-env-20261212-02
+## r85 大招时序（starfall-polish-r85-logic-20261212-01）
+1. grep 核实本地已有荆轲延时出刀与双方存活检查、樊哙落地回调、程咬金旋转缴械及普攻门禁。樊哙仍在起跳时瞬移，霸体缺落地余量。原版偏移均据简报，本机无原版。
+2. GAP-022/023 据 @1925012 fW，樊哙固定落点，0.65 秒内按时间更新坐标，空中跳过挤压、禁闪现，落地沿用统一回调。霸体延至落地后 0.1 秒（aq 暂估，待核），覆盖牵引、共鸣和普攻附带控制，保留伤害。
+3. GAP-019 据 @1934233，荆轲出刀复用不可选中截止时间，保留更长的已有保护，沿用双方存活检查与出刀时已损生命计算。GAP-025 据 @1927470，程咬金缴械复用旋转截止时间，普攻门禁按模拟时间容差到期。
+4. 扩展 tests/skill-timing.test.mjs，覆盖四项精确时点、空中位置、牵引和临出刀死亡。首次 npm run check 通过，单文件 7/8，荆轲 0.35 秒出刀当帧仍不可选中，定位到倒计时浮点残余。
+5. 将免伤倒计时小于 1e-8 秒的残余归零，验证荆轲出刀当帧恢复可选中。复跑 npm run check 通过，node --test tests/skill-timing.test.mjs 8/8 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
 
-1. 已执行 git fetch origin 和 git merge origin/main（4c8e008），确认四处文件冲突。交接和报告保留双方记录。dist/render.js 由 Git 自动带入，与 main 一致，无手工改动。
-2. grep 核对风动、云影和地形入口。合并 glkit.js 的云层着色器与营地生成函数，保留 r82 遮罩说明。render3d.js 同时导入 campTerrain、VERTEX_STRIDE 和 CLOUD_FS。
-3. npm run check 通过，暂存区相对 main 的差异仅涉及简报允许的六个文件。
-4. 分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均无失败或跳过。保留合并后的云影 uniform 断言与全部地图用例。
-5. 已在 REPORT.md 记录冲突处理与视觉漂移，随合并提交推送至 origin/polish-r79-env。全量验证交 CI，未重拍基线。
+DONE
 ## r84 返工 02
 - 已同步 origin/main，唯一冲突 REPORT.md 保留双方。
 - grep 核实 Geo.tri、M.trs、MAP.lanes、河宽和裁剪逻辑。WebGL 实测接线前 89,049 面，已拍两张 before。
@@ -307,11 +292,10 @@ DONE
 - npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
 - REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。
 
-## r79 返工 2 · b88fce1
-- 已解 render3d.js 导入冲突，保留 CLOUD_FS、风动和地形。在 bake 前放置 3 组石阶和 6 段河岸。npm run check 通过。
-- 单文件验证通过，env-fx 19/19、map-terrain 10/10、blender-assets 5/5。
-- 旧基线复现 spawn 6.285 / 2.01%。同场景替换为 b88fce1 的 glkit 和 render3d 对照，主线对旧图 2.455，合并版对旧图 6.274，两版直接比较 7.065，面数均为 89775，页面无报错。确认 r79 云影和风动造成预期漂移。
-- 首轮更新在 spawn 写入后中断，已暂存 spawn（6.277 / 2.01%），恢复 title 和 select，重跑视觉回归用例。
-- 重拍完成，spawn 两轮均差 0.001。river 和 dead 对旧图均差 8.022、6.190，含河岸、地表和植被变化。仅暂存三张战场图。
-- UPDATE_VISUAL=1 定向视觉回归用例通过，包含 WebGL2、HUD、阵亡和 Canvas2D 回退。
-- 关闭更新后视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。合并待总管提交，未推送。
+## r85 逻辑返工 02
+- 同种子内存对照定位 AFK 变化到樊哙跳跃组，详见 REPORT。未切换工作树。
+- hud.test.mjs 15/15，1122 特定 AFK 败局下限按实测整秒设为 499，其余门禁保留。sim 和 fanwang 两个定向用例已通过，复跑含 Chromium 的单文件。
+- npm run check 与 skill-timing.test.mjs 8/8 通过。ai-behavior.test.mjs 34/34，拆出双人打龙中途缺员的固定场景，分别覆盖打野和上路。
+- Chromium 复跑 sim.test.mjs 54/54，skill-vfx-fanwang.test.mjs 7/7，含 WebGL2 与 Canvas2D，零跳过。预警、三环与落地震屏对齐，以事件位置避开落地后的碰撞分离。四项均更新测试，模拟保持原状。全量交 CI，未提交或推送。
+
+DONE

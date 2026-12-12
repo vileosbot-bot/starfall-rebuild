@@ -318,6 +318,36 @@ test('all ten heroes spawn with 300 gold and the player can buy opening boots', 
   assert.equal(w.player.gold, 50);
 });
 
+test('understaffed drake candidates resume home assignments even with a two-hero advantage', () => {
+  const w = new World({ demo: true, noBots: true, noSpawns: true });
+  const camp = w._camps.find(c => c.variant === 'abyss_drake');
+  w._spawnCamp(camp);
+  const allies = w.entities.filter(e => e.type === 'hero' && e.team === 'blue');
+  const jungler = allies.find(h => h.lane === 'jungle');
+  const laner = allies.find(h => h.lane === 'top');
+  for (const foe of w.entities.filter(e => e.type === 'hero' && e.team === 'red').slice(0, 2)) foe.alive = false;
+  for (const h of allies) h.hp = h.maxHp * .4;
+  for (const h of [jungler, laner]) Object.assign(h, { x: camp.x + 2, y: camp.y, level: 5, hp: h.maxHp });
+  w.time = 300;
+  w._teamTick();
+  const brain = w._teams.blue;
+  assert.equal(brain.epic, w.getEntity(camp.members[0]));
+  assert.deepEqual([jungler._task, laner._task], ['epic', 'epic']);
+  for (const [remaining, other, task, lane] of [[jungler, laner, 'jungle', 'mid'], [laner, jungler, 'lane', 'top']]) {
+    other.hp = other.maxHp * .4;
+    w.time += .8;
+    w._teamTick();
+    assert.equal(brain.epic, null);
+    assert.equal(brain.epicAt, w.time + 8);
+    assert.deepEqual([remaining._task, remaining._taskLane], [task, lane]);
+    assert.equal(other._task, 'push');
+    other.hp = other.maxHp;
+    w.time = brain.epicAt;
+    w._teamTick();
+    assert.equal(brain.epic, w.getEntity(camp.members[0]));
+  }
+});
+
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
   const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
   assert.equal(bots, 9);
@@ -325,7 +355,6 @@ test('ten-minute match with player move orders exercises lane, retreat and objec
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');
   assert.ok(waveSamples > 0 && maxWaveLead === 0);
   assert.ok(events.advantagePushOrders > 0);
-  assert.ok(events.advantageEpicFallbacks > 0, 'understaffed epic candidates resume their home assignments');
   assert.equal(events.wrongTeamOrder ?? 0,0);
   assert.ok(events.exitEmpty > 0 && events.exitLow > 0, 'leave the tower by range + 3');
   assert.ok(events.atAnchor > 0 && events.resumeLane > 0, 'settle and resume lane after harassment');

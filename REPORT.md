@@ -601,25 +601,6 @@ r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战
 
 DONE
 
-## r79 环境 · starfall-polish-r79-env-20261212-01
-1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
-
-2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
-
-3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
-
-4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
-
-DONE
-
-## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
-
-- 单跑 node --test tests/map-terrain.test.mjs 复现 5/6 通过。唯一失败来自地表 uniform 声明列表的严格相等断言，实际列表多出 `uniform float uCloudShadow;`。
-- GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
-- 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
-- npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
-
-## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
 
 1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
@@ -737,13 +718,12 @@ DONE
 
 DONE
 
-## r79 · PR #109 合并 r82 · starfall-polish-r79-env-20261212-02
-
-合并 origin/main（4c8e008）。HANDOVER.md 与 REPORT.md 均保留双方历史。dist/glkit.js 合并 cloudUV、CLOUD_FS 与 campTerrain，地面着色器保留云影、河流泡沫、野区小径和三路石阶。dist/render3d.js 合并导入，保留植被风动、云海及营地遮罩。dist/render.js 与 main 一致。
-
-npm run check 通过。分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均 0 失败、0 跳过。全量留 CI。
-
-植被随风位移、地图外云海与地面云影，以及河道、野区和三路石阶细节均会造成预期视觉基线漂移。本机未重拍。
+## r85 大招时序（starfall-polish-r85-logic-20261212-01）
+1. grep 核实本地已有荆轲延时出刀与双方存活检查、樊哙落地回调、程咬金旋转缴械及普攻门禁。樊哙仍在起跳时瞬移，霸体缺落地余量。原版偏移均据简报，本机无原版。
+2. GAP-022/023 据 @1925012 fW，樊哙固定落点，0.65 秒内按时间更新坐标，空中跳过挤压、禁闪现，落地沿用统一回调。霸体延至落地后 0.1 秒（aq 暂估，待核），覆盖牵引、共鸣和普攻附带控制，保留伤害。
+3. GAP-019 据 @1934233，荆轲出刀复用不可选中截止时间，保留更长的已有保护，沿用双方存活检查与出刀时已损生命计算。GAP-025 据 @1927470，程咬金缴械复用旋转截止时间，普攻门禁按模拟时间容差到期。
+4. 扩展 tests/skill-timing.test.mjs，覆盖四项精确时点、空中位置、牵引和临出刀死亡。首次 npm run check 通过，单文件 7/8，荆轲 0.35 秒出刀当帧仍不可选中，定位到倒计时浮点残余。
+5. 将免伤倒计时小于 1e-8 秒的残余归零，验证荆轲出刀当帧恢复可选中。复跑 npm run check 通过，node --test tests/skill-timing.test.mjs 8/8 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
 ## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
 
 已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
@@ -766,12 +746,13 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 
 DONE
 
-## r79 返工 2 · 合并 b88fce1 与视觉基线
+## r85 逻辑返工 02 · PR #111 / 48966711435
 
-- 保留 r79 的 CLOUD_FS、植被风动和云海、r82 地形及 r84 的 Blender 实例。在 _buildScenery 烘焙前放置 3 组石阶、6 段河岸，浏览器实测 89,775 / 90,000 三角面。
-- 原基线本地复现 spawn 均差 6.285、变化像素 2.01%。同一种子、时钟和相机下，仅将渲染模块切换到 b88fce1，主线对旧图均差 2.455，合并版为 6.274，两版面数相同，符合云影与植被风动带来的变化。
-- 首次运行视觉文件中断。随后用 UPDATE_VISUAL=1 仅重跑 tests/visual.test.mjs 的 visual regression 用例，通过。保留超过均差阈值 6 的 spawn（6.275）、river（8.022）、dead（6.190），恢复 title、select。未改测试阈值。
-- npm run check 通过。逐文件运行 env-fx 19/19、map-terrain 10/10、blender-assets 5/5，均通过。
-- 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
+- Node 24，hud.test.mjs 的 pacing 用例，1122 / mage / 30 Hz。通过内存模块加载对照，b88fce1 AFK 红胜 554.83 秒，比分 0 比 16。r85 红胜 499.27 秒，0 比 14。仅恢复樊哙旧跳跃实现（瞬移、碰撞、闪现限制及霸体到期时间一起恢复），其余 r85 逻辑保留，回到 554.83 秒、0 比 16。三次蓝水晶归零，蓝掉五塔、红零塔。该组改动足以解释缩短的 55.56 秒，未分离组内各因素。当前全 AI 蓝胜 839.77 秒。
+- logic-2 定性为 GAP-022/023 的对局结果变化。补测相邻 AFK 种子 1121 为 826.83 秒，1123 为 533.60 秒，均为红胜。仅对 1122 挂机法师红胜、蓝掉至少五塔且红未掉塔的局面，采用实测整秒 499 秒作下限。其他 AFK 仍为 540 秒，全 AI 仍为 600 秒。保留 1200 秒上限、胜者和水晶摧毁门禁。hud.test.mjs 15/15。
+- browser game 与 vfx 均为 GAP-022 旧瞬移假设。按原简报 fW @1925012，樊哙起跳时仍在原地，0.65 秒后落地。tank/2 施法后移开敌人，避免落地同点的单位分离，验证方向键逃生距离及无输入锁定施法时的敌人位置。VFX 单独推进渲染时钟，以预警中心检查空中位置和三环，再推进模拟核对震屏事件坐标。实测同点落地后角色会被分离到约 (7.90, 0.16)，落地事件仍在 (8, 0)。两个失败用例均已单独通过。
+- logic-1 为十分钟样本的事件覆盖变化。302 / walk 的 advantageEpicFallbacks 在 b88fce1 出现 2 次，r85 为 0。内存对照只保留程咬金缴械截止与普攻边界两处差异，或只保留荆轲消失、出刀时间和免伤残值三处差异，各自也为 0。当前样本仍有 167 次优势推进、3 次深渊龙决策、11 次打龙记录，错误指令为 0。保留十分钟审计和错误指令检查，把缺员事件的必现要求移到独立 _teamTick 场景。中期五打三，先确认双人接龙任务，再轮流降至四成血，检查剩余人回野区或上路、另一人推进、撤销目标及八秒后重选。AI 决策代码无变化。
+- 四项失败均未发现需修正的模拟回归，dist/sim.js 未改。npm run check 通过，skill-timing.test.mjs 8/8，ai-behavior.test.mjs 34/34。
+- Node 24 + Chromium 最终单文件复跑 sim.test.mjs 54/54，skill-vfx-fanwang.test.mjs 7/7，含 WebGL2 与 Canvas2D。五个相关文件共 118 项通过，零跳过。全量留 CI，未提交、未推送。
 
 DONE

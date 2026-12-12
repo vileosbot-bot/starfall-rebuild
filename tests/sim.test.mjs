@@ -370,6 +370,14 @@ for (const [id, slot] of [['tank', 0], ['tank', 2], ['fighter', 1], ['marksman',
       const aim = held ? { x: t.x, y: t.y } : {};
       assert.ok(w.command({ type: 'cast', slot, ...aim }).ok);
       w.input.x = 0;
+      if (id === 'tank' && slot === 2) {
+        assert.equal(h.x, 0);
+        // Clear the landing point so body separation cannot shift the caster.
+        // The quick cast must retain the original target even as it moves away.
+        t.x = 6;
+        for (let i = 0; i < 13; i++) w.step(.05); // 0.65s to land
+        if (!held) assert.equal(h.x, 3);
+      }
       if (id === 'marksman') advance(w, 6/30);
       const range = HEROES.find(hero => hero.id === id).skills[slot].range;
       if (held) assert.ok(Math.hypot(h.x + range, h.y) < 1e-8);

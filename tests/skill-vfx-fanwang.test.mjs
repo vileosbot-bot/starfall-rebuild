@@ -207,20 +207,22 @@ test('Fan Kuai: s1 interpolated dash + cracks/ring, s2 3 orbiting shields + shat
   assert.ok(!world.effects.some(e => e.kind === 'ring' && e.zone === 'tank'), 'tank ult fissure zone is delayed until landing');
 
   vfx.update(world, 1 / 60, 'high', 'blue');
-  assert.ok(vfx.decals.some(d => d.kind === 'telegraph' && d.radius === 4.5), 'ult telegraph appears immediately before landing');
+  const landing = vfx.decals.find(d => d.kind === 'telegraph' && d.radius === 4.5);
+  assert.ok(landing, 'ult telegraph appears immediately before landing');
+  assert.equal(player.x, 0);
   assert.equal(vfx.stats.tankUltLands, 0, 'landing burst has not fired yet during leap');
   const leapMid = vfx.visualPos(player);
   vfx.update(world, .3, 'high', 'blue');
   const leapApex = vfx.visualPos(player);
   assert.ok(leapApex.lift > 2.5, `Fan Kuai leaps along parabolic arc (lift=${leapApex.lift})`);
-  assert.ok(leapApex.x > leapMid.x && leapApex.x < player.x);
+  assert.ok(leapApex.x > leapMid.x && leapApex.x < landing.x);
 
   // Advance just past 0.65s leapTime (~0.70s total) -> landing shock rings & 12 ground waves are live
   for (let i = 0; i < 12; i++) vfx.update(world, 1 / 30, 'high', 'blue');
   assert.equal(vfx.stats.tankUltLands, 1, 'ult landing fires after 0.65s leap');
   assert.ok(vfx.decals.some(d => d.kind === 'shieldMark' && Math.abs(d.radius - 2.7) < .05 && d.life === 1.9), 'landing stamps radius 2.7 double-arc shield mark');
   assert.ok(vfx.decals.some(d => d.kind === 'cracks' && d.radius > 4.6 && d.life >= 3.3), 'landing stamps giant 4.68 cracks for 3.4s');
-  const landRings = vfx.decals.filter(d => d.kind === 'ring' && d.x === player.x && d.y === player.y);
+  const landRings = vfx.decals.filter(d => d.kind === 'ring' && d.x === landing.x && d.y === landing.y);
   assert.ok(landRings.length >= 3, `landing generates 3 staggered shock rings (got ${landRings.length})`);
   const landWaves = vfx.shapes.filter(s => s.kind === 'groundWave');
   assert.ok(landWaves.length >= 12, `landing generates 2x6=12 radial ground waves (got ${landWaves.length})`);
@@ -231,6 +233,7 @@ test('Fan Kuai: s1 interpolated dash + cracks/ring, s2 3 orbiting shields + shat
     ultShake ||= world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'tank');
   }
   assert.ok(ultShake, 'tank ult emits high-tier ult hitShake entry');
+  assert.deepEqual([ultShake.x, ultShake.y], [landing.x, landing.y]);
   const fissureZone = world.effects.find(e => e.kind === 'ring' && e.zone === 'tank');
   assert.ok(fissureZone && fissureZone.maxLife === 3, 'ult leaves 3s fissure zone');
 });
