@@ -851,3 +851,21 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r111 战斗音乐双图层 · starfall-polish-r111-music-layers-20261213
+
+以 `polish-batch-20261213-0002` 为基线。本轮修改 `dist/audio.js`、`tests/audio-layers.test.mjs`、`tests/audio-music.test.mjs`、`tests/audio-variant.test.mjs` 和交接文档。
+
+- GAP-129。沿用 r100 的 108 BPM 共用节拍和两个图层 GainNode。探索层保留和弦、低音、旋律和琶音，战斗层播放鼓组。`_tickBattleMusic` 读取 `dist/sim.js` 的 `_damage` 所维护的玩家 `_lastSupportCombat`。英雄互相命中时记双方，塔和水晶命中英雄时记受害方。最近交战保温 2 秒，情绪值每模拟秒升 1.5、离战降 0.4，限制在 0–1。探索目标增益为 `1 - 0.65 × 情绪值`，战斗目标增益等于情绪值，沿用 30 ms 平滑常数。两层继续共用音量、播报 duck 和延迟，换层保留已排音符和拍点。
+- GAP-127。`TRACK_CONFIG` 增加一次性胜利与失败曲目，分别使用上行大调四个和弦及下行小调三个和弦，末个干声音符约在 2.05 秒与 1.65 秒结束。结算音乐遵循音乐开关、音乐音量和主输出设置。播报及结算音效各沿用原有入口，结算音效的音量为零时仍可按音乐设置播放曲目。
+- GAP-130。玩家阵亡时，干声及延迟湿声共用的音乐低通平滑降至 800 Hz。复活或切换曲目后恢复到音频采样率的一半，平滑时间常数为 90 ms。音效仍直接进入原有 SFX 总线，保留 r86 空间音与心跳。r104 的 `areaStart` / `areaEnd` 在同基线的独立 `starfall-rebuild-polish-r104-area-audio` 工作区，当前基线尚无区域持续音池或接线，待合批保留。区域音走 SFX 总线，本轮音乐低通位于该总线之外。
+
+### 原版依据与接线
+
+- 当前工作区及本机项目参考目录无 GAP-127/129/130 台账、`orig-ref` 或 `game-only.js`，r100 REPORT 也记录了 GAP-129 规则缺失。本轮以简报中的 GAP 描述为准。既有 `dist/audio.js` 注释将素材表定位到 `orig-ref/game-only.js` 的 `aT @95806`、`oT @96265` 和 `I1 @96933`，既有 duck 注释记录 `Ny.duck @92606`。本轮的情绪参数、结算谱和阵亡截止频率为本地实现取值，三项原版对应段落及偏移未能核实。
+- `dist/app.js:236` 的 `setTrack('battle')` 启动对局曲，`dist/app.js:1309` 和调试路径 `:1358` 的 `tickBattleSounds(world)` 提供实战情绪与阵亡状态，`dist/app.js:1348` 的 `audio.update()` 继续调度音符。`dist/app.js:1231` 的 `play('victory'/'defeat')` 在结果弹窗打开时触发曲目，并沿用 2200/1800 ms 返回菜单的计时。`dist/app.js:1243` 等待胜负播报结束后打开弹窗，结算曲随弹窗起播。三个目标均复用现有调用点，无新增 app 事件接线缺口。
+
+### 验证与 DONE
+
+- `npm run check` 通过。本地 Node 24.22.3 逐文件执行 `node --test`。`audio-layers` 7/7、`audio-music` 9/9、`audio-spatial` 17/17、`audio-variant` 10/10、`audio-announce-tts` 17/17，共 60/60，无跳过。范围为语法、模拟事件与 Web Audio 节点测试，浏览器试听及全量、visual、character 套件未在本地运行。
+- DONE。已交付情绪双层交叉淡化、独立胜负曲和阵亡低通。只用本地 shell，`dist/app.js` 未改，未执行 Git 操作。

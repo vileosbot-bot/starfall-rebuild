@@ -57,10 +57,21 @@ const MELODY_BY_STEP = (() => {
 
 export const TRACK_CONFIG = {
   menu: { bpm: 66, stepsPerBeat: 2, stepsPerBar: 8, delayBeats: .75 },
-  battle: { bpm: 108, stepsPerBeat: 4, stepsPerBar: 16, delayBeats: .75 }
+  battle: { bpm: 108, stepsPerBeat: 4, stepsPerBar: 16, delayBeats: .75 },
+  victory: { bpm: 120, stepsPerBeat: 1, stepsPerBar: 4, delayBeats: .75, score: [
+    [.42, 48, 64, 67, 72], [.42, 53, 65, 69, 77],
+    [.42, 55, 67, 71, 79], [.55, 48, 72, 76, 84]
+  ] },
+  defeat: { bpm: 120, stepsPerBeat: 1, stepsPerBar: 3, delayBeats: .75, score: [
+    [.46, 44, 60, 63, 72], [.46, 43, 59, 62, 67], [.65, 36, 55, 60, 63]
+  ] }
 };
 
 const LOOKAHEAD_SEC = .1;
+const COMBAT_MUSIC_HOLD_SEC = 2;
+const COMBAT_MUSIC_RISE_PER_SEC = 1.5;
+const COMBAT_MUSIC_FALL_PER_SEC = .4;
+const DEATH_MUSIC_CUTOFF_HZ = 800;
 const ANN_VARIANT=new Set(['ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill','ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary','ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions']);
 export const ANN_VARIANT_KEYS=Object.freeze([...ANN_VARIANT]);
 export function isEnemyVariant(key,team) { return team==='red'&&ANN_VARIANT.has(key); }
@@ -274,10 +285,15 @@ export class GameAudio {
     this.master=null;
     this.sfxGain=null;
     this.musicGain=null;
+    this.musicLowpass=null;
+    this.musicMuffled=false;
     this.explorationGain=null;
     this.battleLayerGain=null;
     this.explorationLevel=1;
-    this.battleLayerLevel=1;
+    this.battleLayerLevel=0;
+    this.battleEmotion=0;
+    this.lastBattleMusicTime=null;
+    this.battleMusicPlayer=null;
     this.musicDelay=null;
     this.musicDelayLp=null;
     this.musicDelayFb=null;
@@ -330,7 +346,11 @@ export class GameAudio {
         this.musicGain=this.ctx.createGain();
         this.musicGain.gain.value=this.musicVolume;
         this.sfxGain.connect(this.master);
-        this.musicGain.connect(this.master);
+        this.musicLowpass=this.ctx.createBiquadFilter();
+        this.musicLowpass.type='lowpass';
+        this.musicLowpass.frequency.value=this._musicCutoff();
+        this.musicGain.connect(this.musicLowpass);
+        this.musicLowpass.connect(this.master);
         // Both layers pass through the same volume and duck envelope, including the delay send.
         this.explorationGain=this.ctx.createGain();
         this.explorationGain.gain.value=this.explorationLevel;
@@ -354,7 +374,7 @@ export class GameAudio {
           this.musicDelayLp.connect(this.musicDelayFb);
           this.musicDelayFb.connect(this.musicDelay);
           this.musicDelayLp.connect(this.musicDelayWet);
-          this.musicDelayWet.connect(this.master);
+          this.musicDelayWet.connect(this.musicLowpass);
         }
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
@@ -400,8 +420,7 @@ export class GameAudio {
       this.musicVolume=clampVolume(music,this.musicVolume);
       if(this.musicVolume<=0) this._fadeOutMusic(.08);
       if(prev<=0&&this.musicVolume>0&&this.musicEnabled) {
-        const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
-        this.musicStep-=this.musicStep%spb;
+        this._restartMusicBar();
         this.nextMusic=0;
       }
     }
@@ -426,14 +445,17 @@ export class GameAudio {
       this._fadeOutMusic(.12);
       this.nextMusic=0;
     } else if(!prev) {
-      const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
-      this.musicStep-=this.musicStep%spb;
+      this._restartMusicBar();
       this.nextMusic=0;
       if(this.ctx) {
         this.trackFadeStart=this.ctx.currentTime;
         this.trackFadeDur=.2;
       }
     }
+  }
+  _restartMusicBar() {
+    const {score,stepsPerBar}=TRACK_CONFIG[this.track];
+    if(!score) this.musicStep-=this.musicStep%stepsPerBar;
   }
   /** Apply normalized layer gains supplied by the combat music policy. */
   setBattleMusicMix({exploration,battle}={}) {
@@ -450,13 +472,28 @@ export class GameAudio {
       this.battleLayerGain?.gain.setTargetAtTime(battleLevel,now,MASTER_CHAIN.smoothing);
     }
   }
-  /** Switch between 'menu' (66 BPM) and 'battle' (108 BPM) with a ~0.3s crossfade. */
+  _musicCutoff() {
+    return this.musicMuffled?DEATH_MUSIC_CUTOFF_HZ:this.ctx.sampleRate/2;
+  }
+  _setMusicMuffled(muffled) {
+    if(muffled===this.musicMuffled) return;
+    this.musicMuffled=muffled;
+    this.musicLowpass?.frequency.setTargetAtTime(this._musicCutoff(),this.ctx.currentTime,.09);
+  }
+  _resetBattleMusic() {
+    this.lastBattleMusicTime=null;
+    this.battleMusicPlayer=null;
+    this.battleEmotion=0;
+    this._setMusicMuffled(false);
+    this.setBattleMusicMix({exploration:1,battle:0});
+  }
+  /** Switch between the menu, battle, and one-shot result scores. */
   setTrack(track) {
-    const next=track==='battle'?'battle':'menu';
+    const next=typeof track==='string'&&Object.hasOwn(TRACK_CONFIG,track)?track:'menu';
     if(next===this.track) return;
     this.track=next;
     this._fadeOutMusic(.3);
-    if(next==='battle') this.setBattleMusicMix({exploration:1,battle:1});
+    this._resetBattleMusic();
     this.musicStep=0;
     this.musicBar=0;
     this.nextMusic=0;
@@ -566,6 +603,27 @@ export class GameAudio {
     this.lastBeat=world.time;
     this.play('heartbeat',p.team,null,null,18,null,gain);
   }
+  _tickBattleMusic(world) {
+    const player=world.player, now=world.time;
+    if(this.track!=='battle'||world.winner||!player||!Number.isFinite(now)) return;
+    if(player!==this.battleMusicPlayer||now<this.lastBattleMusicTime) this._resetBattleMusic();
+    const previous=this.lastBattleMusicTime??now;
+    this.lastBattleMusicTime=now;
+    this.battleMusicPlayer=player;
+    this._setMusicMuffled(player.alive===false);
+
+    // Use the simulation's hero combat timestamp and clock so pausing the match pauses the mix.
+    const hit=player._lastSupportCombat;
+    const combatTime=player.alive&&Number.isFinite(hit)
+      ?Math.max(0,Math.min(now,hit+COMBAT_MUSIC_HOLD_SEC)-Math.max(previous,hit)):0;
+    // Decay before and after the combat interval, including when a tick straddles its end.
+    const idleBefore=combatTime>0?Math.max(0,hit-previous):0;
+    const idleAfter=Math.max(0,now-previous-combatTime-idleBefore);
+    const start=Math.max(0,this.battleEmotion-idleBefore*COMBAT_MUSIC_FALL_PER_SEC);
+    const peak=Math.min(1,start+combatTime*COMBAT_MUSIC_RISE_PER_SEC);
+    this.battleEmotion=Math.max(0,peak-idleAfter*COMBAT_MUSIC_FALL_PER_SEC);
+    this.setBattleMusicMix({exploration:1-.65*this.battleEmotion,battle:this.battleEmotion});
+  }
   playMageBasics(world) {
     this.playBasicLaunches(world,'mage');
   }
@@ -593,6 +651,7 @@ export class GameAudio {
     }
   }
   tickBattleSounds(world) {
+    this._tickBattleMusic(world);
     this.tickPlayerBeds(world);
     if(this.soundPlayer!==world.player) {
       this.soundPlayer=world.player;
@@ -640,6 +699,7 @@ export class GameAudio {
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
   play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1) {
+    if(this.track==='battle'&&(name==='victory'||name==='defeat')) this.setTrack(name);
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
     if(spatial && !(spatial.gain>.004)) return;
@@ -927,6 +987,13 @@ export class GameAudio {
       else fade=Math.max(.15,Math.min(1,elapsed/this.trackFadeDur));
     }
     const delay=Math.max(0,stepTime-now);
+    const result=TRACK_CONFIG[this.track].score?.[step];
+    if(result) {
+      const [duration,bass,...chord]=result;
+      this._tone(midiToFreq(bass),duration,'sine',.16*fade,delay,null,'music');
+      chord.forEach(n=>this._tone(midiToFreq(n),duration,'triangle',.075*fade,delay,null,'music'));
+      return;
+    }
     const isBattle=this.track==='battle';
     if(!isBattle) {
       const cycle=Math.floor(step/128), pos=step%128, bar=pos>>3, r=pos&7;
@@ -1017,9 +1084,10 @@ export class GameAudio {
     if(!this.musicEnabled||!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
     const now=this.ctx.currentTime;
     const s=this.stepDur();
+    const score=TRACK_CONFIG[this.track].score;
     if(this.nextMusic<=0||this.nextMusic<now-.5) this.nextMusic=now;
     let guard=0;
-    while(this.nextMusic<now+LOOKAHEAD_SEC&&guard++<8) {
+    while(this.nextMusic<now+LOOKAHEAD_SEC&&guard++<8&&(!score||this.musicStep<score.length)) {
       this._stepMusic(this.musicStep,this.nextMusic,s,now);
       this.nextMusic+=s;
       this.musicStep++;
@@ -1030,5 +1098,6 @@ export class GameAudio {
     this.voice?.stop();
     for(const source of this.active) { try { source.stop(); } catch {} }
     this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
+    this._resetBattleMusic();
   }
 }
