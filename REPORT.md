@@ -543,3 +543,10 @@ DONE
 5. 本地 Node v24.22.3，npm run check 通过，node --test tests/audio-music.test.mjs 9/9 通过，0 失败、0 跳过。全量留 CI，未操作 Git。
 
 DONE
+
+## r74 返工 · PR #100 CI logic
+
+1. 更新 tests/feedback-align.test.mjs 的 GAP-277/279 旧断言，保留 ann_* 零抖动、敌方变体白名单和 .84 倍音高检查。新增断言验证仅带非 null 索引的 attack 使用 strumNote 乐句，pitch 固定为 1，其余仍调用 resolvePitch。未改 dist/audio.js，未操作 Git。
+2. 默认 Node 18 下 GAP-277/279 已通过，audio-music 既有用例因 import.meta.dirname 不可用失败。切回本轮使用的 Node v24.22.3，npm run check 通过，node --test tests/feedback-align.test.mjs tests/audio-music.test.mjs 共 16 项通过，0 失败、0 跳过。
+
+DONE
