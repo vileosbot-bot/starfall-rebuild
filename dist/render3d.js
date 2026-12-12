@@ -1537,17 +1537,13 @@ export function stepCameraShake(state, dt, unit = 1) {
     return state.offset;
   }
   const step = Math.max(0, Number(dt) || 0);
-  state.trauma = Math.max(0, state.trauma - step * SHAKE_DECAY);
-  if (!(state.trauma > 0)) {
-    state.offset = { x: 0, y: 0, roll: 0 };
-    return state.offset;
-  }
   state.time += step;
   const t = state.time, d = state.trauma * state.trauma;
   const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
   const u = Math.sin(t * 53.7 + 2.1) * .6 + Math.sin(t * 29.9 + .4) * .4;
   const m = Math.sin(t * 44.3 + 4.2);
   state.offset = { x: h * d * .55 * unit, y: u * d * .45 * unit, roll: m * d * .012 };
+  state.trauma = Math.max(0, state.trauma - step * SHAKE_DECAY);
   return state.offset;
 }
 
@@ -2324,7 +2320,7 @@ export class Renderer3D extends GLBase {
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
     const dx = ox, dy = oy * Math.cos(CAMERA_PITCH), dz = -oy * Math.sin(CAMERA_PITCH);
     this.eye = [tx + dx, ty + Math.sin(CAMERA_PITCH) * d + dy, tz + Math.cos(CAMERA_PITCH) * d + dz];
-    M.lookAt(this.eye, [tx + dx, ty + dy, tz + dz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
+    M.lookAt(this.eye, [tx, ty, tz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
   get circles() { return this.vfx.castCircles; }

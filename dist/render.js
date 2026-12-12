@@ -172,14 +172,13 @@ export class Renderer {
     const s = this.cameraShake;
     if (!s.enabled || !(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
     const step = Math.max(0, Number(dt) || 0);
-    s.trauma = Math.max(0, s.trauma - step * SHAKE_DECAY);
-    if (!(s.trauma > 0)) { s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
     s.time += step;
     const t = s.time, d = s.trauma * s.trauma, unit = .945 * Math.min(1, this.width / Math.max(1, this.height));
     const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
     const u = Math.sin(t * 53.7 + 2.1) * .6 + Math.sin(t * 29.9 + .4) * .4;
     const m = Math.sin(t * 44.3 + 4.2);
     s.offset = { x: h * d * .55 * unit, y: u * d * .45 * unit, roll: m * d * .012 };
+    s.trauma = Math.max(0, s.trauma - step * SHAKE_DECAY);
     return s.offset;
   }
 

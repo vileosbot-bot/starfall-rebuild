@@ -4,7 +4,8 @@
 // round heroes (own team with a white rim), tiny minion squares and diamond crystals.
 import { MAP } from './sim.js';
 
-const TAU = Math.PI * 2, B = Number(MAP.bound || 57.5);
+const TAU = Math.PI * 2, BOUND = Number(MAP.bound || 57.5);
+const B = BOUND + 3; // Half-width including the clickable minimap margin.
 const COLORS = { blue: '#3f9bff', red: '#f0483e', neutral: '#e2b53e' };
 let cache = null;
 
@@ -139,7 +140,7 @@ function terrain(size) {
   const c = canvas.getContext('2d'), k = size / (2 * B), X = v => (v + B) * k;
   const path = (pts, close) => { c.beginPath(); pts.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y))); if (close) c.closePath(); };
   c.fillStyle = '#070b18'; c.fillRect(0, 0, size, size);
-  c.fillStyle = '#1f5a2c'; c.fillRect(X(-B + 1.5), X(-B + 1.5), (2 * B - 3) * k, (2 * B - 3) * k); // jungle
+  c.fillStyle = '#1f5a2c'; c.fillRect(X(-BOUND + 1.5), X(-BOUND + 1.5), (2 * BOUND - 3) * k, (2 * BOUND - 3) * k); // jungle
   c.fillStyle = '#2a6f33'; for (const b of MAP.bushes || []) { path(b, true); c.fill(); }
   c.lineCap = c.lineJoin = 'round';
   c.strokeStyle = '#2f8fd6'; c.lineWidth = (MAP.riverWidth || 10.6) * .8 * k; path([{ x: -46, y: -46 }, { x: 46, y: 46 }]); c.stroke(); // river
