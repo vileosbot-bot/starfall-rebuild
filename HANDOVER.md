@@ -163,3 +163,17 @@ DONE
 5. npm run check 通过。node --test tests/hud-stats-lock.test.mjs 共 4 项通过，0 失败、0 跳过。全量与浏览器视觉验证留 CI。终局截图可能因预期淡出出现差异，未在本机重拍基线。仅修改 dist/hud.js、dist/app.js、dist/hud.css、上述测试和两份记录。
 
 DONE
+
+## r75 返工 · PR #101 CI logic
+
+本地复现两项 peek 测试因缺少 battleState 报错。选择在 tests/minimap-peek.test.mjs 的 VM harness 中补充 battleState stub，按 hudState 的返回结构提供 { isOver: false, inputBlocked: false }，并将玩家设为存活。保留全部 peek 断言，未改 dist/app.js，未操作 Git。
+
+npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 9 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 2 · PR #101 CI browser
+
+已缩小 HUD 锁定范围，保留暂停和终局横幅命中，分离阵亡指令限制与全局锁定清理。本地未找到原版源码，阵亡按当前 hudState 限制战斗指令并保留摇杆触点。保留 minimap-peek 返工，未操作 Git。npm run check 通过，指定两份测试 10/10 通过。camera-shake、multi-touch、胜负横幅及浏览器全量由 CI 验证。
+
+DONE

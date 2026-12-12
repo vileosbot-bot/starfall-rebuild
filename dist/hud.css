@@ -697,9 +697,14 @@
 .sf-hud__ripple::after{animation-delay:.1s}
 @keyframes move-ring{from{transform:scale(.2);opacity:1}to{transform:scale(1);opacity:0}}
 
-/* #overlay is a sibling of #battle, so modal controls remain interactive. */
+/* Limit the lock to combat controls, including children that opt into pointer events. */
 #battle.is-locked #battlefield,
-#battle.is-locked #hud *{pointer-events:none!important}
+#battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs),
+#battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs) *{pointer-events:none!important}
+
+#battle.is-locked #pause-button{pointer-events:auto}
+#battle.is-over #announce-banner-wrap{z-index:8}
+#battle.is-over #announce-banner{pointer-events:auto}
 
 #battle.is-over :is(#skill-controls,#joystick,#shop-bag,#quick-buy,#gold-chip,#hero-card,#buffs){
   opacity:0;

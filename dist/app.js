@@ -109,9 +109,14 @@ function announce(message){$('#announcement').textContent=message;$('#announceme
 function clickSound(){audio.unlock();audio.play('ui');}
 function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
 function battleState(){return hudState(world,screen==='battle');}
+// Death blocks commands via hudState, but a held stick still owns its pointer.
+function battleLocked(){
+  return screen!=='battle'||!world?.player||!!world.paused||!!world.winner;
+}
 function syncBattleState(){
-  const {isOver,inputBlocked}=battleState();
-  if(inputBlocked&&!battle.classList.contains('is-locked')){
+  const {isOver}=battleState();
+  const locked=battleLocked();
+  if(locked&&!battle.classList.contains('is-locked')){
     pressed.clear();joystick?.reset();autoAttackHeld=false;
     aimSlot=null;aimDragging=aimCancel=flashAim=false;syncAimCancel();
     // CSS cannot cancel a skill drag that already owns pointer capture.
@@ -123,9 +128,9 @@ function syncBattleState(){
     if(world)world.input={x:0,y:0};
   }
   battle.classList.toggle('is-over',isOver);
-  battle.classList.toggle('is-locked',inputBlocked);
+  battle.classList.toggle('is-locked',locked);
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;pressed.clear();joystick?.reset();joystickVector={x:0,y:0};autoAttackHeld=false;if(next==='battle')resize();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
   if(pauseForModal){world.paused=true;syncBattleState();}
@@ -1191,7 +1196,7 @@ function frame(now){
       const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
       accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
-      if(steps&&battleState().inputBlocked!==battle.classList.contains('is-locked'))syncBattleState();
+      if(steps&&battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
       if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
     }
     if(!frozen)frameHitShake=Math.max(frameHitShake,drainHitShakes());

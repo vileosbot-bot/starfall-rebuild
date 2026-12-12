@@ -543,3 +543,20 @@ DONE
 5. npm run check 通过。node --test tests/hud-stats-lock.test.mjs 共 4 项通过，0 失败、0 跳过。全量与浏览器视觉验证留 CI。终局截图可能因预期淡出出现差异，未在本机重拍基线。仅修改 dist/hud.js、dist/app.js、dist/hud.css、上述测试和两份记录。
 
 DONE
+
+## r75 返工 · PR #101 CI logic
+
+本地复现两项 peek 测试因缺少 battleState 报错。选择在 tests/minimap-peek.test.mjs 的 VM harness 中补充 battleState stub，按 hudState 的返回结构提供 { isOver: false, inputBlocked: false }，并将玩家设为存活。保留全部 peek 断言，未改 dist/app.js，未操作 Git。
+
+npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 9 项通过，0 失败、0 跳过。
+
+DONE
+
+## r75 返工 2 · PR #101 CI browser
+
+1. 暂停与设置。移除对 #hud * 的强制禁用，is-locked 只屏蔽战场、小地图区、技能、摇杆、金币入口、状态卡和增益栏及其子元素。暂停按钮保留命中，暂停和结算弹窗仍在 #battle 外。
+2. 多指。当前 dist/hud.js 的 inputBlocked 包含阵亡，本地未找到原版源码独立核对。保留阵亡时的战斗指令限制和零移动输入，摇杆继续跟踪持有触点。仅在进入非战斗界面、缺少玩家、暂停或终局等全局锁定态时执行锁定清理，移除切屏时的重复重置。失焦和可见性变化的清理保留。新增测试用真实摇杆模块和模拟指针验证多指、阵亡后暂停、终局、离场及重复同步。
+3. 终局。is-over 淡出范围维持在战斗控件，播报容器层级升至 8，横幅本体可命中。未改结算时序。
+4. npm run check 通过。node --test tests/minimap-peek.test.mjs tests/hud-stats-lock.test.mjs 共 10 项通过，0 失败、0 跳过。未改 minimap-peek 返工，未操作 Git。实际浏览器命中和三指时序留 CI 验证。
+
+DONE
