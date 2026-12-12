@@ -211,6 +211,39 @@ export class AnnounceVoice {
   dispose(){if(this.disposed)return;this.stop();try{this.synth?.removeEventListener?.('voiceschanged',this.refreshVoice);}catch{}this.disposed=true;}
 }
 
+// Offsets are in world units relative to the listener.
+export function locate(dx,dy,range=18) {
+  const distance=Math.hypot(dx,dy);
+  const gain=distance<=3?1:distance>=range?0:Math.pow(1-(distance-3)/(range-3),1.6);
+  const pan=Math.max(-1,Math.min(1,dx/13))*.85;
+  const lp=distance>8?17000*Math.pow(.13,Math.min(1,(distance-8)/18)):null;
+  return {gain,pan,lp};
+}
+
+// All layers of a cue share one spatial chain before the SFX bus.
+function spatialInput(ctx,target,{gain,pan,lp}) {
+  const input=ctx.createGain();
+  input.gain.value=gain;
+  let output=input;
+  if(lp!==null) {
+    const filter=ctx.createBiquadFilter();
+    filter.type='lowpass';
+    filter.frequency.value=lp;
+    output.connect(filter);
+    output=filter;
+  }
+  if(pan && typeof ctx.createStereoPanner==='function') {
+    try {
+      const panner=ctx.createStereoPanner();
+      panner.pan.value=pan;
+      output.connect(panner);
+      output=panner;
+    } catch { /* Some contexts expose the factory but cannot create a panner. */ }
+  }
+  output.connect(target);
+  return input;
+}
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -413,10 +446,10 @@ export class GameAudio {
     }
     this.musicActive.clear();
   }
-  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx') {
+  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx',input=null) {
     if(!this.ctx||this.ctx.state!=='running') return;
     const busGain=bus==='music'?this.musicGain:this.sfxGain;
-    const target=busGain||this.master;
+    const target=input||busGain||this.master;
     if(!target) return;
     const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
     if(scaled<=0) return;
@@ -440,10 +473,10 @@ export class GameAudio {
     };
     oscillator.start(t); oscillator.stop(t+duration+.02);
   }
-  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass') {
+  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null) {
     if(!this.ctx||!this.noiseBuffer||this.ctx.state!=='running') return;
     const busGain=bus==='music'?this.musicGain:this.sfxGain;
-    const target=busGain||this.master;
+    const target=input||busGain||this.master;
     if(!target) return;
     const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
     if(scaled<=0) return;
@@ -462,8 +495,10 @@ export class GameAudio {
     source.start(t); source.stop(t+duration+.015);
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
-  play(name,team='blue') {
+  play(name,team='blue',position=null,listener=null,range=18) {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
+    const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
+    if(spatial && !(spatial.gain>.004)) return;
     let key=name;
     if(typeof key==='string'&&key.startsWith('cast_')) {
       const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
@@ -479,10 +514,13 @@ export class GameAudio {
     }
     const variant=isEnemyVariant(key,team);
     const pitch=resolvePitch(key,team,this.jitterRandom());
+    const input=spatial?spatialInput(this.ctx,this.sfxGain||this.master,spatial):null;
+    const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
+      this._noise(duration,level,cutoff,delay,'sfx',type,input);
     const tone=(f,d,t,v,delay=0,end=null)=>{
       const level=variantLevel(key,team,f,t,v);
-      if(level>0) this._tone(f*pitch,d,t,level,delay,end?end*pitch:null);
-      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delay,end?end*pitch/2:null);
+      if(level>0) this._tone(f*pitch,d,t,level,delay,end?end*pitch:null,'sfx',input);
+      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delay,end?end*pitch/2:null,'sfx',input);
     };
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
@@ -494,153 +532,153 @@ export class GameAudio {
       case 'coin_big': tone(1318,.10,'sine',.12); tone(1760,.12,'sine',.12,.06); tone(2637,.15,'sine',.12,.12); break;
       case 'start':
         [196,293.66,392,587.33].forEach((n,i)=>tone(n,.8,'triangle',.13,i*.13));
-        tone(98,1.1,'sine',.22); this._noise(.28,.09,500); break;
-      case 'attack': tone(230,.07,'triangle',.13,0,90); this._noise(.065,.045,2200); break;
-      case 'hit': tone(108,.085,'triangle',.14,0,62); this._noise(.08,.07,1500); break;
+        tone(98,1.1,'sine',.22); noise(.28,.09,500); break;
+      case 'attack': tone(230,.07,'triangle',.13,0,90); noise(.065,.045,2200); break;
+      case 'hit': tone(108,.085,'triangle',.14,0,62); noise(.08,.07,1500); break;
       // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
       case 'hit_physical':
         tone(220,.055,'triangle',.14,0,115); tone(1320,.045,'sine',.055,0,880);
-        this._noise(.045,.065,3400,0,'sfx','highpass'); break;
+        noise(.045,.065,3400,0,'highpass'); break;
       case 'hit_magic':
         tone(880,.11,'sine',.1,0,1320); tone(1318.5,.12,'triangle',.065,.015,1760);
-        this._noise(.085,.055,3000,0,'sfx','bandpass'); break;
+        noise(.085,.055,3000,0,'bandpass'); break;
       case 'hit_crit':
         tone(200,.2,'triangle',.2,0,60); tone(1200,.1,'sine',.1,.005,3100);
         tone(1800,.22,'triangle',.09,0,920);
-        this._noise(.08,.11,2000,0,'sfx','bandpass');
-        this._noise(.1,.06,5200,.005,'sfx','bandpass'); break;
+        noise(.08,.11,2000,0,'bandpass');
+        noise(.1,.06,5200,.005,'bandpass'); break;
       case 'cast':
-        tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); this._noise(.12,.035,3400); break;
+        tone(350,.25,'sine',.14,0,980); tone(700,.28,'triangle',.055,.04,420); noise(.12,.035,3400); break;
       // Fan Kuai (tank / panyue) skill & impact synthesis (ref: orig-ref/index.html @56998, @59831)
       case 'cast_tank_s1':
         [0,.095,.185].forEach((d,i)=>tone(120-i*8,.11,'sine',.18-i*.03,d,50));
         tone(294,.26,'triangle',.13,.01,196); tone(440,.2,'triangle',.08,.09,294);
-        this._noise(.26,.09,900,0,'sfx','lowpass'); break;
+        noise(.26,.09,900,0,'lowpass'); break;
       case 'fx_tank_s1_impact':
         tone(108,.42,'sine',.24,0,34); tone(250,.2,'triangle',.16,0,85);
         tone(294,.52,'triangle',.12,.01,220); tone(1150,.11,'sine',.06,.03,720);
-        this._noise(.28,.14,1800,0,'sfx','lowpass');
-        this._noise(.04,.07,2600,0,'sfx','highpass'); break;
+        noise(.28,.14,1800,0,'lowpass');
+        noise(.04,.07,2600,0,'highpass'); break;
       case 'cast_tank_s2':
         tone(128,.24,'sine',.2,0,55); tone(262,.45,'triangle',.13,0,196);
         tone(196,.36,'triangle',.1,.1,147); tone(440,.42,'sine',.085,.1,660);
-        this._noise(.14,.08,850,0,'sfx','lowpass'); break;
+        noise(.14,.08,850,0,'lowpass'); break;
       case 'fx_tank_shield_break':
         tone(920,.16,'triangle',.14,0,280); tone(620,.22,'sine',.12,.03,180);
-        tone(1480,.12,'sine',.08,0,640); this._noise(.14,.09,3200,0,'sfx','highpass'); break;
+        tone(1480,.12,'sine',.08,0,640); noise(.14,.09,3200,0,'highpass'); break;
       case 'cast_tank_ult':
         [0,.09,.18].forEach((d,i)=>tone(98+i*14,.22,'sine',.17+i*.03,d,52));
         tone(196,.35,'triangle',.12,.14,294);
-        this._noise(.38,.09,1200,.02,'sfx','bandpass'); break;
+        noise(.38,.09,1200,.02,'bandpass'); break;
       case 'fx_tank_ult_land':
         tone(76,.85,'sine',.28,0,26); tone(150,.42,'triangle',.18,0,48);
         tone(56,.72,'sine',.18,.07,30); tone(220,.58,'triangle',.11,.02,147);
-        this._noise(.52,.17,1400,0,'sfx','lowpass');
-        this._noise(.18,.08,2800,.02,'sfx','bandpass'); break;
+        noise(.52,.17,1400,0,'lowpass');
+        noise(.18,.08,2800,.02,'bandpass'); break;
       // Wang Zhaojun (mage / xingli) skill & impact synthesis (ref: orig-ref/index.html @57702, @63824)
       case 'cast_mage_s1':
         pluck(587.33,.24,.14,0); pluck(880,.3,.15,.045);
         tone(150,.11,'sine',.09,0,70);
-        this._noise(.18,.065,2800,.01,'sfx','bandpass'); break;
+        noise(.18,.065,2800,.01,'bandpass'); break;
       case 'fx_mage_passive_burst':
         [587.33,880,1174.66,1760].forEach((n,i)=>pluck(n,.46,.12-i*.015,i*.02));
         tone(146.83,.28,'sine',.14,0,73.42);
-        this._noise(.14,.055,3400,.01,'sfx','bandpass'); break;
+        noise(.14,.055,3400,.01,'bandpass'); break;
       case 'cast_mage_s2':
         pluck(440,.52,.13,0,587.33); pluck(659.25,.38,.09,.14,523.25);
-        this._noise(.24,.05,2200,.04,'sfx','bandpass'); break;
+        noise(.24,.05,2200,.04,'bandpass'); break;
       case 'fx_mage_s2_burst':
-        this._noise(.11,.085,2600,0,'sfx','bandpass');
+        noise(.11,.085,2600,0,'bandpass');
         [440,523.25,659.25,880].forEach((n,i)=>pluck(n,.48,.13,0.09+i*.02));
         tone(124,.4,'sine',.18,.09,42);
-        this._noise(.24,.09,1600,.09,'sfx','lowpass'); break;
+        noise(.24,.09,1600,.09,'lowpass'); break;
       case 'cast_mage_ult':
         [523.25,587.33,783.99,1046.5].forEach((n,i)=>pluck(n,i===3?.68:.28,.12+i*.015,i*.07));
         tone(1318.5,.45,'sine',.07,.24,1567.98);
-        this._noise(.42,.045,5600,.18,'sfx','highpass'); break;
+        noise(.42,.045,5600,.18,'highpass'); break;
       case 'fx_mage_ult_meteor':
         pluck(880,.32,.11,0,587.33); tone(150,.28,'sine',.14,.09,48);
-        this._noise(.18,.065,2400,.09,'sfx','bandpass');
-        this._noise(.22,.035,4500,.11,'sfx','highpass'); break;
+        noise(.18,.065,2400,.09,'bandpass');
+        noise(.22,.035,4500,.11,'highpass'); break;
       // Li Guang (marksman / fengling) skill & impact synthesis (ref: orig-ref/index.html @42596, @42766, @58108..58305, @65171..66067)
       case 'cast_marksman_s1':
         tone(123,.26,'sine',.17,0,58); tone(98,.24,'triangle',.12,0,147);
         tone(2200,.22,'sine',.05,.02,1150);
-        this._noise(.26,.11,2400,.01,'sfx','bandpass');
-        this._noise(.18,.075,3800,.02,'sfx','highpass'); break;
+        noise(.26,.11,2400,.01,'bandpass');
+        noise(.18,.075,3800,.02,'highpass'); break;
       case 'fx_marksman_s1_hit':
         tone(230,.12,'sine',.2,0,92); tone(430,.14,'triangle',.14,0,280);
         tone(172,.22,'triangle',.12,.01,110);
-        this._noise(.18,.13,1800,0,'sfx','highpass');
-        this._noise(.22,.11,950,.01,'sfx','lowpass'); break;
+        noise(.18,.13,1800,0,'highpass');
+        noise(.22,.11,950,.01,'lowpass'); break;
       case 'cast_marksman_s2':
         pluck(392,.14,.11,0,523.25); tone(587.33,.18,'triangle',.09,.04,440);
-        this._noise(.22,.095,1800,0,'sfx','bandpass'); break;
+        noise(.22,.095,1800,0,'bandpass'); break;
       case 'fx_marksman_s2_land':
-        tone(110,.09,'sine',.16,0,58); this._noise(.08,.09,520,0,'sfx','lowpass');
+        tone(110,.09,'sine',.16,0,58); noise(.08,.09,520,0,'lowpass');
         tone(1900,.045,'sine',.12,.08,1300); tone(520,.07,'triangle',.1,.085,420);
-        this._noise(.03,.08,3200,.08,'sfx','bandpass'); break;
+        noise(.03,.08,3200,.08,'bandpass'); break;
       case 'cast_marksman_ult':
         [0,.075,.15].forEach((d,i)=>pluck(165+i*22,.24,.14,d,240+i*28));
         [0,.05,.1,.15].forEach((d,i)=>tone(1200+i*260,.26,'sine',.045,d+.02,2400+i*320));
-        this._noise(.38,.1,2600,.04,'sfx','bandpass'); break;
+        noise(.38,.1,2600,.04,'bandpass'); break;
       case 'fx_marksman_ult_tick':
         [0,.06,.12,.18,.24].forEach((d,i)=>{
           tone(160+(i%3)*24,.075,'sine',.11,d,72);
-          this._noise(.055,.065,2800+(i%2)*900,d,'sfx','bandpass');
+          noise(.055,.065,2800+(i%2)*900,d,'bandpass');
         });
-        this._noise(.22,.08,650,.02,'sfx','bandpass'); break;
+        noise(.22,.08,650,.02,'bandpass'); break;
       // Jing Ke (assassin / yeque) skill & impact synthesis (ref: orig-ref/index.html @43354, @43489, @58430..58787, @66342..67262)
       case 'cast_assassin_s1':
         tone(98,.18,'sine',.18,0,52); tone(73.4,.26,'triangle',.12,0,55);
         tone(2900,.16,'sine',.06,.03,1850);
-        this._noise(.18,.12,2600,0,'sfx','bandpass');
-        this._noise(.24,.07,1400,.06,'sfx','bandpass'); break;
+        noise(.18,.12,2600,0,'bandpass');
+        noise(.24,.07,1400,.06,'bandpass'); break;
       case 'cast_assassin_s2':
         [0,.035,.07].forEach((d,i)=>{
           tone(3200+i*260,.09,'sine',.055,d,2100+i*180);
-          this._noise(.05,.095,3200+i*450,d,'sfx','bandpass');
+          noise(.05,.095,3200+i*450,d,'bandpass');
         });
-        this._noise(.11,.075,620,0,'sfx','lowpass'); break;
+        noise(.11,.075,620,0,'lowpass'); break;
       case 'fx_assassin_s2_hit':
         tone(3300,.16,'sine',.085,0,2200); tone(250,.09,'triangle',.16,0,95);
-        this._noise(.04,.11,4500,0,'sfx','highpass');
-        this._noise(.1,.07,720,.01,'sfx','bandpass'); break;
+        noise(.04,.11,4500,0,'highpass');
+        noise(.1,.07,720,.01,'bandpass'); break;
       case 'cast_assassin_ult':
         tone(62,.28,'sine',.18,.02,40); tone(92,.26,'triangle',.12,0,45);
-        this._noise(.32,.11,2200,.02,'sfx','bandpass');
-        this._noise(.26,.06,5500,.04,'sfx','highpass'); break;
+        noise(.32,.11,2200,.02,'bandpass');
+        noise(.26,.06,5500,.04,'highpass'); break;
       case 'fx_assassin_ult_strike':
         tone(84,.34,'sine',.24,0,32); tone(2600,.2,'sine',.09,.02,1650);
         tone(3900,.16,'triangle',.06,.025,2400);
-        this._noise(.06,.14,3400,.01,'sfx','highpass');
-        this._noise(.14,.11,5200,.02,'sfx','bandpass');
-        this._noise(.22,.09,1400,.03,'sfx','lowpass'); break;
+        noise(.06,.14,3400,.01,'highpass');
+        noise(.14,.11,5200,.02,'bandpass');
+        noise(.22,.09,1400,.03,'lowpass'); break;
       // Cheng Yaojin (fighter / chijin) skill & whirlwind synthesis (ref: orig-ref/index.html @57441..57584, @62292..63170, @69383)
       case 'cast_fighter_s1':
         tone(110,.22,'sine',.2,0,55); tone(520,.26,'triangle',.09,.07,380);
-        this._noise(.32,.13,1200,0,'sfx','bandpass');
-        this._noise(.26,.09,2200,.02,'sfx','bandpass');
-        [.09,.14,.2,.25].forEach(d=>this._noise(.025,.06,4200,d,'sfx','highpass')); break;
+        noise(.32,.13,1200,0,'bandpass');
+        noise(.26,.09,2200,.02,'bandpass');
+        [.09,.14,.2,.25].forEach(d=>noise(.025,.06,4200,d,'highpass')); break;
       case 'cast_fighter_s2':
         [0,.09,.18].forEach((d,i)=>tone(132-i*8,.09,'sine',.17,d,54));
         tone(340,.22,'triangle',.08,.03,240);
-        this._noise(.3,.12,1800,0,'sfx','lowpass');
-        this._noise(.24,.095,2900,.04,'sfx','bandpass'); break;
+        noise(.3,.12,1800,0,'lowpass');
+        noise(.24,.095,2900,.04,'bandpass'); break;
       case 'cast_fighter_ult':
         [0,.075,.15].forEach((d,i)=>tone(96+i*18,.18,'sine',.18,d,54));
         tone(294,.45,'triangle',.13,0,220); tone(440,.38,'triangle',.1,.07,330);
         tone(62,.42,'sine',.17,.14,115);
-        this._noise(.55,.14,950,0,'sfx','bandpass');
-        this._noise(.48,.11,340,.14,'sfx','bandpass'); break;
+        noise(.55,.14,950,0,'bandpass');
+        noise(.48,.11,340,.14,'bandpass'); break;
       case 'fx_fighter_ult_tick':
         tone(88,.18,'sine',.15,.02,64); tone(1620,.09,'sine',.045,.02,1280);
-        this._noise(.24,.11,1150,0,'sfx','bandpass');
-        this._noise(.03,.065,4200,.05,'sfx','highpass'); break;
+        noise(.24,.11,1150,0,'bandpass');
+        noise(.03,.065,4200,.05,'highpass'); break;
       case 'kill':
         [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,.32,'triangle',.15,i*.075)); tone(98,.4,'sine',.22); break;
-      case 'death': tone(220,.65,'triangle',.15,0,55); tone(164.81,.65,'sine',.12,.08,41.2); this._noise(.2,.08,900); break;
-      case 'tower': tone(82,.6,'sine',.3,0,35); this._noise(.5,.15,800); tone(147,.25,'triangle',.11,.08,62); break;
+      case 'death': tone(220,.65,'triangle',.15,0,55); tone(164.81,.65,'sine',.12,.08,41.2); noise(.2,.08,900); break;
+      case 'tower': tone(82,.6,'sine',.3,0,35); noise(.5,.15,800); tone(147,.25,'triangle',.11,.08,62); break;
       case 'recall': [261.63,392,523.25].forEach((n,i)=>tone(n,.7,'sine',.08,i*.13)); break;
       case 'purchase': [784,1046.5,1318.5].forEach((n,i)=>tone(n,.16,'sine',.14,i*.075)); break;
       case 'victory':
@@ -650,20 +688,20 @@ export class GameAudio {
         [392,349.23,311.13,261.63,196].forEach((n,i)=>tone(n,.9,'triangle',.12,i*.2)); tone(65.41,1.6,'sine',.2,.2); break;
       case 'ann_first_blood':
         tone(440,.14,'triangle',.16,0,659.25); tone(880,.36,'triangle',.15,.08);
-        tone(1318.5,.32,'sine',.09,.1); tone(146.83,.34,'sine',.2); this._noise(.09,.08,3600); break;
+        tone(1318.5,.32,'sine',.09,.1); tone(146.83,.34,'sine',.2); noise(.09,.08,3600); break;
       case 'ann_double_kill':
         tone(523.25,.16,'triangle',.14,0); tone(659.25,.38,'triangle',.16,.11);
         tone(1046.5,.3,'sine',.08,.12); break;
       case 'ann_triple_kill':
         [523.25,659.25,783.99].forEach((n,i)=>tone(n,i===2?.46:.17,'triangle',.15,i*.105));
-        tone(1567.98,.34,'sine',.07,.22); this._noise(.11,.05,3200,.2); break;
+        tone(1567.98,.34,'sine',.07,.22); noise(.11,.05,3200,.2); break;
       case 'ann_quadra_kill':
         [440,554.37,659.25,880].forEach((n,i)=>tone(n,i===3?.62:.18,'triangle',.15,i*.1));
-        tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); this._noise(.16,.065,2800,.29); break;
+        tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); noise(.16,.065,2800,.29); break;
       case 'ann_penta_kill':
         [440,554.37,659.25,880,1108.73].forEach((n,i)=>tone(n,i===4?.95:.2,'triangle',.16,i*.1));
         [220,329.63,440,659.25].forEach((n,i)=>tone(n,1.15,'sine',.11,.4+i*.03));
-        tone(1760,.65,'sine',.075,.46); tone(110,.9,'sine',.23,.4); this._noise(.26,.08,3400,.4); break;
+        tone(1760,.65,'sine',.075,.46); tone(110,.9,'sine',.23,.4); noise(.26,.08,3400,.4); break;
       case 'ann_killing_spree':
         [587.33,587.33,739.99].forEach((n,i)=>tone(n,i===2?.4:.13,'triangle',.13,i*.11));
         tone(293.66,.35,'sine',.14,.22); break;
@@ -673,41 +711,41 @@ export class GameAudio {
       case 'ann_legendary':
         [523.25,659.25,783.99,987.77,1046.5].forEach((n,i)=>tone(n,i===4?.85:.18,'triangle',.15,i*.095));
         [1567.98,2093].forEach((n,i)=>tone(n,.52,'sine',.07,.38+i*.07));
-        tone(130.81,.85,'sine',.21,.36); this._noise(.2,.06,3000,.36); break;
+        tone(130.81,.85,'sine',.21,.36); noise(.2,.06,3000,.36); break;
       case 'ann_shutdown':
         tone(783.99,.18,'triangle',.15,0,659.25); tone(523.25,.45,'triangle',.15,.12,392);
-        tone(130.81,.42,'sine',.2,.12,98); this._noise(.14,.09,1800,.06); break;
+        tone(130.81,.42,'sine',.2,.12,98); noise(.14,.09,1800,.06); break;
       case 'ann_ace':
         [146.83,146.83,220].forEach((n,i)=>tone(n,i===2?1.25:.26,'triangle',.15,i*.22));
         [110,164.81,220,329.63].forEach((n,i)=>tone(n,1.45,'sine',.13,.42+i*.04));
-        tone(73.42,1.5,'sine',.25,0,65.41); this._noise(.45,.12,620,.38); break;
+        tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38); break;
       case 'ann_tower_destroyed':
-        tone(92,.65,'sine',.26,0,42); this._noise(.42,.13,720);
+        tone(92,.65,'sine',.26,0,42); noise(.42,.13,720);
         tone(246.94,.24,'triangle',.13,.1); tone(369.99,.62,'triangle',.14,.32); break;
       case 'ann_match_start':
         [293.66,440,587.33,880].forEach((n,i)=>tone(n,i===3?.85:.24,'triangle',.14,i*.13));
-        tone(146.83,.95,'sine',.2,0); tone(1174.66,.55,'sine',.07,.4); this._noise(.18,.06,2400,.38); break;
+        tone(146.83,.95,'sine',.2,0); tone(1174.66,.55,'sine',.07,.4); noise(.18,.06,2400,.38); break;
       case 'ann_minions_spawn':
         [392,392,523.25].forEach((n,i)=>tone(n,i===2?.44:.12,'triangle',.125,i*.11));
         tone(196,.42,'sine',.14,.22); break;
       case 'ann_super_minions':
         [220,261.63,329.63].forEach((n,i)=>tone(n,i===2?.62:.19,'triangle',.14,i*.14));
-        tone(110,.7,'sine',.22,0,98); this._noise(.16,.07,1100,.26); break;
+        tone(110,.7,'sine',.22,0,98); noise(.16,.07,1100,.26); break;
       case 'ann_epic_spawn':
         tone(98,1.15,'sine',.24,0,130.81); tone(233.08,.75,'triangle',.12,.16,293.66);
-        tone(349.23,.85,'sine',.11,.36,392); this._noise(.42,.085,900,.08); break;
+        tone(349.23,.85,'sine',.11,.36,392); noise(.42,.085,900,.08); break;
       case 'ann_epic_slain':
         [329.63,440,554.37,659.25].forEach((n,i)=>tone(n,i===3?.78:.17,'triangle',.15,i*.09));
-        tone(164.81,.85,'sine',.22,.24); tone(1318.5,.5,'sine',.08,.3); this._noise(.22,.075,2600,.26); break;
+        tone(164.81,.85,'sine',.22,.24); tone(1318.5,.5,'sine',.08,.3); noise(.22,.075,2600,.26); break;
       case 'ann_victory':
         tone(110,.38,'sine',.24,0,82.41);
         [329.63,493.88,659.25,987.77].forEach((n,i)=>tone(n,.46,'triangle',.15,i*.035));
-        tone(1318.51,.42,'sine',.1,.12); this._noise(.18,.09,3800,0); break;
+        tone(1318.51,.42,'sine',.1,.12); noise(.18,.09,3800,0); break;
       case 'ann_defeat':
         tone(98,.52,'sine',.26,0,49);
         tone(220,.38,'triangle',.15,0,185);
         tone(164.81,.55,'triangle',.14,.14,130.81);
-        this._noise(.32,.11,760,0); break;
+        noise(.32,.11,760,0); break;
       default: tone(480,.1,'sine',.09); break;
     }
   }
