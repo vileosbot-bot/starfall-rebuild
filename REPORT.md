@@ -620,6 +620,22 @@ grep 定位到 tests/ai-behavior.test.mjs 两项、tests/hud.test.mjs 一项，�
 3. 节奏局（1122，法师，30 Hz）全 AI 蓝胜 855.70 秒（14:15）→ 917.20 秒（15:17），挂机红胜 617.43 秒（10:17）→ 554.83 秒（9:14）。挂机比分 1:12 → 0:16，蓝方均掉 5 塔、红方均未掉塔。挂机缩短约 10%，仍在约十分钟量级。两模式前后均为败方水晶 0、胜方 19000。仅挂机下限从 600 调至 540 秒，较本次结果余 14.83 秒。全 AI 下限 600、共同上限 1200、胜方及水晶断言保留。窗口为回归标尺，未独立测量原版。
 
 npm run check 通过。分别运行 node --test，ai-behavior 33/33、hud 15/15、ai-jungle-support 14/14，零失败、零跳过。未跑全量，未操作 Git。
+## r77 界面三路 · starfall-polish-r77-hud3-20261212-01
+
+1. grep 核对发现小地图下已有 #shop-bag，与 #gold-chip 共用 openShop。沿用该入口和 SVG。hud.js 的 buildSteps、shopOffer 与 sim.js 的 _autoPurchase 对应，含鞋类折抵和满栏升级。原版不在本地，无法核实阈值，按简报采用 ≥50 绿、30–49 琥珀、<30 红。指定单文件 tests/hud-fps-shopbar.test.mjs。
+2. GAP-370 已接入每秒帧率采样。宽横屏保留右下角，≤700px 横屏和竖屏随小地图工具栏排在商店下方。竖屏按指引箭头或新手引导可见判断，移至小地图右侧。
+3. GAP-371 将 #shop-bag 改成金色圆钮，保留钱袋 SVG、P 键和原点击接线，余额继续显示在右上角。手动模式下一件可负担时外圈 1.4s 呼吸，自动模式用 shopOffer.ratio 驱动 --p，无下一件清空环。商店打开时高亮。
+4. 新增 tests/hud-fps-shopbar.test.mjs，覆盖 FPS 阈值与布局规则、圆钮结构与点击、手动和自动切换、开关商店、满栏升级鞋、比例封顶及无推荐复位。旧断言未改。
+5. npm run check 通过。node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，0 失败、0 跳过。全量和浏览器布局留 CI。小地图下圆钮、进度环及开启帧率后的颜色和位置可能造成预期视觉基线漂移，本地未重拍。未操作 Git。
+
+DONE
+
+## r77 返工 · PR #107 · starfall-polish-r77-hud3-20261212-02
+
+- grep 定位后单跑 tests/scoreboard-death-feed.test.mjs，13/14 通过。GAP-368 在第 144 行检查隐藏提示与长表头时失败。
+- 旧测试用 lastIndexOf 取最后一个竖屏媒体块。GAP-370 新增的 FPS 指引避让规则排在战况表之后，测试因此读错块。dist/hud.css 中战况表的提示隐藏、职业图标显示和装备独占第二行规则均保留，与 #shop-bag 圆钮和进度环无关。
+- 仅修改 GAP-368 的 CSS 取样，定位以 .scoreboard-modal 开头的竖屏媒体块。原断言和产品实现均未改。
+- npm run check 通过。node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，node --test tests/hud-fps-shopbar.test.mjs 4/4 通过，均零跳过。未操作 Git。
 ## r80 CI 提速 · starfall-polish-r80-ci-20261212-01
 
 1. 已审查 ci.yml、deploy.yml 和测试目录。简报基线 a28d769，未操作 Git。共 72 个测试文件，12 个引用 browser-harness.mjs，原 browser 清单仅 7 个。另有 4 个 skill-vfx 文件及 tips-ripple-settings 在缺浏览器时会跳过相关用例。保留 Full test suite 名称、main 成功后按 head_sha 自动部署和原手动入口，deploy.yml 无需修改。
