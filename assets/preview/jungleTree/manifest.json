@@ -1,0 +1,38 @@
+{
+  "name": "jungleTree",
+  "objects": 1,
+  "triangles": 136,
+  "materials": 1,
+  "dimensionsXYZ": [
+    2.162,
+    3.135,
+    1.9643
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 120,
+  "instanceTriangles": 16320,
+  "scenery": {
+    "baseline": 89775,
+    "added": 33760,
+    "total": 81732,
+    "budget": 90000,
+    "removed": 41803,
+    "net": -8043
+  },
+  "boundsXYZ": {
+    "min": [
+      -1.0771,
+      -0.035,
+      -0.9805
+    ],
+    "max": [
+      1.0849,
+      3.1,
+      0.9838
+    ]
+  },
+  "replacedTriangles": 22800,
+  "exportBytes": 7552
+}
