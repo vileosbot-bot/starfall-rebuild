@@ -10,6 +10,11 @@ name: Full test suite
 permissions:
   contents: read
 
+# PR refs include the PR number. Keep every main push and manual run independent.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     name: check
@@ -31,7 +36,11 @@ jobs:
           echo "## Check: ${TEST_OUTCOME}" >> "$GITHUB_STEP_SUMMARY"
 
   logic:
-    name: logic
+    name: ${{ matrix.shard }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [logic-1, logic-2]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -39,27 +48,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Run Node-only tests (default file concurrency)
+      - name: Run logic tests (${{ matrix.shard }})
         id: tests
         shell: bash
         run: |
-          shopt -s nullglob
-          files=()
-          for test_file in tests/*.test.mjs; do
-            case "$test_file" in
-              tests/camera-shake.test.mjs|tests/character-base.test.mjs|tests/character-heroes24.test.mjs|tests/passive-detail.test.mjs|tests/sim.test.mjs|tests/touch.test.mjs|tests/visual.test.mjs)
-                ;;
-              *)
-                files+=("$test_file")
-                ;;
-            esac
-          done
-          if (( ${#files[@]} == 0 )); then
-            echo "::error::No logic test files were found"
-            exit 1
-          fi
-          printf 'Running %d logic test files\n' "${#files[@]}"
-          node --test --test-reporter=tap "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/logic-tests.tap"
+          bash tests/ci-shard.sh "${{ matrix.shard }}" 2>&1 | tee "$RUNNER_TEMP/logic-tests.tap"
       - name: Summarize logic tests
         if: always()
         shell: bash
@@ -67,7 +60,7 @@ jobs:
           TEST_OUTCOME: ${{ steps.tests.outcome }}
         run: |
           {
-            echo "## Logic tests: ${TEST_OUTCOME}"
+            echo "## Logic tests (${{ matrix.shard }}): ${TEST_OUTCOME}"
             if [[ -f "$RUNNER_TEMP/logic-tests.tap" ]]; then
               echo '```text'
               grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped))' "$RUNNER_TEMP/logic-tests.tap" | head -n 10 || true
@@ -77,12 +70,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: logic-test-log
+          name: logic-test-log-${{ matrix.shard }}
           path: ${{ runner.temp }}/logic-tests.tap
           if-no-files-found: ignore
 
   browser:
-    name: browser
+    name: browser (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [visual, game, vfx]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -133,18 +130,11 @@ jobs:
           echo 'Chinese-capable fonts (fc-list :lang=zh):'
           fc-list :lang=zh | tee "$RUNNER_TEMP/chinese-fonts.txt"
           test -s "$RUNNER_TEMP/chinese-fonts.txt"
-      - name: Run browser tests sequentially
+      - name: Run browser tests (${{ matrix.shard }})
         id: tests
         shell: bash
         run: |
-          node --test --test-concurrency=1 --test-reporter=tap \
-            tests/camera-shake.test.mjs \
-            tests/character-base.test.mjs \
-            tests/character-heroes24.test.mjs \
-            tests/passive-detail.test.mjs \
-            tests/sim.test.mjs \
-            tests/touch.test.mjs \
-            tests/visual.test.mjs 2>&1 | tee "$RUNNER_TEMP/browser-tests.tap"
+          bash tests/ci-shard.sh "${{ matrix.shard }}" --test-concurrency=1 2>&1 | tee "$RUNNER_TEMP/browser-tests.tap"
       - name: Summarize browser tests
         if: always()
         shell: bash
@@ -152,7 +142,7 @@ jobs:
           TEST_OUTCOME: ${{ steps.tests.outcome }}
         run: |
           {
-            echo "## Browser tests: ${TEST_OUTCOME}"
+            echo "## Browser tests (${{ matrix.shard }}): ${TEST_OUTCOME}"
             if [[ -f "$RUNNER_TEMP/browser-tests.tap" ]]; then
               echo '```text'
               grep -E '^(not ok [0-9]+|[[:space:]]+(error:|failureType:|code:)|# (tests|pass|fail|skipped))' "$RUNNER_TEMP/browser-tests.tap" | head -n 10 || true
@@ -162,6 +152,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-test-log
+          name: browser-test-log-${{ matrix.shard }}
           path: ${{ runner.temp }}/browser-tests.tap
           if-no-files-found: ignore
