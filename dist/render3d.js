@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
-import { Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
+import { campTerrain, Geo, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, FX_VS, FX_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -2130,7 +2130,21 @@ function maskCanvases(trees) {
   a.strokeStyle = '#f00'; a.lineWidth = 7.8 * k; for (const lane of Object.values(MAP.lanes)) { path(a, lane); a.stroke(); }
   a.lineCap = 'butt'; a.strokeStyle = '#0f0'; a.lineWidth = (MAP.riverWidth || 10.6) * .86 * k; path(a, RIVER); a.stroke();
   a.fillStyle = '#00f'; for (const poly of MAP.bushes || []) { path(a, poly, true); a.fill(); a.strokeStyle = '#00f'; a.lineWidth = .8 * k; a.stroke(); }
-  b.fillStyle = '#f00'; for (const c of MAP.camps || []) { b.beginPath(); b.arc(X(c.x), X(c.y), (c.radius + .7) * k, 0, TAU); b.fill(); }
+  // Low red values mark tracks. Draw all tracks in one stroke so junctions stay soft.
+  const clearings = MAP.camps.map(campTerrain);
+  b.beginPath();
+  for (const {trail} of clearings) trail.forEach((p,i) => b[i?'lineTo':'moveTo'](X(p.x),X(p.y)));
+  b.strokeStyle = '#200'; b.lineWidth = 2.8*k; b.stroke();
+  b.strokeStyle = '#300'; b.lineWidth = 1.5*k; b.stroke();
+  b.globalCompositeOperation = 'source-over';
+  MAP.camps.forEach((c,i) => {
+    b.fillStyle = '#a00'; b.beginPath(); b.arc(X(c.x),X(c.y),(c.radius+.7)*k,0,TAU); b.fill();
+    b.fillStyle = '#f00';
+    for (const p of clearings[i].stones) {
+      b.beginPath(); b.ellipse(X(p.x),X(p.y),p.size*k,p.size*1.36*k,p.angle,0,TAU); b.fill();
+    }
+  });
+  b.globalCompositeOperation = 'lighter';
   b.fillStyle = '#0f0'; for (const team of ['blue', 'red']) { const c = MAP.cores[team], f = MAP.fountains[team]; b.beginPath(); b.arc(X(c.x), X(c.y), 10.5 * k, 0, TAU); b.fill(); b.beginPath(); b.arc(X(f.x), X(f.y), 9 * k, 0, TAU); b.fill(); }
   b.fillStyle = '#00f'; const B = MAP.bound + EDGE; b.fillRect(X(-B), X(-B), B * 2 * k, B * 2 * k);
   // Store remaining ground light in B alpha, preserving the three coverage channels.
@@ -2138,6 +2152,8 @@ function maskCanvases(trees) {
   b.filter = 'blur(2px)';
   b.fillStyle = 'rgba(0,0,0,.36)';
   b.save();
+  b.strokeStyle = 'rgba(0,0,0,.10)'; b.lineWidth = 2.9*k;
+  for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
   b.strokeStyle = 'rgba(0,0,0,.19)'; b.lineWidth = 1.65*k;
   for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
   b.translate(.84*k,-.86*k);
@@ -2280,7 +2296,7 @@ export class Renderer3D extends GLBase {
     // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts
     for (const b of bushes) {
       const xs = b.map(p => p.x), zs = b.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); addGrassTuft(c.geo, px, 0, pz, 1.15 + r() * .5, r); grow(c, px, pz, 1); }
+      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); addGrassTuft(c.geo, px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
     }
     for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(c.geo, x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
     // river: lily pads
