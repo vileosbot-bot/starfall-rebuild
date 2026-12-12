@@ -923,3 +923,15 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r125 音频空间与普攻时序（2026-12-13）
+
+请求 `starfall-polish-r125-audio-spatial-20261213`，基线 `polish-batch-20261213-0002`。原版依据按简报记录为 `orig-ref/index.html` 的 At @20469、Ey @30268 和 ET/RT/CT @114399。本地未找到原版文件或独立 GAP 台账，本轮按简报的条目描述实现，未直接比对原版音色或事件时长。
+
+- **GAP-409 · At @20469**。默认衰减距离由 18 改为 26 个世界单位，保留各音效显式距离与事件的 `soundRange` 覆盖。`locate` 取距离计算增益与保底值中的较大者，仍应用声像与低通。`epic_roar`、`epic_fall` 的保底为 0.3，`core_destroyed` 为 0.6。通过现有 `epic_spawn`、`epic_slain` 公告和 `victory` 事件触发本地合成效果，按事件 ID 去重。刷新用营地坐标，击杀优先用死亡坐标并以营地坐标回退，水晶取实际被毁位置。现有播报另走各自队列。
+- **GAP-410 · Ey @30268**。星离普攻拨弦用 MIDI 八音 `[76,79,81,83,86,83,81,79]`，经现有 `midiToFreq` 转换，并保留每个施法者独立的计数和三秒重置窗口。
+- **GAP-411 · ET/RT/CT @114399**。当前 `dist/sim.js` 的 `_basicAttack` 没有独立前摇事件。远程弹道刚出现时播放蓄力，35 ms 后播放发射。实际命中时以新伤害效果触发命中声，补帧共用同一音频时钟时为发射和命中保留至少 15 ms。近战的挥砍与伤害在同一模拟步内生成，挥砍即播，只有匹配到实际伤害才播放命中声，并用 35 ms 音频偏移分离。延迟只作用于 Web Audio。现有伤害效果没有独立的普攻类型或攻击 ID，远程通过到期任务、来源、目标和伤害类型关联，近战通过挥砍、来源和落点关联。同一步中相同来源、目标和伤害类型的多个效果仍可能存在归属歧义。
+- **验证**。本地 Node v24.22.3 下 `npm run check` 通过。逐文件执行 `node --test`，`audio-spatial` 21/21、`audio-music` 9/9、`audio-area` 11/11、`audio-layers` 3/3、`audio-variant` 10/10、`audio-announce-tts` 17/17，共 71 项通过，0 失败。r104 区域音与 r111 双图层回归通过。未做浏览器试听，未运行全量、visual 或 character 测试。
+- **交付**。只改 `dist/audio.js`、`tests/audio-spatial.test.mjs`、`tests/audio-music.test.mjs`、`HANDOVER.md` 和本节。未改 `dist/app.js` 或 `dist/sim.js`，未修改 Git 状态、提交或推送。
+
+DONE · GAP-409、GAP-410、GAP-411 已实现并通过定点验证。

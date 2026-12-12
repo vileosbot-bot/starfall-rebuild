@@ -219,11 +219,17 @@ export const BASIC_SOUNDS = Object.freeze({
   marksman: { charge:'atk_fengling_charge', fire:'atk_fengling_fire', hit:'atk_fengling_hit' }
 });
 
-// Local mix distances in world units. A cast's range is gameplay reach.
+// At @20469 sets the default. Specific local cue distances still override it.
+const DEFAULT_SOUND_RANGE = 26;
+const OBJECTIVE_SOUND_FLOORS = new Map([['epic_roar',.3],['epic_fall',.3],['core_destroyed',.6]]);
+const BASIC_PHASE_DELAY_SEC = .035;
+const BASIC_IMPACT_GAP_SEC = .015;
+
+// A cast's range is gameplay reach.
 export function soundRange(key) {
   if(key?.startsWith('atk_')) return key.endsWith('_charge') ? 12 : key.endsWith('_hit') ? 16 : 18;
   if(key?.includes('_ult')) return 24;
-  return 18;
+  return DEFAULT_SOUND_RANGE;
 }
 
 export function heartbeatCurve(ratio) {
@@ -232,12 +238,12 @@ export function heartbeatCurve(ratio) {
 }
 
 // Offsets are in world units relative to the listener.
-export function locate(dx,dy,range=18) {
+export function locate(dx,dy,range=DEFAULT_SOUND_RANGE,floor=0) {
   const distance=Math.hypot(dx,dy);
   const gain=distance<=3?1:distance>=range?0:Math.pow(1-(distance-3)/(range-3),1.6);
   const pan=Math.max(-1,Math.min(1,dx/13))*.85;
   const lp=distance>8?17000*Math.pow(.13,Math.min(1,(distance-8)/18)):null;
-  return {gain,pan,lp};
+  return {gain:Math.max(gain,clampVolume(floor,0)),pan,lp};
 }
 
 // All layers of a cue share one spatial chain before the SFX bus.
@@ -282,9 +288,9 @@ const ZONE_SOUNDS = new Map([
 const AREA_ATTACK_SEC = .06;
 const AREA_RELEASE_SEC = .25;
 
-// Local phrase drawn from the mage's existing plucks.
-export const STRUM_NOTES=Object.freeze([587.33,659.25,880,1174.66,880,659.25]);
-export function strumNote(v) { return STRUM_NOTES[v%STRUM_NOTES.length]; }
+// Ey @30268: the mage's eight-note MIDI phrase.
+export const STRUM_NOTES=Object.freeze([76,79,81,83,86,83,81,79]);
+export function strumNote(v) { return midiToFreq(STRUM_NOTES[v%STRUM_NOTES.length]); }
 
 export class GameAudio {
   constructor() {
@@ -320,7 +326,8 @@ export class GameAudio {
     this.jitterRandom=Math.random;
     this.strums=new WeakMap();
     this.basicEffects=new WeakSet();
-    this.basicFlights=new Set();
+    this.basicFlights=new Map();
+    this.lastObjectiveEvent=0;
     this.areaVoices=new Map();
     this.postGain=null;
     this.trimGain=null;
@@ -689,7 +696,7 @@ export class GameAudio {
     if(this.beatPlayer===p && world.time<this.lastBeat+interval) return;
     this.beatPlayer=p;
     this.lastBeat=world.time;
-    this.play('heartbeat',p.team,null,null,18,null,gain);
+    this.play('heartbeat',p.team,null,null,undefined,null,gain);
   }
   playMageBasics(world) {
     this.playBasicLaunches(world,'mage');
@@ -709,12 +716,31 @@ export class GameAudio {
       const cues=BASIC_SOUNDS[owner?.heroId];
       if(!cues?.fire || (onlyHero && owner.heroId!==onlyHero)) continue;
       this.basicEffects.add(fx);
-      this.basicFlights.add(job);
-      // The sim has no windup event. Fire follows the charge by 35 ms,
-      // within even the shortest (50 ms) flight.
+      // The projectile is the first available cue. Leave room for the charge
+      // before the release, within the simulation's minimum 50 ms flight.
+      this.basicFlights.set(job,(this.ctx?.currentTime??0)+BASIC_PHASE_DELAY_SEC);
       this.play(cues.charge,fx.team,fx,world.player);
       const note=owner.heroId==='mage'?this.strum(owner,world.time):null;
-      this.play(cues.fire,fx.team,fx,world.player,soundRange(cues.fire),note);
+      this.play(cues.fire,fx.team,fx,world.player,undefined,note,1,BASIC_PHASE_DELAY_SEC);
+    }
+  }
+  playObjectiveSounds(world) {
+    const events=world.events??[];
+    let start=events.length;
+    while(start && events[start-1].id>this.lastObjectiveEvent) start--;
+    for(let i=start;i<events.length;i++) {
+      const event=events[i];
+      this.lastObjectiveEvent=event.id;
+      if(event.type==='announce' && (event.key==='epic_spawn'||event.key==='epic_slain')) {
+        const slain=event.key==='epic_slain';
+        const fallen=slain && world.entities.find(e=>e.type==='monster' && e.variant===event.variant &&
+          !e.alive && e._deadAt===event.time);
+        const position=fallen || world.camps?.find(c=>c.variant===event.variant);
+        if(position) this.play(slain?'epic_fall':'epic_roar',position.team??'neutral',position,world.player);
+      } else if(event.type==='victory') {
+        const core=world.entities.find(e=>e.type==='core' && !e.alive && e.team!==event.team);
+        if(core) this.play('core_destroyed',core.team,core,world.player);
+      }
     }
   }
   tickBattleSounds(world) {
@@ -722,25 +748,29 @@ export class GameAudio {
     if(this.soundPlayer!==world.player) {
       this.soundPlayer=world.player;
       this.basicFlights.clear();
+      this.lastObjectiveEvent=0;
     }
+    this.playObjectiveSounds(world);
     this.playBasicLaunches(world);
     const effects=world.effects;
     let start=effects.length;
     while(start && effects[start-1].life===effects[start-1].maxLife) start--;
-    const impact=(owner,fx)=>{
+    const impact=(owner,fx,delay)=>{
       this.basicEffects.add(fx);
-      this.play(BASIC_SOUNDS[owner.heroId].hit,owner.team,fx,world.player);
+      this.play(BASIC_SOUNDS[owner.heroId].hit,owner.team,fx,world.player,undefined,null,1,delay);
     };
-    // A projectile can expire without dealing damage. Require a real hit.
-    for(const job of this.basicFlights) {
+    // Require a damage effect. Catch-up ticks can share the same audio clock.
+    for(const [job,releaseAt] of this.basicFlights) {
       if(job.at>world.time+1e-8) continue;
       this.basicFlights.delete(job);
       const owner=world.getEntity(job.sourceId);
       if(!owner) continue;
       for(let i=start;i<effects.length;i++) {
         const fx=effects[i];
-        if(fx.kind==='hit' && fx.sourceId===job.sourceId && fx.targetId===job.targetId && !this.basicEffects.has(fx)) {
-          impact(owner,fx);
+        if(fx.kind==='hit' && fx.sourceId===job.sourceId && fx.targetId===job.targetId && fx.dtype===job.dtype &&
+          !this.basicEffects.has(fx)) {
+          const delay=Math.max(0,releaseAt+BASIC_IMPACT_GAP_SEC-(this.ctx?.currentTime??0));
+          impact(owner,fx,delay);
           break;
         }
       }
@@ -757,16 +787,18 @@ export class GameAudio {
       for(let k=start;k<i;k++) {
         const fx=effects[k];
         if(fx.kind==='hit' && fx.sourceId===owner.id && fx.x===slash.toX && fx.y===slash.toY && !this.basicEffects.has(fx)) {
-          impact(owner,fx);
+          // Swing and damage share a simulation tick, so stagger their audio.
+          impact(owner,fx,BASIC_PHASE_DELAY_SEC);
           break;
         }
       }
     }
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
-  play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1) {
+  play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1,delaySec=0) {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
-    const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
+    const floor=OBJECTIVE_SOUND_FLOORS.get(name)??0;
+    const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range,floor):null;
     if(spatial && !(spatial.gain>.004)) return;
     let key=name;
     if(typeof key==='string'&&key.startsWith('cast_')) {
@@ -777,7 +809,7 @@ export class GameAudio {
     const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,coin:.06,coin_big:.15,fx_mage_ult_meteor:.07};
     const strummed=(key==='attack'||key==='atk_xingli_fire') && strumIndex!==null;
     if(!strummed) {
-      if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
+      if(now-(this.last.get(key)??-999)<(floor?0:limits[key]??.08)) return;
       this.last.set(key,now);
     }
     // Announcement ducking belongs to the queue. Settlement cues leave music alone.
@@ -786,11 +818,11 @@ export class GameAudio {
     const pitch=strummed?1:resolvePitch(key,team,this.jitterRandom());
     const input=spatial?spatialInput(this.ctx,this.sfxGain||this.master,spatial):null;
     const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
-      this._noise(duration,level,cutoff,delay,'sfx',type,input);
+      this._noise(duration,level,cutoff,delaySec+delay,'sfx',type,input);
     const tone=(f,d,t,v,delay=0,end=null)=>{
       const level=variantLevel(key,team,f,t,v)*gain;
-      if(level>0) this._tone(f*pitch,d,t,level,delay,end?end*pitch:null,'sfx',input);
-      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delay,end?end*pitch/2:null,'sfx',input);
+      if(level>0) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input);
+      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delaySec+delay,end?end*pitch/2:null,'sfx',input);
     };
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
@@ -808,22 +840,22 @@ export class GameAudio {
       case 'atk_panyue_swing':
         noise(.16,.095,950); tone(165,.15,'triangle',.11,0,66); break;
       case 'atk_panyue_hit':
-        tone(128,.24,'sine',.23,.04,42); noise(.09,.1,1300,.04); break;
+        tone(128,.24,'sine',.23,0,42); noise(.09,.1,1300); break;
       case 'atk_chijin_swing':
         noise(.15,.09,1800,0,'bandpass'); tone(390,.13,'triangle',.09,0,112); break;
       case 'atk_chijin_hit':
-        tone(205,.16,'triangle',.16,.04,68); noise(.075,.11,2400,.04); break;
+        tone(205,.16,'triangle',.16,0,68); noise(.075,.11,2400); break;
       case 'atk_yeque_swing':
         noise(.065,.08,4400,0,'highpass'); tone(1800,.06,'sine',.05,0,720); break;
       case 'atk_yeque_hit':
-        tone(2450,.08,'sine',.08,.025,1050); noise(.06,.09,3300,.025,'bandpass'); break;
+        tone(2450,.08,'sine',.08,0,1050); noise(.06,.09,3300,0,'bandpass'); break;
       case 'atk_xingli_charge': tone(440,.05,'sine',.075,0,880); break;
-      case 'atk_xingli_fire': pluck(strumNote(strumIndex??0),.24,.14,.035); break;
+      case 'atk_xingli_fire': pluck(strumNote(strumIndex??0),.24,.14); break;
       case 'atk_xingli_hit':
         pluck(1174.66,.18,.095); tone(1760,.14,'sine',.065,.02,2349); break;
       case 'atk_fengling_charge': noise(.055,.065,1250,0,'bandpass'); break;
       case 'atk_fengling_fire':
-        tone(780,.09,'triangle',.11,.035,230); noise(.085,.07,3400,.035,'highpass'); break;
+        tone(780,.09,'triangle',.11,0,230); noise(.085,.07,3400,0,'highpass'); break;
       case 'atk_fengling_hit':
         tone(310,.085,'triangle',.13,0,102); noise(.045,.095,2800); break;
       case 'attack':
@@ -1026,6 +1058,13 @@ export class GameAudio {
       case 'ann_super_minions':
         [220,261.63,329.63].forEach((n,i)=>tone(n,i===2?.62:.19,'triangle',.14,i*.14));
         tone(110,.7,'sine',.22,0,98); noise(.16,.07,1100,.26); break;
+      case 'epic_roar':
+        tone(76,.7,'triangle',.16,0,48); noise(.52,.11,860,0,'bandpass'); break;
+      case 'epic_fall':
+        tone(68,.62,'sine',.23,0,33); noise(.4,.14,560); break;
+      case 'core_destroyed':
+        tone(104,.66,'triangle',.2,0,37); noise(.54,.14,1050);
+        noise(.34,.09,2200,.085,'bandpass'); break;
       case 'ann_epic_spawn':
         tone(98,1.15,'sine',.24,0,130.81); tone(233.08,.75,'triangle',.12,.16,293.66);
         tone(349.23,.85,'sine',.11,.36,392); noise(.42,.085,900,.08); break;
