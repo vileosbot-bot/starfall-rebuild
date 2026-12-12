@@ -2826,7 +2826,7 @@ export class World {
         level: 1, xp: 0, xpToNext: 160, gold: START_GOLD, goldEarned: START_GOLD, _goldFraction: 0, kills: 0, deaths: 0, assists: 0, cs: 0,
         items: [null, null, null, null, null, null], cooldowns: [0, 0, 0], skillLevels: [1, 0, 0], flashCooldown: 0, healCooldown: 0, recallCooldown: 0, recallTimer: 0,
         respawnTimer: 0, isPlayer: team === 'blue' && i === 0, autoBuy: team === 'blue' && i === 0 ? this.options.autoBuy !== false : false, _aiAutoBuy: (this.options.aiAutoBuy ?? this.options.autoBuy) !== false, spawn: { x: hero.x, y: hero.y },
-        _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _streak: 0, _deathStreak: 0,
+        _think: i * .04, _buyTimer: .5 - i / 30, _attackOrder: false, _retreating: false, _castAt: [-999,-999,-999], _streak: 0, _deathStreak: 0,
         _damagers: new Map(), _marks: new Map(), _towerFocus: new Map(), _lastCombat: -100, _lastKill: -100, _multiKill: 0,
         _passiveHits: 0, _passiveStacks: 0, _passiveUntil: 0, _empoweredUntil: 0, _critUntil: 0,
         _burnUntil: 0, _frostUntil: 0, _shieldProcAt: -100, _gankAt: this.options.noBots ? 55+i*5 : 55+this.random()*25 });
@@ -3292,6 +3292,7 @@ export class World {
       if (!chosen) return { ok: false, message: '瞄准范围内没有敌方英雄' };
     }
     h.mp -= cost; h.cooldowns[slot] = def.cooldowns[rank - 1] * (1 - h.cdr); this._cancelRecall(h);
+    (h._castAt ??= [-999,-999,-999])[slot] = this.time;
     h._revealedUntil = this.time + 1.5;
     h.facing = Math.atan2(dy, dx); h._castingUntil = this.time + lockTime;
     const castFx = this._effect('cast', h, { life: .45, color: h.color, radius: Math.max(1.5, def.radius || 1.5), slot, heroId: h.heroId, unitId: h.id, team: h.team, facing: h.facing, startX: h.x, startY: h.y, toX: aim.x, toY: aim.y, range: def.range, width: def.width || 0, angle: def.angle || 0, castType: def.castType });
@@ -4128,7 +4129,10 @@ export class World {
         const bots = heroes.filter(h => h._task !== 'defend' && h.hp >= h.maxHp*.5 &&
           distance(h,brain.epic) < (h.isPlayer && !this.options.demo ? 14 : 55));
         bots.sort((a,b) => Number(b.lane === 'jungle') - Number(a.lane === 'jungle') || distance(a,brain.epic)-distance(b,brain.epic));
-        if (bots.length < brain.epicNeed) { brain.epic = null; brain.epicAt = this.time + 8; }
+        if (bots.length < brain.epicNeed) {
+          for (const h of bots) { h._task = h.lane === 'jungle' ? 'jungle' : 'lane'; h._taskLane = h.lane === 'jungle' ? 'mid' : h.lane; }
+          brain.epic = null; brain.epicAt = this.time + 8;
+        }
         else for (const h of bots.slice(0,brain.epicNeed+1)) h._task = 'epic';
       }
     }
@@ -4225,19 +4229,27 @@ export class World {
     if (brain.observedAt === this.time) return;
     brain.observedAt = this.time;
     brain.sight ??= new Map();
+    // ghost 只用 25 秒内的记忆，readyAt 最长为大招 50*.9=45 秒，超过 60 秒两者均已过期。
+    for (const [id,last] of brain.sight) {
+      if (this.time - (last.time ?? -Infinity) > 60) brain.sight.delete(id);
+    }
     for (const e of this.entities) {
       if (e.type !== 'hero' || e.team === team || !e.alive || !e.visibleTo[team]) continue;
-      const last = brain.sight.get(e.id) ?? { readyAt: [0,0,0] };
-      const dt = this.time-last.time;
-      if (dt > 0 && dt <= .8) {
-        for (const [slot,cd] of e.cooldowns.entries()) {
-          if (cd > last.cd[slot]) {
-            const base = HERO_BY_ID.get(e.heroId).skills[slot].cooldowns[e.skillLevels[slot]-1];
-            last.readyAt[slot] = this.time+.9*base;
-          }
+      const last = brain.sight.get(e.id) ?? {};
+      last.readyAt ??= [0,0,0];
+      last.castStamp ??= [-999,-999,-999];
+      delete last.cd;
+      for (const [slot,rank] of e.skillLevels.entries()) {
+        const castAt = e._castAt?.[slot] ?? -999;
+        if (castAt === last.castStamp[slot]) continue;
+        last.castStamp[slot] = castAt;
+        const age = this.time - castAt;
+        if (age >= 0 && age <= .8 && rank > 0) {
+          const base = HERO_BY_ID.get(e.heroId).skills[slot].cooldowns[rank-1];
+          last.readyAt[slot] = castAt + .9 * base;
         }
       }
-      Object.assign(last, { x: e.x, y: e.y, time: this.time, cd: [...e.cooldowns] });
+      Object.assign(last, { x: e.x, y: e.y, time: this.time });
       brain.sight.set(e.id,last);
     }
   }
@@ -4533,6 +4545,15 @@ export class World {
       a.threat+a.foeHeroes*.5 >= b.threat+b.foeHeroes*.5 ? a : b) : brain.lanes[h._taskLane];
     this._playLane(h,state,mode,sense,profile,difficulty);
   }
+  // 原版 recallNow @1845842
+  _recallNow(h, sense) {
+    if (h.recallTimer > 0) return true;
+    if (sense.foes.some(e => distance(h,e) <= 14) ||
+        (sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range + .4) ||
+        h._dmgRate > 0 || sense.minions.some(e => e.targetId === h.id || distance(h,e) <= 7)) return false;
+    if (h.recallCooldown > 0 || h.stunTimer > 0 || h._roll || h._castingUntil > this.time) return false;
+    return this._recall(h, 2, '#89cfff').ok;
+  }
   _playLane(h,state,mode,sense,profile,difficulty) {
     const { adv } = sense, mp = h.mp/h.maxMp;
     if (!this.wave && mode === 'lane' && !Number.isFinite(state.allyFront)) { this._stop(h); return; }
@@ -4545,7 +4566,10 @@ export class World {
     const building = state.foe;
     const siege = sense.foeStruct === building && distance(h,building)-building.radius <= h.range+6 && this._validTarget(h,building) &&
       !this._towerCover(h,building).unsafe && (!sense.foes.length || adv >= .95);
-    if (gap > 17 && !siege) { this._setGoal(h,anchor.x,anchor.y); return; }
+    if (gap > 17 && !siege) {
+      if (mode === 'defend' && gap > 60 && distance(MAP.fountains[h.team],anchor) < gap - 35 && this._recallNow(h,sense)) return;
+      this._setGoal(h,anchor.x,anchor.y); return;
+    }
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
     for (const e of sense.minions) {
       const approach = Math.max(0,distance(h,e)-e.radius-h.range);
