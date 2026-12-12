@@ -204,3 +204,20 @@ DONE
 5. 扩展 tests/scoreboard-death-feed.test.mjs，新增 3 项结构与样式检查，旧断言未改。npm run check 通过，node --test tests/scoreboard-death-feed.test.mjs 14/14 通过，0 失败、0 跳过。全量留 CI。战况表头、竖屏战况及结算表格、矮横屏行高、回城条和窄横屏比分区域可能导致预期视觉基线漂移，本地未做截图验证或重拍。未操作 Git。
 
 DONE
+
+## r81 · GAP-294 · starfall-polish-r81-result-20261212-01
+
+1. 已用 grep 核实 World._damage。每名英雄从零累计 heroDamage、damageTaken、structureDamage，直接使用返回口径 hpDamage（减免、扣盾后实际扣血，排除过量）。承伤含所有来源，建筑含塔和水晶。未改伤害计算。
+2. showResult 直接展开击杀 VS、时长、双方推塔数和十人表，复用六格装备渲染。三列各按全场十人同项峰值归一，全零列为空条。推塔伤害含水晶，推塔数只计已毁敌塔。U-14 评分公式未摘录，无原版依据，省略评分列。
+3. 仅调整结算样式。窄屏行内分层、保留三项标签，内容区纵向滚动，底部按钮常驻。预期结算摘要、表格、页脚及窄屏布局视觉基线漂移，本机未重拍。
+4. 新增 tests/result.test.mjs，覆盖实际扣血、免疫与过量、承伤来源、建筑保护、十人行、装备槽位、摘要、胜负及三列归一。npm run check 通过，node --test tests/result.test.mjs 通过 5/5，0 失败、0 跳过。旧断言未改，全量留 CI，未操作 Git。
+## r78 GAP-373 状态特效（starfall-polish-r78-fx-20261212-01）
+1. grep 核实 dist/sim.js。无定身字段，root 仅预留。接入 stunTimer、slowTimer / _shieldSlowUntil（_spinUntil 免减速）、hasteTimer / 射手满层被动、recallTimer（5 秒）、_restore.ticksLeft、_towerFocus、_untargetableUntil、_unstoppableUntil 共八种。多塔标记取未过期最高层，不跨塔累加。
+
+2. dist/vfx.js 已接入 STATUS_VFX 和控制器逐帧同步。按单位及状态复用实例，状态结束、死亡、离场和世界重置时移除，不创建延迟任务。
+
+3. dist/render3d.js 在可见单位阴影绘制旁接入独立方法，复用插值坐标与现有图集，绘制绕头星、冰裂双贴花、加速拖线、收缩符文与光柱、恢复星光、塔层数、不可选中旋纹和霸体盾纹。
+
+4. 新增 tests/status-vfx.test.mjs，覆盖注册项、字段、刷新复用、取消重入、死亡离场、换世界、到期边界、多塔层数和回城绘制。npm run check 通过，node --test tests/status-vfx.test.mjs 5/5 通过，0 失败、0 跳过。旧断言未改。状态生效时单位周围和头顶截图可能有预期漂移，未在本机重拍或做浏览器验证，全量留 CI。未操作 Git。
+
+DONE
