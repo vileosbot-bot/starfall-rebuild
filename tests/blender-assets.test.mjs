@@ -1,14 +1,22 @@
-import { readFileSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Geo, VERTEX_STRIDE } from '../dist/glkit.js';
+import { Geo, mesh, VERTEX_STRIDE } from '../dist/glkit.js';
 import '../dist/blender-assets.js';
 import { Renderer3D } from '../dist/render3d.js';
 import { MAP } from '../dist/sim.js';
 import { core, tower } from '../dist/models3d.js';
 
-const { pieces, validate, stats, load, toBuffer } = globalThis.BlenderAssets;
+const { pieces, manifests, validate, validateManifest, stats, load, toBuffer, instantiate, checkBudget } =
+  globalThis.BlenderAssets;
+const artifact = new URL('../dist/blender-assets.js', import.meta.url);
+const loaderSource = readFileSync(artifact, 'utf8');
 
 const ASSETS = [
   // name, vertices, triangles, category, budget, instances, replacedTriangles
@@ -74,8 +82,7 @@ test('generated meshes have consistent winding, per-category budgets and indepen
 });
 
 test('preview manifests agree with shipped meshes, budgets, previews and replacement accounting', () => {
-  const encoded = readFileSync(new URL('../dist/blender-assets.js', import.meta.url), 'utf8');
-  const packed = JSON.parse(encoded.match(/const pieces = (.*);/)[1]);
+  const packed = JSON.parse(loaderSource.match(/^  const packed = (.*);$/m)[1]);
 
   const additive = 3 * stats(pieces.laneSteps).triangles + 6 * stats(pieces.riverBank).triangles;
   const repAdded = SCENERY_REPLACEMENTS.reduce((n, [name, , , , , inst]) => n + stats(pieces[name]).triangles * inst, 0);
@@ -92,6 +99,7 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
   for (const [name, , , category, budget, instances, old] of ASSETS) {
     const dir = new URL('../assets/preview/' + name + '/', import.meta.url);
     const m = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+    assert.strictEqual(validateManifest(name, m), manifests[name]);
     const piece = pieces[name], { triangles } = stats(piece);
     assert.equal(m.name, name);
     assert.equal(m.round, 'r110');
@@ -145,7 +153,80 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
       assert.equal(png.readUInt32BE(20), 540);
     }
   }
-  assert.ok(statSync(new URL('../dist/blender-assets.js', import.meta.url)).size <= 120 * 1024);
+  assert.ok(statSync(artifact).size <= 120 * 1024);
+});
+
+test('manifest validation rejects stale or malformed geometry and instance accounting', () => {
+  const name = 'crystalPedestal', expected = manifests[name];
+  assert.throws(() => validateManifest(name, null), /crystalPedestal/);
+  assert.throws(() => validateManifest('constructor', expected), /Unknown map piece/);
+  for (const [path, manifest] of [
+    ['name', { ...expected, name: 'towerBase' }],
+    ['triangles', { ...expected, triangles: 799 }],
+    ['budgetTriangles', { ...expected, budgetTriangles: 6000 }],
+    ['exportBytes', { ...expected, exportBytes: 0 }],
+    ['boundsXYZ.min.0', { ...expected, boundsXYZ: { ...expected.boundsXYZ, min: [0, -0.04, -3.58] } }],
+    ['instances', { ...expected, instances: 3 }],
+    ['instanceTriangles', { ...expected, instanceTriangles: 0 }],
+    ['scenery.headroomWithBuildingNetDelta', {
+      ...expected, scenery: { ...expected.scenery, headroomWithBuildingNetDelta: 90000 },
+    }],
+    ['buildings.pendingRender3dWire', {
+      ...expected, buildings: { ...expected.buildings, pendingRender3dWire: false },
+    }],
+  ]) {
+    assert.throws(() => validateManifest(name, manifest), { message: 'Invalid manifest field: ' + name + '.' + path });
+  }
+  assert.ok(Object.isFrozen(expected.boundsXYZ.min));
+  assert.ok(Object.isFrozen(expected.scenery));
+});
+
+test('instance data for buildings and scenery can be uploaded through glkit', () => {
+  let uploaded;
+  const gl = {
+    createVertexArray() {}, createBuffer() {}, bindVertexArray() {}, bindBuffer() {},
+    enableVertexAttribArray() {}, vertexAttribPointer() {},
+    bufferData(_, data) { uploaded = data; },
+  };
+  for (const [name, , triangles, , , instances, replaced] of ASSETS) {
+    const instance = instantiate(name);
+    assert.equal(instance.vertexStride, VERTEX_STRIDE);
+    assert.equal(instance.count, 3 * triangles);
+    assert.equal(instance.manifest, manifests[name]);
+    assert.equal(instance.manifest.instanceTriangles, triangles * instances);
+    assert.equal(instance.manifest.netInstanceDelta, triangles * instances - replaced);
+    assert.equal(mesh(gl, instance.data).count, instance.count);
+    assert.strictEqual(uploaded, instance.data);
+    assert.deepEqual(instance.data, load(name));
+    instance.data[0] = NaN;
+    assert.ok(Number.isFinite(instantiate(name).data[0]));
+  }
+  assert.throws(() => instantiate('constructor'), /Unknown map piece/);
+});
+
+test('triangle guard keeps positive headroom with buildings and refuses over-budget catalogs', () => {
+  const { scenery, buildings } = checkBudget();
+  assert.equal(scenery.total, 85542);
+  assert.equal(scenery.headroom, 4458);
+  assert.equal(buildings.net, 244);
+  assert.equal(scenery.totalWithBuildingNetDelta, 85786);
+  assert.equal(scenery.headroomWithBuildingNetDelta, 4214);
+
+  const limit = scenery.fallbackBaseline + scenery.headroomWithBuildingNetDelta;
+  assert.equal(checkBudget(limit - 1).scenery.headroomWithBuildingNetDelta, 1);
+  assert.throws(() => checkBudget(limit), /headroom below 90000/);
+  assert.throws(() => checkBudget(limit + 1), /headroom below 90000/);
+  for (const value of [-1, 0, 1.25, NaN, Infinity, '89049']) assert.throws(() => checkBudget(value), RangeError);
+
+  const shared = { atob };
+  assert.throws(() => runInNewContext(
+    loaderSource.replace('const SCENERY_FALLBACK = 89049;', 'const SCENERY_FALLBACK = ' + limit + ';'),
+    shared,
+  ), /headroom below 90000/);
+  assert.equal(shared.BlenderAssets, undefined);
+  assert.throws(() => runInNewContext(loaderSource.replace('"instances":854', '"instances":-854'), shared),
+    /Invalid manifest metadata for grassWall/);
+  assert.equal(shared.BlenderAssets, undefined);
 });
 
 test('base building replacements align with core() and tower() sockets and footprints', () => {
@@ -214,4 +295,60 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
   }
   assert.ok(moving > 0);
   console.log('Renderer3D.this.triangles', baked.triangles);
+});
+
+test('portable build entrypoint forwards arguments and Blender failure status', t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'starfall blender '));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'project');
+  mkdirSync(join(repo, 'scripts', 'blender'), { recursive: true });
+  const script = join(repo, 'scripts', 'build-blender.sh');
+  cpSync(new URL('../scripts/build-blender.sh', import.meta.url), script);
+  const fakeBlender = join(fixture, 'blender');
+  writeFileSync(fakeBlender, '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 7\n', { mode: 0o755 });
+  const args = ['-b', '--factory-startup', '--python-exit-code', '1',
+    '--python', join(repo, 'scripts', 'blender', 'gen_map_r110.py'), '--', '--no-preview'];
+  for (const BLENDER_BIN of ['', fakeBlender]) {
+    const { status, stdout, stderr, error } = spawnSync('sh', [script], {
+      cwd: fixture, env: { ...process.env, BLENDER_BIN, PATH: fixture + ':' + process.env.PATH }, encoding: 'utf8',
+    });
+    assert.ifError(error);
+    assert.equal(status, 7, stderr);
+    assert.deepEqual(stdout.trimEnd().split('\n'), args);
+  }
+});
+
+test('Blender rebuild is deterministic and preserves output if the budget fails', {
+  skip: !process.env.BLENDER_BIN && 'set BLENDER_BIN to exercise the real rebuild',
+}, t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'starfall-blender-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  mkdirSync(join(fixture, 'scripts'), { recursive: true });
+  mkdirSync(join(fixture, 'dist'));
+  cpSync(new URL('../scripts/blender/', import.meta.url), join(fixture, 'scripts', 'blender'), { recursive: true });
+  const script = join(fixture, 'scripts', 'build-blender.sh');
+  cpSync(new URL('../scripts/build-blender.sh', import.meta.url), script);
+  const rebuild = () => spawnSync('sh', [script], {
+    cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8',
+    timeout: 45000, killSignal: 'SIGKILL',
+  });
+  const result = rebuild();
+  const output = join(fixture, 'dist', 'blender-assets.js');
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(output, 'utf8'), loaderSource);
+  assert.throws(() => statSync(join(fixture, 'assets')), { code: 'ENOENT' });
+
+  const generator = join(fixture, 'scripts', 'blender', 'gen_map_r110.py');
+  const scenery = checkBudget().scenery;
+  const limit = scenery.fallbackBaseline + scenery.headroomWithBuildingNetDelta;
+  const original = readFileSync(generator, 'utf8');
+  const overBudget = original.replace('SCENERY_FALLBACK = ' + scenery.fallbackBaseline, 'SCENERY_FALLBACK = ' + limit);
+  assert.notEqual(overBudget, original);
+  writeFileSync(generator, overBudget);
+  const rejected = rebuild();
+  assert.ifError(rejected.error);
+  assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+  assert.match(rejected.stderr, /Triangle budget requires headroom below 90000/);
+  assert.equal(readFileSync(output, 'utf8'), loaderSource);
 });

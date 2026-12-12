@@ -923,3 +923,50 @@ DONE
   - `HANDOVER.md`、`REPORT.md`
 
 DONE
+
+## r123 Blender 资产加载接线 · 2026-12-13
+
+request-id: starfall-polish-r123-blender-loader-20261213-b。基线为 polish-r110-map-blender（含 r110 库存）。已接手，开始核对加载器、预算和重建入口。
+
+### 盘点
+
+本沙盒未取得原版源码或模型。依据本轮简报、r110 简报及本报告「r110 地图 Blender 三路」「r84 Blender 地图资产试点」「r84 Blender 返工」台账。现有点位与预算来自 `dist/render3d.js` 的 `_buildScenery()` 和 `dist/sim.js` 的 `MAP`，建筑挂点来自 `dist/models3d.js` 的 `core()` 与 `tower()`。沿用 r110 程序化原创资产。
+
+### 加载器与重建入口
+
+`scripts/blender/gen_map_r110.py` 以 `scripts/blender/loader.js.in` 为模板生成加载器。打包网格沿用 r110。运行时由网格与生成器的实例元数据导出冻结的 `manifests`，通过 `validateManifest(name, json)` 校验预览清单。 `instantiate(name)` 提供独立 Float32Array、顶点步长、顶点数和实例账本，可用 `mesh(gl, instance.data)` 上传。原有 `load(name)` 调用继续供场景烘焙使用。 `checkBudget(fallbackBaseline)` 可按更新后的实测程序化基线重算，加载器初始化与生成器写盘前都要求总量低于 90,000。
+
+定点用例已覆盖七件现有预览清单、五类目标资产的实例上传（含其余两件回归）、被篡改的清单字段、总账零余量边界及运行时拒绝发布超预算资产。重建用例覆盖 PATH、`BLENDER_BIN`、含空格的仓库路径、退出状态转发以及真实 Blender 临时目录重建。
+
+真实重建首次触发测试进程超时，重跑在临时目录成功，并确认未写预览目录。追加零余量场景验证生成器退出码与已有产物保护。
+
+### 面数实测和接线账本
+
+| 资产 | 单件三角面 | 实例 | 实例总量 | 替换旧面数 | 净变化 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `grassWall` | 16 | 854 | 13,664 | 14,139 | −475 |
+| `jungleRock` | 74 | 64 | 4,736 | 4,864 | −128 |
+| `jungleTree` | 152 | 120 | 18,240 | 22,800 | −4,560 |
+| `crystalPedestal` | 800 | 2 | 1,600 | 1,104 | +496 |
+| `towerBase` | 394 | 18 | 7,092 | 7,344 | −252 |
+
+- `dist/render3d.js` `_buildScenery()` 定点测试实测程序化回退为 89,049 面。加载 r110 库存时，石阶与河岸相对回退增加 1,656 面，草墙、岩石与树木合计净减 5,163 面，实测 **85,542 / 90,000**，余 **4,458** 面。石阶与河岸清单内的旧面数以 r84 库存为基准，89,049 程序化回退口径中没有这两项网格。
+- 建筑基座替换净增 **244** 面。并入同一台账后预计 **85,786 / 90,000**，余 **4,214** 面。该预算口径为静态分块加建筑替换净增，实时场景其他绘制另计。
+- `dist/render3d.js` `_buildScenery()`（L2330–L2406）已有草墙、岩石、树木接线。种子、点位、变换、风动和分块裁剪沿用现有实现。
+- `dist/render3d.js` `_unit()`（L2935–L2946）待合并轮接入建筑替换。模型首次进入 `towerModels` 缓存时，从 `BlenderAssets?.instantiate(e.type === 'core' ? 'crystalPedestal' : 'towerBase').data` 取缓冲上传给 `mesh`，无资产加载器时沿用 `src.base`。保留现有中心晶体、废墟、`gemY`、受击及阵营状态。用 `dist/models3d.js` `core()` 的边角晶体位置和 `tower()` 各梯次高度复核视觉对齐。如另行保留旧基座里的角晶或阵营色带，将额外三角面计入预算。
+
+### 便携重建与 npm 别名
+
+从仓库根目录执行：
+
+```sh
+sh scripts/build-blender.sh
+```
+
+脚本默认从 PATH 调用 Blender，可用环境变量 `BLENDER_BIN` 指定可执行文件。默认快速重建运行时资产，所需模板与生成器都在 `scripts/blender/`。`package.json` 超出本轮白名单，现有 `npm run build:blender` 仍调用旧的 r84 生成器 `tools/blender/gen_map_pieces.py`，会将加载器覆写为两件旧资产。合并轮将 `scripts.build:blender` 指向 `sh scripts/build-blender.sh`。
+
+### DONE
+
+- 交付 `dist/blender-assets.js`、`scripts/blender/loader.js.in`、`scripts/blender/gen_map_r110.py`、`scripts/build-blender.sh`、`tests/blender-assets.test.mjs` 及本报告与交接。加载器 100,395 字节，SHA-256 为 `7d1ac63629f9e63908a3b8b553542803974c452fc95444d6ba29e61eb5867296`，七件几何哈希与 r110 一致。
+- `npm run check` 通过。单文件 `blender-assets.test.mjs` 12/12、`map-terrain.test.mjs` 10/10、`render3d.test.mjs` 3/3 通过。Blender 4.5 在临时目录重建与交付逐字节一致，零余量构建退出 1 并保留已有加载器。
+- 按简报限定本地验证范围。建筑渲染与 npm 别名待合并轮接线。未操作 Git。
