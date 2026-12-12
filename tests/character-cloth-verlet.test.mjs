@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { M } from '../dist/glkit.js';
 import { CAPES, clothRig, clothSpheres, solveCloth, plumeRig, tasselRig } from '../dist/cloth3d.js';
 import { HERO_BUILDERS } from '../dist/models3d.js';
-import { Renderer3D } from '../dist/render3d.js';
+import { Renderer3D, computeHitPoseAmp } from '../dist/render3d.js';
 
 const delta = (a,b) => a.slice(0,3).map((v,k) => v-b[k]);
 const length = v => Math.hypot(...v);
@@ -52,11 +52,13 @@ for (const [id,build] of Object.entries(HERO_BUILDERS)) test(id+' posed cloth th
   r._draw = () => {};
   const rigs = [CAPES[id], ...model.cloth.rigs];
   if (id === 'fighter') rigs.push(plumeRig,tasselRig);
+  const particles = rigs.reduce((n,rig)=>n+rig.points.length,0);
+  assert.equal(particles,{tank:17,fighter:23,mage:16,assassin:17,marksman:14}[id]);
   assert.equal(rigs.length, {tank:5,fighter:6,mage:4,assassin:5,marksman:4}[id]);
   const cloth = {}, scale = model.worldScale;
   const blendState = {blendT:1,blendDur:.12};
   const lastTip = [];
-  let x=0, yaw=0;
+  let x=0, yaw=0, clearance=Infinity;
   for (const [stage,action] of ['idle','run','turn','s1','s2','ult'].entries()) {
     const frames = action === 'ult' ? 180 : 60;
     for (let i=0;i<frames;i++) {
@@ -74,10 +76,36 @@ for (const [id,build] of Object.entries(HERO_BUILDERS)) test(id+' posed cloth th
         if (action === 'idle' && lastTip[j]) assert.ok(distance(tip,lastTip[j]) < .035*scale,tag+' idle tip jumped');
         lastTip[j] = tip;
         verify(cloth[j],rig,clothSpheres(rig,r._jointMats,scale),tag);
+        // Measure against the original body, independent of the solver padding.
+        for (const [n,s] of cloth[j].spheres.entries()) {
+          for (let k=1;k<cloth[j].p.length;k++) {
+            clearance = Math.min(clearance,distance(cloth[j].p[k],s)/scale-rig.spheres[n][4]);
+          }
+        }
         if (j===0) for(let k=0;k<3;k++) assert.deepEqual(r._jointMats['cape'+k],cloth[j].matrices[k]);
       }
     }
   }
+  // Compare identical idle animation and wind with and without the hit overlay.
+  const control = {}, struck = {};
+  let peak = 0, tail = 0;
+  for (let i=-60;i<120;i++) {
+    for (const sample of [control,struck]) {
+      r._drawHero16(model,M.scale(scale),{cloth:sample,clothDt:dt,t:10+i*dt,
+        move:0,atk:-1,walk:0,stride:0,hitAmp:sample===struck ? computeHitPoseAmp(i*dt) : 0});
+    }
+    for (const [j,rig] of rigs.entries()) {
+      const state = struck[j];
+      verify(state,rig,clothSpheres(rig,r._jointMats,scale),id+' hit '+i+'/'+j);
+      const offset = distance(delta(state.p.at(-1),state.p[0]),
+        delta(control[j].p.at(-1),control[j].p[0]))/scale;
+      if (j===0) peak = Math.max(peak,offset);
+      if (i>=90) tail = Math.max(tail,offset);
+    }
+  }
+  assert.ok(peak>.05 && peak<.18,id+' hit response '+peak);
+  assert.ok(tail<.01,id+' hit recovery '+tail);
+  assert.ok(clearance>=.005-1e-5,id+' body clearance '+clearance);
   // Fix the last pose and turn off the wind to isolate numerical settling.
   for (const [i,rig] of rigs.entries()) {
     const state = {}, frame = M.ident();
@@ -96,4 +124,50 @@ test('dual-frequency wind drives lateral motion and long gaps reseed the chain',
   solveCloth(windy,rig,frame,.25,4,0,0,1,[]);
   verify(windy,rig,[],'teleport');
   assert.ok(Math.abs(windy.p.at(-1)[0]-30)<.2);
+});
+
+// Sample at common 30 Hz instants. A fixed mount separates the movement
+// force and its release from changes in animation sampling.
+function response(rig, fps) {
+  const frame = M.ident(), state = {}, samples = [];
+  const spheres = clothSpheres(rig,{hips:frame,torso:frame},1);
+  for (let i=1;i<=fps*5;i++) {
+    const t = i/fps;
+    solveCloth(state,rig,frame,1/fps,t,0,t>1 && t<=2 ? 1 : 0,0,spheres);
+    if (i%(fps/30)===0) samples.push([...state.p.at(-1)]);
+  }
+  return samples;
+}
+
+test('cape movement and recovery across frame rates', () => {
+  for (const [id,rig] of Object.entries(CAPES)) {
+    const ref = response(rig,60);
+    const errors = [30,120].map(fps => {
+      const samples = response(rig,fps);
+      return Math.max(...samples.map((p,i)=>distance(p,ref[i])));
+    });
+    const travel = distance(ref[59],ref.at(-1));
+    const residual = distance(ref[89],ref.at(-1));
+    assert.ok(errors[0]<.05 && errors[1]<.025,id+' frame-rate errors '+errors);
+    assert.ok(travel>.06 && travel<.18,id+' movement '+travel);
+    assert.ok(residual<.016,id+' recovery '+residual);
+  }
+});
+
+test('settled capes stay still through frame pacing changes with body contact enabled', () => {
+  const frame = M.ident();
+  for (const [id,rig] of Object.entries(CAPES)) {
+    const spheres = clothSpheres(rig,{hips:frame,torso:frame},1);
+    const state = {};
+    for (let i=0;i<480;i++) solveCloth(state,rig,frame,dt,i*dt,0,0,0,spheres);
+    const settled = state.p.map(p=>[...p]);
+    let drift = 0;
+    for (let i=0;i<120;i++) {
+      const h = [1/30,1/120,dt,0][i%4];
+      solveCloth(state,rig,frame,h,8,0,0,0,spheres);
+      verify(state,rig,spheres,id+' frame pacing');
+      for (const [j,p] of state.p.entries()) drift = Math.max(drift,distance(p,settled[j]));
+    }
+    assert.ok(drift<1e-6,id+' idle drift '+drift);
+  }
 });
