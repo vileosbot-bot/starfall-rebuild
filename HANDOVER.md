@@ -53,3 +53,15 @@ DONE
 6. node --test tests/ai-poke-tactics.test.mjs tests/ai-hero-tactics.test.mjs tests/ai-skill-tactics.test.mjs 共 34 项通过（新增 6 项），失败 0，跳过 0。全量留 CI。未操作 Git。
 
 DONE
+
+## r67 逻辑路 · starfall-polish-r67-logic-20261212-01（简报基线 bf34d36）
+
+1. 仓库未见 tracks/gap-analysis/REGISTER.md，按简报 dodge @1840363 核对。_pending 的直线 skill_hit 均按目标排队，有 targetId、sourceId、at、line.x1/y1/x2/y2/width，结算半径为 width/2。缺无锁定弹体任务、实时位置、发射时间和速度，at 是单目标命中时刻。不能拿表现层 beam 或假定速度填补。四档 BOT.dodge 最高 .85，按要求保留参数，.9 门禁只用测试配置触达。
+2. GAP-208 部分完成。抽出共用意愿缓存，_projectileDodge 用实际 line 结构及显式速度、已飞秒数参数计算前方投影、横向余量、反应和时间窗、垂直向量 1.6×1.5。当前队列没有可提供这两个参数的无锁定任务，未接入实战扫描，未改 _cast 或添加虚构任务字段。
+3. GAP-209 完成。持续区域标为 circle，at 随 next 更新，无剩余波次时忽略。按实际移速检查步行窗口，超时且 dodge≥.9、剩余>.1 秒并愿意时复用逃生位移段，排除非位移技能。预演实际落点，避开敌方伤害区和塔，坦克冲锋可能被敌方英雄拦截时保守跳过。
+4. GAP-210 完成。保留区域与吐息权重、.3 泉水偏置和前方安全检查，清空路径后按方向逐帧 _directMove。下一次思考、停止或改发路径时清除方向。
+5. 新增 tests/ai-dodge.test.mjs，修正测试场景的敌方可见性后 5 例通过。npm run check 通过。首次三文件联跑中 ai-behavior 的实战采样出现红方坦克缺 trade、wrongTeamOrder=1。两处均非与原版躲避语义直接冲突的断言，未改旧测，继续检查躲避分支。
+6. 回查实战采样。进入反应窗口后按危险源缓存意愿，先判断下一波是否要紧急位移，未位移时若仍能走出后续波次则继续走。新增 .899 用例据此核对步行且不消耗技能。方向移动的安全预判改为实际移速×思考间隔，去掉旧定点的固定 3 单位前瞻，单跑 lane positions settle 通过。
+7. 最终 npm run check 通过。node --test tests/ai-dodge.test.mjs tests/ai-behavior.test.mjs tests/ai-aim-kite.test.mjs 三文件全绿，失败 0，跳过 0。旧测、技能、_cast、GAP-326 未改，未操作 Git，全量留 CI。GAP-208 仍需上游提供无锁定弹体飞行数据，当前仅验证计算和锁定过滤。
+
+DONE
