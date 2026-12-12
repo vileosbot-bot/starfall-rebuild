@@ -600,3 +600,42 @@ DONE
 r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战斗控件锁定和终局淡出，确保这些状态规则独立于 r76 战况布局、回城条、比分条断点及 667×375 击杀记录避让规则。
 
 DONE
+
+## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
+
+1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
+
+2. 已写 bpy 建模脚本。三路共用三排错缝石阶，按 7.8 宽路面遮罩留边。河岸沿 X 延伸 6 单位，两端土坡截面一致，四块岸石错落分布。埋地底面省略。按面角法线、高度及固定种子的边缘色差写 COLOR_0，导出时转 Y 向上。
+
+3. Blender 4.5.0 导出成功。生成脚本把索引 JSON 嵌入 loader.js.in，输出 dist/blender-assets.js。index.html 在 app.js 前仅新增一行经典脚本，注册 globalThis.BlenderAssets。原始数组冻结，按需校验和展开，不依赖 Blender 运行时。
+
+4. 新增 tests/blender-assets.test.mjs。npm run check 通过，node --test tests/blender-assets.test.mjs 通过 4/4。覆盖坏数据拒绝、与 Geo.tri 输出逐值对齐、实物面数与绕序、独立缓冲及预算。全量留 CI，未接线或实机验画。
+
+### 复现与交付
+
+在仓库根目录执行
+
+```sh
+~/tools/blender/blender -b --factory-startup --python-exit-code 1 --python tools/blender/gen_map_pieces.py
+npm run check
+node --test tests/blender-assets.test.mjs
+```
+
+脚本通过 bpy 建网格，按 loop 三角化结果提取 positions/normals/colors/indices，按位置、法线、RGB 组合去重。索引 JSON 为 21,576 字节，含加载器的 JS 共 24,021 字节（未压缩）。选择 JSON 是因为这里仅有两件静态网格，浏览器直接解析字面量，加载时按属性和索引线性校验、展开，无需额外请求或解析 glTF 的节点、accessor、bufferView。GLB 的二进制数组适合大批量资产，内联为 Base64 会增加约三分之一编码体积并需解码。本次未实测 GLB 对照。单文件合并时需让 scripts/build-single.mjs 也用函数替换新标签，将 JS 原文内联在 app 模块之前，当前打包器会保留外链。
+
+| 模块 | Blender 点 | 导出顶点 | 展开顶点 | 三角面 | 单份缓冲字节 |
+|---|---:|---:|---:|---:|---:|
+| laneSteps | 66 | 156 | 270 | 90 | 15,120 |
+| riverBank | 59 | 172 | 228 | 76 | 12,768 |
+
+### 合并轮接线
+
+在 dist/render3d.js 的 _buildScenery() 中、bake(chunks) 前加载。单行调用示例为 `const steps = globalThis.BlenderAssets.load('laneSteps');`，河岸用 riverBank。每种只展开一次。返回值可直接传给 mesh(this.gl, steps)。若单独上传，需另计各实例面数。推荐沿用 chunk(chunks,x,z)，将每 42 个浮点拆成三个顶点，以 Geo.at(变换矩阵).tri(...) 依次传三位置、三法线、三颜色，结束后 at(null) 并 grow 更新范围，沿用原有裁剪和计面。顶点依次为位置 3、法线 3、RGB 3、发光 0、材质 0、队伍权重 0、轮廓 1、AO 1。局部 Y 向上，石阶朝 -Z 升高，河岸沿 X，+Z 临水。合并时复核脚底与最高 0.17 的阶面、河岸与路口遮挡。
+
+当前只加载脚本，新增绘制面数为 0。按简报约 89,049 面估算，三路各一组、两岸各三段共增加 3×90 + 6×76 = 726 面，约 89,775 面，余 225 面。若三路两端都铺且保留六段河岸，将达 90,045 面。合并 r82 后须按实际基线重算，优先替换现有场景件。
+
+### 结论
+
+建议保留为可选离线工具。错缝、缺角、明暗磨边和湿土到草地的过渡可复用，运行时无需纹理或新依赖。预算只够局部点缀，硬边会增加导出顶点，维护还需固定 Blender 版本并同步加载器模板与 Geo 布局。视觉收益待接线后同机位对比。下一批优先试野区营地石圈、树根与岩壁，再试野怪背甲和角、英雄肩甲和头饰。涉及骨骼和蒙皮时再评估 glTF。
+
+DONE
