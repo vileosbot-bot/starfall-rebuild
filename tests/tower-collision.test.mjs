@@ -52,3 +52,15 @@ test('flash may cross the tower with a clear endpoint and resolves an occupied e
   assert.ok(w.command({ type: 'flash', x: b.x, y: b.y }).ok);
   assert.ok(gap(w.player, b) >= 0);
 });
+
+test('建筑净空对大体型封顶 .8，保留小体型实际半径', () => {
+  const { w, building: b } = scene('tower'), h = w.player;
+  h.radius = 2.4;
+  assert.equal(w._buildingGrid(h.radius), w._buildingGrid(.8));
+  h.x = b.x - b.radius - .91;
+  assert.ok(w._offset(h, .1, 0));
+  assert.equal(w._offset(h, .02, 0), false);
+  assert.equal(h.radius, 2.4);
+  h.radius = .5;
+  assert.ok(w._offset(h, .2, 0));
+});

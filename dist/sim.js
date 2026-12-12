@@ -2623,10 +2623,11 @@ function bodyWeight(e) {
   if (e.type === 'minion') return e.variant === 'siege' || e.variant === 'super' ? 2 : 1;
   return e.variant === 'abyss_drake' || e.variant === 'star_colossus' ? 0 : 3;
 }
+const navR = radius => Math.min(radius, .8);
 function blockingStructure(a, b, radius, buildings) {
   for (const tower of buildings) {
     if (!tower.alive) continue;
-    const r = radius + tower.radius;
+    const r = navR(radius) + tower.radius;
     if (tower.x + r < Math.min(a.x, b.x) || tower.x - r > Math.max(a.x, b.x) ||
         tower.y + r < Math.min(a.y, b.y) || tower.y - r > Math.max(a.y, b.y)) continue;
     if (segmentDistance(tower, a, b) < r) return tower;
@@ -2893,7 +2894,9 @@ export class World {
   }
   _buildGrid() {
     this._grid.clear();
+    this._gridMaxRadius = 0;
     for (const e of this.entities) if (e.alive) {
+      this._gridMaxRadius = Math.max(this._gridMaxRadius, e.radius);
       const key = `${Math.floor(e.x / 12)},${Math.floor(e.y / 12)}`;
       let cell = this._grid.get(key); if (!cell) this._grid.set(key, cell = []); cell.push(e);
     }
@@ -2930,6 +2933,7 @@ export class World {
     return ['top', 'mid', 'bot'].some(lane => !this.entities.some(t => t.type === 'tower' && t.alive && t.team === e.team && t.lane === lane && t.tier === 3));
   }
   _buildingGrid(radius) {
+    radius = navR(radius);
     const mask = this._buildings.reduce((bits, b) => bits * 2 + Number(b.alive), 0);
     if (mask !== this._buildingMask) {
       this._buildingMask = mask;
@@ -3172,8 +3176,20 @@ export class World {
     return { ok: true, message: '保持原地 5 秒以回城' };
   }
   _cancelRecall(h) { if (h.recallTimer > 0) { h.recallTimer = 0; for (const fx of this.effects) if (fx.followId === h.id && fx.kind === 'ring') fx.life = Math.min(fx.life, .1); } }
+  _queueCast(h, action) {
+    if (h._castingUntil > this.time) h._pendingCast = { ...action, until: this.time + .6 };
+    else if (h._roll) h._roll.next = { type: 'cast', ...action };
+    else return false;
+    return true;
+  }
+  _resumeCast(h, action) {
+    if (action.type === 'flash') return this._flash(h, h.x + action.dx, h.y + action.dy);
+    if (action.type === 'heal') return this._healAbility(h);
+    return this._cast(h, action.slot, action.x, action.y);
+  }
   _healAbility(h) {
     if (h.healCooldown > 0) return { ok: false, message: `疗伤还有 ${Math.ceil(h.healCooldown)} 秒` };
+    if (this._queueCast(h, { type: 'heal' })) return { ok: true, queued: true };
     this._cancelRecall(h);
     h.healCooldown = 60;
     h._restore = { nextTick: this.time + .5, ticksLeft: 10 };
@@ -3211,9 +3227,7 @@ export class World {
     if (h.flashCooldown > 0) return { ok: false, message: `闪现还有 ${Math.ceil(h.flashCooldown)} 秒` };
     const angle = this._mobilityAngle(h, x, y);
     x = h.x + Math.cos(angle) * 5; y = h.y + Math.sin(angle) * 5;
-    if (h._roll) {
-      h._roll.next = { type: 'flash', dx: x - h.x, dy: y - h.y }; return { ok: true };
-    }
+    if (this._queueCast(h, { type: 'flash', dx: x - h.x, dy: y - h.y })) return { ok: true, queued: true };
     const end = this._flashEnd(h, x, y, angle);
     if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
     this._cancelRecall(h); h.flashCooldown = 110;
@@ -3290,13 +3304,7 @@ export class World {
     if (h.cooldowns[slot] > 0) return { ok: false, message: `技能还有 ${Math.ceil(h.cooldowns[slot])} 秒` };
     if (h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     const cost = def.manaCosts[rank - 1]; if (h.mp < cost) return { ok: false, message: '法力不足' };
-    if (h._castingUntil > this.time) {
-      h._pendingCast = { slot, x, y, until: this.time + .6 };
-      return { ok: true, queued: true };
-    }
-    if (h._roll) {
-      h._roll.next = { type: 'cast', slot, x, y }; return { ok: true };
-    }
+    if (this._queueCast(h, { slot, x, y })) return { ok: true, queued: true };
     const roll = h.heroId === 'marksman' && slot === 1;
     const lockTime = (h.heroId === 'tank' && slot === 0) || (h.heroId === 'assassin' && slot === 0) || roll ? 0 : def.castTime;
     if (roll) {
@@ -3313,7 +3321,7 @@ export class World {
     let chosen = null;
     if (def.castType === 'target') {
       let best = 1.75;
-      for (const e of this._near(h.x, h.y, def.range + 1)) {
+      for (const e of this._near(h.x, h.y, def.range + this._gridMaxRadius)) {
         if (e.type !== 'hero' || !this._validTarget(h, e) || distance(h, e) > def.range + e.radius) continue;
         const d = Math.hypot(e.x - x, e.y - y); if (d < best) { chosen = e; best = d; }
       }
@@ -3357,7 +3365,7 @@ export class World {
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
-        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
+        for (const e of this._near(h.x, h.y, def.range + this._gridMaxRadius)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
           const a = Math.atan2(e.y - h.y, e.x - h.x), delta = Math.atan2(Math.sin(a - h.facing), Math.cos(a - h.facing));
           if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) {
             // orig-ref/index.html Wm @1922367, UG @1788098: .25 * .4 = .1s.
@@ -3381,7 +3389,7 @@ export class World {
         h.slowTimer = 0; h.slowAmount = 0;
         h._disarmUntil = h._spinUntil;
         castFx.duration = v('duration'); castFx.tick = v('tick');
-        const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._canHit(h, e) && distance(e, h) <= def.radius + e.radius);
+        const playerInRange = this._near(h.x, h.y, def.radius + this._gridMaxRadius).some(e => e.isPlayer && this._canHit(h, e) && distance(e, h) <= def.radius + e.radius);
         this.hitShakes.push({ x: h.x, y: h.y, kind: 'ult', heroId: 'fighter', critical: false, sourceId: h.id, targetId: playerInRange ? this.player.id : h.id });
         this._addZone(h, h, def.radius, v('duration'), v('tick'), damage, 'physical', {}, 'spin', true, 0.1);
       }
@@ -3475,11 +3483,11 @@ export class World {
   }
   _lineTargets(h, start, end, width) {
     const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-    return this._near(middle.x, middle.y, distance(start, end) / 2 + width + 2).filter(e => this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
+    return this._near(middle.x, middle.y, distance(start, end) / 2 + width / 2 + this._gridMaxRadius).filter(e => this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
   }
   _lineDamage(h, start, end, width, amount, dtype) { for (const e of this._lineTargets(h, start, end, width)) this._skillHit(h, e, amount, dtype); }
   _circleDamage(h, center, radius, amount, dtype, status = {}) {
-    for (const e of this._near(center.x, center.y, radius + 2)) {
+    for (const e of this._near(center.x, center.y, radius + this._gridMaxRadius)) {
       if (!this._canHit(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive && !this._controlImmune(e) && !this._isEpicMonster(e)) {
@@ -3490,11 +3498,16 @@ export class World {
   // orig-ref/index.html iS @1902619: epic monsters reject non-slow crowd control.
   _isEpicMonster(e) { return e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus'); }
   _controlImmune(e) { return e._unstoppableUntil > this.time + 1e-8 || e._untargetableUntil > this.time + 1e-8; }
+  _stun(e, duration) {
+    if (this._controlImmune(e) || this._isEpicMonster(e)) return;
+    e.stunTimer = Math.max(e.stunTimer, duration);
+    if (e._roll) { e._roll = null; e.moving = false; }
+  }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
     if (!e.alive || this._controlImmune(e)) return;
     // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
-    if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
+    if (status.stun) this._stun(e, status.stun);
     const slowImmune = e._spinUntil > this.time;
     if (!slowImmune && status.slow) { e.slowAmount = Math.max(e.slowTimer > 0 ? e.slowAmount : 0, status.slow); e.slowTimer = Math.max(e.slowTimer, status.slowDur || 1); }
     if (!slowImmune && h.items?.includes('winter_scepter')) { e.slowAmount = Math.max(e.slowAmount, .2); e.slowTimer = Math.max(e.slowTimer, 1); }
@@ -3510,7 +3523,7 @@ export class World {
     }
     e._marks.delete(h.id);
     // orig-ref/index.html iS @1902619: use the same epic immunity predicate for resonance.
-    if (!this._controlImmune(e) && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, v.stun);
+    this._stun(e, v.stun);
     const damage = e.maxHp * v.hpRatio;
     this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
     this._effect('ring', e, { team: h.team, color: '#ffd98a', radius: 2.3, life: .6, vfx: 'mage_passive_burst', heroId: 'mage', unitId: e.id, sourceId: h.id });
@@ -3632,6 +3645,14 @@ export class World {
     }
     if (h.level >= 15) h.xp = 0;
   }
+  _shareHeroXp(target, killer, assists) {
+    const recipients = new Set(assists);
+    if (killer) recipients.add(killer);
+    for (const h of this._near(target.x, target.y, 12)) {
+      if (h.type === 'hero' && (killer ? h.team === killer.team : h.team !== target.team)) recipients.add(h);
+    }
+    for (const h of recipients) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, recipients.size) - 1]);
+  }
   _kill(target, source) {
     target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; target._shields = []; this._stop(target);
     target._marks?.clear();
@@ -3658,8 +3679,7 @@ export class World {
         killer._multiKill = this.time - killer._lastKill <= 10 ? killer._multiKill + 1 : 1; killer._lastKill = this.time;
         for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length, 'assist'); }
       }
-      const xpHeroes = [...new Set([...(killer ? [killer, ...assists] : []), ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && (killer ? h.team === killer.team : h.team !== target.team))])];
-      for (const h of xpHeroes) this._gainXp(h, (140 + 28 * target.level) * XP_SHARES[Math.min(5, xpHeroes.length) - 1]);
+      this._shareHeroXp(target, killer, assists);
       if (killer) {
         for (const h of [killer, ...assists]) if (h.heroId === 'assassin') {
           h.cooldowns[0] = h.cooldowns[1] = 0;
@@ -3812,7 +3832,7 @@ export class World {
     if (!target.alive) return;
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
     if (!structure && source._burnUntil > this.time) {
-      if (!this._controlImmune(target)) {
+      if (!this._controlImmune(target) && !(target._spinUntil > this.time)) {
         target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
       }
       target._burn = { sourceId: source.id, until: this.time + 3, next: this.time + 1, damage: 14 + source.level * 3 };
@@ -3906,7 +3926,7 @@ export class World {
       }
       if (job.kind === 'tank_ult_land') {
         if (!source.alive) continue;
-        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._canHit(source, e) && distance(e, job) <= job.radius + e.radius);
+        const playerWasHit = this._near(job.x, job.y, job.radius + this._gridMaxRadius).some(e => e.isPlayer && this._canHit(source, e) && distance(e, job) <= job.radius + e.radius);
         this._circleDamage(source, job, job.radius, job.damage, 'physical', { stun: job.knockup });
         this.hitShakes.push({ x: job.x, y: job.y, kind: 'ult', heroId: 'tank', critical: false, sourceId: source.id, targetId: playerWasHit ? this.player.id : source.id });
         this._addZone(source, job, job.radius, job.zoneDur, .4, 0, 'physical', { slow: job.slow, slowDur: .6 }, 'tank', false, 0, { leapTime: job.leapTime, startX: job.startX, startY: job.startY });
@@ -3922,7 +3942,7 @@ export class World {
         this._effect('slash', target, { team: source.team, radius: 2.5, life: .55, color: '#e8b7ff', facing: source.facing, vfx: 'assassin_ult_strike', heroId: 'assassin', slot: 2, unitId: source.id, startX: job.startX, startY: job.startY, vanish: job.vanish });
       }
       if (job.kind === 'breath') {
-        for (const e of this._near(job.x, job.y, 8.5)) if (e.type === 'hero' && e.team !== 'neutral' && e.alive) {
+        for (const e of this._near(job.x, job.y, 7.5 + this._gridMaxRadius)) if (e.type === 'hero' && e.team !== 'neutral' && e.alive) {
           const angle = Math.atan2(e.y - job.y, e.x - job.x), delta = Math.atan2(Math.sin(angle - job.facing), Math.cos(angle - job.facing));
           if (Math.abs(delta) <= Math.PI / 6 && distance(e, job) <= 7.5 + e.radius) this._damage(source, e, job.damage, 'magic', 'skill');
         }
@@ -3997,7 +4017,7 @@ export class World {
       if (this.time > p.until || h.stunTimer > 0) h._pendingCast = null;
       else if (!(h._castingUntil > this.time) && !h._roll) {
         h._pendingCast = null;
-        this._cast(h, p.slot, p.x, p.y);
+        this._resumeCast(h, p);
       }
     }
     h.hp = Math.min(h.maxHp, h.hp + (h.hpRegen + (this._blessing[h.team] > this.time ? h.maxHp * .01 : 0)) * dt);
@@ -4021,10 +4041,7 @@ export class World {
         h.hasteTimer = roll.hasteDur; h.hasteAmount = roll.haste; h._critUntil = this.time + roll.critWindow;
         this._effect('ring', h, { team: h.team, radius: 1.4, color: '#7ef6be', life: .4, vfx: 'marksman_s2_land', heroId: 'marksman', slot: 1, unitId: h.id, facing: h.facing, critWindow: roll.critWindow });
         const next = roll.next;
-        if (next && h.stunTimer <= 0) {
-          if (next.type === 'flash') this._flash(h, h.x + next.dx, h.y + next.dy);
-          else this._cast(h, next.slot, next.x, next.y);
-        }
+        if (next && h.stunTimer <= 0) this._resumeCast(h, next);
       } else {
         h.x += (roll.end.x - h.x) * step / left; h.y += (roll.end.y - h.y) * step / left;
       }
@@ -4252,7 +4269,7 @@ export class World {
     return this._threatReach(h,target)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5);
   }
   _towerCover(h, tower) {
-    const minions = this._near(tower.x, tower.y, tower.range + 2).filter(e =>
+    const minions = this._near(tower.x, tower.y, tower.range + this._gridMaxRadius).filter(e =>
       e.team === h.team && e.type === 'minion' && e.alive && distance(h,e) <= 14 && distance(tower, e) <= tower.range + e.radius);
     const tankHp = minions.reduce((sum, e) => sum + e.hp, 0);
     return { tankers: minions.length, tankHp, unsafe: tankHp < 450 || tower.targetId === h.id };
@@ -5276,9 +5293,7 @@ export class World {
     if (e._think <= 0) {
       e._think = .25;
       const allowHero = laneProjection(e, e.lane).distance <= 9;
-      // Cover the largest live enemy radius, including structures.
-      const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
-      const targets = this._near(e.x, e.y, 8 + maxRadius).filter(t => t.team === OTHER[e.team] &&
+      const targets = this._near(e.x, e.y, 8 + this._gridMaxRadius).filter(t => t.team === OTHER[e.team] &&
         this._validTarget(e, t) && distance(e, t) - t.radius <= 8 && (allowHero || t.type !== 'hero'));
       targets.sort((a, b) => distance(e, a) - distance(e, b));
       const helping = targets.find(t => t.type === 'hero' && t._hitHeroAt >= this.time - 2 && t._hitHeroTeam === e.team);
@@ -5304,7 +5319,7 @@ export class World {
       const since = this.time - 2;
       const current = this.getEntity(e.targetId);
       let best = null, bestRank = Infinity, bestDistance = Infinity;
-      for (const candidate of this._near(e.x, e.y, e.range + 2)) {
+      for (const candidate of this._near(e.x, e.y, e.range + this._gridMaxRadius)) {
         if (candidate.type !== 'hero' && candidate.type !== 'minion') continue;
         if (candidate.team !== OTHER[e.team] || !this._validTarget(e, candidate)) continue;
         const range = distance(e, candidate);

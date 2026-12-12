@@ -222,3 +222,105 @@ test('GAP-016: three delayed daggers use full, half and half damage', () => {
   near(hp - e.hp, physical(h, e, raw * (1 + 2 * .5)));
   assert.ok(e.slowTimer > 0);
 });
+
+test('大半径目标跨网格时按圆、线和扇形的实际边缘判定', () => {
+  const { w, h, e } = scene('fighter');
+  const range = skill(h, 0).range;
+  h.x = 12 - range - 2.1;
+  Object.assign(e, { x: 12.1, radius: 2.4 });
+  w._buildGrid();
+  const hp = e.hp;
+  w._circleDamage(h, h, range, 10, 'true');
+  assert.equal(e.hp, hp - 10);
+  const end = { x: h.x + range, y: 0 };
+  assert.deepEqual(w._lineTargets(h, h, end, .1), [e]);
+  assert.ok(w._cast(h, 0, e.x, e.y).ok);
+  assert.ok(w._pending.some(p => p.targetId === e.id));
+  e.x += .3;
+  w._circleDamage(h, h, range, 10, 'true');
+  assert.equal(e.hp, hp - 10);
+  assert.deepEqual(w._lineTargets(h, h, end, .1), []);
+});
+
+test('无击杀者时远处助攻者与附近英雄分享经验，重复助攻只算一次', () => {
+  const w = new World({ noBots: true, noSpawns: true });
+  const [h, ally] = w.entities.filter(a => a.type === 'hero' && a.team === 'blue');
+  const e = w.entities.find(a => a.type === 'hero' && a.team === 'red');
+  w.entities = [h, ally, e];
+  Object.assign(h, { x: 0, y: 0 });
+  Object.assign(e, { x: 2, y: 0 });
+  Object.assign(ally, { x: 20, y: 0 });
+  w._buildGrid();
+  w._shareHeroXp(e, null, [ally, h]);
+  near(ally.xp, 168 * .7);
+  near(h.xp, 168 * .7);
+  assert.equal(e.xp, 0);
+});
+
+test('眩晕中止翻滚并丢弃落地奖励和后续闪现', () => {
+  const { w, h, e } = scene('marksman', 10);
+  assert.ok(w._cast(h, 1, 5, 0).ok);
+  advance(w, .05);
+  const x = h.x;
+  assert.ok(x > 0 && x < 5);
+  assert.ok(w.command({ type: 'flash', x: 10, y: 0 }).queued);
+  w._skillHit(e, h, 0, 'magic', { stun: .1 });
+  assert.equal(h._roll, null);
+  advance(w, .3);
+  near(h.x, x);
+  assert.equal(h.flashCooldown, 0);
+  assert.equal(h._critUntil, 0);
+  assert.equal(h.hasteTimer, 0);
+});
+
+test('王昭君被动在免控中消耗印记并造成伤害，免控结束才眩晕', () => {
+  const { w, h, e } = scene('mage');
+  e._unstoppableUntil = w.time + .1;
+  for (const immune of [true, false]) {
+    const hp = e.hp;
+    for (let i = 0; i < 3; i++) w._markResonance(h, e);
+    assert.ok(e.hp < hp);
+    assert.equal(e._marks.has(h.id), false);
+    assert.equal(e.stunTimer > 0, !immune);
+    advance(w, .1);
+  }
+});
+
+for (const type of ['flash', 'heal']) test(type + ' 在施法和翻滚结束后才执行并计冷却', () => {
+  for (const roll of [false, true]) {
+    const { w, h } = scene(roll ? 'marksman' : 'mage', 15);
+    assert.ok(w._cast(h, roll ? 1 : 0, 5, 0).ok);
+    assert.ok(w.command({ type, x: 1, y: 0 }).queued);
+    advance(w, .1);
+    assert.equal(h[type + 'Cooldown'], 0);
+    assert.ok(!h._restore);
+    advance(w, .2);
+    assert.ok(h[type + 'Cooldown'] > 0);
+    if (type === 'heal') assert.ok(h._restore);
+    near(h.x, (roll ? 5 : 0) + (type === 'flash' ? 5 : 0));
+  }
+});
+
+test('程咬金旋转期间红 buff 只灼烧，结束后恢复减速', () => {
+  const { w, h, e } = scene('fighter');
+  e._burnUntil = 10;
+  assert.ok(w._cast(h, 2, 2, 0).ok);
+  w._applyBasic(e, h, 10, 'physical', false);
+  assert.equal(h._burn.sourceId, e.id);
+  assert.equal(h.slowTimer, 0);
+  assert.equal(h.slowAmount, 0);
+  w.time = h._spinUntil;
+  w._applyBasic(e, h, 10, 'physical', false);
+  near(h.slowTimer, 1.5);
+  near(h.slowAmount, .15);
+});
+
+test('巨龙吐息覆盖中心在旧查询边距外的相交目标', () => {
+  const { w, h, e } = scene('fighter', 9);
+  e.radius = 1.6;
+  w._buildGrid();
+  const hp = e.hp;
+  w._pending.push({ kind: 'breath', at: w.time, sourceId: h.id, x: 0, y: 0, facing: 0, damage: 100 });
+  w._processPending();
+  assert.ok(e.hp < hp);
+});

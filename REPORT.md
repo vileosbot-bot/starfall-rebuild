@@ -865,3 +865,20 @@ DONE
 - 变更文件：dist/sim.js、tests/skill-timing.test.mjs、HANDOVER.md、REPORT.md。
 
 DONE — 六项已覆盖，两个相关单文件共 26 项通过。
+
+## r120 sim 差距批 · 2026-12-13
+
+请求 starfall-polish-r120-sim-gaps-20261213-b，基线 polish-r108-ult-process。
+本地未找到 orig-ref/index.html 或独立台账，按 /home/aiwork/briefs/polish-r120-sim-gaps-brief.md「任务（台账 GAP-383~393 中项优先）」七项执行。下列段名均指 dist/sim.js。控制判定沿用基线注释所引 orig-ref/index.html iS @1902619，未直接核对原文件。
+
+- _buildGrid 记录存活实体最大半径，圆、线、扇形等带半径精判的查询使用该边距。保留 _near 的中心距离语义和 _separateBodies 已有的动态扫掠上界。
+- blockingStructure 与 _buildingGrid 统一使用封顶 .8 的 navR，保留建筑自身半径、地形判定和战斗半径。
+- _kill 抽出 _shareHeroXp，助攻者独立入集合，与附近英雄去重。击杀回溯与助攻同为 10 秒，当前常规流程会将最近有效伤害者归为击杀者，故直接测试无击杀者且有助攻的分配入口。保留归属、金币和计分逻辑。
+- _skillHit 和 _markResonance 通过 _stun 执行免控、史诗免疫及翻滚打断。基线共鸣已检查 unstoppable，保留消耗印记及额外伤害。
+- _queueCast 和 _resumeCast 复用 0.6 秒施法缓冲和翻滚后续单槽。召唤师技能按闪现、疗伤处理，保留跳跃禁闪和回城独立逻辑。
+- _applyBasic 在旋转中跳过红 buff 减速，保留灼烧。
+- 新增 9 项定点测试，含跨格相交与范围外排除、_processPending 吐息边距、大小体型建筑净空、经验去重、翻滚中断、共鸣免控、两种召唤师技能排队和旋转期间红 buff。首次测试经验夹具引用不存在的 w.heroes，改用 w.entities 后通过。
+- 最终 npm run check 通过。逐个运行 node --test tests/<文件名>.test.mjs，cast-system 22/22、tower-collision 8/8、unit-collision 11/11、skill-timing 12/12、sim 53/53。未跑全量、visual、character 套件，未操作 Git。
+- 变更文件为 dist/sim.js、tests/cast-system.test.mjs、tests/tower-collision.test.mjs、HANDOVER.md、REPORT.md。
+
+DONE — 简报七项均有定点覆盖，五个相关单文件共 106 项通过。
