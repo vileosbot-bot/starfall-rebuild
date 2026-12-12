@@ -748,3 +748,15 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 | 河道 (−11, −11) | [水线](docs/shots/r84-bank-before.png) | [岸石与土坡](docs/shots/r84-bank-after.png) |
 
 DONE
+
+## r87 HUD 返工（02）
+
+- npm run check 通过。node --test tests/hud-skill-state.test.mjs 通过 6/6。
+- 使用 Node 24、Playwright Core 和 Chromium 158。首次回归在 river 截图超时（page.screenshot: Timeout 30000ms exceeded）。960×540 下挂件 y=250–295，商店底边 244，摇杆顶边 383，无缺蓝标记。
+- 河道实拍 mean 6.150，bad 0.0329。同帧仅排除挂件矩形（10,250 到 160,295）的差异，按全图计 mean 降至 5.272。旧图还未包含已合入的 r82 河面和 r84 岸石。挂件使累计差异越过 6，文字完整、无重叠。分时隐藏挂件的对照受提示消失影响，未用于归因。
+- title 与 select 不含战斗 HUD，已还原。
+- UPDATE_VISUAL=1 单跑 tests/visual.test.mjs 已生成五张截图。spawn（mean 2.012，bad 0.0100）和 dead（5.674，0.0313）挂件正常，未超阈值，已还原。仅保留 river.png。本次生成时开场横幅和购鞋提示已消退。
+- 更新模式写完五张图后在 visual.test.mjs:168 的 Canvas2D 截图超时。关闭更新模式单独重跑 visual regression 通过，含 Canvas2D。五图 mean 依次为 title 0.006、select 2.416、spawn 2.015、river 0、dead 5.674。
+- visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
+
+DONE
