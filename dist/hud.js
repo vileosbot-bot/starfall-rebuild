@@ -80,11 +80,11 @@ export function feedObjectiveModel(e, myTeam) {
   if (e.type === 'tower') {
     const mapped = Object.hasOwn(towerLanes, e.lane) && Object.hasOwn(towerTiers, e.tier)
       ? towerLanes[e.lane] + towerTiers[e.tier] : '';
-    const name = cleanName(e.towerName) || mapped || cleanName(e.text).replace(/^(我方|敌方)摧毁/, '').trim() || '防御塔';
+    const name = cleanName(e.towerName) || mapped || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)摧毁/, '').trim() || '防御塔';
     return { kind: 'tower', side: ally ? '我方摧毁' : '敌方摧毁', name, icon: 'tower', deadIcon: true };
   }
   if (e.type === 'monster') {
-    const name = cleanName(e.monsterName) || cleanName(epicNames[e.variant]) || cleanName(e.text).replace(/^(我方|敌方)击败/, '').trim() || '史诗野怪';
+    const name = cleanName(e.monsterName) || cleanName(epicNames[e.variant]) || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)击败/, '').trim() || '史诗野怪';
     return { kind: 'epic', side: ally ? '我方击败' : '敌方击败', name, icon: 'magic', deadIcon: false };
   }
   return null;

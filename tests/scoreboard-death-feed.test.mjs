@@ -69,6 +69,18 @@ test('GAP-291 塔以摧毁方判断敌我，按塔名、路与级别、文本依
   assert.equal(tower({}).name, '防御塔');
 });
 
+test('GAP-291 仅有文本的塔和野怪事件剥离蓝红方动作前缀，保留目标阵营', () => {
+  for (const [type, team, text, expected] of [
+    ['tower', 'blue', '蓝方摧毁红方中路一塔', '我方摧毁红方中路一塔'],
+    ['tower', 'red', '红方摧毁蓝方上路二塔', '敌方摧毁蓝方上路二塔'],
+    ['monster', 'blue', '蓝方击败河道巨龙', '我方击败河道巨龙'],
+    ['monster', 'red', '红方击败星陨巨灵', '敌方击败星陨巨灵'],
+  ]) {
+    const { side, name } = feedObjectiveModel({ type, team, text }, 'blue');
+    assert.equal(side + name, expected, text);
+  }
+});
+
 test('GAP-291 史诗名称与击败方，其他事件和非法队伍走纯文本', () => {
   const epic = fields => feedObjectiveModel({ type:'monster', team:'blue', ...fields }, 'blue');
   assert.deepEqual(epic({ text:'我方击败河道巨龙' }), { kind:'epic', side:'我方击败', name:'河道巨龙', icon:'magic', deadIcon:false });
