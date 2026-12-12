@@ -775,3 +775,24 @@ DONE
 - 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
 
 DONE
+
+## r89 镜头对齐 · starfall-polish-r89-camera-20261212-01
+- 已核实本地 render3d.js resize 原为 40°、45° 和身高反解距离，跟随使用 pPos，app.js 传 options.aim，vfx.js 的 aimGeometry 提供限距落点。保留震动、手动平移和投影符号语义。
+- 来源为 BRIEF.md 的 GAP-109/110/111/112/119。本地未找到对应台账偏移及 orig-ref，原版字节偏移待核。
+- GAP-109/110/111/112：移除身高反解。宽屏 32°、27.5、46°，窄屏 44°、54°，中心射线落地偏移 -2.87 至 -6.36。保留 1.2 高度并补偿落地点，手动平移居中。震动使用实时 FOV 和俯角。
+- 待核：按本地默认 1280×720 及其转置做线性插值，窄屏按基础视野的正方形水平跨度下限拉远，9:16 封顶约 34.70。断点、插值、lead 与宽高比的关系和拉远公式为本地实现，非原版实测。
+- GAP-119：按插值后玩家位置指向 aim.x/y 或存活锁定目标，复用 aimGeometry 的射程和目标解析，取消/死亡回落，平移和重置清空。待核：取限距后半程、以上述 lead 绝对值封顶，沿用本地跟随指数系数 9/s。未改 project、箭头和小地图代码。
+- 新增 tests/camera-align.test.mjs，直接校验投影矩阵、中心射线落地点、瞄准方向与限距、平移重置、震动及 w 符号。
+- 首轮 camera-align 5/5 通过。
+- npm run check 通过。render3d 3/3、minimap-peek 5/5、minimap-markers 14/14、hud-guide-toast 26/26。camera-shake 首轮 4 通过、1 项路径解析失败、2 项因缺 Playwright 跳过，正在核实运行时。
+- 系统 Node 18 缺少 import.meta.dirname，改用本地 Node 24.22.3 复测 camera-shake，5 通过，0 失败，2 项浏览器测试跳过。
+- 增补平板边界用例，768×1024 前向瞄准 14 单位可使英雄脚下范围越出画面，修正前 5/6 通过。
+- 由俯角、FOV、距离与注视点高度求下沿地面跨度，给英雄半径留空间，保持瞄准方向等比缩短 reach。camera-align 6/6 通过。本地 Playwright Core 和 Chromium 已启动，hitShakes 端到端通过。
+- 本地 Node 24.22.3 加 PLAYWRIGHT_MODULE 和 CHROMIUM_PATH 复测 camera-shake 7/7，含 3D 与 2D 震动和四种视口，0 跳过。平板修正后再次执行 npm run check 以及 render3d、小地图、引导单文件均通过。
+
+### r89 交付汇总
+- 文件：dist/render3d.js（仅镜头）、tests/camera-align.test.mjs、REPORT.md、HANDOVER.md。
+- 宽屏 FOV 32°、距离 27.5、俯角 46°、lead -2.87。9:16 FOV 44°、距离约 34.70、俯角 54°、lead -6.36。reach 取限距后半程，受 lead 和屏幕下沿约束。原版偏移、插值与 reach 公式待核。
+- npm run check 通过。单文件 camera-align 6、camera-shake 7、render3d 3、minimap-peek 5、minimap-markers 14、hud-guide-toast 26，共 61 通过，0 失败，0 跳过。全量交 CI，未跑 visual 或 character 全套，未操作 Git。
+
+DONE
