@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { autoBuyModel, buildSteps, shopOffer, skillManaState } from '../dist/hud.js';
 import { World, HEROES } from '../dist/sim.js';
 
 const read = name => readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8');
@@ -32,7 +33,7 @@ function fixture() {
     };
   }
   const update = () => runInNewContext(app.slice(start, end), {
-    p, world, aimSlot: -1, getHero: id => HEROES.find(h => h.id === id),
+    skillManaState, p, world, aimSlot: -1, getHero: id => HEROES.find(h => h.id === id),
     clamp: (x, min, max) => Math.min(max, Math.max(min, x)),
     $$: selector => selector === '.sk-skill[data-skill]' ? buttons : []
   });
@@ -86,4 +87,55 @@ test('stun blocks learned skills independently of cooldown and mana', () => {
   p.mp = p.maxMp;
   update();
   assert.equal(e['aria-disabled'], 'false');
+});
+
+test('mana preserves zero costs, fallback cost and fractional balances', () => {
+  const skill = { manaCosts: [0, 45], mana: 30 };
+  assert.deepEqual(skillManaState(skill, 0, 0), { cost: 0, lowMana: false });
+  assert.deepEqual(skillManaState(skill, 1, 0), { cost: 0, lowMana: false });
+  assert.deepEqual(skillManaState(skill, 2, 44.99), { cost: 45, lowMana: true });
+  assert.deepEqual(skillManaState({ mana: 30 }, 1, 30), { cost: 30, lowMana: false });
+  const { p, buttons: [q], update } = fixture();
+  p.mp = 0;
+  update();
+  assert.match(q['aria-label'], /法力不足/);
+  p.mp = p.maxMp;
+  update();
+  assert.doesNotMatch(q['aria-label'], /法力不足/);
+});
+
+const shopState = runInNewContext(
+  app.slice(app.indexOf('function shopbarState('), app.indexOf('function updateShopbar(')) + '\nshopbarState',
+  { buildSteps, shopOffer }
+);
+test('next item follows the shop ring and warns at the purchase threshold in either mode', () => {
+  const p = { heroId: 'tank', items: [], gold: 249.99, autoBuy: true };
+  const model = () => autoBuyModel(shopState(p));
+  assert.equal(model().item.id, 'boots');
+  assert.equal(model().warn, false);
+  assert.equal(model().tag, '自动购买');
+  p.gold = 250;
+  assert.equal(model().warn, true);
+  assert.equal(model().tag, '待自动购买');
+  p.autoBuy = false;
+  assert.equal(model().tag, '可购买');
+  assert.equal(model().warn, true);
+  p.items.push('boots');
+  assert.notEqual(model().item.id, 'boots');
+  assert.equal(model().tag, '手动购买');
+  assert.equal(model().warn, false);
+});
+
+test('full inventory permits a discounted boot upgrade and hides the widget once complete', () => {
+  const p = { heroId: 'tank', autoBuy: true, gold: 559.99,
+    items: ['boots','thorn_mail','undying_heart','astral_staff','winter_scepter','void_crown'] };
+  const model = () => autoBuyModel(shopState(p));
+  assert.equal(model().price, 560);
+  assert.equal(model().warn, false);
+  p.gold = 560;
+  assert.equal(model().warn, true);
+  p.items[0] = model().item.id;
+  assert.equal(model(), null);
+  p.items = HEROES.find(h => h.id === p.heroId).build.filter(id => id !== 'boots');
+  assert.equal(model(), null);
 });

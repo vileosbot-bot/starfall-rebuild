@@ -7,7 +7,7 @@ import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
+import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 const $ = (s) => document.querySelector(s);
@@ -252,6 +252,14 @@ function setupPlayerUI(){
     btn.querySelector('.skill-art').innerHTML = iconSVG(icon, {color:'#fff3d0'});
     btn.setAttribute('aria-label', `${skill.name}（${skill.key}）`);
     btn.title = `${skill.name}：${skill.description}`;
+    let warning=btn.querySelector('.mana-tip');
+    if(!warning){
+      warning=document.createElement('span');
+      warning.className='mana-tip is-warn';
+      warning.setAttribute('aria-hidden','true');
+      btn.append(warning);
+    }
+    warning.textContent=`${skill.name} · 法力不足`;
   });
   $('#inventory').innerHTML=Array.from({length:6},(_,i)=>`<button data-inventory="${i}" aria-label="装备栏 ${i+1}"></button>`).join('');
   $$('#inventory button').forEach(btn=>btn.addEventListener('click',()=>{const id=world.player.items[Number(btn.dataset.inventory)];if(id)shopItemId=id;openShop();}));
@@ -269,12 +277,9 @@ function command(cmd,{quiet=false}={}){
     if(cmd.type==='cast'){
       const heroId=world.player.heroId;
       audio.play(skillSoundName(heroId,cmd.slot),world.player.team);
-      if(heroId==='tank'&&cmd.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_tank_ult_land',world.player.team);},650);
-      if(heroId==='assassin'&&cmd.slot===2)setTimeout(()=>{if(world&&screen==='battle')audio.play('fx_assassin_ult_strike',world.player.team);},350);
       advanceTutorial('skill');
     }else if(cmd.type==='recall')audio.play('recall');
     else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}
-    else if(cmd.type==='attack'&&world.player.heroId!=='mage')audio.play('attack');
   }
   return r;
 }
@@ -783,10 +788,31 @@ function dismissOpeningTips(){
 }
 $('#close-tips').addEventListener('click',dismissOpeningTips);
 
+const autoBuyButton=$('#hud-autobuy');
+autoBuyButton.addEventListener('click',()=>{
+  shopCategory='推荐';
+  shopItemId=autoBuyButton.dataset.id;
+  openShop();
+});
+
+function updateAutoBuy(model){
+  autoBuyButton.hidden=!model;
+  if(!model)return;
+  const {item,price,warn,tag}=model;
+  autoBuyButton.classList.toggle('is-warn',warn);
+  if(autoBuyButton.dataset.id!==item.id){
+    autoBuyButton.dataset.id=item.id;
+    autoBuyButton.innerHTML=`${iconSVG(item.id,{color:item.color})}<strong>${escape(item.name)}</strong><span></span>`;
+  }
+  const label=autoBuyButton.querySelector('span'), text=`${tag} · ◈ ${price}`;
+  if(label.textContent!==text)label.textContent=text;
+}
+
 function shopbarState(player){
   const next=buildSteps(player).find(step=>step.next);
   const offer=next && shopOffer(player,next.item);
   return {
+    item:next?.item, offer,
     ready:!player.autoBuy && !!offer && !offer.reason,
     saving:player.autoBuy && !!offer,
     progress:offer?.ratio ?? 0
@@ -800,6 +826,7 @@ function updateShopbar(player){
   button.classList.toggle('is-open',open);
   button.setAttribute('aria-expanded',String(open));
   button.style.setProperty('--p',String(state.progress));
+  return state;
 }
 
 function updateHUD(){
@@ -810,7 +837,8 @@ function updateHUD(){
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
-  updateShopbar(p);
+  const shopState=updateShopbar(p);
+  updateAutoBuy(autoBuyModel(shopState));
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
@@ -840,7 +868,8 @@ function updateHUD(){
   const cdText=cd=>cd>=1?String(Math.ceil(cd)):cd.toFixed(1),heroDef=getHero(p.heroId);
   $$('.sk-skill[data-skill]').forEach(btn=>{const slot=Number(btn.dataset.skill),cd=p.cooldowns[slot]||0,rank=p.skillLevels?.[slot]??1,locked=!rank,cooling=!locked&&cd>.05;
     const sDef=heroDef.skills[slot],baseCd=sDef?.cooldowns?.[Math.max(0,rank-1)]??sDef?.cooldown??1,maxCd=Math.max(.1,baseCd*(1-(p.cdr||0)));
-    const lowMana=!locked&&p.mp<sDef.manaCosts[rank-1];
+    const {lowMana,cost}=skillManaState(sDef,rank,p.mp);
+    btn.setAttribute('aria-label',`${sDef.name}（${sDef.key}）${lowMana?`，法力不足，需要 ${cost} 点法力`:''}`);
     const banned=!locked&&p.stunTimer>0;
     btn.classList.toggle('is-ban',banned);
     btn.classList.toggle('is-mana',lowMana);
@@ -889,13 +918,14 @@ function updateHUD(){
   for(const fx of world.effects){
     if(fx.id<=lastSoundEffect)continue;
     lastSoundEffect=fx.id;
+    if(audio.basicEffects.has(fx))continue;
     const playImpact=(name,delay)=>{
       const point={x:fx.toX??fx.x,y:fx.toY??fx.y};
       setTimeout(()=>{if(world?.player===p&&screen==='battle')audio.play(name,fx.team,point,p);},delay);
     };
     if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team,fx,p);}
-    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId&&fx.unitId!==p.id){
-      audio.play(skillSoundName(fx.heroId,fx.slot),fx.team,fx,p);
+    else if(fx.kind==='cast'&&!fx.zone&&fx.heroId){
+      if(fx.unitId!==p.id)audio.play(skillSoundName(fx.heroId,fx.slot),fx.team,fx,p);
       if(fx.heroId==='tank'&&fx.slot===2)playImpact('fx_tank_ult_land',650);
       if(fx.heroId==='assassin'&&fx.slot===2)playImpact('fx_assassin_ult_strike',350);
     }
@@ -910,7 +940,7 @@ function updateHUD(){
     else if(fx.vfx==='assassin_s2_dagger'&&fx.hitTarget)playImpact('fx_assassin_s2_hit',Math.round(Math.max(40,(fx.maxLife||fx.life||.15)*1000)));
     else if(fx.vfx==='fighter_ult_tick')audio.play('fx_fighter_ult_tick',fx.team,fx,p);
     else if(fx.vfx==='fighter_s1_slash'||fx.vfx==='assassin_ult_strike'){}
-    else if((fx.kind==='projectile'&&!audio.strummedEffects.has(fx))||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
+    else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
   }
   let pendingBanner=null,recentKill=null,pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
@@ -1265,7 +1295,7 @@ function frame(now){
     const activeSim=!document.hidden&&!world.paused&&!world.winner&&!frozen;
     if(activeSim){
       const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
-      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.playMageBasics(world);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
+      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
       if(steps&&battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
       if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
@@ -1306,6 +1336,6 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.playMageBasics(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap($('#minimap'),world,renderer);},
   hud:()=>updateHUD()
 };

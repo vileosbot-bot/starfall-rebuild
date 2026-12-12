@@ -205,22 +205,6 @@ DONE
 
 DONE
 
-## r79 环境 · starfall-polish-r79-env-20261212-01
-1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
-
-2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
-
-3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
-
-4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
-
-DONE
-
-## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
-
-已复现并修复地表 uniform 旧断言遗漏 GAP-375 云影参数 uCloudShadow 的问题。原有契约保留，渲染实现未改。npm run check 通过，map-terrain 6/6、env-fx 19/19 通过，均无跳过。详情见 REPORT.md 末尾。未操作 Git，待提交后由 CI 全量验证。
-
-## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r83 逻辑路 · starfall-polish-r83-logic-20261212-01
 
 1. 已用 grep 核实荆轲 ID 为 assassin，打野与史诗攻击各有一处蓝量门槛。_lastCombat 同时控制治疗与不死之心，支援将独立计时。原版依据简报。
@@ -292,13 +276,17 @@ npm run check 通过。Node 24 + 本地 Chromium 串行跑完 vfx，16/16 通过
 
 DONE
 
-## r79 合并返工 · starfall-polish-r79-env-20261212-02
+## r87 HUD · starfall-polish-r87-hud-20261212-01
 
-1. 已执行 git fetch origin 和 git merge origin/main（4c8e008），确认四处文件冲突。交接和报告保留双方记录。dist/render.js 由 Git 自动带入，与 main 一致，无手工改动。
-2. grep 核对风动、云影和地形入口。合并 glkit.js 的云层着色器与营地生成函数，保留 r82 遮罩说明。render3d.js 同时导入 campTerrain、VERTEX_STRIDE 和 CLOUD_FS。
-3. npm run check 通过，暂存区相对 main 的差异仅涉及简报允许的六个文件。
-4. 分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均无失败或跳过。保留合并后的云影 uniform 断言与全部地图用例。
-5. 已在 REPORT.md 记录冲突处理与视觉漂移，随合并提交推送至 origin/polish-r79-env。全量验证交 CI，未重拍基线。
+1. grep 核对发现已有 is-mana、技能变色与商店进度环。按简报 @1609714、@1611267、@1722789 补独立标记、按住提示和下一件挂件，沿用 manaCosts、buildSteps 与 shopOffer。
+
+2. GAP-163 抽取 skillManaState，按技能等级取消耗。水滴独立于冷却扇形与眩晕斜线，按住 350ms 显示警告，并同步无障碍名称。未改施法输入。
+
+3. GAP-175 在小地图工具区复用快购布局与 iconSVG，共享商店进度环的推荐项和报价。自动与手动模式均提示，符合购买条件时显示琥珀边框和警告标签，无下一件时隐藏。点击查看推荐商店，泉水快购可用时原位接替。
+
+4. 按简报偏移核对口径（原版不在本机）：GAP-163 @1609714 缺蓝标记、@1611267 长按警告，GAP-175 @1722789 常驻推荐挂件及可购提醒。未引入原版美术。npm run check 通过，node --test tests/hud-skill-state.test.mjs 6/6 通过，覆盖等级、零消耗、法力阈值、冷却并存、自动/手动切换、实付价、满栏换鞋与出装完成。视觉基线预期漂移在技能缺蓝水滴、长按提示、小地图下方或侧边的推荐装备及快购警告样式。未重拍或做浏览器验证，全量留 CI。未操作 Git。
+
+DONE
 ## r84 返工 02
 - 已同步 origin/main，唯一冲突 REPORT.md 保留双方。
 - grep 核实 Geo.tri、M.trs、MAP.lanes、河宽和裁剪逻辑。WebGL 实测接线前 89,049 面，已拍两张 before。
@@ -306,12 +294,3 @@ DONE
 - 八张预览与两份清单已核对。两机位接线后均为 89,775，截图已保存。打包成功，grep 核对 17 处 $$。hud.css:802 既有括号警告留界面路处理。
 - npm run check 通过，npm run check:blender 5/5。BLENDER_BIN 重建成功，JS 与两清单 SHA-256 一致。预览 PNG 含日期与耗时元数据，重建文件哈希不同，未做逐像素一致性断言。
 - REPORT 已逐项勾选并写 DONE。简报无两件对应的原版字符偏移，按场景位置与本地字段注明出处。全量留 PR CI。
-
-## r79 返工 2 · b88fce1
-- 已解 render3d.js 导入冲突，保留 CLOUD_FS、风动和地形。在 bake 前放置 3 组石阶和 6 段河岸。npm run check 通过。
-- 单文件验证通过，env-fx 19/19、map-terrain 10/10、blender-assets 5/5。
-- 旧基线复现 spawn 6.285 / 2.01%。同场景替换为 b88fce1 的 glkit 和 render3d 对照，主线对旧图 2.455，合并版对旧图 6.274，两版直接比较 7.065，面数均为 89775，页面无报错。确认 r79 云影和风动造成预期漂移。
-- 首轮更新在 spawn 写入后中断，已暂存 spawn（6.277 / 2.01%），恢复 title 和 select，重跑视觉回归用例。
-- 重拍完成，spawn 两轮均差 0.001。river 和 dead 对旧图均差 8.022、6.190，含河岸、地表和植被变化。仅暂存三张战场图。
-- UPDATE_VISUAL=1 定向视觉回归用例通过，包含 WebGL2、HUD、阵亡和 Canvas2D 回退。
-- 关闭更新后视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。合并待总管提交，未推送。

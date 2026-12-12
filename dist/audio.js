@@ -211,6 +211,26 @@ export class AnnounceVoice {
   dispose(){if(this.disposed)return;this.stop();try{this.synth?.removeEventListener?.('voiceschanged',this.refreshVoice);}catch{}this.disposed=true;}
 }
 
+export const BASIC_SOUNDS = Object.freeze({
+  tank: { swing:'atk_panyue_swing', hit:'atk_panyue_hit' },
+  fighter: { swing:'atk_chijin_swing', hit:'atk_chijin_hit' },
+  assassin: { swing:'atk_yeque_swing', hit:'atk_yeque_hit' },
+  mage: { charge:'atk_xingli_charge', fire:'atk_xingli_fire', hit:'atk_xingli_hit' },
+  marksman: { charge:'atk_fengling_charge', fire:'atk_fengling_fire', hit:'atk_fengling_hit' }
+});
+
+// Local mix distances in world units. A cast's range is gameplay reach.
+export function soundRange(key) {
+  if(key?.startsWith('atk_')) return key.endsWith('_charge') ? 12 : key.endsWith('_hit') ? 16 : 18;
+  if(key?.includes('_ult')) return 24;
+  return 18;
+}
+
+export function heartbeatCurve(ratio) {
+  const urgency=1-clampVolume(ratio*4,1);
+  return {interval:.95-.25*urgency,gain:.6+.4*urgency};
+}
+
 // Offsets are in world units relative to the listener.
 export function locate(dx,dy,range=18) {
   const distance=Math.hypot(dx,dy);
@@ -277,7 +297,8 @@ export class GameAudio {
     this.noiseBuffer=null;
     this.jitterRandom=Math.random;
     this.strums=new WeakMap();
-    this.strummedEffects=new WeakSet();
+    this.basicEffects=new WeakSet();
+    this.basicFlights=new Set();
     this.postGain=null;
     this.trimGain=null;
     this.waveshaper=null;
@@ -506,9 +527,23 @@ export class GameAudio {
     this.strums.set(owner,{time:now,v});
     return v;
   }
+  tickPlayerBeds(world) {
+    const p=world.player;
+    if(world.winner || !p?.alive || !(p.hp>0 && p.hp<p.maxHp*.25)) {
+      this.beatPlayer=null;
+      return;
+    }
+    const {interval,gain}=heartbeatCurve(p.hp/p.maxHp);
+    if(this.beatPlayer===p && world.time<this.lastBeat+interval) return;
+    this.beatPlayer=p;
+    this.lastBeat=world.time;
+    this.play('heartbeat',p.team,null,null,18,null,gain);
+  }
   playMageBasics(world) {
-    // _basicAttack appends one basic job and one projectile in the same order.
-    // Pair from the tail before short-lived projectiles expire between HUD updates.
+    this.playBasicLaunches(world,'mage');
+  }
+  playBasicLaunches(world,onlyHero=null) {
+    // Each ranged basic appends a job and a projectile in the same order.
     let j=world._pending.length;
     for(let i=world.effects.length-1;i>=0;i--) {
       const fx=world.effects[i];
@@ -517,15 +552,67 @@ export class GameAudio {
       while(j && world._pending[j-1].kind!=='basic') j--;
       if(!j) break;
       const job=world._pending[--j];
-      if(job.at!==world.time+fx.maxLife || this.strummedEffects.has(fx)) continue;
+      if(job.at!==world.time+fx.maxLife || this.basicEffects.has(fx)) continue;
       const owner=world.getEntity(job.sourceId);
-      if(owner?.heroId!=='mage') continue;
-      this.strummedEffects.add(fx);
-      this.play('attack',fx.team,fx,world.player,18,this.strum(owner,world.time));
+      const cues=BASIC_SOUNDS[owner?.heroId];
+      if(!cues?.fire || (onlyHero && owner.heroId!==onlyHero)) continue;
+      this.basicEffects.add(fx);
+      this.basicFlights.add(job);
+      // The sim has no windup event. Fire follows the charge by 35 ms,
+      // within even the shortest (50 ms) flight.
+      this.play(cues.charge,fx.team,fx,world.player);
+      const note=owner.heroId==='mage'?this.strum(owner,world.time):null;
+      this.play(cues.fire,fx.team,fx,world.player,soundRange(cues.fire),note);
+    }
+  }
+  tickBattleSounds(world) {
+    this.tickPlayerBeds(world);
+    if(this.soundPlayer!==world.player) {
+      this.soundPlayer=world.player;
+      this.basicFlights.clear();
+    }
+    this.playBasicLaunches(world);
+    const effects=world.effects;
+    let start=effects.length;
+    while(start && effects[start-1].life===effects[start-1].maxLife) start--;
+    const impact=(owner,fx)=>{
+      this.basicEffects.add(fx);
+      this.play(BASIC_SOUNDS[owner.heroId].hit,owner.team,fx,world.player);
+    };
+    // A projectile can expire without dealing damage. Require a real hit.
+    for(const job of this.basicFlights) {
+      if(job.at>world.time+1e-8) continue;
+      this.basicFlights.delete(job);
+      const owner=world.getEntity(job.sourceId);
+      if(!owner) continue;
+      for(let i=start;i<effects.length;i++) {
+        const fx=effects[i];
+        if(fx.kind==='hit' && fx.sourceId===job.sourceId && fx.targetId===job.targetId && !this.basicEffects.has(fx)) {
+          impact(owner,fx);
+          break;
+        }
+      }
+    }
+    // _applyBasic emits damage immediately before the untagged melee slash.
+    for(let i=start;i<effects.length;i++) {
+      const slash=effects[i];
+      if(slash.kind!=='slash' || slash.vfx || this.basicEffects.has(slash)) continue;
+      const owner=world.entities.find(e=>e.team===slash.team && BASIC_SOUNDS[e.heroId]?.swing &&
+        e.attackFlash===slash.maxLife && e.facing===slash.facing && Math.hypot(e.x-slash.x,e.y-slash.y)<1);
+      if(!owner) continue;
+      this.basicEffects.add(slash);
+      this.play(BASIC_SOUNDS[owner.heroId].swing,owner.team,slash,world.player);
+      for(let k=start;k<i;k++) {
+        const fx=effects[k];
+        if(fx.kind==='hit' && fx.sourceId===owner.id && fx.x===slash.toX && fx.y===slash.toY && !this.basicEffects.has(fx)) {
+          impact(owner,fx);
+          break;
+        }
+      }
     }
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
-  play(name,team='blue',position=null,listener=null,range=18,strumIndex=null) {
+  play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1) {
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
     if(spatial && !(spatial.gain>.004)) return;
@@ -536,7 +623,7 @@ export class GameAudio {
     }
     const now=this.ctx.currentTime;
     const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,coin:.06,coin_big:.15,fx_mage_ult_meteor:.07};
-    const strummed=key==='attack' && strumIndex!==null;
+    const strummed=(key==='attack'||key==='atk_xingli_fire') && strumIndex!==null;
     if(!strummed) {
       if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
       this.last.set(key,now);
@@ -549,7 +636,7 @@ export class GameAudio {
     const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
       this._noise(duration,level,cutoff,delay,'sfx',type,input);
     const tone=(f,d,t,v,delay=0,end=null)=>{
-      const level=variantLevel(key,team,f,t,v);
+      const level=variantLevel(key,team,f,t,v)*gain;
       if(level>0) this._tone(f*pitch,d,t,level,delay,end?end*pitch:null,'sfx',input);
       if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35,delay,end?end*pitch/2:null,'sfx',input);
     };
@@ -564,6 +651,29 @@ export class GameAudio {
       case 'start':
         [196,293.66,392,587.33].forEach((n,i)=>tone(n,.8,'triangle',.13,i*.13));
         tone(98,1.1,'sine',.22); noise(.28,.09,500); break;
+      case 'heartbeat':
+        tone(96,.16,'sine',.25,0,44); tone(78,.19,'sine',.18,.17,38); break;
+      case 'atk_panyue_swing':
+        noise(.16,.095,950); tone(165,.15,'triangle',.11,0,66); break;
+      case 'atk_panyue_hit':
+        tone(128,.24,'sine',.23,.04,42); noise(.09,.1,1300,.04); break;
+      case 'atk_chijin_swing':
+        noise(.15,.09,1800,0,'bandpass'); tone(390,.13,'triangle',.09,0,112); break;
+      case 'atk_chijin_hit':
+        tone(205,.16,'triangle',.16,.04,68); noise(.075,.11,2400,.04); break;
+      case 'atk_yeque_swing':
+        noise(.065,.08,4400,0,'highpass'); tone(1800,.06,'sine',.05,0,720); break;
+      case 'atk_yeque_hit':
+        tone(2450,.08,'sine',.08,.025,1050); noise(.06,.09,3300,.025,'bandpass'); break;
+      case 'atk_xingli_charge': tone(440,.05,'sine',.075,0,880); break;
+      case 'atk_xingli_fire': pluck(strumNote(strumIndex??0),.24,.14,.035); break;
+      case 'atk_xingli_hit':
+        pluck(1174.66,.18,.095); tone(1760,.14,'sine',.065,.02,2349); break;
+      case 'atk_fengling_charge': noise(.055,.065,1250,0,'bandpass'); break;
+      case 'atk_fengling_fire':
+        tone(780,.09,'triangle',.11,.035,230); noise(.085,.07,3400,.035,'highpass'); break;
+      case 'atk_fengling_hit':
+        tone(310,.085,'triangle',.13,0,102); noise(.045,.095,2800); break;
       case 'attack':
         if(strummed) { pluck(strumNote(strumIndex),.24,.14); break; }
         tone(230,.07,'triangle',.13,0,90); noise(.065,.045,2200); break;

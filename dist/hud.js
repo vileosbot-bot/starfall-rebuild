@@ -1,6 +1,11 @@
 // Pure HUD text helpers (no DOM): objective banner, wave countdown, death and kill banners.
 import { MAP, ITEMS, HEROES } from './sim.js';
 
+export function skillManaState(skill, rank, mp) {
+  const cost = rank ? (skill.manaCosts?.[rank - 1] ?? skill.mana ?? 0) : 0;
+  return { cost, lowMana: !!rank && mp < cost };
+}
+
 export function autoBuyNote(enabled, player) {
   if (enabled) return { text: '金币足够时自动购买当前英雄的推荐装备', warn: false };
   if (player && player.items.filter(Boolean).length < 6) {
@@ -369,6 +374,14 @@ export function buildSteps(player) {
     if (next) found = true;
     return { item, number:index + 1, done, next };
   });
+}
+
+// Share the shop ring's next step and discounted offer.
+export function autoBuyModel({ item, offer, saving }) {
+  if (!item || !offer || offer.blocked || offer.full) return null;
+  const warn = !offer.reason;
+  const tag = saving ? (warn ? '待自动购买' : '自动购买') : (warn ? '可购买' : '手动购买');
+  return { item, price: offer.price, warn, tag };
 }
 
 export function shopCard(player, item, steps) {

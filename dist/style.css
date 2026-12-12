@@ -18,3 +18,28 @@
 @media(orientation:portrait),(max-height:530px){.player-panel{grid-template-columns:45px minmax(0,1fr);grid-template-rows:47px;min-height:61px;height:61px;padding:7px;gap:7px}.player-panel .inventory{display:none}.player-portrait{width:45px;height:45px}.player-level{left:38px;top:43px;width:20px;height:20px;font-size:10px}.player-panel .shop-button{position:absolute;left:0;top:65px;width:65px;height:29px}.player-name{margin-bottom:4px}.player-name strong{font-size:12px}.health-bar{height:13px}.mana-bar{height:8px}.player-name>span{display:none}}
 @media(orientation:portrait){.round-skill kbd,.summoner kbd{display:none}.fps{left:auto;top:115px;right:12px}}
 @media(pointer:coarse),(orientation:portrait),(max-height:530px){.player-panel .shop-button{grid-column:auto;grid-row:auto}}
+
+/* GAP-163: keep the droplet outside the cooldown and stun overlays. */
+.sk.sk-skill.is-mana::after{
+  content:"";position:absolute;right:4%;top:5%;z-index:3;pointer-events:none;
+  width:calc(var(--sk)*.2);aspect-ratio:1;transform:rotate(-45deg);border-radius:50% 0 50% 50%;
+  background:linear-gradient(45deg,#2174dc,#a1efff);border:1px solid #dbfaff;box-shadow:0 0 0 2px #102a51
+}
+.sk .mana-tip{display:none}
+.sk.is-mana.pressed .mana-tip.is-warn{
+  display:block;position:absolute;bottom:105%;right:0;z-index:5;pointer-events:none;
+  white-space:nowrap;padding:5px 8px;border-radius:6px;background:#0b1c32f5;
+  border:1px solid #77caff;color:#abe6ff;font-size:12px;
+  animation:mana-tip-show .35s step-end
+}
+@keyframes mana-tip-show{from{visibility:hidden}to{visibility:visible}}
+
+/* GAP-175: the fountain shortcut takes the same slot when available. */
+#quick-buy:not([hidden]) + .sf-hud__autobuy{display:none}
+#hud-autobuy:not(.is-warn){border-color:#819ab2;background:linear-gradient(110deg,#223b50,#101d35 70%)}
+#hud-autobuy:not(.is-warn) span{color:#bad7ee}
+#hud-autobuy.is-warn,#quick-buy:not([hidden]){border-color:#ffb73c;box-shadow:0 0 8px #ffad3259}
+#hud-autobuy.is-warn span,#quick-buy:not([hidden]) span{
+  background:#ffc15c;color:#37200a;border-radius:3px;padding:0 3px;font-weight:700
+}
+#battle.is-over #hud-autobuy{opacity:0;transition:opacity .5s ease;pointer-events:none}

@@ -601,25 +601,6 @@ r76 合并 origin/main（c5452f2）时保留 r74 音频、r75 属性提示与战
 
 DONE
 
-## r79 环境 · starfall-polish-r79-env-20261212-01
-1. grep 核对完成。草叶已有 aCol.a = 2 + 高度权重和单轴正弦摆动，树与岩石共用分块。画质 high/medium/low。指定单文件测试为 node --test tests/env-fx.test.mjs。
-
-2. GAP-374 已接入场景顶点程序。保留本地主摆的速度 1.8、空间系数 .5/.4 和振幅 .08。简报未提供各层精确常数，flutter 与 cross 振幅按本地尺度取 .018 和 .035，CPU 参考函数与 GLSL 共享参数。树按种植面相对高度烘焙，低档关闭风摆。
-
-3. GAP-375 已接入。900×900 平面每轴 48 段，放在 y=-6，地表绘制后复用噪声纹理。高、中档双层漂移和最大 .16 云影，低档单层无云影。五色按本地场景选取，含太阳暖边。
-
-4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
-
-DONE
-
-## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
-
-- 单跑 node --test tests/map-terrain.test.mjs 复现 5/6 通过。唯一失败来自地表 uniform 声明列表的严格相等断言，实际列表多出 `uniform float uCloudShadow;`。
-- GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
-- 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
-- npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
-
-## r82 地图 · starfall-polish-r82-map-20261212-01
 ## r84 Blender 地图资产试点 · starfall-polish-r84-blender-20261212-01
 
 1. 已用 grep 核对 glkit.js 的非索引 14 浮点布局、发光通道和材质默认值，render3d.js 以 chunks 与 tufts 的 geo.count / 3 计面。build-single.mjs 只替换 app.js 标签，独立脚本需在合并轮另行内联。
@@ -737,13 +718,15 @@ DONE
 
 DONE
 
-## r79 · PR #109 合并 r82 · starfall-polish-r79-env-20261212-02
+## r87 HUD · starfall-polish-r87-hud-20261212-01
 
-合并 origin/main（4c8e008）。HANDOVER.md 与 REPORT.md 均保留双方历史。dist/glkit.js 合并 cloudUV、CLOUD_FS 与 campTerrain，地面着色器保留云影、河流泡沫、野区小径和三路石阶。dist/render3d.js 合并导入，保留植被风动、云海及营地遮罩。dist/render.js 与 main 一致。
+1. grep 核对发现已有 is-mana、技能变色与商店进度环。按简报 @1609714、@1611267、@1722789 补独立标记、按住提示和下一件挂件，沿用 manaCosts、buildSteps 与 shopOffer。
 
-npm run check 通过。分别运行 node --test tests/env-fx.test.mjs（19/19）和 node --test tests/map-terrain.test.mjs（10/10），均 0 失败、0 跳过。全量留 CI。
+2. GAP-163 抽取 skillManaState，按技能等级取消耗。水滴独立于冷却扇形与眩晕斜线，按住 350ms 显示警告，并同步无障碍名称。未改施法输入。
 
-植被随风位移、地图外云海与地面云影，以及河道、野区和三路石阶细节均会造成预期视觉基线漂移。本机未重拍。
+3. GAP-175 在小地图工具区复用快购布局与 iconSVG，共享商店进度环的推荐项和报价。自动与手动模式均提示，符合购买条件时显示琥珀边框和警告标签，无下一件时隐藏。点击查看推荐商店，泉水快购可用时原位接替。
+
+4. 按简报偏移核对口径（原版不在本机）：GAP-163 @1609714 缺蓝标记、@1611267 长按警告，GAP-175 @1722789 常驻推荐挂件及可购提醒。未引入原版美术。npm run check 通过，node --test tests/hud-skill-state.test.mjs 6/6 通过，覆盖等级、零消耗、法力阈值、冷却并存、自动/手动切换、实付价、满栏换鞋与出装完成。视觉基线预期漂移在技能缺蓝水滴、长按提示、小地图下方或侧边的推荐装备及快购警告样式。未重拍或做浏览器验证，全量留 CI。未操作 Git。
 ## r84 Blender 返工 · starfall-polish-r84-blender-20261212-02
 
 已合并 origin/main 4c8e008，保留 r82 与 r84 两份记录。以下实测替代首轮接线估算。
@@ -766,12 +749,14 @@ Chromium 1280×720，种子 1122，冻结开局，使用 fighter 和 resetCamera
 
 DONE
 
-## r79 返工 2 · 合并 b88fce1 与视觉基线
+## r87 HUD 返工（02）
 
-- 保留 r79 的 CLOUD_FS、植被风动和云海、r82 地形及 r84 的 Blender 实例。在 _buildScenery 烘焙前放置 3 组石阶、6 段河岸，浏览器实测 89,775 / 90,000 三角面。
-- 原基线本地复现 spawn 均差 6.285、变化像素 2.01%。同一种子、时钟和相机下，仅将渲染模块切换到 b88fce1，主线对旧图均差 2.455，合并版为 6.274，两版面数相同，符合云影与植被风动带来的变化。
-- 首次运行视觉文件中断。随后用 UPDATE_VISUAL=1 仅重跑 tests/visual.test.mjs 的 visual regression 用例，通过。保留超过均差阈值 6 的 spawn（6.275）、river（8.022）、dead（6.190），恢复 title、select。未改测试阈值。
-- npm run check 通过。逐文件运行 env-fx 19/19、map-terrain 10/10、blender-assets 5/5，均通过。
-- 关闭更新后定向视觉回归通过，均差 title 0.001、select 2.416、spawn 0.001、river 1.878、dead 0。未提交合并，未推送。
+- npm run check 通过。node --test tests/hud-skill-state.test.mjs 通过 6/6。
+- 使用 Node 24、Playwright Core 和 Chromium 158。首次回归在 river 截图超时（page.screenshot: Timeout 30000ms exceeded）。960×540 下挂件 y=250–295，商店底边 244，摇杆顶边 383，无缺蓝标记。
+- 河道实拍 mean 6.150，bad 0.0329。同帧仅排除挂件矩形（10,250 到 160,295）的差异，按全图计 mean 降至 5.272。旧图还未包含已合入的 r82 河面和 r84 岸石。挂件使累计差异越过 6，文字完整、无重叠。分时隐藏挂件的对照受提示消失影响，未用于归因。
+- title 与 select 不含战斗 HUD，已还原。
+- UPDATE_VISUAL=1 单跑 tests/visual.test.mjs 已生成五张截图。spawn（mean 2.012，bad 0.0100）和 dead（5.674，0.0313）挂件正常，未超阈值，已还原。仅保留 river.png。本次生成时开场横幅和购鞋提示已消退。
+- 更新模式写完五张图后在 visual.test.mjs:168 的 Canvas2D 截图超时。关闭更新模式单独重跑 visual regression 通过，含 Canvas2D。五图 mean 依次为 title 0.006、select 2.416、spawn 2.015、river 0、dead 5.674。
+- visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
 
 DONE
