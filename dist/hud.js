@@ -226,6 +226,41 @@ export function guideArrowModel({sx,sy,w,h,wasEdge,behind=false}) {
   return {mode:'edge',x:px,y:py,angleDeg:(behind?Math.atan2(dy,dx):Math.atan2(sy-py,sx-px))*180/Math.PI};
 }
 
+// GAP-161: original polar skill-cluster layout (orig-ref/index.html N2/R3/N4 @1596067),
+// measured in --sk units from the cluster's bottom-right corner.
+// F4 summoner-slot alternate coordinates have an undetermined activation condition and are not enabled here.
+export const SKILL_CLUSTER_F4_ENABLED = false;
+export const SKILL_CLUSTER_LAYOUT = Object.freeze({
+  anchor: Object.freeze({ x: .86, y: .86 }),
+  innerRadius: 1.52,
+  outerRadius: 2.62,
+  buttons: Object.freeze({
+    attack: Object.freeze({ angleDeg: null, radius: 0, diameter: 1.62 }),
+    q: Object.freeze({ angleDeg: 187, radius: 1.52, diameter: 1 }),
+    e: Object.freeze({ angleDeg: 138.5, radius: 1.52, diameter: 1 }),
+    r: Object.freeze({ angleDeg: 90, radius: 1.52, diameter: 1.16 }),
+    flash: Object.freeze({ angleDeg: 159.5, radius: 2.62, diameter: .84 }),
+    heal: Object.freeze({ angleDeg: 138.5, radius: 2.62, diameter: .84 }),
+    recall: Object.freeze({ angleDeg: 117.5, radius: 2.62, diameter: .84 }),
+  }),
+});
+
+export function skillClusterPositions(layout = SKILL_CLUSTER_LAYOUT) {
+  const { anchor, buttons } = layout;
+  const out = {};
+  let width = 0, height = 0;
+  for (const [key, spec] of Object.entries(buttons)) {
+    const rad = spec.angleDeg == null ? 0 : spec.angleDeg * Math.PI / 180;
+    const right = spec.radius ? anchor.x - Math.cos(rad) * spec.radius : anchor.x;
+    const bottom = spec.radius ? anchor.y + Math.sin(rad) * spec.radius : anchor.y;
+    const half = spec.diameter / 2;
+    width = Math.max(width, right + half);
+    height = Math.max(height, bottom + half);
+    out[key] = { right, bottom, diameter: spec.diameter, angleDeg: spec.angleDeg, radius: spec.radius };
+  }
+  return { buttons: out, width, height };
+}
+
 // GAP-288: original cancel-area geometry in skill-button units.
 export const AIM_CANCEL={size:1.16,right:4.4,bottom:2.7};
 // U-05: preserve the existing drag threshold.

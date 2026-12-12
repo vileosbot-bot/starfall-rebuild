@@ -923,6 +923,46 @@
   .toast{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 106px)}
 }
 
+/* r105: GAP-161 polar arc skill cluster (orig-ref/index.html N2/R3/N4 @1596067; F4 not enabled) */
+.skill-cluster{
+  --sc-ax:.86;--sc-ay:.86;--sc-r-in:1.52;--sc-r-out:2.62;
+  display:block;
+  width:calc(var(--sk) * 3.7341);height:calc(var(--sk) * 3.6040);
+  gap:0;pointer-events:none;
+}
+.skill-cluster .sc-col,.skill-cluster .sc-main{display:contents}
+.skill-cluster .sk{
+  position:absolute;
+  right:calc(var(--sk) * (var(--sk-x) - var(--sk-d,1) * .5));
+  bottom:calc(var(--sk) * (var(--sk-y) - var(--sk-d,1) * .5));
+  width:calc(var(--sk) * var(--sk-d,1));height:calc(var(--sk) * var(--sk-d,1));
+  display:grid;place-items:center;gap:0;
+  border-radius:50%;overflow:visible;pointer-events:auto;
+}
+.skill-cluster .sk:active{transform:none}
+.skill-cluster .sk .sk-face{width:100%;height:100%}
+.skill-cluster .sk-attack{--sk-d:1.62;--sk-x:.86;--sk-y:.86}
+.skill-cluster .sk-q{--sk-d:1;--sk-x:2.368670;--sk-y:.674759}
+.skill-cluster .sk-e{--sk-d:1;--sk-x:1.998413;--sk-y:1.867182}
+.skill-cluster .sk-r{--sk-d:1.16;--sk-x:.86;--sk-y:2.38}
+.skill-cluster .sk-flash{--sk-d:.84;--sk-x:3.314081;--sk-y:1.777543}
+.skill-cluster .sk-heal{--sk-d:.84;--sk-x:2.822264;--sk-y:2.596064}
+.skill-cluster .sk-recall{--sk-d:.84;--sk-x:2.069781;--sk-y:3.183968}
+.skill-cluster .sk-skill .skill-art{width:58%;height:58%;transform:translateY(-6%)}
+.skill-cluster .sf-hud__sk-pips{bottom:16%}
+.skill-cluster .sk small{
+  position:absolute;left:50%;bottom:calc(var(--sk) * -.09);transform:translateX(-50%);
+  z-index:4;padding:0 4px;border-radius:999px;
+  background:rgba(6,11,22,.62);
+  font-size:clamp(9px,1.4vmin,10.5px);font-weight:700;line-height:1.18;letter-spacing:.04em;
+  white-space:nowrap;pointer-events:none;
+  text-shadow:0 1px 2px #000;
+}
+.skill-cluster .sk kbd{left:2%;top:2%;z-index:4}
+@media(orientation:landscape) and (max-height:530px){
+  .skill-cluster .sk small{font-size:9px;padding:0 3px;line-height:1.15}
+}
+
 /* Limit the lock to combat controls, including children that opt into pointer events. */
 #battle.is-locked #battlefield,
 #battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs),

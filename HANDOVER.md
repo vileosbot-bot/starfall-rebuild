@@ -1,23 +1,26 @@
-# r101 自动购买小药丸与 HUD 全面半透明化 · 交接（2026-12-12）
+> 已接手续跑 2026-12-13 03:02（request-id: `starfall-polish-r105-handover-20261213-0302`）
 
-状态：已完成本地实现、定点测试与无头 Chromium 改前/改后实拍验证，未动 Git，待总管合批与 CI 全量验收。
+# r105 技能簇极坐标弧形 · 交接汇总（DONE）
 
-## 改动文件（严格白名单）
-- `dist/hud.js`：`autoBuyNote(true)` 对齐原版文案；新增 `AUTOBUY_PILL_SEC` / `recentAutoPurchase` 并重构 `autoBuyModel`（去掉常驻攒钱大卡，仅在自动购买/升鞋发生后 3.2s 内弹出瞬时小药丸，手动模式下仅可购买时显示小按钮）；`buildSteps` 与 `hudState` 仅补充同帧玩家/事件上下文传递，返回值不变。
-- `dist/hud.css`：在 `L782` 前集中追加单一 `/* r101: ... */` 区块（未改前半段旧规则以最小化与 r99 合并冲突，且位于 `L802` 未闭合媒体查询之前），实现原版尺寸/半透明小药丸（桌面 `44px`、`pointer-events: none`；移动横屏 `36px` 贴左侧 `#shop-bag` 下方，距摇杆 `15.6px` 无遮挡）及全战斗 HUD 覆盖层统一半透明化，同时错开横屏 `#opening-tips` 与 `.toast` 纵向位置避免重叠。
-- `tests/hud-skill-state.test.mjs`：同步更新 `autoBuyModel` 两条测试。
-- `tests/hud-autobuy-ui.test.mjs`：新增 4 项单测（设置文案、真实 `World` 自动购买/满栏升鞋瞬时弹窗与消失、手动购买不误触、CSS 药丸尺寸与全 HUD 半透明契约）。
-- `shots/`：保存改前/改后 5 组对比截图（`before-*.png` / `after-*.png`）。
-- `REPORT.md`：末尾追加完整 r101 段落，含原版偏移、改动段落清单、DOM/CSS 对比表、截图路径与验证结果。
-- 未触碰 `sim.js`、`app.js`、`render3d.js`、`audio.js`、`style.css`、`index.html`，未执行任何 Git 命令。
+- 分支：`polish-r105-skill-arc` ｜ 基线：`polish-batch-20261213-0002`（保留 r101 半透明 HUD 与自动购买小药丸）
+- 状态：**DONE**（收尾复核、定点测试、`REPORT.md` 与 `HANDOVER.md` 均已落盘；未执行任何 Git 提交/推送）
 
-## 验证摘要
-- `npm run check`：通过。
-- 定点单测：`hud-autobuy-ui` 4/4、`hud-skill-state` 6/6、`shop-quick-progress` 6/6、`hud-fps-shopbar` 4/4、`hud-stats-lock` 5/5、`scoreboard-death-feed` 14/14、`tips-ripple-settings` 4/4（+1 缺 Playwright 跳过），0 失败。
-- 无头 Chromium 158（SwiftShader WebGL2）实拍覆盖 `1280×720` 与 `844×390`（触屏横屏），已逐张肉眼复核无遮挡、无文字对比度下降。
+## 白名单改动核对
+- `dist/hud.js`：`SKILL_CLUSTER_F4_ENABLED = false`、`SKILL_CLUSTER_LAYOUT`（N2/R3/N4 @1596067 锚点 `.86,.86`，内弧 Q 187° / E 138.5° / R 90° @ 1.52，外弧 F 159.5° / G 138.5° / B 117.5° @ 2.62）与 `skillClusterPositions()`。
+- `dist/index.html`：`#skill-controls` 增加 `data-layout="polar"`。
+- `dist/hud.css`：在 `/* r101:` 之后、`#battle.is-locked` 之前追加 `/* r105:` 极坐标规则，保留全部技能状态/pips 及 r101 规则。
+- `tests/hud-skill-arc.test.mjs`（新增）：GAP-161 常量/极坐标几何/CSS 契约/响应式净距 4 项单测。
+- `tests/touch.test.mjs`：圆形技能按键两两碰撞更新为圆心距判定，技能与非技能 HUD 保持矩形非重叠。
+- `REPORT.md`：追加 r105 本轮完整报告节（以 `DONE` 收尾）。
 
-## 待办 / 交接提醒
-- 总管合批时注意与 r99（`dist/hud.css` / `dist/hud.js`）合并：本路 `dist/hud.css` 为单一尾部追加块（`L782` 前），可直接保留合入。
-- 因全战斗 HUD 覆盖层已统一半透明化且移除了常驻自动购买大卡，CI `visual.test.mjs` 基线预期会产生有意漂移，需按验收策略确认/更新。
+## 截图与几何复核（4 张均存在、非空、无破损，未重拍）
+- `shots/r105-desktop-1280x720.png`（923 KB，1280×720）& `shots/r105-desktop-states-1280x720.png`（914 KB，1280×720）：双弧排布清晰，冷却/缺蓝/禁用/pips/键帽及 r101 半透明 HUD 与自动购买小药丸正常；最小键间净距 `6.12px`，距英雄卡 `212.0px`。
+- `shots/r105-mobile-844x390.png`（411 KB，844×390）& `shots/r105-mobile-states-844x390.png`（408 KB，844×390）：横屏双弧与各状态无重叠；最小键间净距 `5.06px`，距英雄卡 `74.9px`，距摇杆 `525.7px`。
+- `390×844` 竖屏几何校验：`--sk = 39px`，技能簇 `[238.4, 619.4, 384.0, 760.0]` 全键在屏内，最小键间净距 `4.48px`，距摇杆水平 `136.8px`，高于英雄卡（纵向 `~9.9px`）。
+
+## 验证结果（Node v18.19.1）
+- `npm run check`：通过（15/15 `dist/*.js` 语法检查通过）。
+- `node --test tests/hud-skill-arc.test.mjs tests/touch.test.mjs`：5 pass / 0 fail / 2 skip（`hud-skill-arc` 4/4；`touch` 1/1 逻辑通过，2 项 Playwright 浏览器用例本地跳过、留 CI）。
+- `node --test tests/hud-autobuy-ui.test.mjs`：4/4 通过（确认未回退 r101）。
 
 DONE
