@@ -1,13 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MAP } from '../dist/sim.js';
 import {
-  MINION_MARKER_COLORS, CAMP_MARKERS, markerScale, minionMarker, campMarker, campTimerText,
+  mapToMini, miniToMap,  MINION_MARKER_COLORS, CAMP_MARKERS, markerScale, minionMarker, campMarker, campTimerText,
   PING_RGB, PING_PERIOD, ALERT_DURATION, ALERT_HZ, pingModel, alertModel,
 } from '../dist/minimap.js';
 
 function approx(actual, expected) {
   assert.ok(Math.abs(actual - expected) <= 1e-9, `${actual} ≈ ${expected}`);
 }
+
+test('minimap includes three world units on each side and inverts clicks across the margin', () => {
+  const b = MAP.bound, s = b + 3;
+  for (const size of [172, 344]) {
+    const k = size / (2 * s);
+    for (const [x, y] of [[-s, s], [b, -b], [0, 0], [-13.25, 21.5], [s, -s]]) {
+      const mini = mapToMini(x, y, size);
+      approx(mini.x, (x + s) * k);
+      approx(mini.y, (y + s) * k);
+      const world = miniToMap(mini.x, mini.y, size);
+      approx(world.x, x);
+      approx(world.y, y);
+    }
+  }
+});
 
 test('marker palettes and scale', () => {
   assert.deepEqual(MINION_MARKER_COLORS, { blue: '#7fc0ff', red: '#ff8a8a' });

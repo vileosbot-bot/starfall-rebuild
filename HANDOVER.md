@@ -78,5 +78,24 @@ DONE
 4. 新增 tests/audio-spatial.test.mjs，覆盖三项公式、静音与冷却、节点连线、声像降级及无位置直通。旧测未改。
 5. npm run check 通过。
 6. node --test tests/audio-spatial.test.mjs tests/audio-music.test.mjs tests/audio-variant.test.mjs 三个文件均通过，失败 0，跳过 0。全量留 CI。未操作 Git。
+## r70 镜头与小地图 · starfall-polish-r70-camera-20261212-01
+
+1. 核对两套震动实现和小地图比例。既有浏览器测试要求 3D 地面投影达到与 2D 相同的最低位移，固定焦点后需核验该断言。
+2. GAP-357 两端先按当前 trauma² 写入 offset，再以每秒 2.4 衰减。新增同相位首帧 .12²、耗尽当帧保留和下一帧清零断言。
+3. GAP-358 读回 _updateCamera，局部 X/Y 位移仅加入 eye，lookAt 固定为 [tx, 1.2, tz]，沿用原 roll 和矩阵更新。
+4. GAP-363 坐标映射、点击反解、绘制及信号连线距离共用 bound + 3 半宽，保留丛林原世界尺寸。新增两种尺寸的中心、边界、内部点和边距往返测试。
+5. npm run check 通过。
+6. node --test tests/camera-shake.test.mjs tests/minimap-markers.test.mjs 两文件通过。继续核实浏览器用例执行情况。
+7. 同两文件逐项复核为 16 通过、0 失败、2 跳过。Chromium 启动报 sandbox_host_linux.cc shutdown Operation not permitted。
+8. GAP-358 唯一旧断言调整为 camera-shake.test.mjs 的事件投影下限。原 3D 要求死亡首帧地面位移 >0.05px、其余 >0.25px，依赖焦点随 eye 平移，与固定焦点直接冲突。改验 eye 位移等于全额平移量，保留 <20px 上限、回位和 2D 原断言。用现有 Renderer3D 原型和真实投影矩阵新增 eye 位移与焦点居中验证。
+9. 最终 npm run check 和指定 node --test tests/camera-shake.test.mjs tests/minimap-markers.test.mjs 通过。同两文件加 --test-isolation=none 逐项确认 17 通过、0 失败、2 浏览器用例因上述沙盒限制跳过。新增三项均通过。浏览器与全量留 CI，未操作 Git。
+
+DONE
+
+## r70 镜头返工 1 · starfall-polish-r70-camera-20261212-01
+
+1. 修前指定命令本机约 1.1 秒退出 0。逐项复核前五项均同步通过，第六项是 hitShakes 浏览器测试。Chromium 在本机因 sandbox_host_linux.cc shutdown EPERM 启动失败，两项浏览器测试按原 harness 跳过，未复现验收端挂起。
+2. 仅改 tests/camera-shake.test.mjs。两项浏览器测试保留事件首帧 draw 和所有断言，衰减循环按相同 dt 调用真实 _stepShake，回位测量前刷新 3D 矩阵，减少软件 WebGL 重绘。统一启动与清理，服务启动失败也会关闭浏览器，浏览器关闭报错也会清理服务。GAP-357 两端首帧全额及耗尽下一帧清零覆盖未动。
+3. npm run check 通过。timeout 60 node --test tests/camera-shake.test.mjs tests/minimap-markers.test.mjs 修后两次退出 0，耗时约 0.70 和 0.68 秒。相同两文件用 --test-isolation=none 核实 17 通过、0 失败、0 取消、2 项 Chromium 启动受限跳过。未新增跳过条件。验收端超时根因和浏览器实际耗时仍待可启动 Chromium 的 CI 核实。未动 dist 或 Git。
 
 DONE

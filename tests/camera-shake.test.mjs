@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Renderer3D, SHAKE_DECAY, stepCameraShake } from '../dist/render3d.js';
+import { M } from '../dist/glkit.js';
+import { Renderer3D, CAMERA_FOV, SHAKE_DECAY, stepCameraShake } from '../dist/render3d.js';
 import { Renderer } from '../dist/render.js';
 import { serveDist, launch, openGame, startFrozen } from './browser-harness.mjs';
 
@@ -28,6 +29,49 @@ test('camera shake math: restrained non-zero offset when enabled, decays to zero
   const off = stepCameraShake(offState, 1 / 60, 1);
   assert.deepEqual(off, { x: 0, y: 0, roll: 0 });
   assert.equal(offState.trauma, 0);
+});
+
+test('both renderers use full trauma squared before decay and clear on the next frame', () => {
+  const dt = 1 / 60;
+  for (const Ctor of [Renderer3D, Renderer]) {
+    const r = Object.create(Ctor.prototype);
+    Object.assign(r, { width: 960, height: 540, distance: 26 });
+    // Sample the same wave phase at unit strength without advancing time.
+    r.cameraShake = { enabled: true, trauma: 1, time: dt };
+    const full = r._stepShake(0);
+    r.cameraShake = { enabled: true, trauma: .12, time: 0 };
+    const first = r._stepShake(dt);
+    for (const key of ['x', 'y', 'roll']) {
+      assert.ok(Math.abs(first[key] - full[key] * .12 ** 2) < 1e-12, Ctor.name + ' ' + key);
+    }
+    assert.ok(Math.abs(r.cameraShake.trauma - .08) < 1e-12);
+    r._stepShake(.05);
+    assert.equal(r.cameraShake.trauma, 0);
+    assert.ok(Math.abs(r.getCameraShakeOffset().x) > 0);
+    r._stepShake(dt);
+    assert.deepEqual(r.getCameraShakeOffset(), { x: 0, y: 0, roll: 0 });
+  }
+});
+
+test('3D shake moves the eye while the lookAt target stays centered', () => {
+  const r = Object.create(Renderer3D.prototype);
+  r.width = 960;
+  r.height = 540;
+  r.distance = 26;
+  r.camera = { x: 12, y: -8 };
+  r.proj = M.perspective(CAMERA_FOV, r.width / r.height, 1, 160);
+  r.view = new Float32Array(16);
+  r.vp = new Float32Array(16);
+  r.ivp = new Float32Array(16);
+  r.cameraShake = { enabled: true, trauma: .12, time: 0 };
+  r._updateCamera();
+  const before = r.eye;
+  const offset = r._stepShake(1 / 60);
+  r._updateCamera();
+  const shift = Math.hypot(...r.eye.map((v, i) => v - before[i]));
+  assert.ok(shift > 0 && Math.abs(shift - Math.hypot(offset.x, offset.y)) < 1e-12);
+  const target = r.project(r.camera.x, 1.2, r.camera.y);
+  assert.ok(Math.hypot(target.x - r.width / 2, target.y - r.height / 2) < 1e-3);
 });
 
 test('Renderer3D and Canvas2D Renderer share setCameraShake / shake / distance attenuation contract', () => {
@@ -81,10 +125,22 @@ test('app.js settings contract includes cameraShake default, ordering after show
   assert.match(app, /list\.splice\(0\)/, 'drains world.hitShakes via splice(0)');
 });
 
-test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, and cameraShake gating (3D + 2D)', async t => {
-  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
-  const server = await serveDist();
-  try {
+function browserTest(name, run) {
+  test(name, async t => {
+    const { browser, skip } = await launch();
+    if (skip) return t.skip(skip);
+    let server;
+    try {
+      server = await serveDist();
+      await run(t, browser, server);
+    } finally {
+      try { await browser.close(); } finally { await server?.close(); }
+    }
+  });
+}
+
+browserTest('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, and cameraShake gating (3D + 2D)',
+  async (t, browser, server) => {
     for (const mode of [{ name: 'webgl2', query: '' }, { name: 'canvas2d', query: '?renderer=2d' }]) {
       const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
       const page = await context.newPage(), errors = [];
@@ -116,7 +172,8 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
           let framesToZero = 0;
           if (trauma > 0) {
             for (let i = 0; i < 30; i++) {
-              r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+              // The first draw exercises integration. Only the shake clock changes during decay.
+              r._stepShake(1 / 60);
               framesToZero++;
               const o = r.getCameraShakeOffset();
               if (o.x === 0 && o.y === 0 && o.roll === 0) break;
@@ -226,7 +283,8 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
         s.hud();
         r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
         const freshOff = r.getCameraShakeOffset();
-        for (let i = 0; i < 20; i++) r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+        for (let i = 0; i < 19; i++) r._stepShake(1 / 60);
+        r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
         return { staleOff, freshMag: Math.hypot(freshOff.x, freshOff.y), finalOff: r.getCameraShakeOffset() };
       });
       assert.deepEqual(reOn.staleOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/re-enable: no stale hitShake fires`);
@@ -237,14 +295,11 @@ test('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, an
       assert.deepEqual(errors, [], `${mode.name}: no page errors`);
       await context.close();
     }
-  } finally { await browser.close(); await server.close(); }
-});
+  });
 
-test('camera shake e2e: default on, live toggle, reset defaults, event offsets & decay (3D + 2D) and 4 viewports layout', async t => {
-  const { browser, skip } = await launch(); if (skip) { t.skip(skip); return; }
-  const server = await serveDist();
-  const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
-  try {
+browserTest('camera shake e2e: default on, live toggle, reset defaults, event offsets & decay (3D + 2D) and 4 viewports layout',
+  async (t, browser, server) => {
+    const disjoint = (a, b) => a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
     // ---- 1. Real-time toggle, reset defaults, and event-driven camera offset on WebGL2 (3D) & Canvas2D ----
     for (const mode of [{ name: 'webgl2', query: '' }, { name: 'canvas2d', query: '?renderer=2d' }]) {
       const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
@@ -339,27 +394,31 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
           r.resetCamera(p);
           r.panTo(p.x, p.y);
           const camBefore = { x: r.camera.x, y: r.camera.y };
+          const eyeBefore = r.eye && [...r.eye];
           const projBefore = r.worldToScreen(p.x, p.y);
           triggerFn();
           s.hud();
           if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
           r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
           const firstOff = r.getCameraShakeOffset();
+          const eyeShift = eyeBefore && Math.hypot(...r.eye.map((v, i) => v - eyeBefore[i]));
           const projDuring = r.worldToScreen(p.x, p.y);
           const projShiftPx = Math.hypot(projDuring.x - projBefore.x, projDuring.y - projBefore.y);
           const camDuring = { x: r.camera.x, y: r.camera.y };
           let framesToZero = 0;
           for (let i = 0; i < 45; i++) {
-            r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
+            r._stepShake(1 / 60);
             framesToZero++;
             const o = r.getCameraShakeOffset();
             if (o.x === 0 && o.y === 0 && o.roll === 0) break;
           }
           const finalOff = r.getCameraShakeOffset();
+          // Refresh the 3D view at the sampled offset before measuring projection recovery.
+          r._updateCamera?.();
           const projAfter = r.worldToScreen(p.x, p.y);
           return {
             firstMag: Math.hypot(firstOff.x, firstOff.y),
-            projShiftPx,
+            projShiftPx, eyeShift,
             framesToZero,
             decaySec: (framesToZero + 1) / 60,
             finalOff,
@@ -388,7 +447,11 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
       for (const [evName, res] of Object.entries(onRun)) {
         const minMag = evName === 'deathRes' ? 0.002 : 0.005, minShift = evName === 'deathRes' ? 0.05 : 0.25;
         assert.ok(res.firstMag > minMag, `${mode.name}/${evName}: non-zero camera shake offset (${res.firstMag})`);
-        assert.ok(res.projShiftPx > minShift && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
+        // With a fixed lookAt target, ground points near it can move by subpixel amounts.
+        if (mode.name === 'webgl2') {
+          assert.ok(Math.abs(res.eyeShift - res.firstMag) < 1e-9, `${evName}: eye receives the full shake`);
+          assert.ok(res.projShiftPx < 20, `${evName}: restrained ground projection shift`);
+        } else assert.ok(res.projShiftPx > minShift && res.projShiftPx < 20, `${mode.name}/${evName}: visible restrained screen shift (${res.projShiftPx.toFixed(2)}px)`);
         const minDecay = evName === 'deathRes' ? .03 : .10;
         assert.ok(res.decaySec >= minDecay && res.decaySec <= .35, `${mode.name}/${evName}: decays cleanly within ~${minDecay.toFixed(2)}-0.35s (${res.decaySec.toFixed(3)}s)`);
         assert.deepEqual(res.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/${evName}: decays back to exact zero`);
@@ -488,5 +551,4 @@ test('camera shake e2e: default on, live toggle, reset defaults, event offsets &
       assert.deepEqual(errors, [], `${tag}: no page errors`);
       await context.close();
     }
-  } finally { await browser.close(); await server.close(); }
-});
+  });
