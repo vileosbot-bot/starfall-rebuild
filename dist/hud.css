@@ -102,6 +102,7 @@
   background:conic-gradient(#ffdf78 calc(var(--p,0) * 1turn),#142036bb 0);
   mask:radial-gradient(closest-side,transparent calc(100% - 3px),black calc(100% - 2px));
 }
+.shopbar:focus-visible{outline:2px solid #fffbe2;outline-offset:6px}
 .shopbar.is-open{border-color:#fffbe2;box-shadow:0 0 14px #ffdb70,inset 0 0 10px #fff8cb}
 
 .mini-follow{width:clamp(30px,5vmin,38px);aspect-ratio:1;border-radius:50%;border:1px solid rgba(226,182,78,.58);background:rgba(11,20,40,.58);color:#f1cf7a;font-size:16px}
@@ -218,7 +219,7 @@
 .hc-portrait>span{position:absolute;inset:0;border-radius:7px;overflow:hidden}.hc-portrait img{width:100%;height:140%;object-fit:cover}
 .hc-portrait>b{position:absolute;right:-5px;bottom:-5px;min-width:17px;height:17px;padding:0 3px;display:grid;place-items:center;border-radius:9px;background:rgba(11,20,40,.82);border:1px solid #e2b64e;color:#ffe9a6;font-size:10.5px}
 .hc-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2.5px}
-.hc-stats{display:flex;align-items:baseline;gap:6px;font-size:10px;color:#b2c4e0;white-space:nowrap;overflow:hidden;text-shadow:0 1px 2px rgba(0,0,0,.85)}
+.hc-stats{cursor:help;display:flex;align-items:baseline;gap:6px;font-size:10px;color:#b2c4e0;white-space:nowrap;overflow:hidden;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .hc-stats strong{font-size:12.5px;color:#f5e4b4;letter-spacing:.05em}.hc-stats b{color:#fff;font-weight:700}
 .hc-bar{position:relative;height:14px;border-radius:4px;background:rgba(4,7,13,.6);border:1px solid rgba(0,0,0,.45);overflow:hidden}
 .hc-bar i{position:absolute;inset:0 auto 0 0;display:block}
@@ -716,6 +717,7 @@
 @keyframes move-ring{from{transform:scale(.2);opacity:1}to{transform:scale(1);opacity:0}}
 
 /* 战况面板 */
+.overlay:has(.scoreboard-modal){padding:min(2vw,4dvh,20px)}
 .sb-head{display:flex;align-items:center;justify-content:space-between;padding:4px 10px 8px;color:#f6df9c;font-variant-numeric:tabular-nums}
 .sb-hint{color:#aabcd0}
 .sb-short,.sb-rolei{display:none}
@@ -737,7 +739,7 @@
   .modal .score-slot{width:19px;height:19px}
 }
 @media(orientation:landscape) and (max-height:470px){
-  .scoreboard-modal .modal-header{height:36px}
+  .scoreboard-modal .modal-header{height:36px;padding:0 18px}
   .scoreboard-modal .modal-header h2{font-size:17px}
   .sb-head{padding:1px 6px;font-size:12px}
   .modal .team-heading{min-height:20px;font-size:12px}
@@ -784,6 +786,8 @@
 #battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs),
 #battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs) *{pointer-events:none!important}
 
+/* Also prevent keyboard activation where CSS inertness is supported. */
+#battle.is-locked :is(#battlefield,#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs){interactivity:inert}
 #battle.is-locked #pause-button{pointer-events:auto}
 #battle.is-over #announce-banner-wrap{z-index:8}
 #battle.is-over #announce-banner{pointer-events:auto}

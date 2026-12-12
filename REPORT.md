@@ -760,3 +760,14 @@ DONE
 - visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
 
 DONE
+
+## r99 HUD · starfall-polish-r99-hud-20261212-01
+
+1. 基线按简报 origin/main ef34a72。初次读取简报时一并执行了只读 git status --short，无输出。此后不再调用 Git。已读 dist/hud.js、hud.css、index.html，核对 app.js 接线。四项已有实现，本目录未找到独立差距台账，采用本报告 r75 及其返工、r76、r77 的对应 GAP 记录和定点测试作本地依据。发现后加的 #hud-autobuy 未随商店入口淡出。
+2. 更正第 1 步初判，dist/style.css 已单独覆盖 #hud-autobuy 的 0.5 秒淡出，未重复定义。GAP-366 沿用 r75 的 15 行 title，增加帮助光标，数值来源为 sim.js _recalculate 和 _damage（冷却上限 .4、暴击伤害基础 2、普攻吸血）。GAP-367 保留 r75 返工后的锁定范围和暂停入口，增加 interactivity:inert 防止支持该属性的浏览器键盘激活战斗控件，原指针规则保留。GAP-368 按 r76 的 96vw / 92dvh 面板边界限制遮罩内距，≤470px 横屏 36px 标题清除垂直内距以容纳 35px 关闭按钮。GAP-371 保留 r77 的 1.4s 动画、进度与弹窗状态，增加弹窗关联和环外焦点轮廓。光标、焦点及内距修正为本地适配，非原版提取。
+3. 新增 tests/hud-system-r99.test.mjs，使用真实 World、app.js 局部函数和 DOM 替身核对属性、锁定切换、十人战况及换鞋 560 金币时自动与手动反馈，覆盖两份样式表的终局规则。
+4. npm run check 通过。r99 首跑 3/4，坦克仅有基础鞋时下一件是 guardian_plate（1900），测试误设为升级鞋。按 sim.js 第 189–197 行推荐顺序补齐夹具，新增 boots_guard 与 560 实付断言。
+5. 最终 npm run check 通过。逐个 node --test 通过 hud-system-r99 4/4、hud-stats-lock 5/5、scoreboard-death-feed 14/14、hud-fps-shopbar 4/4、hud-skill-state 6/6，共 33/33，无跳过。未跑全量或 visual，实机布局和浏览器键盘行为未验证。未在目录内找到可独立核验的原版，starfall-3d-single.html 未检出相关类名和提示文案。
+汇总：GAP-366、367、368、371 保留既有实现及参数，补充悬停提示光标、锁定时键盘限制、战况内距和商店焦点及弹窗关联。仅写入 dist/hud.css、dist/index.html、tests/hud-system-r99.test.mjs、REPORT.md、HANDOVER.md。未修改受保护文件，未提交推送。
+
+DONE
