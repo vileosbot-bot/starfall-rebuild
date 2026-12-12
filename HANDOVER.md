@@ -215,3 +215,9 @@ DONE
 4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
 
 DONE
+
+## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
+
+已复现并修复地表 uniform 旧断言遗漏 GAP-375 云影参数 uCloudShadow 的问题。原有契约保留，渲染实现未改。npm run check 通过，map-terrain 6/6、env-fx 19/19 通过，均无跳过。详情见 REPORT.md 末尾。未操作 Git，待提交后由 CI 全量验证。
+
+DONE

@@ -38,6 +38,7 @@ test('map terrain: ground shader keeps the existing uniform contract', () => {
     'uniform float uTime, uExtent;',
     'uniform int uDetail;',
     'uniform vec3 uEye;',
+    'uniform float uCloudShadow;',
   ]);
 });
 

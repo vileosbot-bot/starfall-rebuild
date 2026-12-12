@@ -611,3 +611,12 @@ DONE
 4. tests/env-fx.test.mjs 新增 4 项，旧断言未改。npm run check 通过，node --test tests/env-fx.test.mjs 19/19 通过，0 失败、0 跳过。全量留 CI。本地未做 WebGL 实机编译或截图验证，植被姿态、地面明暗与地图边缘云海可能引起视觉基线漂移，未重拍基线。未操作 Git。
 
 DONE
+
+## r79 环境返工 · PR #109 · starfall-polish-r79-env-20261212-02
+
+- 单跑 node --test tests/map-terrain.test.mjs 复现 5/6 通过。唯一失败来自地表 uniform 声明列表的严格相等断言，实际列表多出 `uniform float uCloudShadow;`。
+- GAP-375 地面云影按预期扩展了契约。dist/glkit.js 的 GROUND_FS 保留原有声明，使用 uCloudShadow 调节云影。dist/render3d.js 保留原有绑定，注册新增 uniform 并在绘制前通过 gl.uniform1f 传入高、中档 0.16 或低档 0。
+- 仅在 tests/map-terrain.test.mjs 的 assert.deepEqual 预期列表末尾补入该声明。保留完整列表校验及 uFoam、uFlow 禁用断言，未改渲染实现。
+- npm run check 通过。node --test tests/map-terrain.test.mjs 6/6 通过，node --test tests/env-fx.test.mjs 19/19 通过，均无跳过。全量留 CI，未操作 Git。
+
+DONE
