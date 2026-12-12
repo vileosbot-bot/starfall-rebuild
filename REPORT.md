@@ -923,3 +923,45 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r117 选人/结算/设置样式精细化（2026-12-13）
+
+- 请求：`starfall-polish-r117-select-style-20261213` ｜ 基线：`polish-batch-20261213-0002`
+- 白名单核对：仅改动 `dist/style.css`、`tests/select-result-settings-style.test.mjs`、`tests/visual.test.mjs`、`HANDOVER.md`、`REPORT.md` 及对比截图 `docs/shots/r117-{before,after}-{select,result,settings}-{844x390,390x844}.png`；**未改动 `dist/hud.css`、`dist/index.html` 与任何 JS 文件，未执行任何 Git 操作**。
+- 原版参考说明：本机沙盒内不存在 `orig-ref/` 原版单文件参考，无法逐字节比对原版样式偏移；本轮依据简报要求（卫勒反馈 UI 毛病类：横竖屏对齐、遮挡、字号层级、按钮热区≥44px、半透明毛玻璃与 HUD 统一、长文案不溢出）、`AUDIT.md`/`VISUAL-REPORT.md` 台账，以及现仓 `dist/hud.css`（L333 `.scoreboard-modal` 毛玻璃与 r101 L862–916 半透明暗海军蓝+金边 HUD 视觉体系）和 `dist/app.js` 实渲染 DOM 结构进行精细化对齐。
+
+### 关键发现与根因
+1. **横屏结算界面严重错位与按钮落屏外**：排查 `dist/hud.css` L988 发现 `@media(orientation:portrait){` 缺少闭合右花括号，致使 L992–1045 的 GAP-294 结算样式全部被包裹进竖屏媒体查询，在横屏（844×390、960×540、1280×720）完全失效：`.result-hero` 退化为 146px 块级占位、`.result-stats` 退化为 4 列导致 3 项统计偏左、`.result-table` 缺色条与表头固定、`.modal-footer` 被推至 `y=648px` 落在 390px 屏外不可见。受限于白名单不改 `hud.css`，在 `dist/style.css` 末尾以高特异度选择器 `#overlay #modal.result-modal` 完整补齐横竖屏结算样式。
+2. **多处交互按钮/控件热区低于 44px**：改前实测 844×390/390×844 下选人页 `#back-home`/设置齿轮为 31–34px、舞台箭头宽 40px、技能按钮 36.7px、难度切换按钮高 36px；设置页 `.modal-close` 35×35px、`#tutorial-replay` 44×30px、`#setting-quality` 高 40px、底栏三按钮高 36–38px、复选框 21×21px。
+3. **遮挡、对齐与长文案风险**：改前 844×390 选人卡垂直裁切 2px（`sh=63/ch=61`）、`.skill-meta` 短语中段折行（`冷却 6.5~5` / `秒`）、舞台箭头未垂直居中；390×844 选人双层滚动条；`style.css` L17 `.overlay{backdrop-filter:none}` 关闭了遮罩与弹窗毛玻璃，与半透明 HUD 视觉割裂。
+
+### 实现摘要（`dist/style.css` 末尾单一 `/* r117: ... */` 区块）
+- 保留 `dist/style.css` L1–45 原样不动，新增高特异度 `#overlay` / `#selection` / `#overlay #modal.settings-modal` / `#overlay #modal.result-modal` 规则（自然覆盖其后加载的 `dist/hud.css` 类选择器，零 `!important`）。
+- **半透明毛玻璃与 HUD 统一**：定义 `--r117-glass`（暗海军蓝半透明渐变 `rgba(12,22,42,.80)` → `rgba(6,11,24,.88)`）、`--r117-blur: blur(14px) saturate(1.16)`、`--r117-gold-line: rgba(226,182,78,.48)` 与内高光阴影，统一覆盖 `#overlay`、选人面板/英雄卡/难度条/舞台箭头、设置弹窗与结算弹窗。
+- **选人界面 (`#selection`)**：头部返回/设置按钮 44×44px；舞台箭头 44×52–56px 垂直居中；右侧技能按钮 4×44×44px（竖屏 46px）+ 2 迷你图标单行排布；难度按钮 44px 高单行且不裁切；844×390 左栏卡片零裁切（`sh=59/ch=59`）；390×844 单滚动容器并固定 `roster` 行高 84px 杜绝与 `stage-plate` 重叠；`.skill-meta` 折行保护且每项 `white-space:nowrap`；描述/数值/卡片名加 `overflow-wrap:anywhere` / `text-overflow:ellipsis`。
+- **结算界面 (`#overlay #modal.result-modal`)**：横竖屏统一 flex 列容器 + 独立滚动体 + 底部常驻双按钮（横屏 44px / 竖屏 46px，始终在屏内可见）；横屏（>680px，含 844×390）采用紧凑横排胜利头 + 居中 3 列蓝红统计 + 全宽 7 列数据表（粘性表头、蓝红侧条与高亮己方行、金/青/紫伤害进度条），一屏可同览 6+ 英雄与双按钮；竖屏（390×844）采用 6 列卡片网格，长英雄名省略号防溢出。
+- **设置界面 (`#overlay #modal.settings-modal`)**：关闭按钮 44×44px 居中；`对局已暂停` 改为紧凑金边胶囊；滑块 44px 触控高、复选框改造成 48×44px 触控热区的金蓝滑动开关（伪元素 `box-sizing:border-box` 保证 `setting-row` 零横向溢出）、下拉框与 `重看` 按钮及底栏 `恢复默认`/`返回标题`/`继续对战` 全部 ≥44px 且在 390px 竖屏单行齐平无重叠。
+
+### 对比截图落盘（`docs/shots/`，Firefox 162 Headless BiDi 实寸 1:1 实拍并逐张核验）
+- 选人横屏 844×390：`docs/shots/r117-before-select-844x390.png` → `docs/shots/r117-after-select-844x390.png`
+- 选人竖屏 390×844：`docs/shots/r117-before-select-390x844.png` → `docs/shots/r117-after-select-390x844.png`
+- 结算横屏 844×390：`docs/shots/r117-before-result-844x390.png` → `docs/shots/r117-after-result-844x390.png`
+- 结算竖屏 390×844：`docs/shots/r117-before-result-390x844.png` → `docs/shots/r117-after-result-390x844.png`
+- 设置横屏 844×390：`docs/shots/r117-before-settings-844x390.png` → `docs/shots/r117-after-settings-844x390.png`
+- 设置竖屏 390×844：`docs/shots/r117-before-settings-390x844.png` → `docs/shots/r117-after-settings-390x844.png`
+
+### 本地验证与测试
+- `npm run check`：通过（15/15 `dist/*.js`）。
+- `node --check tests/visual.test.mjs`：通过（同步 L237 难度按钮高度断言 `b.h <= 42` → `b.h >= 44 && b.h <= 48` 以匹配 ≥44px 热区要求）。
+- 定点单文件测试（Node v18.19.1，未跑全量/visual/character 全套）：
+  - `tests/select-result-settings-style.test.mjs`（新增）：4 pass / 0 fail / 1 skip（本地缺 Playwright，CI 自动执行浏览器项）。
+  - `tests/result.test.mjs`：5/5 pass。
+  - `tests/tips-ripple-settings.test.mjs`：4 pass / 0 fail / 1 skip。
+  - `tests/hud-system-r99.test.mjs`：4/4 pass。
+  - `tests/hud-autobuy-ui.test.mjs`：4/4 pass。
+  - `tests/passive-detail.test.mjs`：0 pass / 0 fail / 1 skip。
+  - 合计 21 项通过，0 失败，3 项 Playwright 浏览器项本地跳过留 CI。
+- Firefox 162 Headless BiDi 实测（844×390、390×844、960×540）：三屏全部交互按钮/控件热区均 ≥44px（0 项低于 44px）、`setting-row` 横向溢出 0 行、选人卡零裁切、横竖屏结算底栏均位于弹窗内可见；超长中英文无空格文案压力测试三屏两分辨率横向溢出均为 `0px`。
+- CI 验收提示：因选人页已应用统一半透明毛玻璃及 44px 按钮热区，CI `visual.test.mjs` 中 `tests/visual-baseline/select.png` 存在有意视觉漂移，需按视觉验收策略确认/更新基线。
+
+DONE
