@@ -851,3 +851,15 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r106 合批 visual 镜头断言返工 · 2026-12-13
+
+request-id: starfall-polish-r106-camera-assert-20261213
+
+- CI 49007962378 的 visual-ui / visual-scenes 共用出生点断言。按 camera-align 构造 Renderer3D，960×540、fighter、normal、seed 1122，推进 60 × 1/30 秒后 resetCamera。玩家 (-54,54)，bound 57.5，中心像素反投影地面 (-54.00004,51.13005)，符合 y − 2.87，跟随路径未钳制。英雄高度 67.06471 px。
+- worldToScreen 使用出生台高度 0.28，实测 a = (479.9999915,335.2797166)，相对中心偏移 (-0.0000085,+65.2797166) px。46° 仰角下视深为 27.5 + 1.2/sin46° − 2.87 cos46° − 0.28 sin46° ≈ 26.973。焦距 270/tan16°，像素比例 34.909 px/单位，向下偏移为 (2.87 sin46° − 0.28 cos46°) × 34.909 ≈ 65.28 px。旧绝对值上限 540 × 12% = 64.8 px，属测试过时，渲染实现符合设计。
+- tests/visual.test.mjs 保留横向偏移绝对值 <3 px（横移 0.1 单位即约 3.49 px），纵向按 540p 向下 65.28 ± 2 px 双侧限制，沿用相邻英雄高度的参考像素容差。补充推导和分轴失败信息。
+- npm run check 退出 0，node --test tests/camera-align.test.mjs 通过 7/7。Node 定点探针抽取新断言验证，正常出生点通过，lead 归零（−6.32 px）、反向（−68.70 px）及相机沿任一轴偏移 ±0.1 单位均触发断言。
+- 仅改 tests/visual.test.mjs、HANDOVER.md、REPORT.md。未操作 Git，未运行 visual 或全量测试。浏览器两片待 CI 验证。
+
+DONE

@@ -70,7 +70,15 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     // Allow ±2 reference pixels (~3%) for small framing shifts while guarding zoom both ways.
     assert.ok(cam.hero >= 65 / 540 && cam.hero <= 69 / 540,
       `hero height should be 65–69 px at 540p (${cam.hero * 540} px)`);
-    assert.ok(Math.abs(cam.a.x - cam.w / 2) < 3 && Math.abs(cam.a.y - cam.h / 2) < cam.h * .12, 'camera follows the hero');
+    // No lateral lead or spawn clamp. At depth 26.973, (270 / tan 16°) / 26.973
+    // gives 34.91 px/unit, so the existing 3 px limit catches even 0.1 unit of drift.
+    const dx = cam.a.x - cam.w / 2, dy540 = (cam.a.y - cam.h / 2) * 540 / cam.h;
+    assert.ok(Math.abs(dx) < 3, `camera follows the hero horizontally (dx = ${dx} px)`);
+    // Lead -2.87 puts the hero south of center, on a 0.28-high spawn dais.
+    // (2.87 sin 46° - 0.28 cos 46°) × 34.91 = 65.28 px down. Allow the same
+    // ±2 px as for hero height above. Zero and reversed lead give -6.32 and -68.70 px.
+    assert.ok(Math.abs(dy540 - 65.28) <= 2,
+      `hero should be 65.28 ± 2 px below center at 540p (dy = ${dy540} px)`);
     // A flat/orthographic view would give a far-to-near ratio of 1.0.
     assert.ok(cam.unitFar < cam.unitNear * .90, `ground converges with distance (${cam.unitNear.toFixed(1)} -> ${cam.unitFar.toFixed(1)} px per unit)`);
     assert.ok(cam.up > 0 && cam.up < cam.unitNear, 'north is up-screen and foreshortened by the tilt');
