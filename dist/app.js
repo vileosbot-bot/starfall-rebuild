@@ -59,7 +59,7 @@ let guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
-let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, panStart=0, frozen=false;
+let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, panPointer=null, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -301,7 +301,6 @@ function issueAt(x,y,button='left',touch=false){
   if(target){command({type:'attack',targetId:target.id});advanceTutorial('attack');}
   else if(button==='right'||touch){
     if(command({type:'move',...pointer},{quiet:true}).ok)showMoveRipple(pointer);
-    renderer.follow();
   }
 }
 function moveVector(){
@@ -338,15 +337,30 @@ bindPress($('#attack-button'),{down:()=>{audio.unlock();basicAttack();autoAttack
 bindPress($('#flash'),{down:()=>{audio.unlock();useFlash();},key:useFlash});
 bindPress($('#heal'),{down:()=>{audio.unlock();command({type:'heal'});},key:()=>command({type:'heal'})});
 bindPress($('#recall'),{down:()=>{audio.unlock();command({type:'recall'});},key:()=>command({type:'recall'})});
-$('#camera-follow').addEventListener('click',()=>{renderer?.follow();canvas.focus({preventScroll:true});});
-joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y){lastPointerType='touch';renderer?.follow();}}});
-function panMinimap(e){if(!world||!renderer)return;const rect=$('#minimap').getBoundingClientRect(),m=miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);renderer.panTo(m.x,m.y);}
-// Hold: look at that spot until release. Quick tap: jump there and linger (the renderer returns to the hero
-// after ~3.5 s, or at once when the hero is moved).
-function endPan(e){if(e.pointerId!==panPointer)return;panPointer=null;if(performance.now()-panStart>260)renderer?.follow();}
-$('#minimap').addEventListener('pointerdown',e=>{if(panPointer!==null)return;e.preventDefault();panPointer=e.pointerId;panStart=performance.now();try{e.currentTarget.setPointerCapture(e.pointerId);}catch{}panMinimap(e);});
-$('#minimap').addEventListener('pointermove',e=>{if(e.pointerId===panPointer)panMinimap(e);});
-$('#minimap').addEventListener('pointerup',endPan);$('#minimap').addEventListener('pointercancel',endPan);
+function followHero(){
+  panPointer=null;
+  renderer?.follow();
+}
+$('#camera-follow').addEventListener('click',()=>{followHero();canvas.focus({preventScroll:true});});
+joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
+function panMinimap(e){
+  if(!world||!renderer)return;
+  const rect=e.currentTarget.getBoundingClientRect(),m=miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);
+  renderer.panTo(m.x,m.y);
+  // panTo starts a 3.5 s countdown. A stationary pointer must hold the view until release.
+  renderer.manualTime=Infinity;
+}
+const minimap=$('#minimap');
+minimap.addEventListener('pointerdown',e=>{
+  if(panPointer!==null)return;
+  e.preventDefault();
+  panPointer=e.pointerId;
+  try{minimap.setPointerCapture(e.pointerId);}catch{}
+  panMinimap(e);
+});
+minimap.addEventListener('pointermove',e=>{if(e.pointerId===panPointer)panMinimap(e);});
+function endPan(e){if(e.pointerId===panPointer)followHero();}
+for(const type of ['pointerup','pointercancel','lostpointercapture'])minimap.addEventListener(type,endPan);
 
 function setKillBannerVisible(visible){
   $('#kill-banner').hidden=!visible;
@@ -1119,7 +1133,7 @@ window.addEventListener('keydown',e=>{
     if(['arrowleft','arrowright','arrowup','arrowdown'].includes(key))cycleHero(['arrowleft','arrowup'].includes(key)?-1:1);return;
   }
   if(screen!=='battle'||!world||world.winner)return;
-  if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key)){pressed.add(key);renderer.follow();}
+  if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key))pressed.add(key);
   else if(key===' '){basicAttack();pressed.add(' ');}
   else if(['q','e','r'].includes(key))useSkill(['q','e','r'].indexOf(key));
   else if(key==='b')command({type:'recall'});
@@ -1127,7 +1141,7 @@ window.addEventListener('keydown',e=>{
   else if(key==='g')command({type:'heal'});
   else if(key==='p')openShop();
   else if(key==='tab'){openScoreboard();heldScoreboard=true;}
-  else if(key==='c')renderer.follow();
+  else if(key==='c')followHero();
 });
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
