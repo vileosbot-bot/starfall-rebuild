@@ -65,9 +65,13 @@ test('marksman rolls defensively against a nearby melee threat, not a ranged one
 test('marksman can roll toward a weak enemy outside basic attack range', () => {
   const s = scene('marksman', 10, 'tank');
   s.target.hp = s.target.maxHp * .2;
+  // S1 and ult take priority over an offensive roll. Both must stay on cooldown.
+  s.h.cooldowns[0] = 1;
+  s.h.cooldowns[2] = 1;
   assert.equal(fight(s, 1.2), true);
   assert.ok(s.h.cooldowns[1] > 0);
-  assert.equal(s.h.cooldowns[0], 0);
+  assert.equal(s.h.cooldowns[0], 1);
+  assert.equal(s.h.cooldowns[2], 1);
 });
 
 test('fighter waits for the ember attack instead of casting a skill', () => {
