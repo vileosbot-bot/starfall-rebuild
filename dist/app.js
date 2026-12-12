@@ -130,7 +130,7 @@ function syncBattleState(){
   battle.classList.toggle('is-over',isOver);
   battle.classList.toggle('is-locked',locked);
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
   if(pauseForModal){world.paused=true;syncBattleState();}
@@ -222,6 +222,7 @@ async function startMatch(options={}){
   await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
   try{
     if(options.heroId)selectedHero=options.heroId;
+    audio.syncAreaSounds(null);
     world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
     world.command({type:'autoBuy',enabled:settings.autoBuy});
     renderer??=makeRenderer();
@@ -1277,7 +1278,7 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
-document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();if(document.hidden)audio.voice?.stop();});
+document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();if(document.hidden){audio.voice?.stop();audio.syncAreaSounds(null);}});
 
 const starCanvas=$('#stars'),starContext=starCanvas.getContext('2d');let stars=[],meteors=[],starWidth=0,starHeight=0;
 function setupStars(){starWidth=window.innerWidth;starHeight=window.innerHeight;const dpr=Math.min(devicePixelRatio||1,1.5);starCanvas.width=starWidth*dpr;starCanvas.height=starHeight*dpr;starContext.setTransform(dpr,0,0,dpr,0,0);let s=4181;const rand=()=>{s=(Math.imul(1664525,s)+1013904223)>>>0;return s/4294967296;};stars=Array.from({length:Math.min(390,Math.round(starWidth*starHeight/3400))},()=>({x:rand()*starWidth,y:rand()*starHeight,r:rand()<.06?1.5:rand()*.9+.2,a:rand(),phase:rand()*6.28}));meteors=[{x:.13,y:.65,len:.27,speed:.02,phase:0},{x:.88,y:.72,len:.18,speed:.012,phase:.4}];}
@@ -1345,6 +1346,7 @@ function frame(now){
     hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
+  audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
   audio.update();requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

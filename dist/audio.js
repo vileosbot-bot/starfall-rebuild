@@ -264,6 +264,24 @@ function spatialInput(ctx,target,{gain,pan,lp}) {
   return input;
 }
 
+// Sustained layers stay below the existing casts and impact cues.
+const AREA_SOUNDS = {
+  area_tank_ult: { type:'sine', hz:55, cutoff:480, tone:.09, noise:.10 },
+  area_fighter_ult: { type:'triangle', hz:98, cutoff:1350, tone:.055, noise:.19 },
+  area_mage_ult: { type:'sine', hz:261.63, cutoff:2750, tone:.052, noise:.13 },
+  area_marksman_ult: { type:'triangle', hz:165, cutoff:4300, tone:.026, noise:.16 },
+  area_mage_s2: { type:'sine', hz:392, cutoff:1050, tone:.060, noise:.07 },
+  area_physical: { type:'triangle', hz:82.41, cutoff:900, tone:.06, noise:.11 },
+  area_magic: { type:'sine', hz:220, cutoff:1900, tone:.065, noise:.09 },
+  area_default: { type:'sine', hz:110, cutoff:700, tone:.04, noise:.08 }
+};
+const ZONE_SOUNDS = new Map([
+  ['tank','area_tank_ult'], ['spin','area_fighter_ult'],
+  ['mage','area_mage_ult'], ['arrows','area_marksman_ult']
+]);
+const AREA_ATTACK_SEC = .06;
+const AREA_RELEASE_SEC = .25;
+
 // Local phrase drawn from the mage's existing plucks.
 export const STRUM_NOTES=Object.freeze([587.33,659.25,880,1174.66,880,659.25]);
 export function strumNote(v) { return STRUM_NOTES[v%STRUM_NOTES.length]; }
@@ -303,6 +321,7 @@ export class GameAudio {
     this.strums=new WeakMap();
     this.basicEffects=new WeakSet();
     this.basicFlights=new Set();
+    this.areaVoices=new Map();
     this.postGain=null;
     this.trimGain=null;
     this.waveshaper=null;
@@ -547,6 +566,112 @@ export class GameAudio {
       source.disconnect(); filter.disconnect(); gain.disconnect();
     };
     source.start(t); source.stop(t+duration+.015);
+  }
+  areaStart(id,key,mix={gain:1,pan:0}) {
+    const ctx=this.ctx;
+    if(id==null||this.areaVoices.has(id)||!this.sfxGain||ctx?.state!=='running'
+      ||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!(mix.gain>.004)
+      ||!Object.hasOwn(AREA_SOUNDS,key)) return false;
+    const {type,hz,cutoff,tone,noise}=AREA_SOUNDS[key];
+    const started=ctx.currentTime;
+    const oscillator=ctx.createOscillator(), envelope=ctx.createGain(), spatial=ctx.createGain();
+    oscillator.type=type;
+    oscillator.frequency.value=hz;
+    oscillator.connect(envelope);
+    const sources=[oscillator], nodes=[oscillator,envelope,spatial];
+    if(this.noiseBuffer) {
+      const air=ctx.createBufferSource(), filter=ctx.createBiquadFilter(), airGain=ctx.createGain();
+      air.buffer=this.noiseBuffer;
+      air.loop=true;
+      filter.type='lowpass';
+      filter.frequency.value=cutoff;
+      airGain.gain.value=noise/tone;
+      air.connect(filter); filter.connect(airGain); airGain.connect(envelope);
+      sources.push(air);
+      nodes.push(air,filter,airGain);
+    }
+    envelope.gain.setValueAtTime(0,started);
+    envelope.gain.linearRampToValueAtTime(tone,started+AREA_ATTACK_SEC);
+    envelope.connect(spatial);
+    spatial.gain.value=mix.gain;
+    let panner;
+    try { panner=ctx.createStereoPanner?.(); } catch { /* Stereo panning is optional. */ }
+    if(panner) {
+      panner.pan.value=mix.pan;
+      spatial.connect(panner); panner.connect(this.sfxGain);
+      nodes.push(panner);
+    } else spatial.connect(this.sfxGain);
+    const disconnect=()=>{
+      for(const node of nodes) node.disconnect();
+      if(this.areaVoices.get(id)===voice) this.areaVoices.delete(id);
+    };
+    const voice={sources,envelope,spatial,panner,started,tone,disconnect};
+    let remaining=sources.length;
+    for(const source of sources) {
+      this.active.add(source);
+      source.onended=()=>{
+        this.active.delete(source);
+        if(--remaining===0) disconnect();
+      };
+      source.start(started);
+    }
+    this.areaVoices.set(id,voice);
+    return true;
+  }
+  areaEnd(id) {
+    const voice=this.areaVoices.get(id);
+    if(!voice) return false;
+    this.areaVoices.delete(id);
+    const now=this.ctx.currentTime;
+    const running=this.ctx.state==='running';
+    const end=running?now+AREA_RELEASE_SEC:now;
+    if(running) {
+      const param=voice.envelope.gain;
+      // Hold the current attack level even when the region ends during onset.
+      const level=voice.tone*Math.min(1,Math.max(0,(now-voice.started)/AREA_ATTACK_SEC));
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(level,now);
+      param.linearRampToValueAtTime(0,end);
+    }
+    for(const source of voice.sources) {
+      source.stop(end);
+      if(!running) {
+        this.active.delete(source);
+        source.onended=null;
+      }
+    }
+    if(!running) voice.disconnect();
+    return true;
+  }
+  syncAreaSounds(world) {
+    const live=new Set();
+    if(world?.player&&!world.paused&&!world.winner&&this.ctx&&this.ctx.state!=='closed') {
+      const {player}=world;
+      const sync=(id,key,position)=>{
+        live.add(id);
+        const mix=locate(position.x-player.x,position.y-player.y,24);
+        const voice=this.areaVoices.get(id);
+        if(!voice) {
+          this.areaStart(id,key,mix);
+        } else if(this.ctx.state==='running') {
+          const now=this.ctx.currentTime;
+          voice.spatial.gain.setTargetAtTime(mix.gain,now,.03);
+          voice.panner?.pan.setTargetAtTime(mix.pan,now,.03);
+        }
+      };
+      // The simulation preserves each zone and pending job object until it ends.
+      for(const zone of world._zones??[]) {
+        const key=ZONE_SOUNDS.get(zone.style)
+          ??(zone.dtype==='magic'?'area_magic':zone.dtype==='physical'?'area_physical':'area_default');
+        sync(zone,key,zone);
+      }
+      for(const job of world._pending??[]) {
+        if(job.kind==='circle'&&job.vfx==='mage_s2_burst') sync(job,'area_mage_s2',job);
+      }
+    }
+    for(const id of this.areaVoices.keys()) {
+      if(!live.has(id)) this.areaEnd(id);
+    }
   }
   strum(owner,now) {
     const last=this.strums.get(owner);
@@ -1028,6 +1153,7 @@ export class GameAudio {
   /** Stops scheduled effects without closing the reusable audio context. */
   stop() {
     this.voice?.stop();
+    this.syncAreaSounds(null);
     for(const source of this.active) { try { source.stop(); } catch {} }
     this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
   }
