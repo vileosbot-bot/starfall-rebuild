@@ -125,14 +125,9 @@ test('GAP-022/023: tank lands after leapTime and takes damage during control imm
   assert.ok(e.stunTimer > 0);
   assert.ok(e.slowTimer > 0);
   assert.ok(w._zones.some(z => z.sourceId === h.id && z.style === 'tank'));
-  advance(w, .05);
   const landedHp = h.hp;
   w._skillHit(e, h, 100, 'physical', { stun: 1, slow: .4, slowDur: 1 });
   assert.ok(h.hp < landedHp);
-  assert.equal(h.stunTimer, 0);
-  assert.equal(h.slowTimer, 0);
-  advance(w, .05);
-  w._skillHit(e, h, 0, 'physical', { stun: 1, slow: .4, slowDur: 1 });
   assert.ok(h.stunTimer > 0);
   assert.ok(h.slowTimer > 0);
 });
@@ -165,7 +160,7 @@ test('GAP-019/020/021: assassin vanishes then strikes behind the current target'
   assert.equal(dist(h, start), 0);
   assert.equal(w._validTarget(e, h), false);
   w._skillHit(e, h, 100, 'physical', { stun: 1, slow: .4, slowDur: 1 });
-  assert.equal(h.hp, ownHp);
+  assert.ok(h.hp < ownHp);
   assert.equal(h.stunTimer, 0);
   assert.equal(h.slowTimer, 0);
   // Change position, facing and HP AFTER casting; settle against the live state.
@@ -204,4 +199,97 @@ test('GAP-019: death of either participant cancels the pending strike', () => {
     assert.equal(w._pending.some(job => job.kind === 'assassin_ult_strike'), false);
     assert.equal(w.effects.some(fx => fx.vfx === 'assassin_ult_strike'), false);
   }
+});
+
+test('GAP-019/020/021: vanish blocks new locks but allows area damage until the live rear strike', () => {
+  const { w, h, e } = scene('assassin');
+  w.entities = [h, e];
+  Object.assign(e, { heroId: 'assassin', skillLevels: [1, 1, 1], hpRegen: 0, _buyTimer: 10 });
+  h.visibleTo.red = true;
+  w._buildGrid();
+  assert.equal(w._cast(h, 2, e.x, e.y).ok, true);
+  assert.equal(h.invulnerableTimer, 0);
+  advance(w, .30);
+  w.step(.049);
+  assert.equal(w._selectTarget(e, 8), null);
+  assert.equal(w._basicAttack(e, h), false);
+  assert.equal(w._cast(e, 2, h.x, h.y).ok, false);
+  const hp = h.hp;
+  w._circleDamage(e, h, 1, 100, 'magic');
+  assert.ok(h.hp < hp);
+  const before = e.hp;
+  assert.equal(before, e.maxHp);
+  assert.equal(h.x, 0);
+  Object.assign(e, { x: 3, y: 1, facing: Math.PI / 4 });
+  w.step(.001);
+  const delta = (e.radius + h.radius + .3) / Math.sqrt(2);
+  assert.ok(dist(h, { x: 3 - delta, y: 1 - delta }) < 1e-7);
+  assert.ok(e.hp < before);
+  assert.equal(w._selectTarget(e, 8), h);
+  const after = e.hp;
+  advance(w, .1);
+  assert.equal(e.hp, after);
+});
+
+test('GAP-022/023: a late entrant takes one landing hit and immunity ends at .65s', () => {
+  const { w, h, e } = scene('tank');
+  Object.assign(e, { x: -3, hpRegen: 0, _buyTimer: 10 });
+  w._buildGrid();
+  const hp = e.hp;
+  assert.ok(w._cast(h, 2, 5, 0).ok);
+  advance(w, .60);
+  w.step(.049);
+  assert.ok(Math.abs(h.x - 5 * .649 / .65) < 1e-7);
+  const airborneHp = h.hp;
+  w._skillHit(e, h, 80, 'physical', { stun: 1, slow: .4 });
+  assert.ok(h.hp < airborneHp);
+  assert.equal(h.stunTimer, 0);
+  assert.equal(h.slowTimer, 0);
+  assert.equal(e.hp, hp);
+  e.x = 7;
+  w.step(.001);
+  assert.equal(h.x, 5);
+  assert.ok(e.hp < hp && e.stunTimer > 0);
+  assert.equal(w._zones.filter(z => z.style === 'tank').length, 1);
+  w._skillHit(e, h, 0, 'magic', { stun: 1 });
+  assert.equal(h.stunTimer, 1);
+  const landedHp = e.hp;
+  advance(w, .1);
+  assert.equal(e.hp, landedHp);
+});
+
+test('GAP-025: a held attack order resumes exactly when the three-second spin ends', () => {
+  const { w, h, e } = scene('fighter');
+  assert.ok(w._cast(h, 2, h.x, h.y).ok);
+  assert.ok(w.command({ type: 'attack', targetId: e.id }).ok);
+  for (let i = 0; i < 59; i++) {
+    w.step(.05);
+    assert.equal(h.attackTimer, 0);
+  }
+  w.step(.049);
+  assert.equal(h.attackTimer, 0);
+  assert.equal(h.attackFlash, 0);
+  const hp = e.hp;
+  w.step(.001);
+  assert.ok(h.attackTimer > 0 && h.attackFlash > 0);
+  assert.ok(e.hp < hp);
+});
+
+test('GAP-021: an incoming wave still hits during vanish and independent invulnerability survives', () => {
+  const { w, h, e } = scene('assassin');
+  Object.assign(e, { heroId: 'mage', skillLevels: [1, 1, 1] });
+  h.visibleTo.red = true;
+  assert.ok(w._cast(e, 0, h.x, h.y).ok);
+  assert.ok(w._cast(h, 2, e.x, e.y).ok);
+  const hp = h.hp;
+  advance(w, .20);
+  assert.ok(h.hp < hp);
+  assert.equal(w._validTarget(e, h), false);
+  h.invulnerableTimer = 1;
+  const protectedHp = h.hp;
+  w._circleDamage(e, h, 1, 100, 'magic');
+  assert.equal(h.hp, protectedHp);
+  advance(w, .15);
+  assert.ok(h.invulnerableTimer > 0);
+  assert.equal(w._validTarget(e, h), false);
 });

@@ -851,3 +851,17 @@ DONE
   - HANDOVER.md
 
 DONE
+
+## r108 大招过程化 · 2026-12-13
+
+请求 starfall-polish-r108-ult-process-20261213，简报基线 polish-batch-20261213-0002。
+
+- 原版依据：本地未找到 orig-ref/index.html 或独立差距台账，按 /home/aiwork/briefs/polish-r108-ult-process-brief.md「任务（差距台账高严重度）」所列六项描述执行。数值对照 dist/sim.js 的 HEROES「卷尽匕现」「跃盾砸阵」「抡圆了砍」段。樊哙跳跃沿用基线注释所引 orig-ref/index.html fW @1925012，未直接核对原文件。
+- GAP-019/020/021 保留 0.35 秒后按目标实时位置和朝向落到身后、按已损生命结算一次的逻辑。消失不再写入无敌计时。新锁定受限，范围、直线及已发出技能仍可造成伤害，独立无敌来源和既有控制判定保留。
+- GAP-022/023 保留 0.65 秒插值跳跃和落地伤害、击飞、减速区。依简报将免控截止时间与落地对齐，删除原估算的额外 0.1 秒。跳跃中可选中且受伤。
+- GAP-025 基线已按 3 秒旋转期禁用普攻。补测持续攻击指令在 2.999 秒仍未攻击、3 秒恢复攻击。
+- tests/skill-timing.test.mjs 新增四项定点测试并修订旧免伤、落地后免控断言。测试推迟购装计时器以隔离周期性属性重算，避免回血干扰单次结算断言。
+- 验证通过：npm run check，node --test tests/cast-system.test.mjs 14/14，node --test tests/skill-timing.test.mjs 12/12。未运行全量、visual 或 character 套件，未操作 Git。
+- 变更文件：dist/sim.js、tests/skill-timing.test.mjs、HANDOVER.md、REPORT.md。
+
+DONE — 六项已覆盖，两个相关单文件共 26 项通过。
