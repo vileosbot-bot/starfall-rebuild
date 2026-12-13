@@ -114,6 +114,7 @@ test('each basic and skill impact varies pitch coherently across its layers', ()
     let samples=0;
     const render=random=>{
       audio.jitterRandom=()=>{samples++;return random;};
+      audio.ctx.currentTime+=.2;
       return play(key);
     };
     const mid=render(.5);
@@ -234,6 +235,8 @@ test('unlock wires buses through pre gain, compressor, post gain, trim, shaper a
   await withFakeAudioContext(FakeCtx,audio=>{
     assert.equal(audio.master.gain.value,.8);
     assert.equal(audio.sfxGain.connections[0],audio.master);
+    assert.deepEqual(audio.routineGain.connections,[audio.sfxGain]);
+    assert.equal(audio.routineGain.gain.value,1);
     assert.equal(audio.musicGain.connections[0],audio.master);
     const limiter=audio.master.connections[0];
     assert.deepEqual([limiter.threshold.value,limiter.knee.value,limiter.ratio.value,limiter.attack.value,limiter.release.value],[-9,6,8,.003,.2]);

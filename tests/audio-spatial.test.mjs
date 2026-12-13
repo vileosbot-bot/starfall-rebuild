@@ -190,6 +190,7 @@ test('five heroes have twelve distinct synthesized basic cues',()=>{
     const layers=[];
     audio._tone=(...args)=>layers.push(['tone',...args]);
     audio._noise=(...args)=>layers.push(['noise',...args]);
+    audio.ctx.currentTime+=.2;
     audio.play(key);
     assert.ok(layers.length && layers[0][1]!==480,key);
     signatures.add(JSON.stringify(layers));

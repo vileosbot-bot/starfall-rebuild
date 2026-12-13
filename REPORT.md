@@ -948,3 +948,17 @@ DONE · GAP-409、GAP-410、GAP-411 已实现并通过定点验证。
 - `dist/app.js` 的 `frame` 已调用 `syncAreaSounds`，退场、后台、暂停或终局均可结束环境声。`updateHUD` 现有的 `kill`、`tower` 入口会播放新的合成层。即刻的击杀与塔毁调用未传队伍或事件位置，仍按全局提示播放。带队伍和位置的即时提示仍缺 `updateHUD` 参数接线。独立的队伍播报由 `playAnnounceBatch` 调度。既有战斗双图层仍可由 `setBattleMusicMix` 控制，当前 app 没有在帧循环中传入战斗权重。本轮未涉及这处接线。
 - 最终使用本地 Node v24.22.3，`npm run check` 通过。逐文件运行 `node --test`，`audio-variant` 12/12、`audio-area` 13/13、`audio-spatial` 21/21、`audio-music` 9/9、`audio-layers` 3/3、`audio-announce-tts` 17/17、`feedback-align` 8/8，共 83 项通过，失败和跳过均为 0。未做浏览器试听，未运行全量、visual 或 character 测试。
 - **DONE** · 普攻和技能命中变体、河道与野区环境层、击杀与塔毁提示层全部落盘。与本地 r125 工作树对比，仅 `dist/audio.js`、`tests/audio-area.test.mjs`、`tests/audio-variant.test.mjs`、`HANDOVER.md`、`REPORT.md` 有差异。未操作 Git。
+
+## r148 音频细节第二批（starfall-polish-r148-audio-detail2-20261213）
+
+- 已接手并完整阅读简报，基线为 `polish-r131-audio-variants`。先核对音频模块、现有调用和原版材料。
+- 已核对 r131 的命中变体、区域声部及双图层，接手时 `dist/audio.js` 与本地 r131 工作树一致。现有 `tickBattleSounds` 可读取玩家血量和命中效果，`updateHUD` 的升级和手动购买命令共用 `purchase`。本地未找到原版文件或独立 GAP 台账。
+- 已落盘混音和提示音实现。战斗常规音按家族限流，重要提示压低常规层，区域音和双图层继续使用原总线。沿用低血心跳曲线并增加两段低频瞬态。斩杀提示采用本地荆轲被动阈值。购买与升级使用独立合成。
+- 首轮语法检查和新增 7 项测试通过。既有变体、普攻音色和拨弦各有 1 项因夹具在同一音频时刻反复播放而触发新限流。用例的音色与音高断言保留，复核时为独立播放推进音频时钟。
+- **团战混音**。普攻挥砍、蓄力、发射、普通命中、施法、技能及重击各有同类预算。每组滚动 120 ms 内前 3 次增益依次为 1、0.65、0.38，额外请求直接跳过合成。空间判定及原有的单键冷却先于分组限流，星离拨弦保留固定音高及发射偏移。低血、斩杀、目标、击杀、播报等重要提示通过独立常规战斗子总线，将正在播放和新进入的普攻与普通命中平滑压至 42%，340 ms 后开始恢复。技能层、区域声、环境音及音乐双图层继续走既有路径，播报的音乐 duck 仍由队列调度。
+- **低血量与斩杀**。玩家低于 25% 血量时保留既有双拍和 0.70–0.95 秒间隔，叠加两个随紧迫度变化的低频瞬态。暂停和不可听时不触发新心跳。现有战斗帧读取荆轲对可见敌方英雄的新命中。命中后目标仍存活且低于模拟被动阈值 40% 时播提示，同一目标回血至阈值或死亡后复位。这是进入斩杀增伤区间的反馈，结算依据见本地 `dist/sim.js` 的荆轲 passive 与 `_damage`。
+- **购买与升级**。购买由短金属瞬态和两段拨弦组成，角色升级使用低音托底和较长的四音上行。商品手购沿用 `dist/app.js` 的 `command`，自动购买及自动升鞋通过已有 `purchase` 事件播放购买声，同一事件由 ID 消费一次。金币结算继续使用 `coin` / `coin_big`。
+- **接线缺口**。`dist/app.js:991` 的 `updateHUD` 中，玩家 `level` 事件当前仍调用 `audio.play('purchase')`，因此对局内升级仍响购买声。该调用改为 `audio.play('level_up', e.team)` 后即可使用专用升级声，保留同一分支的等级提示。手购分支（`dist/app.js:285`）和设置试听保持调用 `purchase`。本轮按简报范围交付到音频层。
+- **依据**。沿用 r131 REPORT 及其既有引文。命中变体对应 `orig-ref/index.html` 的 `fx_hit_*` @40986–41827，普攻时序对应 ET/RT/CT @114399，区域生命周期对应 `areaStart/areaEnd` @116500/@131000，双图层 duck 沿用 `dist/audio.js` 对 Ny.duck @92606 的记录。原版材料及独立 GAP 台账均未在本地找到。r148 的混音参数、提示音音色和层次依据本轮简报与既有 REPORT 台账描述，以本地合成实现，无可核对的新增原版偏移。
+- **验证**。本地 Node 24.22.3 的 `npm run check` 通过。逐文件运行 `node --test`，audio-detail 7/7、audio-variant 12/12、audio-area 13/13、audio-spatial 21/21、audio-music 9/9、audio-layers 3/3、audio-announce-tts 17/17、feedback-align 8/8，共 90 项通过，0 失败，0 跳过。按简报范围完成自动化验证，未做浏览器试听，未运行全量、visual 或 character 测试。
+- **DONE**。团战限流和优先级衰减、低血与荆轲斩杀区间提示、购买声与专用升级声均已落盘。与本地 r131 目录对比仅 `dist/audio.js`、4 个音频测试、`HANDOVER.md` 和本报告有差异。接手时以 `git status --short` 查看工作区，最终范围以本地文件对比确认。未提交、切换或推送分支。

@@ -414,11 +414,13 @@ test('each mage basic launch plays one successive pluck, even alongside another 
   audio.playMageBasics(world);
   assert.deepEqual(notes,[midiToFreq(76)]);
   mage.attackTimer = 0;
+  audio.ctx.currentTime += .15;
   world.step(1/30);
   audio.playMageBasics(world);
   assert.deepEqual(notes,[midiToFreq(76),midiToFreq(79)]);
   for(let i=2;i<=8;i++) {
     mage.attackTimer = 0;
+    audio.ctx.currentTime += .15;
     world.step(1/30);
     audio.playMageBasics(world);
   }
