@@ -49,9 +49,9 @@
   }
 
   const LEGACY_SCENERY = Object.freeze({
-    fallbackBaseline: 89049, additiveStepsAndBank: 1656, replacedAdded: 36640,
-    replacedRemoved: 41803, netVsFallback: -3507, total: 85542, budget: 90000, headroom: 4458,
-    totalWithBuildingNetDelta: 84474, headroomWithBuildingNetDelta: 5526,
+    fallbackBaseline: 89049, additiveStepsAndBank: 1656, replacedAdded: 39424,
+    replacedRemoved: 44227, netVsFallback: -3147, total: 85902, budget: 90000, headroom: 4098,
+    totalWithBuildingNetDelta: 84834, headroomWithBuildingNetDelta: 5166,
   });
   const LEGACY_BUILDINGS = Object.freeze({ added: 8692, removed: 9760, net: -1068, pendingRender3dWire: true });
   const { scenery, buildings } = checkBudget();
