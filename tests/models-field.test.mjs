@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildFieldUnit, HERO_BUILDERS, fieldUnitPose, standardPose} from '../dist/models3d.js';
-import {VERTEX_STRIDE as S} from '../dist/glkit.js';
+import {buildFieldUnit, HERO_BUILDERS, fieldUnitPose, standardPose, tower, core} from '../dist/models3d.js';
+import {MAT, VERTEX_STRIDE as S} from '../dist/glkit.js';
 import {MAP} from '../dist/sim.js';
 import {Renderer3D} from '../dist/render3d.js';
 
@@ -88,8 +88,9 @@ test('super standards receive the same normalized speed as the stride', () => {
   }
 });
 
-test('r112 both team inventories including articulated hero extras and neutral monsters fit 90k', () => {
-  let total=0;
+test('both team model inventories, neutral monsters and all structure states fit 90,000 triangles', () => {
+  const counts={heroes:0,minions:0,monsters:0,towers:0,cores:0};
+  const structureFaces=({base,gem,ruin})=>(base.count+gem.count+ruin.count)/3;
   for (const team of ['blue','red']) {
     for (const [id,build] of Object.entries(HERO_BUILDERS)) {
       const model=build(team), arm=model.groups.armL;
@@ -100,13 +101,58 @@ test('r112 both team inventories including articulated hero extras and neutral m
       assert.ok(top>=18,id+' visible shoulder paint above joint');
       const faces=triangles(model)+Object.values(model.extras??{}).reduce((n,g)=>n+g.count/3,0);
       assert.ok(faces<=8000,id);
-      total+=faces;
+      counts.heroes+=faces;
     }
-    for(const id of Object.keys(wave)) total+=triangles(buildFieldUnit('minion',id,team));
+    for(const id of Object.keys(wave)) counts.minions+=triangles(buildFieldUnit('minion',id,team));
+    for(const tier of [1,2,3]) counts.towers+=structureFaces(tower(team,tier));
+    counts.cores+=structureFaces(core(team));
   }
-  for(const id of new Set(MAP.camps.map(c=>c.variant))) total+=triangles(buildFieldUnit('monster',id,'neutral'));
-  console.log('both teams + one of each neutral monster',total,'delta',total-73688);
-  assert.ok(total<=90000);
+  for(const id of new Set(MAP.camps.map(c=>c.variant))) {
+    counts.monsters+=triangles(buildFieldUnit('monster',id,'neutral'));
+  }
+  const total=Object.values(counts).reduce((sum,count)=>sum+count,0);
+  console.log('model inventory triangles',counts,'total',total);
+  assert.ok(total<=90000,`model inventory uses ${total} triangles`);
+});
+
+test('towers step up by tier and both factions have layered intact meshes and low ruins', () => {
+  function inspect(mesh) {
+    assert.ok(mesh.count>0 && mesh.count%3===0);
+    const data=mesh.data();
+    assert.ok(data.every(Number.isFinite));
+    assert.equal(mesh.m,null);
+    const materials=new Set();
+    let minY=Infinity, maxY=-Infinity, tint=0;
+    for(let i=0;i<data.length;i+=S) {
+      minY=Math.min(minY,data[i+1]);
+      maxY=Math.max(maxY,data[i+1]);
+      materials.add(data[i+10]);
+      if(data[i+10]===MAT.crystal) tint+=data[i+6]-data[i+8];
+    }
+    return {minY,maxY,materials,tint};
+  }
+
+  for(const team of ['blue','red']) {
+    let crownHeight=0, gemFaces=0;
+    const structures=[1,2,3].map(tier=>tower(team,tier));
+    for(const model of [...structures,core(team)]) {
+      const base=inspect(model.base), gem=inspect(model.gem), ruin=inspect(model.ruin);
+      for(const mat of [MAT.rock,MAT.metal,MAT.crystal]) assert.ok(base.materials.has(mat));
+      for(const mat of [MAT.metal,MAT.crystal]) assert.ok(gem.materials.has(mat));
+      for(const mat of [MAT.rock,MAT.crystal]) assert.ok(ruin.materials.has(mat));
+      assert.equal(base.minY,0);
+      assert.equal(ruin.minY,0);
+      assert.ok(ruin.maxY<base.maxY/2);
+      for(const part of [base,gem,ruin]) assert.ok(team==='blue'?part.tint<0:part.tint>0);
+    }
+    for(const model of structures) {
+      const {maxY}=inspect(model.base);
+      assert.ok(maxY>crownHeight && model.gemY>maxY);
+      assert.ok(model.gem.count/3>gemFaces);
+      crownHeight=maxY;
+      gemFaces=model.gem.count/3;
+    }
+  }
 });
 
 test('r112 distinct idle carries and head motion converge to the original stride and strike', () => {
