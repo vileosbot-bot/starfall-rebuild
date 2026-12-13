@@ -292,6 +292,145 @@ export class Geo {
   get count() { return this.n / VERTEX_STRIDE; }
 }
 
+// ---- r169 layered jungle cliffs (visual only; convex MAP.walls footprints) ---
+// Shared open-bottom, six-triangle rock template; baked into the existing
+// scenery cells, so individual stones require neither a mesh nor a draw call.
+const WALL_STONE_POINTS = [
+  [-1, 0, -.65], [-.8, 0, .75], [.9, 0, .7], [1, 0, -.55],
+  [-.48, .72, .05], [.38, .93, -.06],
+];
+const WALL_STONE_FACES = [[0, 1, 4], [1, 2, 5], [1, 5, 4], [2, 3, 5], [3, 0, 4], [3, 4, 5]];
+
+/** Replace the planted wall mesh without changing its triangle or RNG budget. */
+export function addJungleWall(g, pts, h, r) {
+  if (pts.length < 3 || !Number.isFinite(h) || h <= .02) return false;
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  if (!Number.isFinite(area) || Math.abs(area) < 1e-6) return false;
+  const p = area > 0 ? pts.slice().reverse() : pts;
+  const V = p.length;
+  // The live walls are convex. Let the caller keep the legacy mesh for any
+  // future concave/degenerate footprint instead of bridging an outside gap.
+  for (let i = 0; i < V; i++) {
+    const a = p[i], b = p[(i + 1) % V], c = p[(i + 2) % V];
+    if ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) >= -1e-6) return false;
+  }
+  const blocks = p.map((a, i) => {
+    const b = p[(i + 1) % V];
+    return Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+  });
+  const segments = blocks.map(n => Math.max(1, n - 1));
+  const N = blocks.reduce((sum, n) => sum + n, 0);
+  const S = segments.reduce((sum, n) => sum + n, 0);
+  // Legacy: three rows of n quads, one mortar quad and three cap tris per edge.
+  // New shell: three quad bands and one turf triangle per sample.
+  const spare = 6 * N + 5 * V - 7 * S;
+  if (spare < 0) return false;
+  // Preserve all 3*N side tint draws and V cap tint draws in addWall. Use
+  // a private PRNG for the replacement, so later props keep their old seeds.
+  const first = r();
+  let last = first;
+  for (let i = 1; i < 3 * N + V; i++) last = r();
+  const rand = rng(Math.floor(first * 4294967296));
+  const cx = p.reduce((sum, q) => sum + q[0], 0) / V;
+  const cz = p.reduce((sum, q) => sum + q[1], 0) / V;
+  const flatY = h - .02; // keep the existing tree/rock/grass planting plane
+  const ring = [];
+  const oldStyle = g.ms.slice();
+  for (let i = 0; i < V; i++) {
+    const a = p[i], b = p[(i + 1) % V];
+    for (let j = 0; j < segments[i]; j++) {
+      const t = j / segments[i], x = lerp(a[0], b[0], t), z = lerp(a[1], b[1], t);
+      const dx = cx - x, dz = cz - z, len = Math.hypot(dx, dz);
+      // Keep the ground contour exact; cut the upper corners back further
+      // than the edge samples. Every raised ring stays inside the footprint.
+      const inset = (d, y) => [x + dx * d / Math.max(len, .9), y, z + dz * d / Math.max(len, .9)];
+      const corner = j === 0 ? 1 : 0;
+      const d1 = .07 + .10 * rand() + .07 * corner;
+      const d2 = d1 + .15 + .07 * rand() + .07 * corner;
+      const d3 = d2 + .17 + .04 * rand();
+      ring.push({
+        foot: [x, 0, z],
+        seam: inset(d1, h * (.27 + .19 * rand())),
+        crest: inset(d2, h * (.82 + .36 * rand())),
+        turf: inset(d3, flatY),
+        tone: .88 + .24 * rand(),
+        moss: rand(),
+      });
+    }
+  }
+  const earth = hex('#625c4f'), rock = hex('#969083');
+  const grass = hex('#52763c'), moss = hex('#697b43'), soil = hex('#837454');
+  const center = [cx, flatY, cz];
+  const facePair = (a, b, c, d, color, tone) => {
+    g.color(shade(color, tone * .91)).tri(a, b, c);
+    g.color(shade(color, tone * 1.06)).tri(a, c, d);
+  };
+  for (let i = 0; i < S; i++) {
+    const a = ring[i], b = ring[(i + 1) % S];
+    // Dark basal stratum, sloping faceted main rock, then a moss/soil bevel.
+    g.resetStyle().mat(MAT.rock).ao(.76);
+    facePair(a.foot, b.foot, b.seam, a.seam, earth, a.tone);
+    g.ao(.94);
+    facePair(a.seam, b.seam, b.crest, a.crest, rock, a.tone);
+    g.mat(MAT.cloth).ao(.96);
+    const ca = shade(a.moss < .26 ? soil : moss, a.tone);
+    const cb = shade(b.moss < .26 ? soil : moss, b.tone);
+    const ta = shade(grass, a.tone), tb = shade(grass, b.tone);
+    g.tri(a.crest, b.crest, b.turf, undefined, undefined, undefined, ca, cb, tb);
+    g.tri(a.crest, b.turf, a.turf, undefined, undefined, undefined, ca, tb, ta);
+    g.ao(1).tri(center, a.turf, b.turf, undefined, undefined, undefined, grass, ta, tb);
+  }
+  // Reinvest precisely the old shell's spare faces in small stones and leaf
+  // clumps, without changing the cap plane or intruding into walkable paths.
+  const stones = Math.floor(spare / 8), leaves = spare - stones * WALL_STONE_FACES.length;
+  const clumps = Math.ceil(leaves / 4), slots = stones + clumps;
+  const phase = Math.floor(rand() * S);
+  const anchor = k => {
+    const i = (phase + Math.floor(k * S / slots)) % S;
+    const a = ring[i].turf, b = ring[(i + 1) % S].turf;
+    const x = lerp((a[0] + b[0]) * .5, cx, .22), z = lerp((a[2] + b[2]) * .5, cz, .22);
+    // Limit the entire decoration to the flat turf ring, not just its origin.
+    let clearance = Infinity;
+    for (let j = 0; j < S; j++) {
+      const a = ring[j].turf, b = ring[(j + 1) % S].turf;
+      const dx = b[0] - a[0], dz = b[2] - a[2];
+      const t = clamp(((x - a[0]) * dx + (z - a[2]) * dz) / (dx * dx + dz * dz), 0, 1);
+      clearance = Math.min(clearance, Math.hypot(x - a[0] - t * dx, z - a[2] - t * dz));
+    }
+    return [x, z, Math.min(.39, clearance * .65)];
+  };
+  for (let i = 0; i < stones; i++) {
+    const [x, z, s] = anchor(i), yaw = rand() * TAU, c = Math.cos(yaw), sn = Math.sin(yaw);
+    const points = WALL_STONE_POINTS.map(([px, py, pz]) =>
+      [x + s * (px * c - pz * sn), flatY + s * py, z + s * (px * sn + pz * c)]);
+    g.resetStyle().mat(MAT.rock).ao(.91);
+    for (let j = 0; j < WALL_STONE_FACES.length; j++) {
+      const [a, b, c] = WALL_STONE_FACES[j];
+      g.color(shade(rock, .78 + .07 * j)).tri(points[a], points[b], points[c]);
+    }
+  }
+  g.resetStyle().mat(MAT.cloth).ao(.92);
+  const root = hex('#354e2b'), tip = hex('#84a64b');
+  for (let i = 0; i < clumps; i++) {
+    const [x, z, s] = anchor(stones + i);
+    for (let j = 0; j < Math.min(4, leaves - 4 * i); j++) {
+      const a = rand() * TAU, ax = Math.cos(a), az = Math.sin(a);
+      const bx = x + ax * s * .25, bz = z + az * s * .25, w = s * (.14 + .08 * rand());
+      const lift = s * (.55 + .45 * rand()), lean = s * .55;
+      g.tri([bx - az * w, flatY, bz + ax * w], [bx + az * w, flatY, bz - ax * w],
+        [bx + ax * lean, flatY + lift, bz + az * lean], undefined, undefined, undefined, root, root, tip);
+    }
+  }
+  // Match addWall's outgoing style and last cap color for following props.
+  for (let i = 0; i < oldStyle.length; i++) g.ms[i] = oldStyle[i];
+  g.color(shade(hex('#b4b2aa'), .92 + last * .14));
+  return true;
+}
+
 /** Smooth welded vertex normals for crack-free backface-extruded outlines. */
 export function computeOutlineNormals(data, stride = VERTEX_STRIDE) {
   const count = Math.floor(data.length / stride);

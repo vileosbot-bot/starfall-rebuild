@@ -1623,3 +1623,39 @@
   .scoreboard-modal .score-table td{height:auto}
   .sb-gold-bar{max-width:48px;height:2.5px;margin-top:2px}
 }
+
+/* Five local save slots: keep confirmation controls inside the modal. */
+.home-actions:has([data-action="saves"]) button{min-width:0}
+.save-menu-entry{width:100%;margin-bottom:10px;min-height:42px}
+#overlay #modal.save-modal{display:flex;flex-direction:column;max-height:calc(100dvh - 24px);width:min(720px,94vw);background:rgba(15,28,47,.94);border-color:#c4a56480;backdrop-filter:blur(8px);overflow:hidden}
+#overlay #modal.save-modal .modal-header,#overlay #modal.save-modal .modal-footer{flex:none}
+#overlay #modal.save-modal .modal-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:10px 16px}
+#overlay #modal.save-modal .modal-footer{display:flex;flex-wrap:wrap;gap:8px;padding:8px 16px}
+.save-slot-list{display:grid;gap:6px}
+.save-slot{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:8px 10px;background:#08172bb8;border:1px solid #8497bc3d;border-radius:8px}
+.save-slot-num{font-weight:700;color:#e5cf8e;white-space:nowrap}
+.save-slot-meta{display:grid;gap:2px;min-width:0;color:#c4d1e6;font-size:12px;overflow-wrap:anywhere}
+.save-slot-meta strong{color:#f2dfaf;font-size:14px}
+.save-slot-meta small{color:#a0b3cb}
+.save-slot-actions{display:flex;flex-wrap:wrap;gap:5px;justify-content:flex-end}
+.save-slot-actions button,.save-confirm-box button,#save-back{min-width:0;min-height:36px;padding:6px 9px;font-size:13px;white-space:nowrap}
+.save-slot-actions button:disabled{opacity:.35;cursor:not-allowed}
+.save-status{flex:1 1 180px;font-size:12px;color:#dfcd9d;min-height:1.3em;margin:0}
+.save-confirm-box{display:flex;flex:1 1 100%;align-items:center;gap:8px;flex-wrap:wrap}
+.save-confirm-box[hidden]{display:none}
+.save-confirm-box span{flex:1 1 180px;font-size:13px;color:#f0d1a5}
+@media(orientation:landscape) and (max-height:530px){
+  #overlay:has(.save-modal){padding:8px}
+  #overlay #modal.save-modal{max-height:calc(100dvh - 16px)}
+  #overlay #modal.save-modal .modal-header{padding:8px 12px}
+  #overlay #modal.save-modal .modal-body{padding:6px 10px}
+  #overlay #modal.save-modal .modal-footer{padding:6px 10px}
+  .save-slot{padding:5px 8px;gap:7px}
+}
+@media(max-width:540px){
+  .home-actions:has([data-action="saves"]){gap:5px}
+  .home-actions:has([data-action="saves"]) button{padding:7px 3px;font-size:12px}
+  .home-actions:has([data-action="saves"]) .button-icon{display:none}
+  .save-slot{grid-template-columns:auto minmax(0,1fr)}
+  .save-slot-actions{grid-column:1/-1}
+}

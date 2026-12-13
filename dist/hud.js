@@ -1,5 +1,62 @@
 // Pure HUD text helpers (no DOM): objective banner, wave countdown, death and kill banners.
-import { MAP, ITEMS, HEROES } from './sim.js';
+import { MAP, ITEMS, HEROES, World, WORLD_SAVE_VERSION, saveChecksum } from './sim.js';
+
+// Five fixed slots; use an explicit envelope version as well as a versioned key.
+export const SAVE_SLOTS = Object.freeze([1, 2, 3, 4, 5]);
+export const SAVE_SLOT_VERSION = 1;
+export function saveSlotKey(slot) {
+  if (!SAVE_SLOTS.includes(slot)) throw new RangeError('无效存档位');
+  return 'sf-rebuild-save-v' + SAVE_SLOT_VERSION + '-' + slot;
+}
+function validSaveMeta(m) {
+  return !!m && HEROES.some(h => h.id === m.heroId) &&
+    [m.level, m.kills, m.deaths, m.assists].every(n => Number.isSafeInteger(n) && n >= 0) && m.level >= 1 &&
+    Number.isFinite(m.time) && m.time >= 0 && Number.isFinite(m.savedAt) && Number.isFinite(new Date(m.savedAt).getTime());
+}
+function validSaveTutorial(t) {
+  return !!t && Number.isSafeInteger(t.step) && t.step >= 0 && typeof t.visible === 'boolean' &&
+    (t.start === null || (t.start && Number.isFinite(t.start.x) && Number.isFinite(t.start.y)));
+}
+export function readSaveSlot(store, slot) {
+  const key = saveSlotKey(slot);
+  let raw;
+  try { raw = store.getItem(key); }
+  catch { return { status: 'unavailable', message: '无法访问本地存储' }; }
+  if (raw === null) return { status: 'empty' };
+  try {
+    const record = JSON.parse(raw);
+    if (record?.version !== SAVE_SLOT_VERSION || record.payload?.snapshot?.version !== WORLD_SAVE_VERSION)
+      return { status: 'invalid', message: '存档版本不兼容' };
+    const p = record.payload;
+    if (!validSaveMeta(p.meta) || !p.settings || typeof p.settings !== 'object' || Array.isArray(p.settings) ||
+        !validSaveTutorial(p.tutorial) || record.checksum !== saveChecksum(JSON.stringify(p)))
+      return { status: 'invalid', message: '存档数据损坏' };
+    return { status: 'valid', meta: p.meta, payload: p };
+  } catch { return { status: 'invalid', message: '存档数据损坏' }; }
+}
+export function writeSaveSlot(store, slot, world, settings, tutorial, savedAt = Date.now()) {
+  const key = saveSlotKey(slot);
+  if (!world?.player || world.winner) throw new Error('没有可保存的进行中对局');
+  const p = world.player;
+  const meta = { heroId: p.heroId, level: p.level, time: world.time, kills: p.kills, deaths: p.deaths, assists: p.assists, savedAt };
+  if (!validSaveMeta(meta) || !validSaveTutorial(tutorial)) throw new Error('存档信息无效');
+  const payload = { meta, settings: { ...settings }, tutorial, snapshot: world.serialize() };
+  const json = JSON.stringify(payload);
+  // One atomic setItem: quota failures must never delete the previous slot.
+  store.setItem(key, JSON.stringify({ version: SAVE_SLOT_VERSION, checksum: saveChecksum(json), payload }));
+  return meta;
+}
+export function loadSaveSlot(store, slot) {
+  const result = readSaveSlot(store, slot);
+  if (result.status !== 'valid') throw new Error(result.message || '该档位为空');
+  const { meta, settings, tutorial, snapshot } = result.payload;
+  const world = World.deserialize(snapshot), p = world.player;
+  if (world.winner || p.heroId !== meta.heroId || p.level !== meta.level || world.time !== meta.time ||
+      p.kills !== meta.kills || p.deaths !== meta.deaths || p.assists !== meta.assists)
+    throw new Error('存档对局信息不一致');
+  return { world, settings, tutorial };
+}
+export function deleteSaveSlot(store, slot) { store.removeItem(saveSlotKey(slot)); }
 
 export function skillManaState(skill, rank, mp) {
   const cost = rank ? (skill.manaCosts?.[rank - 1] ?? skill.mana ?? 0) : 0;
