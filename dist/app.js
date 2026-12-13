@@ -29,7 +29,8 @@ const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
 const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true,muted:false,quality:'high',showFps:false,cameraShake:true,autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
-const rawSaved = storage.read('sf-rebuild-settings',{});
+const SETTINGS_KEY = 'sf-rebuild-settings';
+const rawSaved = storage.read(SETTINGS_KEY,{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
 const settings = {
   masterVolume:saved.masterVolume!==undefined?validVolume(saved.masterVolume,DEFAULT_SETTINGS.masterVolume):validVolume(saved.volume,DEFAULT_SETTINGS.masterVolume),
@@ -59,7 +60,7 @@ let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aim
 let guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
-let displayPerformance=null,lastBattleDraw=null,battleDisplayDirty=false;
+let displayPerformance=null,lastBattleDraw=null,battleDisplayDirty=false,battleScaleDirty=false;
 let lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
@@ -75,7 +76,7 @@ const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
 function syncObjectiveHints(){const hide=!settings.objectiveHints;$('#objective').hidden=hide;$('#hud').classList.toggle('no-objective',hide);}
-function saveSettings(){storage.write('sf-rebuild-settings',settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
+function saveSettings(){storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 let toastList=[],toastSeq=0;const toastTimers=new Map();
 function notify(message,kind='info'){
   if(!message)return;
@@ -1017,10 +1018,15 @@ function advanceTutorial(key){if(!settings.tutorial||$('#tutorial').hidden)retur
 $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();});$('#close-tutorial').addEventListener('click',()=>$('#tutorial').hidden=true);
 
 
+const DISPLAY_QUALITY_HINTS = {
+  high:'更高的分辨率上限、更多地面细节，设备支持时使用最高 4× 抗锯齿。',
+  medium:'适中的分辨率上限和地面细节，设备支持时使用最高 2× 抗锯齿。',
+  low:'较低的分辨率上限和基础地面细节，关闭抗锯齿以减轻渲染负担。'
+};
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
-  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
+  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const syncAutoBuyNote=()=>{
@@ -1059,7 +1065,10 @@ function openSettings(){
     }
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
   });
-  $('#setting-quality').addEventListener('change',e=>setDisplayQuality(e.target.value));
+  $('#setting-quality').addEventListener('change', e=>{
+    setDisplayQuality(e.target.value);
+    $('#setting-quality-note').textContent=DISPLAY_QUALITY_HINTS[settings.quality];
+  });
   $('#settings-reset').addEventListener('click',()=>{
     const {quality:_q,tutorial:_t,...resettable}=DEFAULT_SETTINGS;
     Object.assign(settings,resettable);
@@ -1295,7 +1304,7 @@ function drawStars(t){
 }
 function setDisplayQuality(quality){
   if(settings.quality===quality)return;
-  settings.quality=quality;saveSettings();
+  settings.quality=quality;storage.write(SETTINGS_KEY,settings);
   if(screen==='battle'){resetBattlePerformance();resizeBattle();}
 }
 function resolveBattleTier(resolutionScale=1){
@@ -1306,6 +1315,7 @@ function resizeBattle(){
   const nativeDpr=Math.min(2,Math.max(1,window.devicePixelRatio||1));
   const tier=resolveBattleTier(displayPerformance?.resolutionScale);
   renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier);
+  battleScaleDirty=false;
   battleDisplayDirty=true;
 }
 function resize(){
@@ -1329,12 +1339,14 @@ function interruptBattleSampling(){
 function resetBattlePerformance(){
   displayPerformance=new DisplayPerformance({adaptiveResolution:renderer.is3D&&!navigator.webdriver});
   lastBattleDraw=null;
+  battleScaleDirty=false;
   updateBattleFps(displayPerformance.fps);
 }
 function sampleBattleFrame(now){
   if(lastBattleDraw!==null){
     const fps=displayPerformance.fps;
-    if(displayPerformance.sampleFrame((now-lastBattleDraw)/1000))resizeBattle();
+    // Resize before the next draw, since changing canvas size clears the frame just drawn.
+    if(displayPerformance.sampleFrame((now-lastBattleDraw)/1000))battleScaleDirty=true;
     if(displayPerformance.fps!==fps)updateBattleFps(displayPerformance.fps);
   }
   lastBattleDraw=now;
@@ -1372,10 +1384,9 @@ function frame(now){
       aim={slot:aimSlot,...pointer,range:sk.range,radius:sk.radius||1.4,width:sk.width||0,angle:sk.angle||0,castType:sk.castType||'position',targetId,cancel:aimCancel};
     }
     renderTime+=dt;
-    const drawBattle=!renderer.lost&&(battleDisplayDirty||!modalType||renderTime>.1);
-    if(activeSim&&!world.winner&&drawBattle)sampleBattleFrame(now);
-    else interruptBattleSampling();
+    const drawBattle=!renderer.lost&&(battleDisplayDirty||battleScaleDirty||!modalType||renderTime>.1);
     if(drawBattle){
+      if(battleScaleDirty)resizeBattle();
       const drawTime=frozen?0:renderTime;
       peek.step(drawTime);
       const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
@@ -1384,6 +1395,8 @@ function frame(now){
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:drawTime,alpha,showRanges:aimSlot!==null});
       renderTime=0;battleDisplayDirty=false;
     }
+    if(drawBattle&&activeSim&&!world.winner&&!modalType&&!renderer.lost)sampleBattleFrame(now);
+    else if(lastBattleDraw!==null)interruptBattleSampling();
     if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
     hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}

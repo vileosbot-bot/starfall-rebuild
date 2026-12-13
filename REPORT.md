@@ -960,3 +960,26 @@ WebGL2 选用颜色和深度格式共同支持、且不超过档位请求的最�
 - 验证仅运行指定检查及相关单文件测试。未操作 Git。
 
 DONE
+
+## r157 显示分档接线第二批 · starfall-polish-r157-display-wiring2-20261213
+
+### 接手
+
+已读交接和报告。以 polish-r143-display-wiring 的既有接线为基线，沿用 r135 的 `DisplayPerformance` 双向滞回控制器。核对运行时帧采样、设置说明和同局状态保留，补充定点测试。
+
+### 原版与实现
+
+已只读复核本地 `tracks/visual-refine-01/orig-ref/index.html`，以下为零基 UTF-8 字节偏移。`RI.render/trackPerformance` 722799／722988 按绘制帧计时，连续三个至少 1.5 秒的窗口低于 26 FPS 时降一级，单步乘 0.85，比例下限 0.6。`RI.resize` 717659 将比例乘入战场 DPR，`RI.setQuality` 717414 同实例应用画质并复位比例。`E4` 1514146 和画质 change 回调 1516476 附近按选中档即时更新说明。本轮按当前战场实现改写说明，以 `xb` 712154／712449／712750 的 DPR、MSAA 与地面细节为依据。升档沿用 r135 的四个连续窗口至少 50 FPS 的规则，这是本项目新增行为。
+
+已落盘运行时与设置。自适应只采集连续、实际绘制的活跃对局帧，滤除弹窗、暂停、冻结、后台、胜负已定和丢失 WebGL 上下文的采样。比例变化在下一次绘制前更新渲染缓冲，保留选定画质、覆盖层 DPR 与同局实例。相同 CSS 尺寸的 WebGL 调整继续更新画布和 MSAA，复用相机投影。下一步补定点回归。
+
+已扩展 `tests/display-wiring.test.mjs`。设置回归购买装备并推进一帧，用实际设置、暂停和继续回调覆盖高／中／低说明、原生画布、MSAA 请求、地面 uniform、对局对象、装备、金币、冷却、得分和事件。帧循环回归用可控 RAF 时间验证三个慢窗口、四个快窗口、40 FPS 中断快窗口累计、五类采样间断及下一帧重配。手动切换仅写入画质设置并调渲染，避免重复应用音频与镜头震动设置。开始定点验证。
+
+### 本地验证与交付
+
+- `npm run check` 通过。
+- Node v24.22.1 使用 `node --test --test-isolation=none tests/<文件>.test.mjs` 逐文件验证。display-wiring 3 通过、1 跳过，display 13/13，render3d 3/3，hud-fps-shopbar 4/4，tips-ripple-settings 4 通过、1 跳过，camera-align 7/7。共 34 通过、0 失败、2 跳过。display-wiring 补充断言后复测通过，手动切档在暂停设置内也会强制刷新下一帧。
+- 跳过的两项依赖 Chromium。单用例诊断在 `sandbox_host_linux.cc` 复现 `shutdown: Operation not permitted`，本地 GPU 绘制与真实浏览器交互未获得结果。
+- 交付 `dist/app.js`、`dist/render3d.js`、`tests/display-wiring.test.mjs`、`HANDOVER.md`、`REPORT.md`。只用本地 shell 与指定验证范围，未操作 Git。
+
+DONE

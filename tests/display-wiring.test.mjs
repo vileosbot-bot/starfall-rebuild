@@ -4,12 +4,33 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { DisplayPerformance, resolveDisplayTier } from '../dist/display.js';
 import { Renderer3D } from '../dist/render3d.js';
+import { World } from '../dist/sim.js';
 import { launch, openGame, serveDist } from './browser-harness.mjs';
 
-test('the in-match quality handler resizes the existing renderer and updates its ground pass', () => {
-  const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
-  const world = { paused: true };
+const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
+const section = (start, end) => {
+  const from = app.indexOf(start);
+  const to = app.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, start);
+  return app.slice(from, to);
+};
+const displayRuntime =
+  section('function setDisplayQuality(', 'function resize(){') +
+  section('function fpsClass(', 'function frame(');
+
+test('in-match settings explain each quality and preserve the paused match when changing tiers', () => {
+  const world = new World({ heroId: 'fighter', autoBuy: false });
+  assert.ok(world.command({ type: 'purchase', itemId: 'boots' }).ok);
+  world.step(1/30);
+  world.player.cooldowns[0] = 3;
+  const player = world.player, entities = world.entities;
+  const matchState = () => JSON.stringify({
+    time: world.time, score: world.score, events: world.events,
+    hp: player.hp, gold: player.gold, items: player.items, cooldowns: player.cooldowns,
+  });
+  const before = matchState();
   const detailWrites = [];
+  let cameraUpdates = 0;
   const renderer = Object.assign(Object.create(Renderer3D.prototype), {
     is3D: true, canvas: {}, overlay: {}, ground: {}, groundP: { u: { uDetail: 'detail' } }, stoneTex: {},
     gl: {
@@ -17,56 +38,163 @@ test('the in-match quality handler resizes the existing renderer and updates its
       activeTexture() {}, bindTexture() {}, bindVertexArray() {}, drawArrays() {},
       uniform1i(location, value) { if (location === 'detail') detailWrites.push(value); },
     },
-    _syncMsaaTarget() {}, _updateCamera() {},
+    _syncMsaaTarget() {}, _updateCamera() { cameraUpdates++; },
   });
+  const canvas = renderer.canvas;
+  canvas.focus = () => {};
   const saved = [];
+  const elements = new Map();
+  const $ = id => {
+    if (!elements.has(id)) elements.set(id, {
+      dataset: {}, classList: { toggle() {} }, setAttribute() {}, querySelector() {},
+      addEventListener(event, callback) { this[event] = callback; },
+    });
+    return elements.get(id);
+  };
   const ctx = {
-    DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
-    displayPerformance: new DisplayPerformance(), lastBattleDraw: 1000, battleDisplayDirty: false,
+    $, DisplayPerformance, resolveDisplayTier, world, renderer, canvas, screen: 'battle', battleMsaaOverride: undefined,
+    modalType: null, pauseForModal: false, heldScoreboard: false, pressed: new Set(),
+    displayPerformance: new DisplayPerformance(), lastBattleDraw: 1000, battleDisplayDirty: false, battleScaleDirty: false,
     settings: { quality: 'high' }, window: { devicePixelRatio: 3 }, navigator: { webdriver: false },
     battle: { getBoundingClientRect: () => ({ width: 640, height: 360 }) },
-    saveSettings: () => saved.push(ctx.settings.quality),
+    SETTINGS_KEY: 'sf-rebuild-settings', storage: { write: (key, value) => saved.push([key, value.quality]) },
+    escape: String, syncBattleState() {}, clickSound() {}, autoBuyNote: () => ({ text: '', warn: false }),
   };
-  const handler = app.match(/^  \$\('#setting-quality'\)\.addEventListener\('change',.*$/m)?.[0];
-  assert.ok(handler);
-  const select = {
-    addEventListener(event, change) {
-      assert.equal(event, 'change');
-      this.change = value => change({ target: { value } });
-    },
-  };
-  ctx.$ = id => id === '#setting-quality' ? select : {};
-
-  const readSection = (start, end) => app.slice(app.indexOf(start), app.indexOf(end));
   runInNewContext(
-    readSection('function setDisplayQuality(', 'function resize(){') +
-    readSection('function fpsClass(', 'function frame(') + handler, ctx,
+    displayRuntime + section('function showModal(', "$('#overlay').addEventListener") +
+    section('const DISPLAY_QUALITY_HINTS', 'function showQuit('), ctx,
   );
   for (let frame = 0; frame < 90; frame++) ctx.displayPerformance.sampleFrame(.05);
   assert.ok(ctx.displayPerformance.resolutionScale < 1);
-  for (const [quality, dpr, samples, detail] of [
-    ['medium', 1.5, 2, 1], ['low', 1, 0, 0], ['high', 2, 4, 2],
+
+  ctx.openSettings();
+  const markup = $('#modal').innerHTML, select = $('#setting-quality');
+  assert.match(markup, /aria-describedby="setting-quality-note setting-adaptive-note"/);
+  assert.match(markup, /id="setting-quality-note"[^>]*>[^<]+4×/);
+  assert.match(markup, /3D 战场会随帧率自动降低或恢复分辨率/);
+  for (const [quality, dpr, samples, detail, note] of [
+    ['medium', 1.5, 2, 1, /2× 抗锯齿/], ['low', 1, 0, 0, /关闭抗锯齿/], ['high', 2, 4, 2, /4× 抗锯齿/],
   ]) {
     ctx.battleDisplayDirty = false;
-    select.change(quality);
+    ctx.battleScaleDirty = true;
+    select.change({ target: { value: quality } });
+    assert.match($('#setting-quality-note').textContent, note);
     assert.strictEqual(ctx.world, world);
+    assert.strictEqual(world.player, player);
+    assert.strictEqual(world.entities, entities);
     assert.strictEqual(ctx.renderer, renderer);
+    assert.strictEqual(renderer.canvas, canvas);
+    assert.equal(matchState(), before);
     assert.equal(world.paused, true);
     assert.equal(ctx.battleDisplayDirty, true);
+    assert.equal(ctx.battleScaleDirty, false);
     assert.equal(ctx.displayPerformance.resolutionScale, 1);
     assert.equal(ctx.lastBattleDraw, null);
     assert.equal(renderer.displayTier.msaaSamples, samples);
-    assert.deepEqual(renderer.canvas, { width: 640 * dpr, height: 360 * dpr });
+    assert.deepEqual([canvas.width, canvas.height], [640 * dpr, 360 * dpr]);
     assert.deepEqual(renderer.overlay, { width: 1280, height: 720 });
     renderer._drawGround(0);
     assert.equal(detailWrites.at(-1), detail);
   }
-  assert.deepEqual(saved, ['medium', 'low', 'high']);
+  assert.equal(cameraUpdates, 1, 'same-size tier switches preserve camera projection');
+  assert.deepEqual(saved, ['medium', 'low', 'high'].map(quality => ['sf-rebuild-settings', quality]));
 
   ctx.battleMsaaOverride = 0;
-  select.change('medium');
+  select.change({ target: { value: 'medium' } });
   assert.equal(renderer.displayTier.msaaSamples, 0);
   assert.equal(renderer.displayTier.groundDetail, 1);
+  $('#settings-done').click();
+  assert.equal(world.paused, false);
+  assert.equal(matchState(), before);
+  world.step(1/30);
+  assert.ok(world.time > 1/30);
+  assert.ok(player.cooldowns[0] < 3);
+});
+
+test('battle RAF applies bidirectional DPR hysteresis only across continuous gameplay draws', () => {
+  const resizes = [], draws = [], fps = {};
+  const world = {
+    time: 0, player: { heroId: 'fighter' }, paused: false, winner: null,
+    step(dt) { this.time += dt; },
+  };
+  const renderer = {
+    is3D: true, dpr: 2,
+    resize(width, height, dpr, overlayDpr, tier) {
+      this.dpr = dpr;
+      resizes.push([dpr, overlayDpr, tier.msaaSamples, tier.groundDetail]);
+    },
+    draw(match, options) { draws.push([match, options.quality, this.dpr]); },
+  };
+  const ctx = {
+    DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
+    displayPerformance: null, lastBattleDraw: null, battleDisplayDirty: false, battleScaleDirty: false,
+    settings: { quality: 'high' }, window: { devicePixelRatio: 3 }, navigator: { webdriver: false },
+    battle: { getBoundingClientRect: () => ({ width: 640, height: 360 }), classList: { contains: () => false } },
+    document: { hidden: false }, frozen: false, modalType: null, aimSlot: null, pointerSeen: false,
+    lastFrame: 0, accumulator: 0, hudTime: 0, renderTime: 0, pressed: new Set(), autoAttackHeld: false,
+    audio: { tickBattleSounds() {}, update() {} }, battleLocked: () => false,
+    battleState: () => ({ inputBlocked: false }), moveVector: () => ({ x: 0, y: 0 }),
+    clamp: (x, lo, hi) => Math.min(hi, Math.max(lo, x)), getHero: () => ({}), drainHitShakes: () => 0,
+    peek: { step() {} }, moveRipples: new Map(), updateGuideArrow() {}, updateHUD() {}, drawMinimap() {},
+    minimap: {}, requestAnimationFrame() {}, $: id => id === '#fps' ? fps : null,
+    SETTINGS_KEY: 'sf-rebuild-settings', storage: { write() {} },
+  };
+  runInNewContext(displayRuntime + section('function frame(', '\nrequestAnimationFrame(frame);'), ctx);
+  ctx.resetBattlePerformance();
+  let now = 0;
+  const frames = (count, interval) => {
+    for (let n = 0; n < count; n++) ctx.frame(now += interval);
+  };
+  ctx.frame(now);
+
+  for (const [owner, key, value] of [
+    [ctx, 'modalType', 'shop'], [world, 'paused', true], [ctx.document, 'hidden', true],
+    [ctx, 'frozen', true], [renderer, 'lost', true],
+  ]) {
+    frames(16, 200); // Two slow windows. Simulation dt is capped at 150 ms.
+    const original = owner[key];
+    owner[key] = value;
+    frames(24, 200);
+    assert.equal(ctx.displayPerformance.resolutionScale, 1, key);
+    assert.equal(ctx.lastBattleDraw, null, key);
+    owner[key] = original;
+    frames(1, 200); // Prime the clock after the gap.
+  }
+
+  frames(23, 200);
+  assert.equal(fps.textContent, '5 FPS');
+  assert.equal(resizes.length, 0);
+  assert.equal(ctx.displayPerformance.resolutionScale, 1);
+  frames(1, 200);
+  assert.equal(ctx.displayPerformance.resolutionScale, .85);
+  assert.equal(draws.at(-1)[2], 2, 'the completed sampling frame still uses the old buffer');
+  assert.equal(resizes.length, 0);
+  frames(1, 25);
+  assert.deepEqual(resizes, [[1.7, 2, 4, 2]]);
+  assert.deepEqual(draws.at(-1), [world, 'high', 1.7]);
+  frames(59, 25); // Complete the neutral window.
+  frames(225, 20); // Three 50 FPS windows.
+  frames(60, 25); // A 40 FPS window breaks the streak.
+  frames(299, 20);
+  assert.equal(ctx.displayPerformance.resolutionScale, .85);
+  assert.equal(resizes.length, 1);
+  frames(1, 20);
+  assert.equal(ctx.displayPerformance.resolutionScale, 1);
+  assert.equal(fps.textContent, '50 FPS');
+  assert.equal(resizes.length, 1);
+  frames(1, 20);
+  assert.deepEqual(resizes, [[1.7, 2, 4, 2], [2, 2, 4, 2]]);
+  assert.deepEqual(draws.at(-1), [world, 'high', 2]);
+  assert.equal(ctx.settings.quality, 'high');
+
+  world.paused = true;
+  ctx.modalType = 'settings';
+  const pausedTime = world.time;
+  ctx.setDisplayQuality('medium');
+  frames(1, 16);
+  assert.deepEqual(resizes.at(-1), [1.5, 2, 2, 1]);
+  assert.deepEqual(draws.at(-1), [world, 'medium', 1.5], 'manual quality redraws immediately while paused');
+  assert.equal(world.time, pausedTime);
 });
 
 test('WebGL MSAA allocates the requested supported count and releases superseded buffers', () => {

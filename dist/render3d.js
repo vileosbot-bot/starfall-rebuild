@@ -2543,7 +2543,9 @@ export class Renderer3D extends GLBase {
   // ---- camera ---------------------------------------------------------------
   resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier) {
     this.displayTier = displayTier;
-    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, .5, 2);
+    width = Math.max(1, width); height = Math.max(1, height);
+    const layoutChanged = !this.proj || this.width !== width || this.height !== height;
+    this.width = width; this.height = height; this.dpr = clamp(dpr, .5, 2);
     const nativeDpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1));
     this.overlayDpr = clamp(overlayDpr ?? Math.max(this.dpr, nativeDpr), 1, 2);
     const w = Math.round(this.width * this.dpr), h = Math.round(this.height * this.dpr);
@@ -2552,6 +2554,8 @@ export class Renderer3D extends GLBase {
     if (this.overlay && (this.overlay.width !== ow || this.overlay.height !== oh)) { this.overlay.width = ow; this.overlay.height = oh; }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
     if (displayTier) this._syncMsaaTarget();
+    // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
+    if (!layoutChanged) return;
     const aspect = this.width / this.height;
     // Interpolate between landscape and portrait framing. Keep the square
     // viewport's base horizontal span on phones, bounded for extreme ratios.
