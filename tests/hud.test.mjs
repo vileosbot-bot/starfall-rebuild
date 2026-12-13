@@ -252,7 +252,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.ok(Math.abs(audio.sfxGain.gain.value - .6) < 1e-9, 'sfx bus gain equals sfxVolume');
     assert.ok(Math.abs(audio.musicGain.gain.value - .4) < 1e-9, 'music bus gain equals musicVolume');
     assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
-    assert.equal(audio.musicGain.connections[0], audio.master, 'music bus routes into master gain');
+    assert.equal(audio.musicGain.connections[0], audio.musicLowpass, 'music bus routes into music lowpass');
+    assert.equal(audio.musicLowpass.connections[0], audio.master, 'music lowpass routes into master gain');
     assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
     assert.equal(created.compressors[0].connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
 

@@ -78,7 +78,7 @@ PIECE_META = {
         "category": "building",
         "budget": 5000,
         "instances": 2,  # blue + red cores in MAP.cores
-        "replacedTriangles": 2 * 552,  # 1,104 procedural core(team).base
+        "replacedTriangles": 2 * 800,  # 1,600 procedural core(team).base
         "replacementMode": "replace_pending_wire",
         "seed": 11006,
     },
@@ -86,7 +86,7 @@ PIECE_META = {
         "category": "building",
         "budget": 5000,
         "instances": 18,  # 6 tier1 + 6 tier2 + 6 tier3 in MAP.towers
-        "replacedTriangles": 18 * 408,  # 7,344 procedural tower(team, tier).base
+        "replacedTriangles": 6 * 432 + 12 * 464,  # 8,160 procedural tower(team, tier).base
         "replacementMode": "replace_pending_wire",
         "seed": 11007,
     },

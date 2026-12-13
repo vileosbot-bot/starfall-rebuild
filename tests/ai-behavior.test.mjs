@@ -349,7 +349,8 @@ test('understaffed drake candidates resume home assignments even with a two-hero
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
+  // Seed 302 now ends on core destruction at 581.9s; retain a full ten-minute audit.
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(303, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');

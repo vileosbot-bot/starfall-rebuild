@@ -96,6 +96,7 @@ test('r147: resolveRenderProfile gates map details by quality, FPS tier, master 
 });
 
 test('r147: procedural map details stay within 90000 triangle budget across full, fallback and tight budgets', () => {
+  // Synthetic headroom for exercising the full-detail path, not the shipped scenery count.
   const fullBudget = MAP_TRIANGLE_BUDGET - 81732;
   const full = buildMapDetailGeometry({ bound: MAP.bound, budget: fullBudget });
   assert.equal(full.compact, false);
@@ -213,10 +214,13 @@ test('r147: Renderer3D wires _buildMapDetails, uMapDetail, setMapDetailOptions a
   };
   const r = { gl, bound: Number(MAP.bound), stats: {} };
   Renderer3D.prototype._buildScenery.call(r);
-  assert.equal(r.triangles, 81732);
+  assert.equal(r.triangles, 85542);
   Renderer3D.prototype._buildMapDetails.call(r);
-  assert.equal(r.baseTriangles, 81732);
+  assert.equal(r.baseTriangles, 85542);
   assert.ok(r.detailTriangles > 0);
+  for (const channel of ['river', 'grass', 'jungleDecal', 'base']) {
+    assert.ok(r.detailCounts[channel] > 0, `live budget must preserve ${channel} details`);
+  }
   assert.equal(r.triangles, r.baseTriangles + r.detailTriangles);
   assert.ok(r.triangles <= MAP_TRIANGLE_BUDGET, `total triangles ${r.triangles} <= ${MAP_TRIANGLE_BUDGET}`);
 });

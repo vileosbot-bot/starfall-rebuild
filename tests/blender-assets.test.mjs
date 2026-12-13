@@ -25,8 +25,8 @@ const ASSETS = [
   ['grassWall', 44, 16, 'grass_instance', 500, 854, 411 * 15 + 443 * 18],
   ['jungleRock', 172, 74, 'map_static', 2000, 64, 64 * 76],
   ['jungleTree', 366, 152, 'map_static', 2000, 120, 120 * 190],
-  ['crystalPedestal', 1446, 800, 'building', 5000, 2, 2 * 552],
-  ['towerBase', 776, 394, 'building', 5000, 18, 18 * 408],
+  ['crystalPedestal', 1446, 800, 'building', 5000, 2, 2 * 800],
+  ['towerBase', 776, 394, 'building', 5000, 18, 6 * 432 + 12 * 464],
 ];
 
 const SCENERY_REPLACEMENTS = ASSETS.filter(([name]) =>
@@ -89,7 +89,11 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
   const repRemoved = SCENERY_REPLACEMENTS.reduce((n, [, , , , , , old]) => n + old, 0);
   const sceneryTotal = 89049 + additive + repAdded - repRemoved;
   const bldgAdded = 2 * stats(pieces.crystalPedestal).triangles + 18 * stats(pieces.towerBase).triangles;
-  const bldgRemoved = 2 * (core('blue').base.count / 3) + 18 * (tower('blue', 1).base.count / 3);
+  const coreRemoved = Object.keys(MAP.cores).reduce((n, team) => n + core(team).base.count / 3, 0);
+  const towerRemoved = MAP.towers.reduce((n, { team, tier }) => n + tower(team, tier).base.count / 3, 0);
+  assert.equal(coreRemoved, 2 * 800);
+  assert.equal(towerRemoved, 6 * 432 + 12 * 464);
+  const bldgRemoved = coreRemoved + towerRemoved;
   const bldgNet = bldgAdded - bldgRemoved;
 
   assert.ok(sceneryTotal < 90000, `scenery total ${sceneryTotal} leaves headroom below 90000`);
@@ -208,12 +212,12 @@ test('triangle guard keeps positive headroom with buildings and refuses over-bud
   const { scenery, buildings } = checkBudget();
   assert.equal(scenery.total, 85542);
   assert.equal(scenery.headroom, 4458);
-  assert.equal(buildings.net, 244);
-  assert.equal(scenery.totalWithBuildingNetDelta, 85786);
-  assert.equal(scenery.headroomWithBuildingNetDelta, 4214);
+  assert.equal(buildings.net, -1068);
+  assert.equal(scenery.totalWithBuildingNetDelta, 84474);
+  assert.equal(scenery.headroomWithBuildingNetDelta, 5526);
 
-  const limit = scenery.fallbackBaseline + scenery.headroomWithBuildingNetDelta;
-  assert.equal(checkBudget(limit - 1).scenery.headroomWithBuildingNetDelta, 1);
+  const limit = scenery.fallbackBaseline + Math.min(scenery.headroom, scenery.headroomWithBuildingNetDelta);
+  assert.equal(checkBudget(limit - 1).scenery.headroom, 1);
   assert.throws(() => checkBudget(limit), /headroom below 90000/);
   assert.throws(() => checkBudget(limit + 1), /headroom below 90000/);
   for (const value of [-1, 0, 1.25, NaN, Infinity, '89049']) assert.throws(() => checkBudget(value), RangeError);
@@ -341,7 +345,7 @@ test('Blender rebuild is deterministic and preserves output if the budget fails'
 
   const generator = join(fixture, 'scripts', 'blender', 'gen_map_r110.py');
   const scenery = checkBudget().scenery;
-  const limit = scenery.fallbackBaseline + scenery.headroomWithBuildingNetDelta;
+  const limit = scenery.fallbackBaseline + Math.min(scenery.headroom, scenery.headroomWithBuildingNetDelta);
   const original = readFileSync(generator, 'utf8');
   const overBudget = original.replace('SCENERY_FALLBACK = ' + scenery.fallbackBaseline, 'SCENERY_FALLBACK = ' + limit);
   assert.notEqual(overBudget, original);

@@ -31,8 +31,8 @@
   "nanCount": 0,
   "instances": 2,
   "instanceTriangles": 1600,
-  "replacedTriangles": 1104,
-  "netInstanceDelta": 496,
+  "replacedTriangles": 1600,
+  "netInstanceDelta": 0,
   "exportBytes": 35712,
   "scenery": {
     "fallbackBaseline": 89049,
@@ -43,13 +43,13 @@
     "total": 85542,
     "budget": 90000,
     "headroom": 4458,
-    "totalWithBuildingNetDelta": 85786,
-    "headroomWithBuildingNetDelta": 4214
+    "totalWithBuildingNetDelta": 84474,
+    "headroomWithBuildingNetDelta": 5526
   },
   "buildings": {
     "added": 8692,
-    "removed": 8448,
-    "net": 244,
+    "removed": 9760,
+    "net": -1068,
     "pendingRender3dWire": true
   }
 }

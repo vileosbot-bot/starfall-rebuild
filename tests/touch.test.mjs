@@ -175,6 +175,8 @@ test('orientation hot zones and three-finger skill cancellation preserve movemen
       const disc = page.locator('#aim-cancel');
       await down(3, skill);
       await move(3, { x: skill.x - 24, y: skill.y });
+      // CDP touchMove can return before the renderer dispatches pointermove.
+      await disc.waitFor({ state: 'visible', timeout: 3000 });
       assert.ok(await disc.isVisible());
       const circle = await disc.boundingBox();
       const centre = { x: circle.x + circle.width / 2, y: circle.y + circle.height / 2 };
@@ -188,6 +190,7 @@ test('orientation hot zones and three-finger skill cancellation preserve movemen
 
       await down(5, skill);
       await move(5, { x: skill.x - 24, y: skill.y });
+      await disc.waitFor({ state: 'visible', timeout: 3000 });
       assert.ok(await disc.isVisible());
       // Left of the printed circle, inside its enlarged touch radius.
       await move(5, { x: centre.x - circle.width * .55, y: centre.y });
