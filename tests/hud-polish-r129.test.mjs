@@ -130,9 +130,9 @@ test('r129: killfeed is click-through, banners & fallback announcement clear cen
   // Short landscape phone banner & bottom stack
   const mobile = block.match(/@media\(orientation:landscape\) and \(max-height:530px\)\{([\s\S]*?)\n\}/)?.[1] || '';
   assert.ok(mobile.length > 0, 'short landscape r129 media block present');
-  assert.match(mobile, /\.tutorial-pill,\.kill-banner\{top:calc\(max\(6px,env\(safe-area-inset-top\)\) \+ 50px \+ 28px \* var\(--obj-scale,1\)\)\}/);
-  assert.match(mobile, /#hud\.has-kill-banner \.announce-banner-wrap[^}]*\+ 84px \+ 28px \* var\(--obj-scale,1\)/);
-  assert.match(mobile, /\.announcement\{top:calc\(max\(6px,env\(safe-area-inset-top\)\) \+ 80px \+ 28px \* var\(--obj-scale,1\)/);
+  assert.match(mobile, /\.tutorial-pill,\.kill-banner\{top:calc\(max\(6px,env\(safe-area-inset-top\)\) \+ 54px \+ 28px \* var\(--obj-scale,1\)\)\}/);
+  assert.match(mobile, /#hud\.has-kill-banner \.announce-banner-wrap[^}]*\+ 88px \+ 28px \* var\(--obj-scale,1\)/);
+  assert.match(mobile, /\.announcement\{top:calc\(max\(6px,env\(safe-area-inset-top\)\) \+ 84px \+ 28px \* var\(--obj-scale,1\)/);
   assert.match(mobile, /\.buffs\{bottom:calc\(max\(4px,env\(safe-area-inset-bottom\)\) \+ 63px\)\}/);
   assert.match(mobile, /\.sf-hud__tips\{bottom:calc\(max\(4px,env\(safe-area-inset-bottom\)\) \+ 90px\)\}/);
   assert.match(mobile, /\.toast\{bottom:calc\(max\(6px,env\(safe-area-inset-bottom\)\) \+ 130px\)\}/);

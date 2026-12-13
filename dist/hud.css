@@ -1068,17 +1068,17 @@
 }
 @media(orientation:landscape) and (max-height:530px){
   .objective{top:calc(max(6px,env(safe-area-inset-top)) + 48px + 4px * var(--obj-scale,1));padding:2px 10px 2px 4px;font-size:11px}
-  .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 50px + 28px * var(--obj-scale,1))}
+  .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 54px + 28px * var(--obj-scale,1))}
   .kill-banner{min-width:min(44vw,230px);gap:6px;padding:2px 10px;font-size:clamp(11.5px,2vmin,14px)}
   .kb-face{width:24px}
-  .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 50px + 28px * var(--obj-scale,1))}
-  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 84px + 28px * var(--obj-scale,1))}
+  .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 54px + 28px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 88px + 28px * var(--obj-scale,1))}
   .announce-banner{padding:2px 20px 3px}
   .announce-banner.is-t2{--ab-fs:13px;padding:2px 18px 3px}
   .announce-banner.is-t3{--ab-fs:14.5px;padding:2px 20px 3px}
   .announce-banner.is-t4{--ab-fs:16px;padding:3px 22px 4px}
   .ab-sub{font-size:10px;line-height:1.2;margin-top:1px}
-  .announcement{top:calc(max(6px,env(safe-area-inset-top)) + 80px + 28px * var(--obj-scale,1));font-size:13px;padding:3px 12px}
+  .announcement{top:calc(max(6px,env(safe-area-inset-top)) + 84px + 28px * var(--obj-scale,1));font-size:13px;padding:3px 12px}
   .buffs{bottom:calc(max(4px,env(safe-area-inset-bottom)) + 63px)}
   .buff{width:22px;height:22px;border-radius:5px}
   .buff-ico{font-size:11px}
