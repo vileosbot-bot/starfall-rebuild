@@ -27,11 +27,11 @@ function context() {
   return c;
 }
 
-function draw(world, markers) {
+function draw(world, markers, renderer = null) {
   const c = context(), previous = globalThis.document;
   try {
     globalThis.document = { createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => {} }) }) };
-    drawMinimap({ width: 172, getContext: () => c }, world, null, markers);
+    drawMinimap({ width: 172, getContext: () => c }, world, renderer, markers);
   } finally {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
@@ -115,6 +115,110 @@ test('tower drawing follows protection changes when the outer tower is destroyed
   const [active] = after('fillRect').filter(call => call.fill === '#f0483e');
   near(active.args[0], mapToMini(inner.x, inner.y, 172).x - 3.3);
   assert.equal(active.alpha, 1);
+});
+
+test('crystal redraws as protected, attackable and destroyed in one match', () => {
+  const world = new World({ noBots: true });
+  const core = world.entities.find(e => e.type === 'core' && e.team === 'red');
+  const towers = world.entities.filter(e => e.type === 'tower' && e.team === 'red' && e.lane === 'mid');
+  const markers = () => draw({ entities: [core] });
+  const { x, y } = mapToMini(core.x, core.y, 172);
+
+  const locked = markers();
+  assert.deepEqual(locked('stroke').map(c => [c.stroke, c.alpha]), [['#f0483e', 1]]);
+  const [bar] = locked('fillRect');
+  assert.ok(bar.args[2] > bar.args[3]);
+  near(bar.args[0] + bar.args[2] / 2, x);
+  near(bar.args[1] + bar.args[3] / 2, y);
+  assert.equal(world._damage(world.player, core, 1e6, 'true'), 0);
+
+  for (const tower of towers) world._damage(world.player, tower, 1e6, 'true');
+  assert.equal(core.protected, false);
+  const open = markers();
+  assert.deepEqual(open('fill').map(c => c.fill), ['rgba(6, 10, 22, 0.85)', '#f0483e', '#ffffff']);
+  near(open('moveTo')[1].args[1], y - 6.4);
+  assert.equal(open('fillRect').length, 0);
+
+  world._damage(world.player, core, 1e6, 'true');
+  assert.equal(core.alive, false);
+  assert.equal(world.winner, 'blue');
+  const fallen = markers();
+  assert.deepEqual(fallen('stroke').map(c => [c.stroke, c.alpha]), [['#f0483e', .45], ['#aeb8c9', 1]]);
+  assert.equal(fallen('lineTo').length, 8);
+  assert.equal(fallen('fillRect').length, 0);
+});
+
+test('cached grass polygons are drawn above the river and lanes', () => {
+  const c = context(), previous = globalThis.document;
+  try {
+    globalThis.document = { createElement: () => ({ getContext: () => c }) };
+    drawMinimap({ width: 173, getContext: context }, {});
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+  const firstGrass = c.calls.findIndex(call => call.name === 'fill' && call.fill === '#2a6f33');
+  assert.equal(c.calls.filter(call => call.name === 'fill' && call.fill === '#2a6f33').length, MAP.bushes.length);
+  for (const color of ['#2f8fd6', '#d9c38a', '#c4ad76']) {
+    const index = c.calls.findLastIndex(call => call.name === 'stroke' && call.stroke === color);
+    assert.ok(index >= 0 && index < firstGrass, color);
+  }
+});
+
+test('peeking into a bush uses team sight for units and their signals, with the frame underneath', () => {
+  const world = new World({ noBots: true }), player = world.player;
+  const enemy = world.entities.find(e => e.type === 'hero' && e.team === 'red');
+  const minion = world._unit('minion', 'red', -56, -35, 'Enemy minion');
+  world.entities = [player, enemy, minion];
+  Object.assign(player, { x: -50, y: -35 });
+  Object.assign(enemy, { x: -56, y: -35 });
+  const { renderer, peek } = setup();
+  renderer.viewCorners = () => [
+    { x: renderer.camera.x - 4, y: -39 }, { x: renderer.camera.x + 4, y: -39 },
+    { x: renderer.camera.x + 4, y: -31 }, { x: renderer.camera.x - 4, y: -31 },
+  ];
+  assert.ok(peek.begin(1, enemy));
+  peek.step(.1);
+  near(renderer.camera.x, enemy.x);
+
+  world.time = 10;
+  const signal = { x: enemy.x, y: enemy.y, t0: 10 };
+  const ping = { ...signal, targetId: enemy.id };
+  const alert = { ...signal, targetId: minion.id };
+  const drawMarkers = (markers = { ping, alerts: [alert] }) =>
+    draw({ player, entities: world.entities, time: world.time }, markers, renderer);
+  const strokes = calls => calls('stroke').map(call => call.stroke);
+  const fills = calls => calls('fillRect').map(call => call.fill);
+  const pingStroke = 'rgb(255, 214, 130)';
+
+  world._updateVisibility();
+  assert.equal(enemy.inBush, 0);
+  assert.equal(enemy.visibleTo.blue, false);
+  const hidden = drawMarkers();
+  assert.deepEqual(strokes(hidden), ['rgba(255,255,255,.85)', '#ffffff', 'rgba(120,255,140,.9)']);
+  assert.deepEqual(fills(hidden), []);
+  const ground = drawMarkers({ ping: signal, alerts: [signal] });
+  assert.ok(strokes(ground).includes(pingStroke));
+  assert.deepEqual(fills(ground), ['#fff1f1', '#fff1f1']);
+
+  player.x = -56;
+  player.y = -38;
+  world._updateVisibility();
+  assert.equal(player.inBush, enemy.inBush);
+  assert.equal(enemy.visibleTo.blue, true);
+  const revealed = drawMarkers();
+  assert.equal(strokes(revealed)[1], '#ffaaa3');
+  assert.equal(strokes(revealed).at(-1), pingStroke);
+  assert.deepEqual(fills(revealed), ['#ff8a8a', '#fff1f1', '#fff1f1']);
+
+  enemy.invisibleTimer = 1;
+  const stealth = drawMarkers();
+  assert.ok(!strokes(stealth).includes('#ffaaa3'));
+  assert.ok(!strokes(stealth).includes(pingStroke));
+  minion.alive = false;
+  world.entities = [player, minion];
+  assert.deepEqual(fills(drawMarkers()), []);
+  assert.ok(!strokes(drawMarkers()).includes(pingStroke));
 });
 
 test('visible enemy, teammate and player have ordered sizes and team rims for either side', () => {

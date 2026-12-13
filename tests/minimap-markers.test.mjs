@@ -11,17 +11,17 @@ function approx(actual, expected) {
   assert.ok(Math.abs(actual - expected) <= 1e-9, `${actual} ≈ ${expected}`);
 }
 
-test('minimap includes three world units on each side and inverts clicks across the margin', () => {
+test('minimap projects a three-unit margin and clamps inverse clicks to the battlefield', () => {
   const b = MAP.bound, s = b + 3;
   for (const size of [172, 344]) {
     const k = size / (2 * s);
-    for (const [x, y] of [[-s, s], [b, -b], [0, 0], [-13.25, 21.5], [s, -s]]) {
+    for (const [x, y] of [[-s, s], [b, -b], [0, 0], [-13.25, 21.5], [s, -s], [s - 1, 21.5]]) {
       const mini = mapToMini(x, y, size);
       approx(mini.x, (x + s) * k);
       approx(mini.y, (y + s) * k);
       const world = miniToMap(mini.x, mini.y, size);
-      approx(world.x, x);
-      approx(world.y, y);
+      approx(world.x, Math.max(-b, Math.min(b, x)));
+      approx(world.y, Math.max(-b, Math.min(b, y)));
     }
   }
 });
