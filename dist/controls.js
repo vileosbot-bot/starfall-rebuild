@@ -1,4 +1,5 @@
 import { skillTap } from './touch.js';
+import { HEROES } from './sim.js';
 
 /** Pick the visible rendered body, including its elevation above the ground. */
 export function pickEntityAt(entities, renderer, sx, sy, team='blue') {
@@ -75,7 +76,7 @@ export function pointerPan(pointerY, height, { reach = false, maxOffset = 1 } = 
   return Math.sign(y) * maxOffset * t * t * (3 - 2 * t);
 }
 
-// Inject minimap.js's miniToMap to avoid controls -> minimap -> sim -> controls.
+// Inject the minimap projection so the input module stays independent of the minimap UI.
 // Call on minimap pointerdown before claiming the pointer for camera peek.
 export function minimapMoveCommand(event, rect, miniToMap) {
   if (event.button !== 2 || event.pointerType === 'touch') return null;
@@ -87,3 +88,284 @@ export function minimapMoveCommand(event, rect, miniToMap) {
   const { x, y } = miniToMap(u, v, 1);
   return { type: 'move', x, y };
 }
+
+const MOVE_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowleft', 'arrowdown', 'arrowright']);
+const SKILL_KEYS = ['q', 'e', 'r'];
+const ATTACK_KEYS = new Set([' ', 'j']);
+const BATTLE_KEYS = new Set([...MOVE_KEYS, ...SKILL_KEYS, ...ATTACK_KEYS, 'f', 'g', 'b', 'p', 'c', 'tab', 'escape']);
+const RIGHT_MOVE_MS = 90;
+const ATTACK_REPEAT_MS = 150;
+
+function battleKey(event) {
+  const { code, key } = event;
+  if (code === 'Space') return ' ';
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  return (code?.startsWith('Arrow') ? code : key || '').toLowerCase();
+}
+
+export function bindKeyboardMouse(view) {
+  const doc = view.document;
+  const heldAttacks = new Set();
+  const hudPointers = new Map();
+  const forwarded = new WeakSet();
+  let aim = null, right = null, mouse = null, attackTimer = null;
+  let pendingRight = null;
+  let attackSuppressed = false;
+
+  const app = () => view.__starfall;
+  const field = () => doc.getElementById('battlefield');
+  const activeWorld = () => {
+    const game = app(), world = game?.world;
+    return game?.screen === 'battle' && world?.player?.alive && !world.paused && !world.winner ? world : null;
+  };
+  const blocked = () => doc.hidden || !activeWorld() || doc.getElementById('overlay')?.hidden === false;
+  const point = (event, canvas) => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  };
+
+  // app.js owns aim rendering, sounds, tutorial actions and the modal stack.
+  // Forward a tap to those existing handlers when an input gesture completes.
+  function forward(target, event) {
+    forwarded.add(event);
+    target.dispatchEvent(event);
+  }
+  function keyEvent(type, key, target = field()) {
+    forward(target, new view.KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
+  }
+  function clickField(button, { clientX, clientY } = {}) {
+    forward(field(), new view.PointerEvent('pointerdown', {
+      button, clientX, clientY, pointerType: 'mouse', bubbles: true, cancelable: true
+    }));
+  }
+  function endRight() {
+    if (!right) return;
+    const { canvas, id } = right;
+    right = null;
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  }
+  function cancelAim() {
+    if (!aim) return;
+    const { world, self } = aim;
+    aim = null;
+    if (self || world !== app()?.world || world.paused || world.winner || app().screen !== 'battle') return;
+    if (!doc.fullscreenElement) keyEvent('keydown', 'Escape');
+    else if (activeWorld() && doc.getElementById('overlay')?.hidden !== false) clickField(2, mouse);
+  }
+  function cancelHudPointer(pointerId, target) {
+    forward(target, new view.PointerEvent('pointercancel', { pointerId, bubbles: true }));
+  }
+  function suppressAttack() {
+    if (heldAttacks.size) attackSuppressed = true;
+  }
+  function endAttack(key) {
+    heldAttacks.delete(key);
+    if (heldAttacks.size) return;
+    view.clearInterval(attackTimer);
+    attackTimer = null;
+    attackSuppressed = false;
+  }
+  function repeatAttack(world) {
+    if (world !== app()?.world || blocked()) {
+      heldAttacks.clear();
+      endAttack();
+      return;
+    }
+    const { x, y } = app().input;
+    if (!attackSuppressed && Math.hypot(x, y) <= .05) world.command({ type: 'attack' });
+  }
+  function startAttack(key) {
+    if (heldAttacks.has(key)) return;
+    heldAttacks.add(key);
+    const { world, input } = app();
+    if (Math.hypot(input.x, input.y) <= .05) {
+      if (aim) world.command({ type: 'attack' });
+      else {
+        keyEvent('keydown', ' ');
+        keyEvent('keyup', ' ');
+      }
+    }
+    view.clearInterval(attackTimer);
+    attackTimer = view.setInterval(() => repeatAttack(world), ATTACK_REPEAT_MS);
+    attackSuppressed = false;
+  }
+
+  view.addEventListener('keydown', event => {
+    const game = app();
+    if (forwarded.has(event) || game?.screen !== 'battle' || !game.world) return;
+    const key = battleKey(event);
+    const reported = event.key?.toLowerCase();
+    if (!BATTLE_KEYS.has(key)) {
+      if (BATTLE_KEYS.has(reported)) event.stopImmediatePropagation();
+      return;
+    }
+    if (doc.hidden) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    const consume = () => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    if (event.ctrlKey || event.metaKey || event.altKey ||
+        event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (key === 'escape' && aim && !event.repeat) {
+      consume();
+      cancelAim();
+      return;
+    }
+    if (blocked()) return;
+    if (ATTACK_KEYS.has(key)) {
+      consume();
+      if (!event.repeat) startAttack(key);
+      return;
+    }
+    if (SKILL_KEYS.includes(key)) {
+      consume();
+      if (event.repeat || aim?.key === key) return;
+      for (const [id, target] of hudPointers) {
+        if (target.id === 'attack-button') cancelHudPointer(id, target);
+      }
+      const { world } = game, slot = SKILL_KEYS.indexOf(key);
+      const { player } = world, skill = HEROES.find(hero => hero.id === player.heroId).skills[slot];
+      cancelAim();
+      const rank = player.skillLevels[slot];
+      const ready = rank > 0 && player.cooldowns[slot] <= .05 &&
+        player.mp >= (skill.manaCosts?.[rank - 1] ?? skill.mana);
+      if (ready) aim = { key, world, self: skill.castType === 'self' };
+      if (!aim?.self) keyEvent('keydown', key);
+      return;
+    }
+    if ((key === 'p' || key === 'tab') && !event.repeat) {
+      cancelAim();
+      endRight();
+      suppressAttack();
+    }
+    if (key !== reported) {
+      consume();
+      if (!event.repeat) keyEvent('keydown', key);
+    }
+  });
+
+  view.addEventListener('keyup', event => {
+    if (forwarded.has(event)) return;
+    const key = battleKey(event);
+    if (ATTACK_KEYS.has(key)) endAttack(key);
+    const reported = event.key?.toLowerCase();
+    if (key !== reported && app()?.screen === 'battle' && (MOVE_KEYS.has(key) || MOVE_KEYS.has(reported))) {
+      event.stopImmediatePropagation();
+      if (MOVE_KEYS.has(key)) keyEvent('keyup', key);
+    }
+    if (aim?.key !== key) return;
+    const { self, world } = aim;
+    if (world !== app()?.world || blocked()) {
+      cancelAim();
+      return;
+    }
+    aim = null;
+    if (self || mouse?.world !== world) keyEvent('keydown', key);
+    else clickField(0, mouse);
+  });
+
+  view.addEventListener('pointerdown', event => {
+    if (forwarded.has(event)) return;
+    const canvas = field();
+    if (event.target !== canvas) {
+      const hud = event.target?.closest?.('.sk-skill[data-skill], #attack-button, #joystick, #minimap, #flash, #heal, #recall');
+      if (hud && app()?.screen === 'battle') {
+        if (hud.matches('.sk-skill, #attack-button')) cancelAim();
+        if (hud.id === 'minimap' && event.button === 2) suppressAttack();
+        hudPointers.set(event.pointerId, hud);
+      }
+      return;
+    }
+    if (blocked()) return;
+    if (event.pointerType !== 'mouse') {
+      cancelAim();
+      return;
+    }
+    if (event.button !== 0 && event.button !== 2) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    const { world, renderer } = app();
+    mouse = { world, clientX: event.clientX, clientY: event.clientY };
+    if (aim) {
+      // Keep the existing click-to-confirm shortcut and disarm the key release.
+      if (aim.self) {
+        const key = aim.key;
+        aim = null;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.button === 0) keyEvent('keydown', key);
+      } else aim = null;
+      return;
+    }
+    const { x, y } = point(event, canvas);
+    const target = pickEntityAt(world.entities, renderer, x, y, world.player.team);
+    if (target) suppressAttack();
+    if (event.button === 2 && !target) pendingRight = { event, goal: world.player.moveTarget };
+  }, true);
+
+  view.addEventListener('pointerdown', event => {
+    if (pendingRight?.event !== event) return;
+    const { goal } = pendingRight;
+    pendingRight = null;
+    // The canvas may have consumed the right click to cancel a HUD aim.
+    const { world } = app();
+    if (!world.player.moveTarget || world.player.moveTarget === goal) return;
+    suppressAttack();
+    endRight();
+    const canvas = field(), id = event.pointerId;
+    right = { canvas, world, id, time: event.timeStamp };
+    try { canvas.setPointerCapture(id); } catch {}
+  });
+
+  view.addEventListener('pointermove', event => {
+    const canvas = field();
+    if (event.target !== canvas || event.pointerType !== 'mouse' || app()?.screen !== 'battle') return;
+    mouse = { world: app().world, clientX: event.clientX, clientY: event.clientY };
+    if (right?.id !== event.pointerId) return;
+    if (!(event.buttons & 2) || right.world !== app().world || blocked()) {
+      endRight();
+      return;
+    }
+    if (event.timeStamp - right.time < RIGHT_MOVE_MS) return;
+    const p = point(event, canvas);
+    const { x, y } = app().renderer.screenToWorld(p.x, p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    right.time = event.timeStamp;
+    right.world.command({ type: 'move', x, y });
+  }, true);
+
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    view.addEventListener(type, event => {
+      if (right?.id === event.pointerId) endRight();
+      hudPointers.delete(event.pointerId);
+    }, true);
+  }
+
+  function reset() {
+    cancelAim();
+    endRight();
+    heldAttacks.clear();
+    endAttack();
+    mouse = null;
+    pendingRight = null;
+    if (app()?.world) app().world.input = { x: 0, y: 0 };
+    for (const [pointerId, target] of hudPointers) {
+      cancelHudPointer(pointerId, target);
+    }
+    // The stock keyup only dismisses a scoreboard opened by a held Tab.
+    if (app()?.screen === 'battle') keyEvent('keyup', 'Tab', view);
+  }
+  view.addEventListener('blur', reset);
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.hidden) reset();
+  });
+}
+
+if (typeof window !== 'undefined' && window.document) bindKeyboardMouse(window);

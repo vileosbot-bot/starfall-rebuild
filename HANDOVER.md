@@ -84,3 +84,12 @@ DONE · 仅改测试与两份交接文档，未动运行时代码或 Git。未�
 - `REPORT.md` 已追加 r107 小节，记录方案与穿透冲刺缺少独立结束或取消事件的边界。`dist/sim.js` 未修改，未提交或推送。
 
 DONE
+
+# r132 键鼠操控精细化 · 交接
+
+- 已接手并完整读取简报与既有交接。现有交接无 r132 半成品，沿用当前基线实现继续核对。
+- 原版核对已完成。键鼠逻辑在 `orig-ref/index.html` 的 `A$` 段。确认 Space/J、Q/E/R 松手施放、右键拖地 90 ms 和统一清理。原版没有独立攻击移动或停止键。现有键鼠监听在白名单外的 `app.js`，将从 `controls.js` 接入，并复用已有按键与瞄准管线。
+- 已实现浏览器输入接线，初次语法检查及 controls-align 定点测试通过。接下来用独立键鼠测试验证事件阶段、模拟指令与失焦恢复。
+- 无头 Chromium 在沙箱内启动时因 `shutdown: Operation not permitted` 退出，沙箱外测试的审批请求失败。改用本地 Node 事件夹具加载现有 app 输入监听与真实 World，覆盖本轮行为。
+- 新增键鼠定点测试已通过，使用现有 app 事件处理器与真实 World 验证施放、节流、锁敌、方向别名、指令优先和失焦。现有 controls、controls-align、minimap-peek 和 hud-stats-lock 单文件也已通过，正在做最终复核。
+- DONE · 白名单内完成 `dist/controls.js` 与 `tests/keyboard-mouse.test.mjs`。原版出处、接线取舍及浏览器验证限制已写入 REPORT。本地 `npm run check` 和六份定点单文件共 45 项通过，0 失败。未提交、未推送。
