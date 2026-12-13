@@ -57,6 +57,12 @@ test('stick deadzone, short-axis travel, capture ownership and zero-size reset',
   root.fire('pointerup', 130, 60, 2);
   assert.deepEqual(stick.vector, { x: 0, y: -1 });
   assert.equal(knob.style.transform, 'translate(0.0px,-34.0px)');
+  root.fire('pointermove', 133, 61);
+  assert.deepEqual(stick.vector, { x: 0, y: 0 });
+  assert.equal(knob.style.transform, 'translate(0.0px,0.0px)');
+  assert.equal(stick.pointerId, 1);
+  root.fire('pointermove', 150, 60);
+  assert.ok(stick.vector.x > .3);
   root.getBoundingClientRect = () => ({ ...rect, width: 0 });
   root.fire('pointermove', 30, 60);
   assert.deepEqual(stick.vector, { x: 0, y: 0 });
