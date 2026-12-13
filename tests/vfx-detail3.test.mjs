@@ -90,7 +90,12 @@ test('real tower destruction throws debris, dust and embers at the destroyed tow
   assert.equal(vfx.stats.towerDestroyed, 1);
   assert.equal(vfx.particles.filter(p => p.kind === 'stone').length, 8);
   for (const p of vfx.particles) {
-    assert.ok(Math.hypot(p.x - tower.x, p.z - tower.y) <= tower.radius);
+    const distance = Math.hypot(p.x - tower.x, p.z - tower.y);
+    if (p.kind === 'dust') {
+      assert.ok(distance >= .6 - 1e-9 && distance <= 2.0 + 1e-9, `tower dust radius ${distance}`);
+    } else {
+      assert.ok(distance <= tower.radius, `${p.kind} radius ${distance}`);
+    }
   }
   assert.ok(vfx.decals.some(d => d.kind === 'cracks' && d.x === tower.x && d.y === tower.y));
   const initial = [...vfx.particles];
