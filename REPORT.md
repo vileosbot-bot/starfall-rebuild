@@ -943,3 +943,33 @@ request-id: starfall-polish-r106-camera-assert-20261213
 本轮文件限于 `dist/app.js`、`dist/render.js`、`tests/camera-gaps.test.mjs`、`tests/camera-shake.test.mjs`、`tests/feedback-align.test.mjs`、`tests/minimap-peek.test.mjs` 和两份交接文档。摄像机浏览器用例留待 CI，未运行全量、visual 或 character 套件。全程只用本地 shell，未写入 Git、提交或推送。
 
 DONE
+
+## r141 Canvas 2D 渲染精细化（2026-12-13）
+
+请求 `starfall-polish-r141-render-detail-20261213`，基线 `polish-r126-camera-gaps`。续跑接手时四项实现与 `tests/render-detail.test.mjs` 已落盘。本次从复核实现、测试覆盖和原版依据接续。
+
+已确认可读取简报指定的原版快照与 r126 镜头报告。续跑沿用已保存的实现与专项用例，进入原版偏移和渲染行为复核。
+
+首轮本地检查通过。Node v24.22.1 下 `npm run check` 退出 0，按单文件运行 render-detail 5/5、camera-gaps 5/5、minimap-peek 8/8，共 18 项通过。
+
+### 原版依据与 Canvas 实现
+
+以下均来自本机只读快照 `visual-refine-01/orig-ref/index.html`，偏移为从零计的 UTF-8 解码字符位置。
+
+- 草丛：顶点着色器 `uReveal` @1039527、倒伏计算 @1040262、玩家位置接线 @1103769。原版压低玩家附近草叶。Canvas 用玩家的视觉位置检查草丛多边形或椭圆及前景草叶覆盖，命中时以 0.42 alpha 绘制草叶。地表底图保留，远处草丛恢复全不透明，敌方单位可见性走现有判断。
+- 投影：单位绘制 `gt=1/(1+D.lift*.35)` @1343943 同时缩小投影并减淡。Canvas 沿用该衰减，两轴同比缩放，分别读取英雄的视觉跃起高度和场上小单位缓存姿势的世界高度。每个投影的中心仍随单位的地面坐标走。
+- 地面圈：`Dz` @928505 区分指向、锁定与敌方建筑射程，其中建筑射程按状态切换虚实 @930154；单位据阵营与玩家身份着色的脚下圈见 @1344118。Canvas 将普攻射程作为细虚线画在瞄准指示下方，玩家脚下用深边和暖色实线绘制，两个圈随同一视觉中心位移。用现有 `showRanges` 决定显示时机。
+- 血条：`yz.simple` @919885（底边框 @919986）和英雄条 @920705 先画暗底再画填充。Canvas 在整条 HP 轨道外画 1 CSS 像素深色边框，保留高光、英雄蓝条、等级与姓名，以及满血小兵隐藏规则。
+
+专项追加同帧冲刺断言，让范围圈和选中圈都对齐插值后的屏幕坐标。进入最终验证。
+
+冲刺新增断言首跑发现测试夹具缺少 VFX 读取的施放对象。补上模拟与渲染共享的 `castFx` 引用后复跑专项。同期镜头 5/5、小地图 8/8 及 R27 双端场上单位投影的单条定点用例通过。
+
+### DONE · r141 汇总
+
+- 已从半成品续跑并验收 `dist/render.js` 的四项 Canvas 改动：遮挡玩家的草叶半透明，单位投影随离地高度缩小并减淡，选中圈和普攻范围圈按层绘制，整条 HP 轨道带深色描边。
+- `tests/render-detail.test.mjs` 覆盖草丛进出与遮挡、敌方可见性、英雄跃起和飞行野怪投影、圈层与冲刺插值、各类单位血条。原版文件、段名和字符偏移已记录在本节。
+- 最终本地 `npm run check` 通过。定点验证共 19 项通过、0 失败、0 跳过：render-detail 5/5、camera-gaps 5/5、minimap-peek 8/8、R27 双端场上单位投影定点 1/1。r126 的镜头重置、跟随、远距瞬移、震动与逐帧小地图由回归覆盖。
+- 本轮交付为 `dist/render.js`、`tests/render-detail.test.mjs`、`HANDOVER.md`、`REPORT.md`。本地验收限语法检查及单文件定点测试，视觉效果尚无浏览器截图验收。全程只用本地 shell，未操作 Git。
+
+DONE
