@@ -3,13 +3,11 @@
 set -euo pipefail
 export LC_ALL=C
 shopt -s nullglob
-# The two visual jobs use complementary filters on the same top-level tests.
-# Historical CI and per-test timing estimates are recorded in REPORT.md (r127).
-visual_group='(visual regression:|announce banner:)'
 filters=()
 case "$1" in
-  visual-scenes) filters=("--test-name-pattern=^$visual_group") ;;
-  visual-ui) filters=("--test-name-pattern=^(?!${visual_group})") ;;
+  visual-scenes|visual-ui)
+    pattern=$(node tests/visual-shards.mjs "$1")
+    filters=("--test-name-pattern=$pattern") ;;
 esac
 files=()
 logic_index=0
