@@ -1026,7 +1026,7 @@
 }
 .killfeed .feed-face{background:rgba(11,17,39,.54)}
 .kill-banner{
-  background:linear-gradient(90deg,transparent,rgba(176,34,28,.44) 16%,rgba(212,52,44,.54) 50%,rgba(176,34,28,.44) 84%,transparent);
+  background:linear-gradient(90deg,transparent,rgba(176,34,28,.44) 16%,rgba(216,53,44,.54) 50%,rgba(176,34,28,.44) 84%,transparent);
   border-top-color:rgba(255,215,106,.56);border-bottom-color:rgba(255,215,106,.56);
 }
 .kill-banner.ally{
@@ -1048,16 +1048,16 @@
 /* 4. Compact upper banner stack & de-overlapped bottom HUD stack */
 @media(orientation:landscape) and (min-height:531px){
   .objective{top:calc(max(8px,env(safe-area-inset-top)) + 58px + 4px * var(--obj-scale,1));padding:3px 14px 3px 5px;font-size:12.5px}
-  .tutorial-pill{top:calc(max(8px,env(safe-area-inset-top)) + 60px + 34px * var(--obj-scale,1))}
-  .kill-banner{top:calc(max(8px,env(safe-area-inset-top)) + 60px + 34px * var(--obj-scale,1));min-width:min(56vw,310px);gap:8px;padding:3px 14px;font-size:clamp(13px,2.1vmin,17px)}
+  .tutorial-pill{top:calc(max(8px,env(safe-area-inset-top)) + 64px + 34px * var(--obj-scale,1))}
+  .kill-banner{top:calc(max(8px,env(safe-area-inset-top)) + 64px + 34px * var(--obj-scale,1));min-width:min(56vw,310px);gap:8px;padding:3px 14px;font-size:clamp(13px,2.1vmin,17px)}
   .kb-face{width:clamp(26px,4.2vmin,34px)}
   .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 62px + 34px * var(--obj-scale,1))}
-  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 106px + 34px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 110px + 34px * var(--obj-scale,1))}
   .announce-banner{padding:4px 28px 5px}
   .announce-banner.is-t2{--ab-fs:clamp(15px,2.3vmin,19px);padding:4px 26px 5px}
   .announce-banner.is-t3{--ab-fs:clamp(16px,2.6vmin,22px);padding:4px 30px 5px}
   .announce-banner.is-t4{--ab-fs:clamp(18px,3vmin,25px);padding:5px 34px 6px}
-  .announcement{top:calc(max(8px,env(safe-area-inset-top)) + 98px + 34px * var(--obj-scale,1))}
+  .announcement{top:calc(max(8px,env(safe-area-inset-top)) + 102px + 34px * var(--obj-scale,1))}
   .buffs{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 82px)}
   .buff{width:24px;height:24px}
   .sf-hud__tips{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 112px)}

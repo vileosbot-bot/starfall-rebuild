@@ -111,16 +111,18 @@ test('r129: skillCooldownDisplay formats 1-3 digit & sub-second cooldowns and ke
 test('r129: killfeed is click-through, banners & fallback announcement clear central viewport, and bottom stack de-overlaps', () => {
   const block = css.slice(r129Idx, lockIdx);
   assert.match(block, /\.killfeed\{pointer-events:none\}/);
+  // Preserve the visual-scene red center hue and translucent alpha.
+  assert.match(block, /\.kill-banner\{[^}]*rgba\(216,53,44,\.54\) 50%/);
 
   // Desktop landscape banner & bottom stack
   const desktop = block.match(/@media\(orientation:landscape\) and \(min-height:531px\)\{([\s\S]*?)\n\}/)?.[1] || '';
   assert.ok(desktop.length > 0, 'desktop landscape r129 media block present');
   assert.match(desktop, /\.objective\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 58px \+ 4px \* var\(--obj-scale,1\)\)/);
-  assert.match(desktop, /\.tutorial-pill\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 60px \+ 34px \* var\(--obj-scale,1\)\)\}/);
-  assert.match(desktop, /\.kill-banner\{[^}]*\+ 60px \+ 34px \* var\(--obj-scale,1\)/);
+  assert.match(desktop, /\.tutorial-pill\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 64px \+ 34px \* var\(--obj-scale,1\)\)\}/);
+  assert.match(desktop, /\.kill-banner\{[^}]*\+ 64px \+ 34px \* var\(--obj-scale,1\)/);
   assert.match(desktop, /\.announce-banner-wrap\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 62px \+ 34px \* var\(--obj-scale,1\)\)\}/);
-  assert.match(desktop, /#hud\.has-kill-banner \.announce-banner-wrap[^}]*\+ 106px \+ 34px \* var\(--obj-scale,1\)/);
-  assert.match(desktop, /\.announcement\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 98px \+ 34px \* var\(--obj-scale,1\)/);
+  assert.match(desktop, /#hud\.has-kill-banner \.announce-banner-wrap[^}]*\+ 110px \+ 34px \* var\(--obj-scale,1\)/);
+  assert.match(desktop, /\.announcement\{top:calc\(max\(8px,env\(safe-area-inset-top\)\) \+ 102px \+ 34px \* var\(--obj-scale,1\)/);
   assert.match(desktop, /\.buffs\{bottom:calc\(max\(6px,env\(safe-area-inset-bottom\)\) \+ 82px\)\}/);
   assert.match(desktop, /\.sf-hud__tips\{bottom:calc\(max\(6px,env\(safe-area-inset-bottom\)\) \+ 112px\)\}/);
   assert.match(desktop, /\.toast\{bottom:calc\(max\(8px,env\(safe-area-inset-bottom\)\) \+ 154px\)\}/);
