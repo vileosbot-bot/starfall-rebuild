@@ -5,7 +5,7 @@
 ## 本轮：WebGL2 3D 版
 
 - `npm run check`：12 个运行时模块语法检查退出 0。
-- `npm test`：42 项通过、0 失败、0 跳过，耗时 142 秒。构成：基线 32 项（其中 4 处断言按新的开局金币与装备价格调整，见 `AUDIT.md` 第 3 节）+ `tests/hud.test.mjs` 8 项 + `tests/touch.test.mjs` 1 项 + `tests/visual.test.mjs` 1 项。逐条输出见 `docs/test-output.txt`。
+- `npm test`：42 项通过、0 失败、0 跳过，耗时 142 秒。构成：基线 32 项（其中 4 处断言按新的开局金币与装备价格调整，见 `AUDIT.md` 第 3 节）+ `tests/hud.test.mjs` 8 项 + `tests/touch.test.mjs` 1 项 + `tests/visual.test.mjs` 1 项。逐条输出见 `docs/archive/test-output.txt`。
 - 最终 `dist/sim.js` SHA-256：`df6f764d16f9884af18a859795c75c4f1ecc5f469af484f500674cdbff2a8efa`。
 - 完整模拟（种子 1122、标准难度、王昭君、30 Hz）：
 
