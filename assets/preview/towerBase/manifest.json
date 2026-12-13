@@ -1,0 +1,55 @@
+{
+  "name": "towerBase",
+  "round": "r110",
+  "script": "scripts/blender/gen_map_r110.py",
+  "seed": 11007,
+  "category": "building",
+  "budgetTriangles": 5000,
+  "replacementMode": "replace_pending_wire",
+  "objects": 1,
+  "triangles": 394,
+  "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -1.6445,
+      -0.04,
+      -1.6445
+    ],
+    "max": [
+      1.6445,
+      4.8,
+      1.6445
+    ]
+  },
+  "dimensionsXYZ": [
+    3.289,
+    4.84,
+    3.289
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 18,
+  "instanceTriangles": 7092,
+  "replacedTriangles": 7344,
+  "netInstanceDelta": -252,
+  "exportBytes": 18716,
+  "scenery": {
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 36640,
+    "replacedRemoved": 41803,
+    "netVsFallback": -3507,
+    "total": 85542,
+    "budget": 90000,
+    "headroom": 4458,
+    "totalWithBuildingNetDelta": 85786,
+    "headroomWithBuildingNetDelta": 4214
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 8448,
+    "net": 244,
+    "pendingRender3dWire": true
+  }
+}
