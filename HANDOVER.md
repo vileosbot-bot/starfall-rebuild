@@ -105,3 +105,12 @@ DONE
 - r124 DONE。交付 tests/ai-dodge.test.mjs、tests/visual.test.mjs、tests/visual-baseline/spawn.png 和两份记录。已清理本轮临时探针。无 dist 或 Git 操作。离线截图时短公告已淡出，调试中出现 WebGL uniform3fv 警告，标准环境待 CI 复核。
 
 DONE
+
+## r136 sim-minion · starfall-polish-r136-sim-minion-20261213
+- 已完整读简报和交接，保留合批成果，正在核对三项 GAP 与原版。
+- 已核对 REGISTER 第 31 轮残差与 index.html pS、伤害、_o、巨灵及 updateBlessing。沿用现有祝福实现，补实战触发测试。
+- 已加 5 项回归，修前单文件 11/15，四项索敌/还手失败，巨灵击杀通过。
+- 已改 _damage 与 _tickMinion，单文件和 npm run check 首次通过。继续核对建筑优先级和还手选择。
+- 已补建筑和多攻击者用例。最终 npm run check 通过，minion-behavior 单文件 16/16 通过。REPORT.md 已追加 r136 节。仅修改 dist/sim.js、tests/minion-behavior.test.mjs 及两份交接文档，未操作 Git。
+
+DONE

@@ -946,3 +946,14 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - 本机使用临时离线路由读取 dist，以原 startFrozen 参数运行出生点段，等待稳定后暂停重复绘制并用 Chromium 逐帧截图。截图时开场短公告已淡出。页面错误列表为空，调试时有 WebGL uniform3fv 警告，未确定与本次漂移有关。已清理本轮 tests/.r124 临时探针与缓存。未跑全量、character 或其他视觉场景，未操作 Git。标准浏览器环境留 CI 复核。
 
 DONE
+
+## r136 小兵索敌、还手与祝福 · 2026-12-13
+
+请求 `starfall-polish-r136-sim-minion-20261213`，基线 `polish-batch-20261213-0002`。按 REGISTER 第 31 轮复核结果续做。以下偏移均对应只读原版 `~/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`。
+
+- GAP-033（pS @1917110，F3 @1851428，z6 @1915896）。`dist/sim.js` 的 `_tickMinion` 单次扫描候选，普通重选严格按小兵、英雄、建筑排序。同类比较中心距减目标半径，边缘距上限 8。普通锁定按中心距 11 保持，新小兵不抢走有效英雄目标。
+- GAP-034（伤害 @1897395，Ok @1851428，pS @1917110）。`_damage` 对攻击敌方英雄的所有来源记录时间，英雄助攻记录仍只记英雄。小兵从有效敌方非野怪中按边缘距选最近的两秒内攻击者，含两秒整。保留原有 _hitHeroTeam 字段供兼容，索敌只查时间。进入还手立即转火，仍有候选时保持有效旧目标，失效时重新选攻击者，退出时重新按普通优先级选择。
+- GAP-047（参数 @6710，_o @1878530，巨灵击杀 @1889749，zj 出生，updateBlessing @1940646）。沿用已有重算实现。新增真实伤害击杀巨灵的测试，确认 80 秒祝福只提升存活友军小兵生命上限及攻击力 40%，保留已损失生命。已有测试覆盖祝福期出生、刷新不叠加、到期钳制与到期后出生。
+- `tests/minion-behavior.test.mjs` 新增 6 项。首批 5 项修前复现 4 项失败，祝福通过。修后补测英雄与塔优先级及多个还手候选。最终 Node 24.22.1 下 `node --test --test-isolation=none tests/minion-behavior.test.mjs` 16/16 通过，`npm run check` 通过。仅本地 shell，未跑全量、visual 或 character，未操作 Git。
+
+DONE
