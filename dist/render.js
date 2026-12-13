@@ -24,6 +24,10 @@ const HERO_STYLE = {
   assassin: { cloth: '#242030', light: '#ece8de', metal: '#9fc2c8', dark: '#18141f', hair: '#18161c', skin: '#e2b690', sash: '#4a3a78', ink: '#1a1626', tube: '#5a2a1e', bronze: '#a8843c', edge: '#d8f4f2', plain: '#b8bcc4' },
 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const smoothstep = (near, far, value) => {
+  const t = clamp((value - near) / (far - near), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const point = p => Array.isArray(p) ? { x: p[0], y: p[1] } : { x: Number(p.x ?? p.cx ?? 0), y: Number(p.y ?? p.z ?? p.cy ?? 0) };
 const hash = value => { let n = 2166136261; for (const c of String(value)) { n ^= c.charCodeAt(0); n = Math.imul(n, 16777619); } return n >>> 0; };
 const random = seed => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let n = Math.imul(seed ^ seed >>> 15, 1 | seed); n = n + Math.imul(n ^ n >>> 7, 61 | n) ^ n; return ((n ^ n >>> 14) >>> 0) / 4294967296; };
@@ -46,9 +50,13 @@ function ellipse(ctx, x, y, rx, ry, fill, stroke, width = .04) {
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
   if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
 }
-function unitShadow(ctx, x, y, rx, ry, lift, opacity) {
-  const scale = 1 / (1 + Math.max(0, lift) * .35);
-  ellipse(ctx, x, y, rx * scale, ry * scale, `rgba(29, 52, 57, ${opacity * scale})`);
+function unitShadow(ctx, rx, ry, lift, opacity) {
+  const height = Math.max(0, lift);
+  const scale = 1 / (1 + height * .35);
+  const offset = rx * .38 + height * .5;
+  ellipse(ctx, 0, 0, rx * scale, ry * scale, `rgba(29, 52, 57, ${opacity * scale})`);
+  ellipse(ctx, offset, offset * .42, rx * 1.36 * scale, ry * 1.18 * scale,
+    `rgba(29, 52, 57, ${opacity * .34 * scale})`);
 }
 function ringPoints(radius, sides = 8, phase = Math.PI / 8) { return Array.from({ length: sides }, (_, i) => [Math.cos(i * TAU / sides + phase) * radius, Math.sin(i * TAU / sides + phase) * radius]); }
 function prism(ctx, pts, height, top = '#b7b6a1', front = '#858a80', right = '#687c77', base = 0) {
@@ -70,13 +78,34 @@ function insidePolygon(x, y, pts) {
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y || 1) + a.x) yes = !yes; }
   return yes;
 }
-function bushObscuresPlayer(bush, player) {
-  const dx = player.x - bush.x, dy = player.y - bush.y;
-  const inside = bush.pts ? insidePolygon(player.x, player.y, bush.pts)
-    : (dx / bush.size) ** 2 + (dy / (bush.size * .85)) ** 2 < 1;
-  // Foreground blades can also cross the player's feet just outside the bush.
-  return inside || (dy < 0 && Math.abs(dx) < bush.size * .9 + .2
-    && dy * DEPTH - (player.lift || 0) * HEIGHT > -bush.size * .375 - .95);
+// Distance from the player's projected vertical span to the occluder's footprint,
+// swept back from the projected surface by its height.
+function distanceToColumn(pts, x, top, bottom) {
+  if (insidePolygon(x, top, pts) || insidePolygon(x, bottom, pts)) return 0;
+  let distance = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    if ((a.x > x) !== (b.x > x)) {
+      const y = a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x);
+      if (y >= top && y <= bottom) return 0;
+    }
+    distance = Math.min(distance, Math.hypot(x - a.x, a.y - clamp(a.y, top, bottom)),
+      segmentDistance(x, top, a, b), segmentDistance(x, bottom, a, b));
+  }
+  return distance;
+}
+function obstruction(decoration, player) {
+  if (!player) return 0;
+  const foot = player.y - player.lift * HEIGHT / DEPTH;
+  const wall = decoration.kind === 'wall';
+  if (wall && decoration.y <= player.y) return 0; // already painted behind the player
+  const top = foot - .75;
+  const bottom = foot + (wall ? decoration.height * HEIGHT : 1.15) / DEPTH;
+  const pts = wall ? decoration.outline : decoration.pts;
+  if (pts) return 1 - smoothstep(0, wall ? .8 : .65, distanceToColumn(pts, player.x, top, bottom));
+  const dx = (player.x - decoration.x) / decoration.size;
+  const dy = (decoration.y - clamp(decoration.y, top, bottom)) / (decoration.size * .85);
+  return 1 - smoothstep(1, 1 + .65 / decoration.size, Math.hypot(dx, dy));
 }
 function bushBlades(bush) {
   const { x, y, size, pts, seed } = bush;
@@ -254,8 +283,9 @@ export class Renderer {
     ]) line(c, riverPoints, color, Math.max(.1, riverWidth + extraWidth));
     // Cache water details along the map's centerline. Roads are baked over the
     // static details, and animated marks are omitted at road crossings.
-    const foamRnd = random(4451), lilyRnd = random(9959);
+    const foamRnd = random(4451), lilyRnd = random(9959), flowRnd = random(10960);
     this.riverMarks = [];
+    this.riverFlow = [];
     const riverSegments = river.slice(1).map((b, i) => {
       const a = river[i], length = Math.hypot(b.x - a.x, b.y - a.y);
       return { a, b, length, ux: (b.x - a.x) / length, uy: (b.y - a.y) / length };
@@ -279,6 +309,17 @@ export class Renderer {
     for (const segment of riverSegments) {
       const { length, ux, uy } = segment;
       const angle = Math.atan2(uy, ux);
+      for (let along = 3.4; along < length - 3.4; along += 1.65) {
+        const travel = 1.45 + flowRnd() * .8, size = .42 + flowRnd() * .62;
+        const across = (flowRnd() * 2 - 1) * halfRiver * .72;
+        const center = sampleRiver(segment, along, across);
+        const phase = flowRnd(), speed = .85 + flowRnd() * .65;
+        // Reserve the whole swept stroke, including its lateral bend and round cap.
+        if (distanceToLane(center.x, center.y) > 4.2 + travel + size + .18
+          && Math.abs(across) + .18 < halfRiver) {
+          this.riverFlow.push({ ...center, ux, uy, travel, size, phase, speed });
+        }
+      }
       for (const side of [-1, 1]) {
         for (let along = 1.2; along < length - 1; along += 1 + foamRnd() * 1.3) {
           const foam = sampleRiver(segment, along, side * (halfRiver - .3 - foamRnd() * .35));
@@ -366,7 +407,7 @@ export class Renderer {
       const wall=wallEntries[i];const raw=Array.isArray(wall)?wall:(wall.points||wall.polygon||wall.vertices||[]);if(raw.length<3)continue;
       const pts=raw.map(point),cx=pts.reduce((n,p)=>n+p.x,0)/pts.length,cy=pts.reduce((n,p)=>n+p.y,0)/pts.length;
       polygon(c,pts.map(p=>[p.x,p.y]),'#64874e','#516f47',.5);
-      this.decorations.push({kind:'wall',x:cx,y:cy,pts:pts.map(p=>[p.x-cx,p.y-cy]),height:1.0+rnd()*.9,seed:i});
+      this.decorations.push({kind:'wall',x:cx,y:cy,outline:pts,pts:pts.map(p=>[p.x-cx,p.y-cy]),height:1.0+rnd()*.9,seed:i});
       const count=Math.max(2,Math.floor(Math.hypot(pts[0].x-cx,pts[0].y-cy)*1.5));
       for(let j=0;j<count;j++){
         const q=pts[Math.floor(rnd()*pts.length)],x=cx+(q.x-cx)*rnd()*.85,y=cy+(q.y-cy)*rnd()*.85;
@@ -430,6 +471,14 @@ export class Renderer {
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);
     const playerPos=p?.alive ? this.vfx.visualPos(p) : null;
+    for (const wall of this.decorations) {
+      if (wall.kind !== 'wall') continue;
+      const current = wall.reveal || 0, target = obstruction(wall, playerPos);
+      // A faster fade-out keeps up with dashes. Recovery is gentler.
+      const blend = 1 - Math.exp(-Math.max(0, dt) * (target > current ? 16 : 8));
+      wall.reveal = current + (target - current) * blend;
+      if (Math.abs(wall.reveal - target) < .001) wall.reveal = target;
+    }
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
@@ -465,8 +514,7 @@ export class Renderer {
       const s=this.worldToScreen(vp.x,vp.y);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
       if(entry.isDecoration){
         if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;
-        const reveal=e.kind==='bush'&&playerPos&&bushObscuresPlayer(e,playerPos) ? playerPos : null;
-        this._decoration(ctx,e,quality,reveal);
+        this._decoration(ctx,e,quality,playerPos);
       }
       else {if(vp.vanished)ctx.globalAlpha=vp.alpha||.22;else if(e.invisibleTimer>0)ctx.globalAlpha=.42;this._entity(ctx,e,e===p,dt,vp.lift||0);}
       ctx.restore();
@@ -484,6 +532,15 @@ export class Renderer {
 
   _drawRiverMotion(c) {
     c.save();
+    for (const { x, y, ux, uy, travel, size, phase, speed } of this.riverFlow) {
+      const progress = (phase + this.time * speed / (2 * travel)) % 1;
+      const drift = (2 * progress - 1) * travel;
+      const cx = x + ux * drift, cy = y + uy * drift;
+      // Both ends of the travel interval fall to zero before the wrap.
+      c.globalAlpha = .31 * Math.sin(Math.PI * progress) ** 2;
+      line(c, [[cx - ux * size, cy - uy * size], [cx - uy * .12, cy + ux * .12],
+        [cx + ux * size, cy + uy * size]], '#d9fff0', .075);
+    }
     for (const mark of this.riverMarks) {
       const { x, y, ux, uy, side, angle, size, phase } = mark;
       c.beginPath();
@@ -505,9 +562,10 @@ export class Renderer {
     c.restore();
   }
 
-  _decoration(c,d,quality,reveal){
+  _decoration(c,d,quality,player){
     if(d.kind==='wall'){
       ellipse(c,.4,.55,Math.max(1,...d.pts.map(p=>Math.abs(p[0]))),1.3,'#263c3b30');
+      c.globalAlpha *= 1 - .72 * (d.reveal || 0);
       prism(c,d.pts,d.height,'#a3ad8c','#7c8b79','#65786e');
       const top=d.pts.map(([x,y])=>[x*.84,y*.84*DEPTH-d.height*HEIGHT]);polygon(c,top,'#7e965c');
       if(quality!=='low')for(let i=0;i<d.pts.length;i+=2){const[x,y]=d.pts[i];line(c,[[x,y*DEPTH-d.height*HEIGHT*.1],[x*.8,y*.8*DEPTH-d.height*HEIGHT*.9]],'#65786b',.05);}
@@ -519,11 +577,12 @@ export class Renderer {
     if(d.kind==='bush'){
       const blades = d.blades ??= bushBlades(d);
       const wind = this.time * 1.8, alpha = c.globalAlpha;
+      const reveal = obstruction(d, player);
       for (const blade of blades) {
         const { x, y: groundY, height, lean, phase, color } = blade;
         const y = groundY * DEPTH;
-        const distance = reveal ? Math.hypot(d.x + x - reveal.x, d.y + groundY - reveal.y) : Infinity;
-        const press = clamp((3.4 - distance) / 1.9, 0, 1);
+        const distance = reveal ? Math.hypot(d.x + x - player.x, d.y + groundY - player.y) : Infinity;
+        const press = reveal * (1 - smoothstep(1.5, 3.4, distance));
         const h = height * (1 - .65 * press);
         const tip = x + lean + Math.sin(wind + phase) * .11;
         c.globalAlpha = alpha * (1 - .58 * press);
@@ -550,7 +609,7 @@ export class Renderer {
     if(e.alive===false)return;
     const pal=PALETTE[e.team]||PALETTE.neutral;
     if(e.type==='hero'){
-      unitShadow(c,.25,.15,.66,.27,lift,.44);
+      unitShadow(c,.66,.27,lift,.44);
       if(isPlayer){
         ellipse(c,0,0,.98,.98*DEPTH,'#e9e8a322','#172d35da',.18);
         ellipse(c,0,0,.98,.98*DEPTH,null,'#ffe9a9',.09);
@@ -792,7 +851,10 @@ export class Renderer {
     const worldScale=fieldUnitScale(e.type,e.variant),scale=worldScale/SPRITE_DENSITY;
     this.previous.set(e.id,{x:e.x,y:e.y,barHeight:.18-sprite.top*scale});
     const radius=e.radius || .6;
-    unitShadow(c,0,0,radius*.86,radius*.42,sprite.lift*worldScale,.33);
+    // The moth is modeled hovering (belly at y=.68 before pose bob).
+    // Grounded field poses lift the root to keep the feet planted during the gait.
+    const lift = variant === 'glimwing' ? (.68 + sprite.lift) * worldScale : 0;
+    unitShadow(c,radius*.86,radius*.42,lift,.33);
     if (e.type==='minion' && e.alive)
       ellipse(c,0,0,radius*1.15,radius*1.15*DEPTH,null,TEAM[e.team],.085);
     c.drawImage(sprite.canvas,sprite.left*scale,sprite.top*scale,

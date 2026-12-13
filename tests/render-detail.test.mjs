@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Renderer } from '../dist/render.js';
 import { MAP } from '../dist/sim.js';
+import { fieldUnitScale } from '../dist/models3d.js';
 import { VfxController } from '../dist/vfx.js';
 
 function recordingContext() {
@@ -59,7 +60,7 @@ function scene() {
     width: 960, height: 540, scale: 24, dpr: 1, originX: 480, originY: 270,
     frame: 0, manualTime: 0, camera: { x: 0, y: 0 },
     cameraShake: { enabled: true, trauma: 0, time: 0 },
-    decorations: [], riverMarks: [], previous: new Map(), fieldModels: new Map(),
+    decorations: [], riverMarks: [], riverFlow: [], previous: new Map(), fieldModels: new Map(),
     _drawVfxGround() {}, _drawVfxAir() {}, _drawFloatingTexts() {},
     _hero(c, e) { calls.push({ kind: 'hero', id: e.id, y: c.y, alpha: c.globalAlpha }); },
   });
@@ -124,30 +125,107 @@ test('2D foreground grass reveals the living player and restores opacity after l
   assert.deepEqual(alpha(draw()), new Set([1]));
 });
 
-test('2D leaping hero shadow shrinks on both axes and stays at ground level', () => {
+test('2D bush edge fades continuously and an elevated player clears the grass', () => {
   const { renderer, player, draw } = scene();
-  const shadow = calls => calls.find(c => c.kind === 'fill' && c.color?.startsWith('rgba(29, 52, 57,'));
-  const ground = shadow(draw());
+  renderer.decorations = [{
+    kind: 'bush', x: 0, y: 1, size: 1,
+    blades: [{ x: 0, y: 0, height: .9, lean: 0, phase: 0, color: '#4f7c3e' }],
+  }];
+  const grass = () => draw().find(c => c.color === '#4f7c3e');
+  const samples = [0, 1, 1.15, 1.35, 1.65, 2].map(x => {
+    player.x = x;
+    return grass().alpha;
+  });
+  assert.ok(samples[0] < .5);
+  for (let i = 2; i <= 4; i++) assert.ok(samples[i] > samples[i - 1]);
+  assert.equal(samples[4], 1);
+  player.x = 0;
+  renderer.vfx.motions.set(player.id, { kind: 'leap', startX: 0, startY: 0,
+    toX: 0, toY: 0, age: .35, dur: .7, peakY: 4.2 });
+  assert.equal(grass().alpha, 1);
+});
+
+test('2D projected jungle wall fades and recovers without changing other draw state', () => {
+  const { renderer, player, world, draw } = scene();
+  function wall(x, y) {
+    const pts = [[-2, -.8], [2, -.8], [1.7, .8], [-1.7, .8]];
+    return { kind: 'wall', x, y, height: 1.5, pts,
+      outline: pts.map(([dx, dy]) => ({ x: x + dx, y: y + dy })) };
+  }
+  renderer.decorations = [wall(0, -.2), wall(0, 1.5), wall(9, 1.5)];
+  const opacities = calls => calls.filter(c => c.color === '#a3ad8c').map(c => c.alpha);
+  assert.deepEqual(opacities(draw()), [1, 1, 1]);
+  const first = draw({ dt: 1 / 60 });
+  const [rear, front, far] = opacities(first);
+  assert.deepEqual([rear, far], [1, 1]);
+  assert.ok(front > .28 && front < 1);
+  assert.ok(first.filter(c => c.color === '#263c3b30').every(c => c.alpha === 1));
+  assert.ok(first.findIndex(c => c.color === '#a3ad8c' && c.alpha < 1) >
+    first.findIndex(c => c.kind === 'hero' && c.id === player.id));
+  const stronger = opacities(draw({ dt: .2 }))[1];
+  assert.ok(stronger < front && stronger >= .28);
+  assert.equal(opacities(draw())[1], stronger, 'a zero-delta redraw preserves fade progress');
+
+  player.x = 2.4; // outside the polygon, within the projected falloff
+  const edge = opacities(draw({ dt: 1 }))[1];
+  assert.ok(edge > stronger && edge < 1);
+  player.x = 4;
+  const recovering = opacities(draw({ dt: 1 / 60 }))[1];
+  assert.ok(recovering > edge && recovering < 1);
+  assert.deepEqual(opacities(draw({ dt: 1 })), [1, 1, 1]);
+
+  // The live dash position overlaps even while the simulation destination is elsewhere.
+  const castFx = { toX: 4, toY: 0 };
+  player._dash = { castFx };
+  renderer.vfx.motions.set(player.id, { kind: 'dash', startX: 0, startY: 0,
+    ...castFx, age: 0, dur: 2, castFx });
+  assert.ok(opacities(draw({ dt: 1 / 60 }))[1] < 1);
+  assert.equal(renderer.ctx.globalAlpha, 1);
+  assert.equal(world.player.x, 4);
+  player.alive = false;
+  assert.deepEqual(opacities(draw({ dt: 1 })), [1, 1, 1]);
+});
+
+const shadows = calls => calls.filter(c => c.kind === 'fill' && c.color?.startsWith('rgba(29, 52, 57,'));
+const shadowOpacity = shadow => Number(shadow.color.split(',').at(-1).slice(0, -1));
+const shadowScale = lift => 1 / (1 + lift * .35);
+const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≠ ${expected}`);
+
+test('2D leaping hero shadows scale and fade on both axes, then recover on landing', () => {
+  const { renderer, player, draw } = scene();
+  const ground = shadows(draw());
+  assert.equal(ground.length, 2);
   const groundModelY = draw().find(c => c.kind === 'hero').y;
   const motion = {
     kind: 'leap', startX: 0, startY: 0, toX: 0, toY: 0,
-    age: .35, dur: .7, peakY: 4.2,
+    age: 0, dur: .7, peakY: 4.2,
   };
   renderer.vfx.motions.set(player.id, motion);
-  const inAir = draw();
-  const high = shadow(inAir);
-  assert.equal(high.geometry.x, ground.geometry.x);
-  assert.equal(high.geometry.y, ground.geometry.y);
-  assert.ok(high.geometry.rx > 0 && high.geometry.rx < ground.geometry.rx);
-  assert.ok(high.geometry.ry > 0 && high.geometry.ry < ground.geometry.ry);
-  assert.ok(Math.abs(high.geometry.rx / ground.geometry.rx - high.geometry.ry / ground.geometry.ry) < 1e-10);
-  assert.ok(inAir.find(c => c.kind === 'hero').y < groundModelY);
+  let lastWidth = ground[0].geometry.rx;
+  for (const age of [.12, .24, .35]) {
+    motion.age = age;
+    const inAir = draw();
+    const high = shadows(inAir);
+    const { lift } = renderer.vfx.visualPos(player);
+    assert.equal(high[0].geometry.x, ground[0].geometry.x);
+    assert.equal(high[0].geometry.y, ground[0].geometry.y);
+    assert.ok(high[0].geometry.rx < lastWidth);
+    lastWidth = high[0].geometry.rx;
+    for (const [i, shadow] of high.entries()) {
+      close(shadow.geometry.rx / ground[i].geometry.rx, shadowScale(lift));
+      close(shadow.geometry.ry / ground[i].geometry.ry, shadowScale(lift));
+      close(shadowOpacity(shadow) / shadowOpacity(ground[i]), shadowScale(lift));
+    }
+    assert.ok(high[1].geometry.x > ground[1].geometry.x);
+    assert.ok(high[1].geometry.y > ground[1].geometry.y);
+    assert.ok(inAir.find(c => c.kind === 'hero').y < groundModelY);
+  }
   motion.age = motion.dur;
-  assert.deepEqual(shadow(draw()), ground);
+  assert.deepEqual(shadows(draw()), ground);
 });
 
 test('2D field-unit shadow follows the height of the cached flying pose', t => {
-  const { world, draw } = scene();
+  const { world, renderer, draw } = scene();
   const originalDocument = globalThis.document;
   globalThis.document = {
     createElement: () => ({
@@ -161,17 +239,32 @@ test('2D field-unit shadow follows the height of the cached flying pose', t => {
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
   });
-  world.entities = [{ id: 0, x: 0, y: 0, type: 'monster', variant: 'glimwing',
-    team: 'neutral', alive: true, hp: 80, maxHp: 100 }];
-  const shadow = () => draw().find(c => c.kind === 'fill' && c.color?.startsWith('rgba(29, 52, 57,'));
+  const monster = { id: 0, x: 0, y: 0, radius: .6, type: 'monster', variant: 'glimwing',
+    team: 'neutral', alive: true, hp: 80, maxHp: 100 };
+  world.entities = [monster];
+  const shadow = () => shadows(draw())[0];
   const low = shadow();
   world.time = .31;
   const high = shadow();
   assert.equal(high.geometry.x, low.geometry.x);
   assert.equal(high.geometry.y, low.geometry.y);
   assert.ok(high.geometry.rx < low.geometry.rx && high.geometry.ry < low.geometry.ry);
+
+  const baseRx = monster.radius * .86 * renderer.scale;
+  const hover = .68 * fieldUnitScale('monster', 'glimwing');
+  assert.ok(low.geometry.rx < baseRx * shadowScale(hover - .1));
   world.time = 0;
   assert.deepEqual(shadow(), low);
+
+  monster.variant = 'mossback';
+  const grounded = shadow();
+  world.time = .31;
+  monster.x = 1;
+  const walking = shadow();
+  close(grounded.geometry.rx, baseRx);
+  assert.equal(walking.geometry.rx, grounded.geometry.rx);
+  assert.equal(walking.geometry.ry, grounded.geometry.ry);
+  assert.equal(walking.geometry.x - grounded.geometry.x, renderer.scale);
 });
 
 test('2D attack range is a dashed ground guide below skill aim, player selection and model', () => {
@@ -260,6 +353,16 @@ test('2D cached river details follow the waterline and animate off the roads onl
   });
   Object.assign(renderer, { terrainResolution: 14, paths: MAP.lanes, bound: MAP.bound });
   renderer._makeTerrain();
+  const walls = renderer.decorations.filter(decoration => decoration.kind === 'wall');
+  assert.equal(walls.length, MAP.walls.length);
+  for (const wall of walls) {
+    assert.ok(MAP.walls.some(outline => outline.length === wall.outline.length &&
+      outline.every(({ x, y }, i) => x === wall.outline[i].x && y === wall.outline[i].y)));
+    for (const [i, [x, y]] of wall.pts.entries()) {
+      close(x + wall.x, wall.outline[i].x);
+      close(y + wall.y, wall.outline[i].y);
+    }
+  }
   const bushes = renderer.decorations.filter(decoration => decoration.kind === 'bush');
   assert.equal(bushes.length, MAP.bushes.length);
   for (const { blades, pts, x, y } of bushes) {
@@ -299,6 +402,38 @@ test('2D cached river details follow the waterline and animate off the roads onl
   assert.equal(still.length, renderer.riverMarks.length);
   assert.ok(still.some((call, i) => call.color === '#eefbf2' && call.geometry.x !== moving[i].geometry.x));
   assert.ok(still.some((call, i) => call.color === '#c7f6eb' && call.geometry.rx !== moving[i].geometry.rx));
+  assert.equal(renderer.ctx.globalAlpha, 1);
+
+  const glints = () => draw().filter(call => call.color === '#d9fff0');
+  const flow = renderer.riverFlow;
+  assert.ok(flow.length > 15);
+  const { ux, uy, phase, speed, travel } = flow[0];
+  const period = 2 * travel / speed;
+  const wrapTime = (1 - phase) * period;
+  world.time = wrapTime - period * .5;
+  if (world.time < 0) world.time += period;
+  const before = glints();
+  const afterDt = .1;
+  world.time += afterDt;
+  const after = glints();
+  assert.equal(before.length, flow.length);
+  const [x, y] = before[0].points[0], [nextX, nextY] = after[0].points[0];
+  close(nextX - x, ux * speed * afterDt);
+  close(nextY - y, uy * speed * afterDt);
+  assert.ok(before[0].alpha > .25);
+  world.time = wrapTime - .001;
+  assert.ok(glints()[0].alpha < 1e-5);
+  world.time = wrapTime + .001;
+  assert.ok(glints()[0].alpha < 1e-5);
+  for (const time of [0, .5, 1, 2, 4, 8, 16]) {
+    world.time = time;
+    for (const { points, width } of glints()) for (const [x, y] of points) {
+      assert.ok(Math.abs(x - y) * Math.SQRT1_2 + width / 2 < MAP.riverWidth / 2);
+      for (const lane of Object.values(MAP.lanes)) {
+        assert.ok(lane.slice(1).every((b, i) => distanceToLine({ x, y }, lane[i], b) > 4.2 + width / 2));
+      }
+    }
+  }
   assert.equal(renderer.ctx.globalAlpha, 1);
 });
 
