@@ -946,3 +946,23 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - 最终 Node 24.22.1 上 `npm run check` 通过。`node tests/character-cloth-verlet.test.mjs` 10/10，`node tests/portraits-radar.test.mjs` 5/5。范围为这两个定点单文件和语法检查。白名单内改动已落盘，Git 只读检查，无提交或推送。
 
 DONE
+
+## r142 布料与头像第二批
+
+- 请求 `starfall-polish-r142-cloth-portraits2-20261213`，沿用 `polish-r134-cloth-portraits`。原版只读参考为 `tracks/visual-refine-01/orig-ref/index.html`，下列偏移为零基 Unicode 字符。
+- 原版 `bU.simulate` @1107614 起用逐帧骨架位置和世界空间粒子更新布料，主链参数承自 r134。原版 `.sf-hud__status.is-dead` / `.sf-hud__st-respawn` @1758038 附近呈现玩家头像灰化及居中复活秒数，`.sf-hud__face` @1645200 附近和战况行 @1713400 附近呈现其他头像阵亡状态。选人雷达 `AH` @1513360 与 `RH` 中的 `.sf-radar` @1519102 提供五轴图样及选人入口，绘制为静态，r142 补入场动效。
+- `dist/cloth3d.js` 从实际 posed 挂点的水平位移取得速度，平滑后施加反向阻力，横摆相位按行进距离推进。走停混合仍控制运动门槛，保留基线拖曳、风场、锥角和碰撞参数。新响应仅用于五名英雄的主链。
+- `dist/portraits.js` 挂接现有 HUD 及已替换的五轴图。玩家头像在阵亡时灰化，框内复用中心倒计时；队友和战况沿用现有计时入口并补灰框。雷达仅在首次显示和切换英雄时对分数多边形播放 360 ms 动画，支持减少动态效果设置。
+- 断点续跑沿用现有实现，开始复核主链速度、头像生命周期和选人雷达刷新，补专项定点测试。
+- 本次接手已复核白名单和 r134 验收口径，沿既有实现检查生产入口，再添加定点覆盖。
+- 已沿 `app.js` → `render3d.js` → `solveCloth` 核对默认高画质实战入口，并核对 HUD 状态与五轴图替换的两个观察器。补上退出战斗时清空头像内的复活数字。战况头像的已有边框来自 `style.css`，灰框直接复用该边框。
+- 追加同帧传送重置、停步收敛、退出战斗清空倒计时和减少动态效果的定点断言。原有专项已覆盖五名英雄同走路混合下的速度差、碰撞、r134 配置，以及雷达首显、换人和技能刷新。
+- 首次停步断言的 0.0001 容差严于现有求解器在两秒内的收敛速度，实测布端残差 0.001712 模型单位。专项改用 0.003 容差，同时要求移动时较静止布端至少后移 0.05，物理参数沿用现有实现。Chromium 本地启动探针因 `sandbox_host_linux.cc` 的 `shutdown: Operation not permitted` 退出，样式验证采用模块入口及测试中的 DOM 替身。
+
+### r142 验收
+
+- Node 24.22.1 本地 `npm run check` 通过。逐文件验证 `character-cloth-verlet` 12/12、`portraits-radar` 8/8、`scoreboard-death-feed` 14/14，共 34 项通过，零失败、零跳过。
+- 布料移速响应覆盖实战高／中画质使用的五英雄主链，低画质使用现有简化布料，Canvas 回退无此主链。头像状态由同一 HUD 接线提供，选人雷达动效作用于分数多边形。
+- 本轮工作落在 `dist/cloth3d.js`、`dist/portraits.js`、`tests/character-cloth-verlet.test.mjs`、`tests/portraits-radar.test.mjs`、`HANDOVER.md`、`REPORT.md`。沿用半成品及 r134 约束。未操作 Git，未运行全量、visual 或 character 全套。浏览器实绘未验收。
+
+DONE · r142 布料移速响应、阵亡头像与复活倒计时、选人雷达入场已落盘，定点验证全部通过。

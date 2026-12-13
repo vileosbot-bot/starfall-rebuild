@@ -396,3 +396,98 @@ const abilityScores = {
 export function heroRadarValues(hero) {
   return [...abilityScores[hero.id]];
 }
+
+// Applied to the HUD frame so both the WebGL bust and the SVG fallback use
+// the same state. The centre-screen countdown remains the accessible source.
+const portraitPresentation = `
+#battle .hc-portrait,
+#team-strip .ts-mate { transition: border-color .2s ease; }
+#player-portrait > img,
+#team-strip .ts-mate > img { transition: filter .2s ease; }
+#battle.player-dead .hc-portrait,
+#team-strip .ts-mate.down,
+.modal .score-table .is-dead .score-avatar { border-color: #87909d; }
+#battle.player-dead #player-portrait > img,
+#team-strip .ts-mate.down > img,
+.modal .score-table .is-dead .score-avatar > img { filter: grayscale(1) brightness(.55); }
+.hc-portrait > .portrait-respawn { display: none; }
+#battle.player-dead .portrait-respawn:not(:empty),
+#team-strip .ts-mate.down > em {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px #000, 0 0 8px #000;
+}
+#battle .portrait-respawn { font-size: clamp(16px, 3.4vmin, 22px); font-weight: 800; }
+#team-strip .ts-mate > em { display: none; }
+
+#hero-detail .radar > [data-radar-enter] {
+  transform-box: view-box;
+  transform-origin: 50% 52.38%;
+  animation: sf-radar-enter .36s cubic-bezier(.2,.75,.3,1) both;
+}
+@keyframes sf-radar-enter {
+  from { transform: scale(.15); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #battle .hc-portrait, #team-strip .ts-mate,
+  #player-portrait > img, #team-strip .ts-mate > img { transition: none; }
+  #hero-detail .radar > [data-radar-enter] { animation: none; }
+}
+`;
+
+export function observePortraitStatus(root) {
+  const battle = root.getElementById('battle');
+  const timer = root.getElementById('respawn-time');
+  const frame = root.getElementById('player-portrait')?.parentElement;
+  if (!battle || !timer || !frame) return;
+  const label = root.createElement('span');
+  label.className = 'portrait-respawn';
+  label.setAttribute('aria-hidden', 'true');
+  frame.append(label);
+  function refresh() {
+    const seconds = !battle.hidden && battle.classList.contains('player-dead') ? timer.textContent : '';
+    if (label.textContent !== seconds) label.textContent = seconds;
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(battle, { attributes: true, attributeFilter: ['class', 'hidden'] });
+  observer.observe(timer, { childList: true, characterData: true, subtree: true });
+  refresh();
+  return observer;
+}
+
+export function observeRadarMotion(root) {
+  const selection = root.getElementById('selection');
+  const detail = root.getElementById('hero-detail');
+  if (!selection || !detail) return;
+  let lastHero;
+  function refresh() {
+    if (selection.hidden) {
+      lastHero = undefined;
+      return;
+    }
+    // render.js first replaces the app's temporary four-axis SVG. Animate
+    // only the score polygon of the finished five-axis chart.
+    const polygon = detail.querySelector('.ability > svg.radar[role="img"] > polygon:last-of-type');
+    const hero = root.querySelector('#roster [data-hero][aria-selected="true"]')?.dataset.hero;
+    if (!polygon || !hero || hero === lastHero) return;
+    polygon.setAttribute('data-radar-enter', '');
+    lastHero = hero;
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(selection, { attributes: true, attributeFilter: ['hidden'] });
+  observer.observe(detail, { childList: true, subtree: true });
+  refresh();
+  return observer;
+}
+
+if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+  const style = document.createElement('style');
+  style.textContent = portraitPresentation;
+  document.head.append(style);
+  observePortraitStatus(document);
+  observeRadarMotion(document);
+}

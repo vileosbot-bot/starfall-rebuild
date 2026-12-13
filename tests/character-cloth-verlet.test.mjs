@@ -196,3 +196,60 @@ test('settled capes stay still through frame pacing changes with body contact en
     assert.ok(drift<1e-6,id+' idle drift '+drift);
   }
 });
+
+test('equal gait blends produce stronger cape and skirt motion at higher travel speeds', () => {
+  for (const [id,rig] of Object.entries(CAPES)) {
+    const samples = [0,3,7].map(speed => {
+      const frame = M.ident(), state = {};
+      let lateralMin = Infinity, lateralMax = -Infinity, trailing = 0;
+      for (let i=0;i<240;i++) {
+        frame[14] = speed*i*dt;
+        const spheres = clothSpheres(rig,{hips:frame,torso:frame},1);
+        solveCloth(state,rig,frame,dt,i*dt,0,1,0,spheres);
+        if (i>=120) {
+          verify(state,rig,spheres,id+' moving at '+speed);
+          const tip = delta(state.p.at(-1),state.p[0]);
+          lateralMin = Math.min(lateralMin,tip[0]);
+          lateralMax = Math.max(lateralMax,tip[0]);
+          trailing += tip[2]/120;
+        }
+      }
+      // A long-gap relocation does not launch the hem at the speed of a teleport.
+      frame[14] += 40;
+      const spheres = clothSpheres(rig,{hips:frame,torso:frame},1);
+      solveCloth(state,rig,frame,.25,4.25,0,1,0,spheres);
+      const fresh = {};
+      solveCloth(fresh,rig,frame,.25,4.25,0,1,0,spheres);
+      assert.deepEqual(state.p,fresh.p,id+' reset');
+      return { trailing, sway: lateralMax-lateralMin };
+    });
+    assert.ok(samples[0].trailing-samples[1].trailing>.01,id+' normal travel '+JSON.stringify(samples));
+    assert.ok(samples[1].trailing-samples[2].trailing>.015,id+' faster travel '+JSON.stringify(samples));
+    assert.ok(samples[2].sway-samples[1].sway>.005,id+' faster sway '+JSON.stringify(samples));
+  }
+});
+
+test('the extra travel response settles after stopping and resets on a same-frame teleport', () => {
+  const rig = CAPES.mage, frame = M.ident(), moving = {}, stationary = {};
+  for (let i=0;i<=120;i++) {
+    frame[14] = 6*i*dt;
+    solveCloth(moving,rig,frame,dt,i*dt,0,1,0,[]);
+  }
+  const tip = state => delta(state.p.at(-1),state.p[0]);
+  solveCloth(stationary,rig,frame,dt,2,0,0,0,[]);
+  assert.ok(tip(stationary)[2]-tip(moving)[2]>.05);
+  for (let i=1;i<=120;i++) {
+    for (const state of [moving,stationary]) solveCloth(state,rig,frame,dt,2+i*dt,0,0,0,[]);
+  }
+  const residual = distance(tip(moving),tip(stationary));
+  assert.ok(residual<.003, `stop residual ${residual}`);
+
+  for (let i=1;i<=90;i++) {
+    frame[14] = 12+6*i*dt;
+    solveCloth(moving,rig,frame,dt,4+i*dt,0,1,0,[]);
+  }
+  frame[12] = 25;
+  const fresh = {};
+  for (const state of [moving,fresh]) solveCloth(state,rig,frame,dt,5.5+dt,0,1,0,[]);
+  assert.deepEqual(moving.p,fresh.p);
+});

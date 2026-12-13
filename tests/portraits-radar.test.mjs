@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HEROES } from '../dist/sim.js';
-import { PORTRAIT_CAST, RADAR_AXES, heroRadarValues, portraitSVG, portraitURL } from '../dist/portraits.js';
+import { PORTRAIT_CAST, RADAR_AXES, heroRadarValues, portraitSVG, portraitURL, observePortraitStatus, observeRadarMotion } from '../dist/portraits.js';
 import { radarVertices, heroRadarSVG, observeHeroRadar } from '../dist/render.js';
 
 const scores = {
@@ -98,4 +98,118 @@ test('both SVG portrait variants layer a dark edge, a hero rim and an inner high
       ]);
     }
   }
+});
+
+function captureObserver(t) {
+  const previous = globalThis.MutationObserver;
+  const calls = [];
+  globalThis.MutationObserver = class {
+    constructor(callback) { this.refresh = callback; }
+    observe(node, options) { calls.push([node,options]); }
+  };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = previous;
+  });
+  return calls;
+}
+
+test('the player frame mirrors the live HUD seconds and clears after revival or leaving battle', t => {
+  const calls = captureObserver(t);
+  const label = {
+    textContent: '',
+    setAttribute(name,value) { assert.deepEqual([name,value],['aria-hidden','true']); },
+  };
+  const frame = { append: node => assert.equal(node,label) };
+  let dead = false;
+  const battle = { hidden: false, classList: { contains: name => name === 'player-dead' && dead } };
+  const timer = { textContent: '0' };
+  const ids = { battle, 'player-portrait': {parentElement:frame}, 'respawn-time':timer };
+  const observer = observePortraitStatus({ getElementById: id => ids[id], createElement: () => label });
+  assert.equal(label.className,'portrait-respawn');
+  assert.equal(label.textContent,'');
+  assert.deepEqual(calls,[
+    [battle,{ attributes:true, attributeFilter:['class','hidden'] }],
+    [timer,{ childList:true, characterData:true, subtree:true }],
+  ]);
+  for (const countdown of [['12','11','1'],['28','27']]) {
+    dead = true;
+    for (const seconds of countdown) {
+      timer.textContent = seconds;
+      observer.refresh();
+      assert.equal(label.textContent,seconds);
+    }
+    dead = false;
+    observer.refresh();
+    assert.equal(label.textContent,'');
+  }
+  dead = true;
+  observer.refresh();
+  assert.equal(label.textContent,'27');
+  battle.hidden = true;
+  observer.refresh();
+  assert.equal(label.textContent,'');
+});
+
+test('radar motion waits for five axes, plays on hero change and skips skill-only refreshes', t => {
+  const calls = captureObserver(t);
+  const marked = [];
+  const scorePolygon = () => ({ setAttribute: (name,value) => {
+    assert.deepEqual([name,value],['data-radar-enter','']);
+    marked.push(selected.dataset.hero);
+  } });
+  const selection = { hidden:true };
+  const detail = { querySelector: selector => {
+    assert.equal(selector,'.ability > svg.radar[role="img"] > polygon:last-of-type');
+    return polygon;
+  } };
+  const selected = { dataset:{hero:'tank'} };
+  const ids = { selection, 'hero-detail':detail };
+  let polygon;
+  const observer = observeRadarMotion({ getElementById: id => ids[id], querySelector: () => selected });
+  assert.deepEqual(calls,[
+    [selection,{ attributes:true, attributeFilter:['hidden'] }],
+    [detail,{ childList:true, subtree:true }],
+  ]);
+  selection.hidden = false;
+  observer.refresh(); // Temporary four-axis chart.
+  assert.deepEqual(marked,[]);
+  polygon = scorePolygon();
+  observer.refresh();
+  polygon = scorePolygon(); // Skill-only refresh replaces the SVG.
+  observer.refresh();
+  assert.deepEqual(marked,['tank']);
+  selected.dataset.hero = 'mage';
+  polygon = scorePolygon();
+  observer.refresh();
+  selection.hidden = true;
+  observer.refresh();
+  selection.hidden = false;
+  polygon = scorePolygon();
+  observer.refresh();
+  assert.deepEqual(marked,['tank','mage','mage']);
+});
+
+test('the presentation stylesheet is installed for the HUD and honors reduced motion', async t => {
+  const previous = globalThis.document;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  });
+  captureObserver(t);
+  const style = {};
+  let installed;
+  globalThis.document = {
+    createElement(tag) { assert.equal(tag,'style'); return style; },
+    head: { append: element => { installed = element; } },
+    getElementById: () => null,
+  };
+  await import('../dist/portraits.js?presentation');
+  assert.equal(installed,style);
+  assert.match(style.textContent, /#battle\.player-dead #player-portrait > img,[\s\S]*?#team-strip \.ts-mate\.down > img,[\s\S]*?\.is-dead \.score-avatar > img \{ filter: grayscale\(1\)/);
+  assert.match(style.textContent, /\.portrait-respawn:not\(:empty\),\s*#team-strip \.ts-mate\.down > em \{\s*display: grid;\s*place-items: center/);
+  assert.match(style.textContent, /\[data-radar-enter\] \{[^}]*animation: sf-radar-enter \.36s/);
+  const reducedMotion = style.textContent.split('@media (prefers-reduced-motion: reduce)')[1];
+  assert.match(reducedMotion, /\{ transition: none; \}/);
+  assert.match(reducedMotion, /\[data-radar-enter\] \{ animation: none; \}/);
 });

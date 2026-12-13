@@ -64,6 +64,7 @@ export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres 
 // centers. Output matrices map bind-space vertices directly to that space.
 export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, spheres, chainIndex = 0) {
   const rest = state.rest ??= rig.points.map(() => [0,0,0]);
+  const lastX = rest[0][0], lastZ = rest[0][2];
   for (let i=0; i<rest.length; i++) {
     const [x,y,z] = rig.points[i];
     for (let k=0; k<3; k++) {
@@ -83,6 +84,7 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
     state.p = rest.map(p => [...p]);
     state.prev = rest.map(p => [...p]);
     state.h = 0;
+    state.travelX = state.travelZ = state.swayPhase = 0;
   }
   const h = clamp(dt,0,1/24);
   // Match the authored 60 Hz Verlet step. The old rest blend attenuated
@@ -99,6 +101,21 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
   const wind = rig.wind*windScale*(.55+.45*Math.sin(2.3*time+phase+1.7*chainIndex)+.25*Math.sin(7.1*time+2*phase+chainIndex));
   const drift = move * 7;
   const acc = [.82*wind*scale-frame[8]*drift,-rig.gravity*scale-frame[9]*drift,-.57*wind*scale-frame[10]*drift];
+  if (rig.travelSway && dt > 0) {
+    // Use the posed mount's horizontal displacement, since move is a gait
+    // blend. Gate on locomotion so an idle pose or a hit does not create drag.
+    const dx = rest[0][0] - lastX, dz = rest[0][2] - lastZ;
+    const speed = state.h ? Math.hypot(dx,dz)/dt : 0;
+    const weight = speed > 0 ? Math.min(1,12/speed)*clamp(move,0,1)/dt : 0;
+    const blend = 1-Math.exp(-dt*10);
+    state.travelX += (dx*weight-state.travelX)*blend;
+    state.travelZ += (dz*weight-state.travelZ)*blend;
+    const travelSpeed = Math.hypot(state.travelX,state.travelZ);
+    state.swayPhase = (state.swayPhase + 2.2*travelSpeed*h) % (2*Math.PI);
+    const sway = .65*travelSpeed*Math.sin(state.swayPhase+phase);
+    acc[0] += -1.1*state.travelX + frame[0]*sway;
+    acc[2] += -1.1*state.travelZ + frame[2]*sway;
+  }
   for (let k=0;k<3;k++) state.p[0][k] = rest[0][k];
   state.matrices ??= [];
   const dir = state.dir ??= [0,0,0];
@@ -178,12 +195,13 @@ const hips = (y,z,r) => ['hips',0,y,z,r];
 // Bind points lie on the authored mesh seams. Paired panels share the centerline.
 // Use the original profiles as a reference, tuned for these shorter chains.
 // Drag is the fraction of velocity retained per 60 Hz step before the rest blend.
+const capeRig = (...args) => ({ ...clothRig(...args), travelSway: true });
 export const CAPES = {
-  tank: clothRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
-  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.90,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
-  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.902,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
-  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.905,5,80,3.4,[chest(1.15,0,.24)]),
-  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.895,8,70,2.0,[chest(1.17,0,.22),hips(.77,0,.26)]),
+  tank: capeRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
+  fighter: capeRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.90,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
+  mage: capeRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.902,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
+  assassin: capeRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.905,5,80,3.4,[chest(1.15,0,.24)]),
+  marksman: capeRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.895,8,70,2.0,[chest(1.17,0,.22),hips(.77,0,.26)]),
 };
 
 export const plumeRig = clothRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);
