@@ -869,3 +869,18 @@ DONE
 
 - 已核对基线 r113 引导与加载、应用现有 HUD 刷新链路和两套渲染器。基线的飘字每帧合并仍存活的单次命中，早期命中过期时会使总数回落。
 - 原版只读依据为 `orig-ref/index.html` 字符偏移约 1638100 的 `D$`（串行播报及玩家助攻）、923819 的 `Ez`（同源同靶同类型聚合、独立存活及末段淡出）、1603300 与 1612900 的技能就绪样式及冷却边沿、916700 的血条 `stateOf/advance`（.32 秒延迟、.14 秒受击闪白及渐进追齐）。
+
+- 已在工作树原有 `dist/hud.js` 半成品基础上补完实现并同步样式与定点测试（未动 `dist/app.js`，未回退 r113 引导与加载，保留半透明 HUD 口径）：
+  - **击杀/助攻播报串行队列**（`dist/hud.js` `createKillBannerQueue` / `killBannerEntry` / `installCombatFeedback`，依据 `orig-ref/index.html` ~1638100 `D$`）：同帧或连续触发的玩家击杀、玩家助攻（`助攻 · ...` + `.is-assist` 半透明青蓝底色）与首杀按 FIFO 串行展示（每条 `1600ms`，队列上限 6），切条重播入场动画且绝不重叠；通过 `killBanner` 与 `hudState` 同步驱动并配定时器推进，兼顾首帧同步读取与冻结局面自动推进，同时保持与 `#announce-banner-wrap` 的纵向错开；玩家阵亡粘性横幅继续由 `app.js` 拥有并暂停个人队列，终局立即清空。
+  - **伤害数字聚合与衰减**（`dist/hud.js` `createDamageFloats` / `installDamageFloats`，依据 `orig-ref/index.html` ~923819 `Ez`）：同源同靶同伤害类型同暴击在 `0.301s` 连击窗或 `0.75s` 同值跳伤窗内聚合并跟随最新坐标，独立维护总值寿命（普通 `0.95s` / 暴击 `1.15s`）避免早期单次效果过期导致数值回落，按 `life` 线性衰减自然衔接渲染器末段淡出；幂等挂接 Canvas2D `_drawFloatingTexts` 与 WebGL3D `_overlay`，保持 `world.effects` 原始数据不变。
+  - **技能冷却完成闪光**（`dist/hud.js` / `dist/hud.css`，依据 `orig-ref/index.html` ~1603300 与 ~1612900）：监听 Q/E/R/闪现/疗伤由冷却转就绪边沿，脉冲 `.is-cooldown-ready`（金色高亮缩放与柔光环，`460ms` 自动清理）；排除无冷却的回城，阵亡/锁定/重入冷却/终局立即移除。
+  - **血条受击白闪与延迟条**（`dist/hud.js` `stepHealthTrail` / `installCombatFeedback` 与 `dist/hud.css`，依据 `orig-ref/index.html` ~916700 `stateOf/advance`）：调整为原版 `0.32s` 停留、`0.9` 常数+比例指数平滑追齐及连击重置停留时间（同时修复旧状态无 `hp` 字段时纯调用误重置停留的边界）；受击掉血超过 `0.5` 时脉冲 `#health-bar.is-hit-flash` 白闪叠加层（`140ms` 自动清理），移除 `#health-trail` 的线性 CSS 过渡使回血与指数追齐即时响应。
+  - **样式与兼容性**（`dist/hud.css`）：全部 r138 规则置于尾部竖屏 `@media` 之前，不干扰现有结算样式与 r113 引导/加载样式；新增 `prefers-reduced-motion: reduce` 动效降级；不引入禁用词 `治疗`。
+- 本地验证（Node v18.19.1，未跑全量 / visual / character 全套，未操作 Git）：
+  - `npm run check`：15 个 `dist/*.js` 语法检查通过，退出码 0。
+  - `node --test tests/hud-feedback-r138.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - `node --test tests/hud-health.test.mjs`：15/15 通过，0 失败，0 跳过（已同步原版延迟条参数与连击重置用例）。
+  - 回归相关单文件：`tests/hud-skill-state.test.mjs`（6/6）、`tests/hud-autobuy-ui.test.mjs`（4/4）、`tests/hud-buff-card.test.mjs`（16/16）、`tests/hud-fps-shopbar.test.mjs`（4/4）、`tests/hud-guide-toast.test.mjs`（26/26）、`tests/hud-stats-lock.test.mjs`（5/5）、`tests/hud-system-r99.test.mjs`（4/4）、`tests/scoreboard-death-feed.test.mjs`（14/14）、`tests/render-ring-float.test.mjs`（12/12）、`tests/shop-quick-progress.test.mjs`（6/6）、`tests/tips-ripple-settings.test.mjs`（4/5，1 跳过：本地无 Playwright）。
+- 改动文件清单：`dist/hud.js`、`dist/hud.css`、`tests/hud-health.test.mjs`、`tests/hud-feedback-r138.test.mjs`、`HANDOVER.md`、`REPORT.md`。
+
+DONE

@@ -115,11 +115,18 @@ export function scoreboardRowState(hero) {
   return { dead, respawnText, slots, itemCount: slots.filter(Boolean).length };
 }
 
-const queuedKillWorlds = new WeakSet();
+const worldFeedback = new WeakMap();
 
 /** The app still owns the sticky death banner. The installed HUD owns personal banners. */
 export function killBanner(world, e) {
-  if (queuedKillWorlds.has(world) && e.victimId !== world.player.id) return null;
+  const controller = worldFeedback.get(world);
+  if (controller) {
+    if (e.victimId !== world.player.id) {
+      controller.syncBanners(world);
+      return null;
+    }
+    controller.onPlayerDeath();
+  }
   return killBannerModel(world, e);
 }
 
@@ -157,17 +164,17 @@ export function healthBarModel(player) {
   return {denom,hpPct,shieldPct,shieldLeftPct,tickPct,text,ratio,lowClass,lowHpOn};
 }
 
-// Original overhead bars hold briefly after each hit, then ease toward current HP.
-export const HEALTH_TRAIL_DELAY=.32;
-export const HEALTH_TRAIL_RATE=.9;
-export function stepHealthTrail(state,hp,maxHp,dt) {
-  const target=Math.max(0,hp||0);
+// Original overhead bars hold briefly after each hit (.32s), then ease toward current HP.
+export const HEALTH_TRAIL_DELAY = .32;
+export const HEALTH_TRAIL_RATE = .9;
+export function stepHealthTrail(state, hp, maxHp, dt) {
+  const target = Math.max(0, hp || 0);
   if (!state || target >= state.value) return { value: target, hold: 0 };
   const elapsed = Math.max(0, dt || 0);
-  const hit = target < (state.hp ?? state.value) - .5;
-  const hold = hit ? 0 : state.hold;
-  const sinceHit = hit && state.hp !== undefined ? 0 : elapsed;
-  const moveTime = Math.max(0, sinceHit - (HEALTH_TRAIL_DELAY - hold));
+  const hit = state.hp !== undefined && target < state.hp - .5;
+  const hold = hit ? 0 : Math.max(0, state.hold || 0);
+  const sinceHit = hit ? 0 : elapsed;
+  const moveTime = Math.max(0, sinceHit - Math.max(0, HEALTH_TRAIL_DELAY - hold));
   // Integrate the original constant + proportional catch-up rate over elapsed time.
   const base = Math.max(1, maxHp || 1) * HEALTH_TRAIL_RATE / 4;
   const gap = (state.value - target + base) * Math.exp(-4 * moveTime) - base;
@@ -461,58 +468,76 @@ export function statsTooltip(p) {
 
 export function hudState(world, enabled) {
   lastHudWorld = world && Array.isArray(world.events) ? world : null;
+  worldFeedback.get(world)?.syncBanners(world);
   const isOver = !!world?.winner;
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };
 }
 
 const DAMAGE_TYPES = new Set(['physical', 'magic', 'true']);
-const DAMAGE_MERGE_SEC = .301;
+export const DAMAGE_MERGE_SEC = .301;
+export const DAMAGE_DOT_MERGE_SEC = .75;
+export const DAMAGE_LIFE_NORMAL = .95;
+export const DAMAGE_LIFE_CRIT = 1.15;
 
 // Keep each total alive independently of the effects backing its individual hits.
 export function createDamageFloats() {
-  let match, lastId = 0, active = [];
+  let match, lastId = 0, lastTime = 0, active = [];
   return world => {
-    if (match !== world) {
+    if (!world) return [];
+    const now = Number.isFinite(world.time) ? world.time : 0;
+    if (match !== world || now < lastTime) {
       match = world;
       lastId = 0;
       active = [];
     }
+    lastTime = now;
     const passthrough = [];
-    for (const effect of world.effects) {
+    for (const effect of world.effects || []) {
       const { id, kind, amount, dtype, targetId, sourceId, critical, createdAt } = effect;
       if (kind !== 'text') continue;
       if (!DAMAGE_TYPES.has(dtype) || targetId == null || !Number.isFinite(amount) || !Number.isFinite(createdAt)) {
         passthrough.push(effect);
         continue;
       }
-      if (id <= lastId) continue;
-      lastId = id;
+      if (id != null && id <= lastId) continue;
+      if (id != null) lastId = id;
       const host = active.findLast(group => {
         const age = createdAt - group.ageOrigin;
         return group.effect.targetId === targetId && group.effect.sourceId === sourceId &&
           group.effect.dtype === dtype && group.effect.critical === critical &&
-          (age <= DAMAGE_MERGE_SEC || (age < .75 && Math.abs(group.lastAmount - amount) < 1));
+          age >= 0 &&
+          (age <= DAMAGE_MERGE_SEC || (age < DAMAGE_DOT_MERGE_SEC && Math.abs(group.lastAmount - amount) < 1));
       });
       if (host) {
         host.effect.amount += amount;
         host.effect.text = String(Math.round(host.effect.amount));
+        host.effect.x = effect.x;
+        host.effect.y = effect.y;
         host.ageOrigin = Math.max(host.ageOrigin, createdAt - .04);
         host.lastAmount = amount;
+        host.hits++;
       } else {
-        const maxLife = critical ? 1.15 : .95;
-        active.push({ effect: { ...effect, maxLife }, ageOrigin: createdAt, lastAmount: amount });
+        const maxLife = critical ? DAMAGE_LIFE_CRIT : DAMAGE_LIFE_NORMAL;
+        active.push({
+          effect: { ...effect, amount, text: String(Math.round(amount)), maxLife },
+          ageOrigin: createdAt,
+          lastAmount: amount,
+          hits: 1
+        });
       }
     }
-    active = active.filter(group => world.time - group.ageOrigin < group.effect.maxLife);
-    return [...passthrough, ...active.map(({ effect, ageOrigin }) => ({
-      ...effect, life: effect.maxLife - Math.max(0, world.time - ageOrigin)
+    active = active.filter(group => now - group.ageOrigin < group.effect.maxLife);
+    return [...passthrough, ...active.map(({ effect, ageOrigin, hits }) => ({
+      ...effect,
+      hits,
+      life: Math.max(0, effect.maxLife - Math.max(0, now - ageOrigin))
     }))];
   };
 }
 
 const feedbackRenderers = new WeakSet();
-function installDamageFloats(renderer) {
+export function installDamageFloats(renderer) {
   if (!renderer || feedbackRenderers.has(renderer)) return;
   feedbackRenderers.add(renderer);
   const damageFloats = createDamageFloats();
@@ -521,26 +546,129 @@ function installDamageFloats(renderer) {
   if (renderer._drawFloatingTexts) {
     const draw = renderer._drawFloatingTexts;
     renderer._drawFloatingTexts = function (context, world) {
-      return draw.call(this, context, { effects: damageFloats(world) });
+      return draw.call(this, context, { ...world, effects: damageFloats(world) });
     };
   } else if (renderer._overlay) {
     const draw = renderer._overlay;
     renderer._overlay = function (world, ...args) {
-      return draw.call(this, { effects: damageFloats(world) }, ...args);
+      return draw.call(this, { ...world, effects: damageFloats(world) }, ...args);
     };
   }
 }
 
-const PERSONAL_BANNER_MS = 1600;
+export const PERSONAL_BANNER_MS = 1600;
+export const PERSONAL_BANNER_MAX_QUEUE = 6;
+export const HIT_FLASH_MS = 140;
+export const SKILL_READY_FLASH_MS = 460;
+
+export function killBannerEntry(world, event) {
+  if (!world?.player || event?.type !== 'kill') return null;
+  const player = world.player;
+  if (event.victimId === player.id) return null;
+  const ownKill = event.killerId === player.id;
+  const assist = !ownKill && Array.isArray(event.assists) && event.assists.includes(player.id);
+  const first = !!event.firstBlood;
+  if (!ownKill && !assist && !first) return null;
+  const model = killBannerModel(world, event);
+  if (!model) return null;
+  const kind = ownKill ? 'kill' : assist ? 'assist' : 'first';
+  return {
+    ...model,
+    kind,
+    assist,
+    eventId: event.id ?? null,
+    text: assist ? `助攻 · ${model.text}` : model.text
+  };
+}
+
+export function createKillBannerQueue({ durationMs = PERSONAL_BANNER_MS, maxPending = PERSONAL_BANNER_MAX_QUEUE } = {}) {
+  let match = null, lastEventId = -1, seen = new WeakSet(), active = null, shownAt = null, pending = [];
+
+  function reset(world = null) {
+    match = world;
+    lastEventId = -1;
+    seen = new WeakSet();
+    active = null;
+    shownAt = null;
+    pending = [];
+  }
+
+  function step(world, nowMs, { paused = false, clearedExternally = false } = {}) {
+    if (world !== match) reset(world);
+    if (!world || !world.player) return { active: null, changed: false, pendingCount: 0 };
+
+    for (const event of world.events || []) {
+      if (!event) continue;
+      if (event.id != null) {
+        if (event.id <= lastEventId) continue;
+        lastEventId = event.id;
+      } else {
+        if (seen.has(event)) continue;
+        seen.add(event);
+      }
+      const entry = killBannerEntry(world, event);
+      if (!entry) continue;
+      pending.push({ ...entry, remaining: durationMs });
+      if (pending.length > maxPending) pending.shift();
+    }
+
+    if (world.winner) {
+      const had = active !== null;
+      active = null;
+      shownAt = null;
+      pending = [];
+      return { active: null, changed: had, pendingCount: 0 };
+    }
+
+    let changed = false;
+    if (clearedExternally && active) {
+      active = null;
+      shownAt = null;
+    }
+
+    if (active && shownAt !== null) {
+      active.remaining -= Math.max(0, nowMs - shownAt);
+      if (active.remaining <= 0) {
+        active = null;
+        shownAt = null;
+        changed = true;
+      } else {
+        shownAt = nowMs;
+      }
+    }
+
+    if (paused || !world.player.alive) {
+      if (shownAt !== null) changed = true;
+      shownAt = null;
+      return { active: null, changed, pendingCount: pending.length + (active ? 1 : 0) };
+    }
+
+    if (shownAt === null) {
+      if (!active && pending.length) active = pending.shift();
+      if (active) {
+        shownAt = nowMs;
+        changed = true;
+      }
+    }
+
+    return { active, changed, pendingCount: pending.length };
+  }
+
+  return { reset, step };
+}
 
 function installCombatFeedback(document, readGame, portraitURL) {
+  const view = document.defaultView || globalThis;
+  const battle = document.querySelector('#battle');
   const hud = document.querySelector('#hud'), banner = document.querySelector('#kill-banner');
   const first = banner.querySelector('#kb-first'), text = banner.querySelector('#kb-text');
   const killer = banner.querySelector('#kb-killer'), victim = banner.querySelector('#kb-victim');
   const healthBar = document.querySelector('#health-bar');
   const skills = [...hud.querySelectorAll('.sk-skill[data-skill], #flash, #heal, #recall')];
   const cooling = new Map();
-  let match, eventId = 0, previousHp, wasAlive, pending = [], active, shownAt;
+  const skillFlashTimers = new Map();
+  const queue = createKillBannerQueue();
+  let match, previousHp, wasAlive, bannerTimer, hitFlashTimer;
 
   banner.setAttribute('aria-live', 'polite');
   function face(element, heroId) {
@@ -553,9 +681,20 @@ function installCombatFeedback(document, readGame, portraitURL) {
   }
 
   function hidePersonal() {
+    view.clearTimeout(bannerTimer);
+    bannerTimer = undefined;
     if (!banner.classList.contains('is-personal')) return;
     banner.hidden = true;
     hud.classList.remove('has-kill-banner');
+  }
+
+  function clearSkillFlash(button) {
+    const timer = skillFlashTimers.get(button);
+    if (timer !== undefined) {
+      view.clearTimeout(timer);
+      skillFlashTimers.delete(button);
+    }
+    button.classList.remove('is-cooldown-ready');
   }
 
   function pulse(element, className) {
@@ -564,79 +703,93 @@ function installCombatFeedback(document, readGame, portraitURL) {
     element.classList.add(className);
   }
 
+  function pulseHitFlash() {
+    view.clearTimeout(hitFlashTimer);
+    pulse(healthBar, 'is-hit-flash');
+    hitFlashTimer = view.setTimeout(() => {
+      hitFlashTimer = undefined;
+      healthBar.classList.remove('is-hit-flash');
+    }, HIT_FLASH_MS);
+  }
+
+  function pulseSkillReady(button) {
+    clearSkillFlash(button);
+    pulse(button, 'is-cooldown-ready');
+    skillFlashTimers.set(button, view.setTimeout(() => {
+      skillFlashTimers.delete(button);
+      button.classList.remove('is-cooldown-ready');
+    }, SKILL_READY_FLASH_MS));
+  }
+
+  function syncBanners(world) {
+    const game = readGame();
+    if (!world || game?.screen !== 'battle' || game?.world !== world) return;
+    const now = view.performance.now();
+    const deathOwned = battle?.dataset?.deathBanner === '1';
+    const clearedExternally = banner.classList.contains('is-personal') && banner.hidden;
+    const { active, changed } = queue.step(world, now, { paused: deathOwned, clearedExternally });
+    if (!active) {
+      hidePersonal();
+      return;
+    }
+    if (changed || banner.hidden || !banner.classList.contains('is-personal')) {
+      banner.className = 'kill-banner';
+      void banner.offsetWidth;
+      banner.className = `kill-banner is-personal ${active.tone}${active.assist ? ' is-assist' : ''}${active.first ? ' first' : ''}`;
+      text.textContent = active.text;
+      first.hidden = !active.first;
+      face(killer, active.killerHeroId);
+      face(victim, active.victimHeroId);
+      banner.hidden = false;
+      hud.classList.add('has-kill-banner');
+    }
+    view.clearTimeout(bannerTimer);
+    bannerTimer = view.setTimeout(() => syncBanners(world), Math.max(16, Math.ceil(active.remaining) + 16));
+  }
+
+  const controller = {
+    syncBanners,
+    onPlayerDeath() {
+      hidePersonal();
+    }
+  };
+
   return () => {
     const game = readGame();
     const world = game?.world;
     if (world !== match || game?.screen !== 'battle') {
       match = world;
-      eventId = 0;
-      active = shownAt = previousHp = wasAlive = undefined;
-      pending = [];
+      previousHp = wasAlive = undefined;
       cooling.clear();
+      queue.reset(world);
       hidePersonal();
+      view.clearTimeout(hitFlashTimer);
+      hitFlashTimer = undefined;
       healthBar.classList.remove('is-hit-flash');
-      for (const button of skills) button.classList.remove('is-cooldown-ready');
+      for (const button of skills) clearSkillFlash(button);
     }
     if (!world || game.screen !== 'battle') return;
-    queuedKillWorlds.add(world);
+    worldFeedback.set(world, controller);
     installDamageFloats(game.renderer);
     const { player } = world;
-    if (!world.winner && wasAlive && player.hp < previousHp - .5) pulse(healthBar, 'is-hit-flash');
-    if (!wasAlive && player.alive) healthBar.classList.remove('is-hit-flash');
+    if (!world.winner && wasAlive && player.hp < previousHp - .5) pulseHitFlash();
+    if (!wasAlive && player.alive) {
+      view.clearTimeout(hitFlashTimer);
+      hitFlashTimer = undefined;
+      healthBar.classList.remove('is-hit-flash');
+    }
     previousHp = player.hp;
     for (const button of skills) {
       const locked = button.classList.contains('locked');
       const onCooldown = !locked && (button.classList.contains('on-cooldown') || button.classList.contains('channeling'));
-      if (!player.alive || world.winner || locked || onCooldown) button.classList.remove('is-cooldown-ready');
+      if (!player.alive || world.winner || locked || onCooldown) clearSkillFlash(button);
       // Recall has a channel but no cooldown. The other slots use app's cooldown edge.
       if (button.id !== 'recall' && wasAlive && player.alive && !world.winner && !locked &&
-          cooling.get(button) && !onCooldown) pulse(button, 'is-cooldown-ready');
+          cooling.get(button) && !onCooldown) pulseSkillReady(button);
       cooling.set(button, onCooldown);
     }
     wasAlive = player.alive;
-
-    for (const event of world.events) {
-      if (event.id <= eventId) continue;
-      eventId = event.id;
-      if (event.type !== 'kill' || event.victimId === player.id) continue;
-      const ownKill = event.killerId === player.id;
-      const assist = !ownKill && event.assists?.includes(player.id);
-      if (!ownKill && !assist) continue;
-      const model = killBannerModel(world, event);
-      if (model) pending.push({ ...model, text: assist ? `助攻 · ${model.text}` : model.text, remaining: PERSONAL_BANNER_MS });
-    }
-    if (world.winner) {
-      active = shownAt = undefined;
-      pending = [];
-      hidePersonal();
-      return;
-    }
-    const now = document.defaultView.performance.now();
-    if (active && shownAt !== undefined) {
-      active.remaining -= now - shownAt;
-      if (active.remaining <= 0) {
-        hidePersonal();
-        active = shownAt = undefined;
-      } else {
-        shownAt = now;
-      }
-    }
-    if (!player.alive || hud.querySelector('#announce-banner-wrap:not([hidden])')) {
-      shownAt = undefined;
-      hidePersonal();
-      return;
-    }
-    if (shownAt !== undefined) return;
-    active ??= pending.shift();
-    if (!active) return;
-    banner.className = `kill-banner is-personal ${active.tone}${active.first ? ' first' : ''}`;
-    text.textContent = active.text;
-    first.hidden = !active.first;
-    face(killer, active.killerHeroId);
-    face(victim, active.victimHeroId);
-    banner.hidden = false;
-    hud.classList.add('has-kill-banner');
-    shownAt = now;
+    syncBanners(world);
   };
 }
 
