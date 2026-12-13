@@ -170,6 +170,7 @@ export const ANNOUNCE_VOICE_TEXT=Object.freeze({first_blood:'First blood!',doubl
 export const ANNOUNCE_VOICE_NAMES=Object.freeze(['google uk english male','daniel','microsoft guy','microsoft david','microsoft ryan','microsoft george','alex','aaron','arthur','fred','male']);
 export const ANNOUNCE_VOICE_RATE=.92;
 export const ANNOUNCE_VOICE_DELAY_SEC=.12;
+const MIN_VOICE_VOLUME=.01;
 
 export function pickAnnounceVoice(voices){
   if(!Array.isArray(voices))return null;
@@ -184,7 +185,7 @@ export function pickAnnounceVoice(voices){
 
 export function announceVoiceParams(key,team,volume){
   const text=ANNOUNCE_VOICE_TEXT[key];
-  if(!text||!Number.isFinite(volume)||volume<=.01)return null;
+  if(!text||!Number.isFinite(volume)||volume<=MIN_VOICE_VOLUME)return null;
   return {text,rate:ANNOUNCE_VOICE_RATE,pitch:isEnemyVariant('ann_'+key,team)?.5:.75,volume:Math.max(0,Math.min(1,volume))};
 }
 
@@ -201,11 +202,14 @@ export class AnnounceVoice {
   }
   get available(){return !this.disposed&&this.synth!==null&&this.makeUtterance!==null;}
   // 与原版透传不同，NaN 保留上次有效音量。
-  setVolume(value){this.volume=clampVolume(value,this.volume);}
+  setVolume(value){
+    const previous=this.volume;
+    this.volume=clampVolume(value,previous);
+    if(previous>MIN_VOICE_VOLUME&&this.volume<=MIN_VOICE_VOLUME&&this.available)this.stop();
+  }
   say(key,team='blue',delaySec=0){
-    const params=announceVoiceParams(key,team,this.volume);
-    if(!params||!this.available)return false;
-    const speak=()=>{if(!this.available)return;try{
+    if(!this.available||!announceVoiceParams(key,team,this.volume))return false;
+    const speak=()=>{const params=announceVoiceParams(key,team,this.volume);if(!this.available||!params)return;try{
       const utterance=this.makeUtterance(params.text);
       utterance.lang=this.voice?.lang??'en-US';
       if(this.voice)utterance.voice=this.voice;
@@ -311,8 +315,10 @@ const AREA_SOUNDS = {
   area_physical: { type:'triangle', hz:82.41, cutoff:900, tone:.06, noise:.11 },
   area_magic: { type:'sine', hz:220, cutoff:1900, tone:.065, noise:.09 },
   area_default: { type:'sine', hz:110, cutoff:700, tone:.04, noise:.08 },
-  ambient_river: { cutoff:950, noise:.033 },
-  ambient_jungle: { cutoff:2100, noise:.023, filterType:'bandpass' }
+  ambient_river: { cutoff:950, noise:.033, attack:.22 },
+  ambient_jungle: { cutoff:2100, noise:.023, filterType:'bandpass' },
+  ambient_brush: { cutoff:3400, noise:.026, filterType:'bandpass', attack:.22 },
+  ambient_base: { type:'sine', hz:130.81, cutoff:520, tone:.023, noise:.013, attack:.22 }
 };
 const ZONE_SOUNDS = new Map([
   ['tank','area_tank_ult'], ['spin','area_fighter_ult'],
@@ -320,23 +326,52 @@ const ZONE_SOUNDS = new Map([
 ]);
 const RIVER_BED = Symbol('river');
 const JUNGLE_BED = Symbol('jungle');
+const BRUSH_BED = Symbol('brush');
+const BASE_BED = Symbol('base');
 const JUNGLE_CAMPS = MAP.camps.filter(camp=>camp.side!=='neutral');
+const BASE_LINES = Object.entries(MAP.fountains).map(([team,fountain])=>[fountain,MAP.cores[team]]);
+
+function segmentOffset({x,y},a,b) {
+  const sx=b.x-a.x, sy=b.y-a.y;
+  const t=clampVolume(((x-a.x)*sx+(y-a.y)*sy)/(sx*sx+sy*sy),0);
+  const dx=a.x+sx*t-x, dy=a.y+sy*t-y;
+  return {dx,dy,distance:Math.hypot(dx,dy)};
+}
 
 function riverMix(player) {
-  let nearest=null;
-  let distance=Infinity;
+  let nearest={distance:Infinity};
   for(let i=1;i<MAP.river.length;i++) {
-    const a=MAP.river[i-1], b=MAP.river[i];
-    const x=b.x-a.x, y=b.y-a.y;
-    const t=clampVolume(((player.x-a.x)*x+(player.y-a.y)*y)/(x*x+y*y),0);
-    const dx=a.x+x*t-player.x, dy=a.y+y*t-player.y;
-    const gap=Math.hypot(dx,dy);
-    if(gap<distance) {
-      nearest={dx,dy};
-      distance=gap;
-    }
+    const edge=segmentOffset(player,MAP.river[i-1],MAP.river[i]);
+    if(edge.distance<nearest.distance) nearest=edge;
   }
-  return nearest?locate(nearest.dx,nearest.dy,MAP.riverWidth/2+6):{gain:0,pan:0};
+  return locate(nearest.dx,nearest.dy,MAP.riverWidth/2+6);
+}
+
+function brushMix(player) {
+  let nearest={distance:Infinity};
+  for(const brush of MAP.bushes) {
+    let inside=false;
+    for(let i=0,j=brush.length-1;i<brush.length;j=i++) {
+      const a=brush[j], b=brush[i];
+      const edge=segmentOffset(player,a,b);
+      if(edge.distance<nearest.distance) nearest=edge;
+      if((a.y>player.y)!==(b.y>player.y)
+        &&player.x<a.x+(player.y-a.y)*(b.x-a.x)/(b.y-a.y)) inside=!inside;
+    }
+    if(inside) return {gain:1,pan:0};
+  }
+  if(nearest.distance>=3) return {gain:0,pan:0};
+  return {gain:(1-nearest.distance/3)**2,pan:locate(nearest.dx,nearest.dy).pan};
+}
+
+function baseMix(player) {
+  let strongest={gain:0,pan:0};
+  for(const [fountain,core] of BASE_LINES) {
+    const {dx,dy}=segmentOffset(player,fountain,core);
+    const mix=locate(dx,dy,MAP.fountainRadius+6);
+    if(mix.gain>strongest.gain) strongest=mix;
+  }
+  return strongest;
 }
 
 function jungleMix(player) {
@@ -647,7 +682,7 @@ export class GameAudio {
     if(id==null||this.areaVoices.has(id)||!this.sfxGain||ctx?.state!=='running'
       ||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!(mix.gain>.004)
       ||!Object.hasOwn(AREA_SOUNDS,key)) return false;
-    const {type,hz,cutoff,tone,noise,filterType='lowpass'}=AREA_SOUNDS[key];
+    const {type,hz,cutoff,tone,noise,filterType='lowpass',attack=AREA_ATTACK_SEC}=AREA_SOUNDS[key];
     if(!hz&&!this.noiseBuffer) return false;
     const level=tone??noise;
     const started=ctx.currentTime;
@@ -673,7 +708,7 @@ export class GameAudio {
       nodes.push(air,filter,airGain);
     }
     envelope.gain.setValueAtTime(0,started);
-    envelope.gain.linearRampToValueAtTime(level,started+AREA_ATTACK_SEC);
+    envelope.gain.linearRampToValueAtTime(level,started+attack);
     envelope.connect(spatial);
     spatial.gain.value=mix.gain;
     let panner;
@@ -687,7 +722,7 @@ export class GameAudio {
       for(const node of nodes) node.disconnect();
       if(this.areaVoices.get(id)===voice) this.areaVoices.delete(id);
     };
-    const voice={sources,envelope,spatial,panner,started,level,disconnect};
+    const voice={sources,envelope,spatial,panner,started,level,attack,disconnect};
     let remaining=sources.length;
     for(const source of sources) {
       this.active.add(source);
@@ -710,7 +745,7 @@ export class GameAudio {
     if(running) {
       const param=voice.envelope.gain;
       // Hold the current attack level even when the region ends during onset.
-      const level=voice.level*Math.min(1,Math.max(0,(now-voice.started)/AREA_ATTACK_SEC));
+      const level=voice.level*Math.min(1,Math.max(0,(now-voice.started)/voice.attack));
       param.cancelScheduledValues(now);
       param.setValueAtTime(level,now);
       param.linearRampToValueAtTime(0,end);
@@ -742,8 +777,11 @@ export class GameAudio {
       };
       if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)) {
         const river=riverMix(player), jungle=jungleMix(player);
+        const brush=brushMix(player), base=baseMix(player);
         if(river.gain>0) sync(RIVER_BED,'ambient_river',river,.12);
         if(jungle.gain>0) sync(JUNGLE_BED,'ambient_jungle',jungle,.12);
+        if(brush.gain>0) sync(BRUSH_BED,'ambient_brush',brush,.12);
+        if(base.gain>0) sync(BASE_BED,'ambient_base',base,.12);
       }
       const zoneMix=position=>locate(position.x-player.x,position.y-player.y,24);
       // The simulation preserves each zone and pending job object until it ends.
@@ -1149,14 +1187,14 @@ export class GameAudio {
         noise(.24,.11,1150,0,'bandpass');
         noise(.03,.065,4200,.05,'highpass'); break;
       case 'kill':
-        tone(98,.19,'sine',.17,0,57); noise(.045,.065,3100,0,'highpass');
-        [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,i===3?.29:.16,'triangle',.12,.045+i*.065));
-        tone(1567.98,.18,'sine',.045,.25); break;
+        tone(98,.14,'sine',.16,0,57); noise(.037,.065,3100,0,'highpass');
+        [392,493.88,587.33].forEach((n,i)=>tone(n,.10,'triangle',.10,.035+i*.043));
+        tone(1174.66,.095,'sine',.035,.121); break;
       case 'death': tone(220,.65,'triangle',.15,0,55); tone(164.81,.65,'sine',.12,.08,41.2); noise(.2,.08,900); break;
       case 'tower':
-        tone(82,.52,'sine',.24,0,35); noise(.12,.12,1100);
-        tone(147,.25,'triangle',.095,.08,62);
-        noise(.20,.095,1750,.075,'bandpass'); noise(.34,.07,570,.20); break;
+        tone(82,.34,'sine',.23,0,35); noise(.072,.12,1250);
+        tone(147,.19,'triangle',.095,.045,62);
+        noise(.13,.085,2450,.044,'bandpass'); noise(.25,.065,570,.135); break;
       case 'recall': [261.63,392,523.25].forEach((n,i)=>tone(n,.7,'sine',.08,i*.13)); break;
       case 'purchase':
         noise(.027,.055,4500,0,'highpass');
@@ -1172,27 +1210,34 @@ export class GameAudio {
         [392,349.23,311.13,261.63,196].forEach((n,i)=>tone(n,.9,'triangle',.12,i*.2)); tone(65.41,1.6,'sine',.2,.2); break;
       case 'ann_first_blood':
         tone(440,.14,'triangle',.16,0,659.25); tone(880,.36,'triangle',.15,.08);
-        tone(1318.5,.32,'sine',.09,.1); tone(146.83,.34,'sine',.2); noise(.09,.08,3600); break;
+        tone(1318.5,.32,'sine',.09,.22); tone(146.83,.34,'sine',.2); noise(.065,.06,2800); break;
       case 'ann_double_kill':
-        tone(523.25,.16,'triangle',.14,0); tone(659.25,.38,'triangle',.16,.11);
-        tone(1046.5,.3,'sine',.08,.12); break;
+        tone(130.81,.16,'sine',.12,0,98); noise(.055,.05,2200,0,'bandpass');
+        tone(523.25,.16,'triangle',.14,.045); tone(659.25,.38,'triangle',.16,.16);
+        tone(1046.5,.3,'sine',.08,.24); break;
       case 'ann_triple_kill':
+        tone(130.81,.22,'sine',.14,0,98);
         [523.25,659.25,783.99].forEach((n,i)=>tone(n,i===2?.46:.17,'triangle',.15,i*.105));
         tone(1567.98,.34,'sine',.07,.22); noise(.11,.05,3200,.2); break;
       case 'ann_quadra_kill':
+        tone(130.81,.25,'sine',.15,0,98);
         [440,554.37,659.25,880].forEach((n,i)=>tone(n,i===3?.62:.18,'triangle',.15,i*.1));
         tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); noise(.16,.065,2800,.29); break;
       case 'ann_penta_kill':
+        tone(110,.32,'sine',.17,0,82.41);
         [440,554.37,659.25,880,1108.73].forEach((n,i)=>tone(n,i===4?.95:.2,'triangle',.16,i*.1));
         [220,329.63,440,659.25].forEach((n,i)=>tone(n,1.15,'sine',.11,.4+i*.03));
         tone(1760,.65,'sine',.075,.46); tone(110,.9,'sine',.23,.4); noise(.26,.08,3400,.4); break;
       case 'ann_killing_spree':
+        tone(146.83,.18,'sine',.11,0,110); noise(.055,.04,2300,0,'bandpass');
         [587.33,587.33,739.99].forEach((n,i)=>tone(n,i===2?.4:.13,'triangle',.13,i*.11));
         tone(293.66,.35,'sine',.14,.22); break;
       case 'ann_unstoppable':
+        tone(110,.22,'sine',.13,0,82.41); noise(.07,.045,2300,0,'bandpass');
         [587.33,659.25,739.99,880].forEach((n,i)=>tone(n,i===3?.55:.15,'triangle',.145,i*.095));
         tone(220,.5,'sine',.18,.28); tone(1318.5,.35,'sine',.07,.3); break;
       case 'ann_legendary':
+        tone(110,.28,'sine',.15,0,82.41);
         [523.25,659.25,783.99,987.77,1046.5].forEach((n,i)=>tone(n,i===4?.85:.18,'triangle',.15,i*.095));
         [1567.98,2093].forEach((n,i)=>tone(n,.52,'sine',.07,.38+i*.07));
         tone(130.81,.85,'sine',.21,.36); noise(.2,.06,3000,.36); break;
@@ -1204,8 +1249,9 @@ export class GameAudio {
         [110,164.81,220,329.63].forEach((n,i)=>tone(n,1.45,'sine',.13,.42+i*.04));
         tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38); break;
       case 'ann_tower_destroyed':
-        tone(92,.65,'sine',.26,0,42); noise(.42,.13,720);
-        tone(246.94,.24,'triangle',.13,.1); tone(369.99,.62,'triangle',.14,.32); break;
+        tone(92,.33,'sine',.135,0,55); noise(.085,.05,850,0,'bandpass');
+        tone(246.94,.24,'triangle',.13,.11); tone(369.99,.62,'triangle',.14,.32);
+        tone(493.88,.48,'sine',.075,.39); noise(.30,.04,480,.24); break;
       case 'ann_match_start':
         [293.66,440,587.33,880].forEach((n,i)=>tone(n,i===3?.85:.24,'triangle',.14,i*.13));
         tone(146.83,.95,'sine',.2,0); tone(1174.66,.55,'sine',.07,.4); noise(.18,.06,2400,.38); break;

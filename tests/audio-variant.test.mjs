@@ -17,7 +17,7 @@ function spied() {
   audio._noise=(...a)=>noises.push(a);
   audio.jitterRandom=()=>.5;
   function play(key,team) {
-    audio.last.clear();
+    audio.ctx.currentTime+=1;
     tones.length=0;
     noises.length=0;
     audio.play(key,team);
@@ -114,7 +114,6 @@ test('each basic and skill impact varies pitch coherently across its layers', ()
     let samples=0;
     const render=random=>{
       audio.jitterRandom=()=>{samples++;return random;};
-      audio.ctx.currentTime+=.2;
       return play(key);
     };
     const mid=render(.5);
@@ -147,6 +146,38 @@ test('kill rises from a short accent while tower collapses into a delayed rubble
   assert.ok(tower.tones.every(tone=>tone[5]<tone[0]));
   assert.equal(tower.noises[0][3],0);
   assert.ok(tower.noises.some(noise=>noise[3]>0&&noise[2]<tower.noises[0][2]&&noise[0]>tower.noises[0][0]));
+});
+
+test('queued kill and tower cues layer longer signatures over their short event feedback', () => {
+  const {audio,play}=spied();
+  const ducks=[];
+  audio.duck=(...args)=>ducks.push(args);
+  const lastEnd=({tones,noises})=>Math.max(
+    ...tones.map(([,duration,,,delay])=>duration+delay),
+    ...noises.map(([duration,,,delay])=>duration+delay)
+  );
+  const killEnd=lastEnd(play('kill'));
+  const towerEnd=lastEnd(play('tower'));
+  assert.deepEqual(ducks.splice(0),[[.65,.24],[.65,.24]]);
+
+  for(const key of [
+    'first_blood','double_kill','triple_kill','quadra_kill','penta_kill',
+    'killing_spree','unstoppable','legendary','shutdown','ace'
+  ]) {
+    const cue=play('ann_'+key,'blue');
+    assert.ok(cue.tones.some(([hz,,type])=>hz<200&&type==='sine'),key);
+    assert.ok(cue.tones.some(([,,type,,delay])=>type==='triangle'&&delay>0),key);
+    assert.ok(cue.noises.length>0,key);
+    assert.ok(lastEnd(cue)>killEnd,key);
+  }
+
+  const tower=play('ann_tower_destroyed','blue');
+  const enemyTower=play('ann_tower_destroyed','red');
+  assert.ok(tower.noises[0][1]<.12);
+  assert.ok(lastEnd(tower)>towerEnd);
+  assert.ok(tower.noises.some(([duration,,cutoff,delay])=>duration>.25&&cutoff<600&&delay>.2));
+  assert.ok(hasTone(enemyTower.tones,369.99*.84,'triangle',.14*.85));
+  assert.deepEqual(ducks,[]);
 });
 
 function makeParam(value=0) {

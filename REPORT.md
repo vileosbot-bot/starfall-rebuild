@@ -962,3 +962,16 @@ DONE · GAP-409、GAP-410、GAP-411 已实现并通过定点验证。
 - **依据**。沿用 r131 REPORT 及其既有引文。命中变体对应 `orig-ref/index.html` 的 `fx_hit_*` @40986–41827，普攻时序对应 ET/RT/CT @114399，区域生命周期对应 `areaStart/areaEnd` @116500/@131000，双图层 duck 沿用 `dist/audio.js` 对 Ny.duck @92606 的记录。原版材料及独立 GAP 台账均未在本地找到。r148 的混音参数、提示音音色和层次依据本轮简报与既有 REPORT 台账描述，以本地合成实现，无可核对的新增原版偏移。
 - **验证**。本地 Node 24.22.3 的 `npm run check` 通过。逐文件运行 `node --test`，audio-detail 7/7、audio-variant 12/12、audio-area 13/13、audio-spatial 21/21、audio-music 9/9、audio-layers 3/3、audio-announce-tts 17/17、feedback-align 8/8，共 90 项通过，0 失败，0 跳过。按简报范围完成自动化验证，未做浏览器试听，未运行全量、visual 或 character 测试。
 - **DONE**。团战限流和优先级衰减、低血与荆轲斩杀区间提示、购买声与专用升级声均已落盘。与本地 r131 目录对比仅 `dist/audio.js`、4 个音频测试、`HANDOVER.md` 和本报告有差异。接手时以 `git status --short` 查看工作区，最终范围以本地文件对比确认。未提交、切换或推送分支。
+
+## r153 音频细节第三批（starfall-polish-r153-audio-detail3-20261213）
+
+- 已接手，基线为 `polish-r148-audio-detail2`。范围为 `dist/audio.js`、相关测试及交接文档。
+- 已核对帧同步、即时反馈、公告队列与设置入口。搜索当前工作区及邻近 Starfall 工作区，未找到 `orig-ref/index.html` 或 `orig-ref/game-only.js`。区域声部沿用 r104/r131 记录的 `orig-ref/index.html` `areaStart/areaEnd` @116500/@131000。原版 `yi / At` 播报长度见同文件 @23550（`dist/audio.js` 中 `ANNOUNCE_LEN` 既有引文），音乐 duck 沿用 r148 的 `Ny.duck` @92606。这些出处仅用于生命周期与播报调度。环境声地形取本地 `dist/sim.js` 的 `MAP.river`、`MAP.riverWidth`、`MAP.bushes`、`MAP.cores`、`MAP.fountains`，新音色与时间参数均为本地合成。
+- 环境声由 `syncAreaSounds` 同步。河道中心线与草丛边界提供距离及声像，草丛内满增益，面向边界外 3 世界单位渐弱。双方基地按泉水至水晶的线段计算范围，由低频驻音和滤波空气声混合。河道、草丛、基地进入淡入 220 ms，位置变化用 120 ms 时间常数平滑，退出淡出 250 ms。保留野区底噪和技能区域，区域间可叠加，使用同一 SFX 总线。
+- 即时击杀声以短低频冲击、三音上行和高频余音构成。塔毁即时声保留低频塌落、断裂与碎石尾声。队伍播报的多杀、连杀等使用更长的主题和低频托底，塔毁播报单独使用较轻的冲击加延迟的两音和尾声。队伍变体与原有公告队列保持原来的调度入口。
+- 设置仍由 `app.js` 的 `sf-rebuild-settings` 持久化。TTS 发声时取实时的主音量乘音效音量。静音或乘积降到语音门槛会清除待播并取消正在发声的语音。定点测试复用运行时代码验证设置交互、重载、旧字段与坏数据。
+- **定点覆盖**。区域测试使用各自的模拟和音频时钟，核对中心和边界增益、声像、入场中释放、两侧基地、暂停、场景退出和声源清理。旧技能声部按区域 ID 检查，死亡夹具设置复活倒计时以避免模拟在下一帧即时复活。变体夹具为每次独立合成推进自己的音频时钟，覆盖即时声和队伍播报的时序、团队变体和 duck 归属。TTS 使用各自的假计时器。
+- **验证**。Node v24.22.1 的 `npm run check` 通过。逐文件运行 `node --test --test-isolation=none tests/<文件>.test.mjs`。audio-area 16/16、audio-variant 13/13、audio-announce-tts 18/18、audio-settings 2/2、audio-spatial 21/21、audio-music 9/9、audio-layers 3/3、audio-detail 7/7、feedback-align 8/8，共 97 项通过，0 失败、0 跳过。本轮验收限于定点自动化，未做浏览器试听。
+- **交付**。仅修改 `dist/audio.js`、`tests/audio-area.test.mjs`、`tests/audio-variant.test.mjs`、`tests/audio-announce-tts.test.mjs`、`tests/audio-settings.test.mjs`、`HANDOVER.md` 和本报告。未操作 Git。
+
+DONE
