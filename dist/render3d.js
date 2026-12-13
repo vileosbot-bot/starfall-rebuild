@@ -3,6 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
+import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
@@ -3389,11 +3390,13 @@ export class Renderer3D extends GLBase {
       for (let i = start; i < geo.n; i += VERTEX_STRIDE)
         geo.buf[i + 9] = 2 + clamp(geo.buf[i + 1] - y, 0, 1.2);
     }
-    // stone walls with trees and rocks planted on top (their footprint is impassable in the sim)
+    // Layered jungle cliffs: visual mesh only; the sim keeps its original wall footprints.
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
       let cx = 0, cz = 0; for (const p of w) { cx += p.x; cz += p.y; } cx /= w.length; cz /= w.length;
-      const c = chunk(chunks, cx, cz); addWall(c.geo, w.map(pt), WALL_H, r); for (const p of w) grow(c, p.x, p.y, 1);
+      const c = chunk(chunks, cx, cz), footprint = w.map(pt);
+      if (!addJungleWall(c.geo, footprint, WALL_H, r)) addWall(c.geo, footprint, WALL_H, r);
+      for (const p of w) grow(c, p.x, p.y, 1);
       const xs = w.map(p => p.x), zs = w.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), placed = [];
       for (let i = 0; i < (x1 - x0) * (z1 - z0) * .5; i++) {
         const x = lerp(x0, x1, r()), z = lerp(z0, z1, r()); if (!inside(x, z, w)) continue; const ed = edgeDist(x, z, w);

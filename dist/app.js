@@ -1,4 +1,5 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
+import { SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
 import { canFullscreen, enterLandscape, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
@@ -228,22 +229,44 @@ function makeRenderer(){
 }
 async function startMatch(options={}){
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
-  await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
+  const resumed=options.resume;
+  if(!resumed)await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
   try{
-    if(options.heroId)selectedHero=options.heroId;
     audio.syncAreaSounds(null);
-    world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
-    world.command({type:'autoBuy',enabled:settings.autoBuy});
+    if(resumed){
+      world=resumed.world;
+      world.paused=false;world.input={x:0,y:0};
+      selectedHero=world.player.heroId;difficulty=world.options.difficulty;
+      $$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.difficulty===difficulty)));
+      $('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];
+      Object.assign(settings,resumed.settings);saveSettings();
+    }else{
+      if(options.heroId)selectedHero=options.heroId;
+      world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
+      world.command({type:'autoBuy',enabled:settings.autoBuy});
+    }
     renderer??=makeRenderer();
     peek??=createMinimapPeek(renderer);
-    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
+    lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
+    resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;resetTutorial();
+    if(resumed){
+      tutorialStep=resumed.tutorial.step;tutorialStart=resumed.tutorial.start||tutorialStart;
+      healthTrail=healthTrailAt=null;hudPrevLevel=hudPrevItems=null;buffSig=null;deathRingTotal=0;
+      $('#respawn').hidden=true;battle.dataset.deathBanner='0';recommendationWindow=null;lastBoard=0;
+      clearTimeout(bannerTimer);clearTimeout(announceTimer);clearTimeout(levelUpTimer);
+      $('#hero-card').classList.remove('is-up');
+      for(const timer of newItemTimers.values())clearTimeout(timer);
+      newItemTimers.clear();
+    }
     for(const ripple of moveRipples.keys())ripple.remove();
     moveRipples.clear();
-    showOpeningTips();
+    if(resumed){clearTimeout(tipsTimer);openingTips.hidden=true;}else showOpeningTips();
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
-    if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
-    audio.play('start');audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
+    if(settings.tutorial&&(resumed?resumed.tutorial.visible:options.tutorial!==false))showTutorial();else $('#tutorial').hidden=true;
+    if(!resumed)audio.play('start');
+    audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
   }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。','warn');changeScreen('selection');}
   finally{$('#loading').hidden=true;}
 }
@@ -1067,12 +1090,86 @@ function advanceTutorial(key){if(!settings.tutorial||$('#tutorial').hidden)retur
 $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();});$('#close-tutorial').addEventListener('click',()=>$('#tutorial').hidden=true);
 
 
+function validateSavedSettings(values){
+  const clean={};
+  for(const [key,def] of Object.entries(DEFAULT_SETTINGS)){
+    const value=values[key];
+    if(typeof value!==typeof def||(typeof def==='number'&&(!Number.isFinite(value)||value<0||value>1))||
+      (key==='quality'&&!['high','medium','low'].includes(value)))throw new Error('存档设置数据损坏');
+    clean[key]=value;
+  }
+  return clean;
+}
+function openSaveSlots(message=''){
+  const inMatch=screen==='battle'&&!!world&&!world.winner;
+  let store=null;
+  try{store=window.localStorage;}catch{}
+  const rows=SAVE_SLOTS.map(slot=>({slot,...readSaveSlot(store,slot)}));
+  const rowHTML=rows.map(({slot,status,meta,message:problem})=>{
+    const valid=status==='valid',empty=status==='empty',available=status!=='unavailable';
+    const info=valid
+      ? `<strong>${escape(getHero(meta.heroId).name)} · Lv.${meta.level}</strong><span>局内 ${fmt(meta.time)} · K/D/A ${meta.kills}/${meta.deaths}/${meta.assists}</span><small>保存于 ${escape(new Date(meta.savedAt).toLocaleString('zh-CN',{hour12:false}))}</small>`
+      : `<strong>${empty?'空档位':escape(problem||'存档不可用')}</strong>`;
+    const button=(action,label,enabled)=>`<button type="button" class="secondary" data-save-op="${action}" data-save-slot="${slot}" ${enabled?'':'disabled'}>${label}</button>`;
+    return `<div class="save-slot"><span class="save-slot-num">档位 ${slot}</span><div class="save-slot-meta">${info}</div><div class="save-slot-actions">${inMatch?button('save',empty?'存档':'覆盖',available):''}${button('load','读档',valid)}${button('delete','删档',available&&!empty)}</div></div>`;
+  }).join('');
+  showModal('saves',`<div class="save-slot-list">${rowHTML}</div>`,{
+    title:inMatch?'存档 / 读档':'继续对局 · 存档管理',wide:'save-modal',pause:inMatch,
+    footer:'<div id="save-confirm-box" class="save-confirm-box" hidden><span id="save-confirm-text"></span><button type="button" class="primary" id="save-confirm">确认</button><button type="button" class="secondary" id="save-cancel">取消</button></div><p id="save-status" class="save-status" role="status"></p><button type="button" class="secondary" id="save-back">返回</button>'
+  });
+  const statusEl=$('#save-status'),confirmBox=$('#save-confirm-box');
+  statusEl.textContent=message||(rows.some(r=>r.status==='unavailable')?'无法访问浏览器本地存储。':'存档仅保存在当前浏览器，共 5 个档位。');
+  let pending=null;
+  const cancel=()=>{pending=null;confirmBox.hidden=true;};
+  $('#save-back').addEventListener('click',()=>{if(inMatch)openSettings();else closeModal();});
+  $('#save-cancel').addEventListener('click',cancel);
+  $$('#modal [data-save-op]').forEach(button=>button.addEventListener('click',()=>{
+    const slot=Number(button.dataset.saveSlot),action=button.dataset.saveOp;
+    const current=readSaveSlot(store,slot);
+    if(current.status==='unavailable'){statusEl.textContent=current.message;cancel();return;}
+    if(action==='load'&&current.status!=='valid'){openSaveSlots(current.message||'该档位为空');return;}
+    if(action==='delete'&&current.status==='empty'){openSaveSlots('该档位为空');return;}
+    pending={slot,action};
+    $('#save-confirm-text').textContent=action==='save'
+      ? (current.status==='empty'?`保存当前对局到档位 ${slot}？`:`覆盖档位 ${slot} 的原存档？`)
+      : action==='load'?`读取档位 ${slot}？${inMatch?'当前未保存的进度将丢失。':''}`:`删除档位 ${slot}？此操作不可撤销。`;
+    confirmBox.hidden=false;$('#save-confirm').focus({preventScroll:true});
+  }));
+  $('#save-confirm').addEventListener('click',()=>{
+    if(!pending)return;
+    const {slot,action}=pending;cancel();
+    try{
+      if(action==='save'){
+        if(!inMatch||!world?.paused||world.winner)throw new Error('请先暂停进行中的对局');
+        writeSaveSlot(store,slot,world,settings,{step:tutorialStep,start:tutorialStart,visible:!$('#tutorial').hidden});
+        openSaveSlots(`档位 ${slot} 保存成功`);
+      }else if(action==='delete'){
+        deleteSaveSlot(store,slot);openSaveSlots(`档位 ${slot} 已删除`);
+      }else{
+        // Complete validation before touching the current match or its settings.
+        const loaded=loadSaveSlot(store,slot);
+        loaded.settings=validateSavedSettings(loaded.settings);
+        if(loaded.tutorial.step>tutorialSteps.length)throw new Error('存档引导数据损坏');
+        startMatch({resume:loaded});
+      }
+    }catch(err){
+      const quota=err?.name==='QuotaExceededError'||err?.name==='NS_ERROR_DOM_QUOTA_REACHED';
+      statusEl.textContent=quota?'存储空间不足，原存档未改变。请先删除不用的档位。':`操作失败：${err?.message||'本地存储不可用'}`;
+    }
+  });
+}
+
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
   showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
+  const saveEntry=document.createElement('button');
+  saveEntry.type='button';saveEntry.className='secondary save-menu-entry';
+  saveEntry.textContent=inMatch?'存档 / 读档':'读档 / 管理存档';
+  saveEntry.addEventListener('click',()=>openSaveSlots());
+  $('#modal .modal-body').prepend(saveEntry);
   const syncAutoBuyNote=()=>{
     const note=autoBuyNote(settings.autoBuy,inMatch?world.player:null);
     const hint=$('#autobuy-note');
@@ -1131,7 +1228,7 @@ function openJournal(){
   clickSound();const records=storage.read('sf-rebuild-history',[]);const rows=Array.isArray(records)?records.slice(0,20):[];
   showModal('journal',rows.length?rows.map(r=>`<div class="history-row ${r.won?'win':'loss'}"><strong>${r.won?'胜利':'失败'}</strong><span>${escape(r.hero)}<br><small>${escape(r.kda)} · ${escape(r.duration)}</small></span><span class="history-meta">${escape(r.date)}<br>${escape(r.difficulty)}</span></div>`).join(''):'<div class="history-empty"><span style="font-size:40px;color:#c3a65d">✦</span><strong>你的传奇，由此开始</strong>完成一场对局后，可在这里查看结果与战绩。</div>',{title:'对战记录'});
 }
-$$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal}[btn.dataset.action])()));
+$$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal,saves:()=>openSaveSlots()}[btn.dataset.action])()));
 $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
   try{
