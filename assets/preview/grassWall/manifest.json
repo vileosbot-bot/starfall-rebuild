@@ -37,14 +37,14 @@
   "scenery": {
     "fallbackBaseline": 89049,
     "additiveStepsAndBank": 1656,
-    "replacedAdded": 36640,
-    "replacedRemoved": 41803,
-    "netVsFallback": -3507,
-    "total": 85542,
+    "replacedAdded": 39424,
+    "replacedRemoved": 44227,
+    "netVsFallback": -3147,
+    "total": 85902,
     "budget": 90000,
-    "headroom": 4458,
-    "totalWithBuildingNetDelta": 84474,
-    "headroomWithBuildingNetDelta": 5526
+    "headroom": 4098,
+    "totalWithBuildingNetDelta": 84834,
+    "headroomWithBuildingNetDelta": 5166
   },
   "buildings": {
     "added": 8692,

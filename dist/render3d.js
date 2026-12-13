@@ -3355,7 +3355,7 @@ export class Renderer3D extends GLBase {
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
     const assets = globalThis.BlenderAssets;
-    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree');
+    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree'), jungleWall = assets?.load('jungleWall');
     function bakePiece(geo, data, transform, brightness = 1) {
       geo.resetStyle().at(transform);
       const triple = i => data.subarray(i, i + 3);
@@ -3397,6 +3397,25 @@ export class Renderer3D extends GLBase {
       const c = chunk(chunks, cx, cz), footprint = w.map(pt);
       if (!addJungleWall(c.geo, footprint, WALL_H, r)) addWall(c.geo, footprint, WALL_H, r);
       for (const p of w) grow(c, p.x, p.y, 1);
+      // One static Blender detail segment per polygon; the procedural wall
+      // remains the complete visual/collision footprint and shares this chunk draw.
+      if (jungleWall) {
+        let bestA = null, bestB = null, bestLength = -Infinity;
+        for (let i = 0; i < w.length; i++) {
+          const a = w[i], b = w[(i + 1) % w.length];
+          const length = Math.hypot(b.x - a.x, b.y - a.y);
+          if (length > bestLength) { bestA = a; bestB = b; bestLength = length; }
+        }
+        if (bestA && bestLength > 0) {
+          const dx = bestB.x - bestA.x, dz = bestB.y - bestA.y;
+          const mx = (bestA.x + bestB.x) * .5, mz = (bestA.y + bestB.y) * .5;
+          let nx = -dz / bestLength, nz = dx / bestLength;
+          if ((cx - mx) * nx + (cz - mz) * nz < 0) { nx = -nx; nz = -nz; }
+          const yaw = Math.atan2(-dz, dx);
+          bakePiece(c.geo, jungleWall, M.trs(mx + nx * .12, 0, mz + nz * .12, yaw));
+          grow(c, mx, mz, 2.6);
+        }
+      }
       const xs = w.map(p => p.x), zs = w.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), placed = [];
       for (let i = 0; i < (x1 - x0) * (z1 - z0) * .5; i++) {
         const x = lerp(x0, x1, r()), z = lerp(z0, z1, r()); if (!inside(x, z, w)) continue; const ed = edgeDist(x, z, w);
