@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAP } from '../dist/sim.js';
+import { MAP, World } from '../dist/sim.js';
 import { Renderer } from '../dist/render.js';
 import { campMarker, createMinimapPeek, drawMinimap, drawMinimapMarkers, mapToMini } from '../dist/minimap.js';
 
@@ -18,8 +18,11 @@ function context() {
     setLineDash(dash) { this.dash = dash; },
   };
   for (const name of ['setTransform','drawImage','beginPath','moveTo','lineTo','closePath','arc',
-    'fill','stroke','fillRect','strokeText','fillText']) {
-    c[name] = (...args) => calls.push({ name, args, alpha: c.globalAlpha, dash: c.dash, offset: c.lineDashOffset });
+    'fill','stroke','fillRect','strokeRect','strokeText','fillText']) {
+    c[name] = (...args) => calls.push({
+      name, args, alpha: c.globalAlpha, dash: c.dash, offset: c.lineDashOffset,
+      fill: c.fillStyle, stroke: c.strokeStyle, width: c.lineWidth, font: c.font,
+    });
   }
   return c;
 }
@@ -57,11 +60,81 @@ test('public camp snapshots use first spawn and later respawn durations separate
   for (const [time, respawnIn, label] of [[135,135,'2:15'], [400,105,'1:45']]) {
     const camp = Object.freeze({ id, variant, x, y, alive: false, respawnIn });
     const calls = draw({ time, camps: [camp] });
-    const [, , , start, end] = calls('arc')[0].args;
+    const [track, progress] = calls('arc');
+    near(track.args[4] - track.args[3], 2 * Math.PI);
+    const [, , , start, end] = progress.args;
     near(end - start, Math.PI);
     assert.equal(calls('fillText')[0].args[0], label);
     near(campMarker({ ...camp, respawnTotal: 4 * respawnIn }, 172, time).respawnProgress, .75);
     assert.equal(campMarker({ ...camp, respawnIn: NaN }, 172, time).respawnProgress, null);
+  }
+});
+
+test('ordinary camps draw an empty track initially and use a smaller countdown near spawn', () => {
+  const world = new World({ noBots: true });
+  const normal = world.camps.find(camp => camp.variant === 'mossback');
+  const epic = world.camps.find(camp => camp.variant === 'abyss_drake');
+  const initial = draw({ time: world.time, camps: [normal] });
+  assert.equal(initial('arc').length, 1);
+  assert.equal(initial('fillText').length, 0);
+  world.time = 15;
+  const soon = draw({ time: world.time, camps: world.camps.filter(camp => camp.id === normal.id || camp.id === epic.id) });
+  const [ordinaryLabel, epicLabel] = soon('fillText');
+  assert.equal(ordinaryLabel.args[0], '10');
+  assert.equal(ordinaryLabel.font, '700 7px system-ui,sans-serif');
+  assert.equal(epicLabel.args[0], '1:45');
+  assert.equal(epicLabel.font, '700 9px system-ui,sans-serif');
+  world.time = 25;
+  world._spawnCamp(world._camps.find(camp => camp.id === normal.id));
+  const spawned = world.camps.find(camp => camp.id === normal.id);
+  assert.equal(spawned.alive, true);
+  assert.equal(draw({ time: world.time, camps: [spawned] })('fillText').length, 0);
+});
+
+test('tower drawing follows protection changes when the outer tower is destroyed', () => {
+  const world = new World();
+  const [outer, inner] = world.entities.filter(e => e.type === 'tower' && e.team === 'red' && e.lane === 'mid');
+  const markers = () => draw({ entities: [outer, inner] });
+  const before = markers();
+  assert.equal(before('strokeRect').length, 1);
+  assert.equal(before('strokeRect')[0].alpha, 1);
+  near(before('strokeRect')[0].args[0], mapToMini(inner.x, inner.y, 172).x - 3.3);
+  assert.equal(before('fillRect').filter(call => call.fill === '#f0483e').length, 1);
+  const centers = before('fillRect').filter(call => call.fill === 'rgba(255, 255, 255, 0.85)');
+  near(centers[0].args[3], centers[0].args[2]);
+  assert.ok(centers[1].args[3] < centers[1].args[2]);
+
+  world._damage(world.player, outer, 1e6, 'true');
+  assert.equal(outer.alive, false);
+  assert.equal(inner.protected, false);
+  const after = markers();
+  assert.equal(after('strokeRect').length, 1);
+  near(after('strokeRect')[0].alpha, .45);
+  near(after('strokeRect')[0].args[0], mapToMini(outer.x, outer.y, 172).x - 3.3);
+  assert.equal(after('lineTo').length, 2);
+  const [active] = after('fillRect').filter(call => call.fill === '#f0483e');
+  near(active.args[0], mapToMini(inner.x, inner.y, 172).x - 3.3);
+  assert.equal(active.alpha, 1);
+});
+
+test('visible enemy, teammate and player have ordered sizes and team rims for either side', () => {
+  for (const [team, opponent, allyRim, enemyRim] of [
+    ['blue', 'red', '#c4e8ff', '#ffaaa3'],
+    ['red', 'blue', '#ffaaa3', '#c4e8ff'],
+  ]) {
+    const hero = { type: 'hero', team, x: 0, y: 0 };
+    const player = { ...hero };
+    const enemy = { ...hero, team: opponent };
+    const hidden = { ...enemy, visibleTo: { [team]: false } };
+    const stealth = { ...enemy, invisibleTimer: 1 };
+    const dead = { ...hero, alive: false };
+    const calls = draw({ player, entities: [player, hidden, hero, dead, enemy, stealth] });
+    const strokes = calls('stroke');
+    assert.deepEqual(strokes.map(call => call.stroke), [enemyRim, allyRim, '#ffffff', 'rgba(120,255,140,.9)']);
+    assert.ok(strokes[0].width < strokes[1].width);
+    const radii = calls('arc').map(call => call.args[2]);
+    assert.equal(radii.length, 7);
+    [6.8, 5.4, 7.6, 6.2, 8.8, 7.4, 10.4].forEach((r, i) => near(radii[i], r));
   }
 });
 
@@ -77,6 +150,8 @@ test('three-argument draw reads ping, projects player tether and animates two wa
   const arcs = calls('arc');
   assert.equal(arcs.length, 3);
   [6.75, 12.25, 5.6].forEach((r, i) => near(arcs[i].args[2], r));
+  for (const call of calls('stroke')) near(call.alpha, .875);
+  assert.equal(draw({ ...world, time: 12.4 })('stroke').length, 0);
   assert.equal(draw(world, null)('arc').length, 0);
   assert.equal(draw(world, { ping, now: 9 })('arc').length, 0);
   assert.equal(draw(world, { ping: { ...ping, fromX: 1, fromY: 0 } })('lineTo').length, 0);
@@ -89,9 +164,12 @@ test('alerts blink, fade and expire without leaking canvas state', () => {
   const c = context();
   c.globalAlpha = .6;
   c.fillStyle = 'blue';
-  drawMinimapMarkers(c, {}, { now: 52, alerts }, 172);
-  assert.deepEqual(c.calls.map(v => v.args), [[85,75,2,6], [85,82,2,2]]);
-  for (const call of c.calls) near(call.alpha, .25);
+  const ping = { x: 0, y: 0, t0: 50.8 };
+  drawMinimapMarkers(c, {}, { now: 52, alerts, ping }, 172);
+  for (const call of c.calls.filter(call => call.name === 'stroke')) near(call.alpha, .3);
+  const bars = c.calls.filter(call => call.name === 'fillRect');
+  assert.deepEqual(bars.map(v => v.args), [[85,75,2,6], [85,82,2,2]]);
+  for (const call of bars) near(call.alpha, .25);
   assert.equal(c.globalAlpha, .6);
   assert.equal(c.fillStyle, 'blue');
 });
