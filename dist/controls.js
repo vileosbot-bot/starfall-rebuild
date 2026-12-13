@@ -1,4 +1,4 @@
-import { skillTap } from './touch.js';
+import { cancelSkillPress, hasSkillPress, inStickZone, skillTap } from './touch.js';
 import { HEROES } from './sim.js';
 
 /** Pick the visible rendered body, including its elevation above the ground. */
@@ -111,6 +111,7 @@ export function bindKeyboardMouse(view) {
   let aim = null, right = null, mouse = null, attackTimer = null;
   let pendingRight = null;
   let attackSuppressed = false;
+  let conflictNotice = null, conflictTimer = null;
 
   const app = () => view.__starfall;
   const field = () => doc.getElementById('battlefield');
@@ -123,6 +124,18 @@ export function bindKeyboardMouse(view) {
     const rect = canvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   };
+
+  function warnConflict(message) {
+    const toast = doc.getElementById('toast');
+    if (!toast || conflictNotice?.parentNode === toast) return;
+    const notice = doc.createElement('div');
+    notice.className = 'toast-item is-warn';
+    notice.textContent = message;
+    toast.appendChild(notice);
+    conflictNotice = notice;
+    view.clearTimeout(conflictTimer);
+    conflictTimer = view.setTimeout(() => notice.remove(), 2200);
+  }
 
   // app.js owns aim rendering, sounds, tutorial actions and the modal stack.
   // Forward a tap to those existing handlers when an input gesture completes.
@@ -148,12 +161,18 @@ export function bindKeyboardMouse(view) {
     if (!aim) return;
     const { world, self } = aim;
     aim = null;
-    if (self || world !== app()?.world || world.paused || world.winner || app().screen !== 'battle') return;
+    if (self || world !== app()?.world || world.paused || world.winner || app().screen !== 'battle' ||
+        doc.getElementById('overlay')?.hidden === false) return;
     if (!doc.fullscreenElement) keyEvent('keydown', 'Escape');
-    else if (activeWorld() && doc.getElementById('overlay')?.hidden !== false) clickField(2, mouse);
+    else if (activeWorld()) clickField(2, mouse);
   }
   function cancelHudPointer(pointerId, target) {
     forward(target, new view.PointerEvent('pointercancel', { pointerId, bubbles: true }));
+  }
+  function endHudAttack() {
+    for (const [id, target] of hudPointers) {
+      if (target.id === 'attack-button') cancelHudPointer(id, target);
+    }
   }
   function suppressAttack() {
     if (heldAttacks.size) attackSuppressed = true;
@@ -179,7 +198,7 @@ export function bindKeyboardMouse(view) {
     heldAttacks.add(key);
     const { world, input } = app();
     if (Math.hypot(input.x, input.y) <= .05) {
-      if (aim) world.command({ type: 'attack' });
+      if (aim || hasSkillPress(doc)) world.command({ type: 'attack' });
       else {
         keyEvent('keydown', ' ');
         keyEvent('keyup', ' ');
@@ -212,9 +231,12 @@ export function bindKeyboardMouse(view) {
       event.stopImmediatePropagation();
       return;
     }
-    if (key === 'escape' && aim && !event.repeat) {
+    if (key === 'escape' && (aim || hasSkillPress(doc))) {
       consume();
-      cancelAim();
+      if (!event.repeat) {
+        cancelAim();
+        cancelSkillPress(doc, event);
+      }
       return;
     }
     if (blocked()) return;
@@ -226,21 +248,29 @@ export function bindKeyboardMouse(view) {
     if (SKILL_KEYS.includes(key)) {
       consume();
       if (event.repeat || aim?.key === key) return;
-      for (const [id, target] of hudPointers) {
-        if (target.id === 'attack-button') cancelHudPointer(id, target);
+      if (hasSkillPress(doc)) {
+        warnConflict(`按键冲突 · ${key.toUpperCase()}：请先释放或取消当前技能`);
+        return;
       }
+      endHudAttack();
       const { world } = game, slot = SKILL_KEYS.indexOf(key);
       const { player } = world, skill = HEROES.find(hero => hero.id === player.heroId).skills[slot];
+      const previousKey = aim?.key;
       cancelAim();
       const rank = player.skillLevels[slot];
       const ready = rank > 0 && player.cooldowns[slot] <= .05 &&
         player.mp >= (skill.manaCosts?.[rank - 1] ?? skill.mana);
       if (ready) aim = { key, world, self: skill.castType === 'self' };
       if (!aim?.self) keyEvent('keydown', key);
+      if (previousKey) {
+        const action = ready ? '已替换' : '已中断';
+        warnConflict(`按键冲突 · ${key.toUpperCase()} ${action} ${previousKey.toUpperCase()}`);
+      }
       return;
     }
     if ((key === 'p' || key === 'tab') && !event.repeat) {
       cancelAim();
+      cancelSkillPress(doc, event);
       endRight();
       suppressAttack();
     }
@@ -273,10 +303,28 @@ export function bindKeyboardMouse(view) {
   view.addEventListener('pointerdown', event => {
     if (forwarded.has(event)) return;
     const canvas = field();
+    if (event.pointerType === 'mouse' && event.button === 2 &&
+        (aim || hasSkillPress(doc)) && !blocked()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      cancelAim();
+      cancelSkillPress(doc, event);
+      return;
+    }
     if (event.target !== canvas) {
       const hud = event.target?.closest?.('.sk-skill[data-skill], #attack-button, #joystick, #minimap, #flash, #heal, #recall');
       if (hud && app()?.screen === 'battle') {
-        if (hud.matches('.sk-skill, #attack-button')) cancelAim();
+        const isSkill = hud.matches('.sk-skill');
+        const primary = event.pointerType !== 'mouse' || event.button === 0;
+        if (!blocked() && primary && ((isSkill && aim) ||
+            ((isSkill || hud.id === 'attack-button') && hasSkillPress(doc)))) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          warnConflict('按键冲突 · 请先释放或取消当前技能');
+          return;
+        }
+        if (primary && isSkill && !blocked()) endHudAttack();
+        if (primary && hud.id === 'attack-button') cancelAim();
         if (hud.id === 'minimap' && event.button === 2) suppressAttack();
         hudPointers.set(event.pointerId, hud);
       }
@@ -284,7 +332,13 @@ export function bindKeyboardMouse(view) {
     }
     if (blocked()) return;
     if (event.pointerType !== 'mouse') {
-      cancelAim();
+      // A field touch can still acquire the stick while keyboard aim is held.
+      if (aim && !inStickZone(canvas, event)) event.stopImmediatePropagation();
+      return;
+    }
+    if (hasSkillPress(doc)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       return;
     }
     if (event.button !== 0 && event.button !== 2) {
@@ -294,13 +348,13 @@ export function bindKeyboardMouse(view) {
     const { world, renderer } = app();
     mouse = { world, clientX: event.clientX, clientY: event.clientY };
     if (aim) {
-      // Keep the existing click-to-confirm shortcut and disarm the key release.
+      // The left click confirms once and disarms the key release.
       if (aim.self) {
         const key = aim.key;
         aim = null;
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (event.button === 0) keyEvent('keydown', key);
+        keyEvent('keydown', key);
       } else aim = null;
       return;
     }
@@ -324,11 +378,28 @@ export function bindKeyboardMouse(view) {
     try { canvas.setPointerCapture(id); } catch {}
   });
 
+  view.addEventListener('click', event => {
+    if (blocked()) return;
+    if (event.target?.closest?.('#pause-button, #scoreboard-button, #shop-bag, #gold-chip, #inventory button')) {
+      cancelAim();
+      cancelSkillPress(doc, event);
+      return;
+    }
+    if (!aim || !event.target?.closest?.('.sk-skill[data-skill]')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    warnConflict('按键冲突 · 请先释放或取消当前技能');
+  }, true);
+
   view.addEventListener('pointermove', event => {
     const canvas = field();
     if (event.target !== canvas || event.pointerType !== 'mouse' || app()?.screen !== 'battle') return;
     mouse = { world: app().world, clientX: event.clientX, clientY: event.clientY };
-    if (right?.id !== event.pointerId) return;
+    if (hasSkillPress(doc)) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (aim || right?.id !== event.pointerId) return;
     if (!(event.buttons & 2) || right.world !== app().world || blocked()) {
       endRight();
       return;
@@ -350,6 +421,7 @@ export function bindKeyboardMouse(view) {
 
   function reset() {
     cancelAim();
+    cancelSkillPress(doc);
     endRight();
     heldAttacks.clear();
     endAttack();
