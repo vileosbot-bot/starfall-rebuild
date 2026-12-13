@@ -21,7 +21,20 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const box = sel => page.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height, cx: b.left + b.width / 2, cy: b.top + b.height / 2 }; }, sel);
     async function baseline(name) {
-      await settle(); const shot = await page.screenshot(), file = path.join(BASE, name + '.png');
+      await settle();
+      const frozenScene = name === 'spawn' || name === 'river';
+      const shot = await page.screenshot(frozenScene ? { animations: 'disabled' } : {});
+      if (frozenScene) {
+        const state = await page.evaluate(() => {
+          const { renderer, world } = window.__starfall;
+          return { tier: renderer.renderProfile.effectiveTier, fps: document.querySelector('#fps').textContent, clock: renderer.clock, time: world.time };
+        });
+        t.diagnostic(`${name}: frozen scene ${JSON.stringify(state)}`);
+        assert.equal(state.tier, 'high', `${name}: frozen rendering must not depend on measured FPS`);
+        assert.equal(state.clock, name === 'spawn' ? 1.5 : 2, `${name}: fixed render clock`);
+        assert.ok(Math.abs(state.time - (name === 'spawn' ? 2 : 1.3)) < 1e-6, `${name}: fixed simulation time (${state.time})`);
+      }
+      const file = path.join(BASE, name + '.png');
       if (UPDATE || !fs.existsSync(file)) { fs.writeFileSync(file, shot); t.diagnostic(`baseline written: ${name}.png`); return shot; }
       const d = await diffImages(page, shot, fs.readFileSync(file));
       t.diagnostic(`${name}: mean diff ${d.mean}, changed pixels ${(d.bad * 100).toFixed(2)}%`);
@@ -140,6 +153,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(mageHud.value, mageHud.ap, 'mage bottom status card value matches p.ap');
     assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 6\.0/);
     const river = await analyse(page, await baseline('river'));
+    t.diagnostic(`river: water ${river.water}, green ${river.green}`);
     assert.ok(river.water > .12, `bright blue water (${river.water})`); assert.ok(river.green > .12, `grass and tall-grass blades (${river.green})`);
     const mageEquipped = await page.evaluate(() => {
       const w = window.__starfall.world, p = w.player;
