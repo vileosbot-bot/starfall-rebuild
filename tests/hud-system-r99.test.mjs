@@ -38,7 +38,7 @@ test('GAP-367 暂停只锁输入，胜负确定后全部购买入口和战斗控
   const classes = new Set();
   const ctx = {
     hudState, world:{player:{alive:true}}, screen:'battle', pressed:new Set(['w']),
-    battle:{classList:{contains:key => classes.has(key), toggle:(key,on) => on ? classes.add(key) : classes.delete(key)}},
+    battle:{dataset:{},classList:{contains:key => classes.has(key), toggle:(key,on) => on ? classes.add(key) : classes.delete(key)}},
     joystick:null, skillPresses:[], peek:null, syncAimCancel(){}
   };
   runInNewContext(section('function battleState(', 'function changeScreen('), ctx);

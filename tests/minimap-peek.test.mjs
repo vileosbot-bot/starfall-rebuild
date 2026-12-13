@@ -21,6 +21,7 @@ const handlers = [
   section('function followHero(', 'function setKillBannerVisible('),
   section("window.addEventListener('keydown',e=>{", "window.addEventListener('keyup'"),
 ].join('\n');
+const draw = section('if(drawBattle){', 'if(drawBattle&&activeSim');
 
 function element() {
   const listeners = new Map();
@@ -50,6 +51,7 @@ function setup() {
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
     command(cmd) { moves.push(cmd.type); return { ok: true }; }, showMoveRipple() {},
     joystick: null, joystickVector: {}, lastPointerType: '', pointer: {}, pointerSeen: false,
+    interruptBattleSampling() {}, drawBattle: true, battleDisplayDirty: false,
   };
   runInNewContext(handlers, state);
   map.fire('pointerdown');
@@ -105,14 +107,13 @@ test('the app steps peek before drawing and forwards world markers', () => {
   assert.match(app, /peek\s*\?\?=createMinimapPeek\(renderer\)/);
   assert.match(app, /drawMinimap\(minimap,world,renderer,\{now:world.time,ping:world.ping,alerts:world.alerts\}\)/);
   const { state, renderer } = setup();
-  const frame = section('if(!modalType||renderTime>.1)', 'if(moveRipples.size)');
   const draws = [];
   renderer.draw = (_, options) => draws.push([renderer.camera.x, options.dt]);
   Object.assign(state, { frozen:true, renderTime:.1, aim:null, settings:{}, alpha:1 });
-  runInNewContext(frame, state);
+  runInNewContext(draw, state);
   state.frozen = false;
   state.renderTime = .1;
-  runInNewContext(frame, state);
+  runInNewContext(draw, state);
   assert.deepEqual(draws[0], [0, 0]);
   assert.ok(Math.abs(draws[1][0] - miniToMap(75,50,100).x * (1-Math.exp(-1.4))) < 1e-9);
   assert.equal(draws[1][1], .1);
@@ -149,17 +150,16 @@ test('mouse pan uses viewport-local CSS pixels and yields to reach and touch', (
   assert.match(app, /pointerPan\(pointerY,pointerHeight,/);
   const { state, renderer, canvas, map } = setup();
   map.fire('pointerup');
-  const frame = section('if(!modalType||renderTime>.1)', 'if(moveRipples.size)');
   const offsets = [];
   renderer.draw = (_, options) => offsets.push(options.panY);
   Object.assign(state, {frozen:false, renderTime:.1, aim:null, settings:{}, alpha:1});
   canvas.getBoundingClientRect = () => ({left:30,top:40,width:300,height:200});
   canvas.fire('pointermove', 2, {pointerType:'mouse',clientY:90});
-  runInNewContext(frame, state);
+  runInNewContext(draw, state);
   state.aim = {castType:'position'};
-  runInNewContext(frame, state);
+  runInNewContext(draw, state);
   state.aim = null;
   canvas.fire('pointerdown', 3);
-  runInNewContext(frame, state);
+  runInNewContext(draw, state);
   assert.deepEqual(offsets, [-.5, 0, 0]);
 });

@@ -14,8 +14,10 @@ const section = (start, end) => {
   assert.ok(from >= 0 && to > from, start);
   return app.slice(from, to);
 };
+const pauseRuntime = section('function syncMatchPause(', 'function changeScreen(') +
+  section('function showModal(', "$('#overlay').addEventListener");
 const displayRuntime =
-  section('function setDisplayQuality(', 'function resize(){') +
+  section('function setDisplayQuality(', "window.addEventListener('resize',resize);") +
   section('function fpsClass(', 'function frame(');
 
 test('in-match settings explain each quality and preserve the paused match when changing tiers', () => {
@@ -53,7 +55,8 @@ test('in-match settings explain each quality and preserve the paused match when 
   };
   const ctx = {
     $, DisplayPerformance, resolveDisplayTier, world, renderer, canvas, screen: 'battle', battleMsaaOverride: undefined,
-    modalType: null, pauseForModal: false, heldScoreboard: false, pressed: new Set(),
+    modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false, pressed: new Set(),
+    document: { hidden: false }, battleLayoutDirty: false,
     displayPerformance: new DisplayPerformance(), lastBattleDraw: 1000, battleDisplayDirty: false, battleScaleDirty: false,
     settings: { quality: 'high' }, window: { devicePixelRatio: 3 }, navigator: { webdriver: false },
     battle: { getBoundingClientRect: () => ({ width: 640, height: 360 }) },
@@ -61,8 +64,7 @@ test('in-match settings explain each quality and preserve the paused match when 
     escape: String, syncBattleState() {}, clickSound() {}, autoBuyNote: () => ({ text: '', warn: false }),
   };
   runInNewContext(
-    displayRuntime + section('function showModal(', "$('#overlay').addEventListener") +
-    section('const DISPLAY_QUALITY_HINTS', 'function showQuit('), ctx,
+    displayRuntime + pauseRuntime + section('const DISPLAY_QUALITY_HINTS', 'function showQuit('), ctx,
   );
   for (let frame = 0; frame < 90; frame++) ctx.displayPerformance.sampleFrame(.05);
   assert.ok(ctx.displayPerformance.resolutionScale < 1);
@@ -111,8 +113,17 @@ test('in-match settings explain each quality and preserve the paused match when 
   assert.ok(player.cooldowns[0] < 3);
 });
 
-test('battle RAF applies bidirectional DPR hysteresis only across continuous gameplay draws', () => {
-  const resizes = [], draws = [], fps = {};
+function battleFrameHarness() {
+  const resizes = [], draws = [], minimaps = [], fps = {}, elements = new Map();
+  const box = { width: 640, height: 360 };
+  const battleClasses = new Set();
+  const listeners = {};
+  const setupStarsCalls = [];
+  let voiceStops = 0, joystickResets = 0, captureReleases = 0, fullscreenUpdates = 0;
+  const skillButton = {
+    hasPointerCapture: () => true,
+    releasePointerCapture() { captureReleases++; },
+  };
   const world = {
     time: 0, player: { heroId: 'fighter' }, paused: false, winner: null,
     step(dt) { this.time += dt; },
@@ -120,7 +131,7 @@ test('battle RAF applies bidirectional DPR hysteresis only across continuous gam
   const renderer = {
     is3D: true, dpr: 2,
     resize(width, height, dpr, overlayDpr, tier) {
-      this.dpr = dpr;
+      Object.assign(this, { width, height, dpr });
       resizes.push([dpr, overlayDpr, tier.msaaSamples, tier.groundDetail]);
     },
     draw(match, options) { draws.push([match, options.quality, this.dpr]); },
@@ -128,25 +139,72 @@ test('battle RAF applies bidirectional DPR hysteresis only across continuous gam
   const ctx = {
     DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
     displayPerformance: null, lastBattleDraw: null, battleDisplayDirty: false, battleScaleDirty: false,
-    settings: { quality: 'high' }, window: { devicePixelRatio: 3 }, navigator: { webdriver: false },
-    battle: { getBoundingClientRect: () => ({ width: 640, height: 360 }), classList: { contains: () => false } },
-    document: { hidden: false }, frozen: false, modalType: null, aimSlot: null, pointerSeen: false,
+    battleLayoutDirty: false, viewportResizePending: false,
+    settings: { quality: 'high' }, navigator: { webdriver: false },
+    window: {
+      devicePixelRatio: 3,
+      addEventListener: (event, callback) => { listeners[event] = callback; },
+      visualViewport: { addEventListener: (event, callback) => { listeners.visualResize = callback; } },
+    },
+    battle: {
+      dataset: {},
+      getBoundingClientRect: () => box,
+      classList: {
+        contains: key => battleClasses.has(key),
+        toggle: (key, enabled) => enabled ? battleClasses.add(key) : battleClasses.delete(key),
+      },
+    },
+    document: { hidden: false, addEventListener: (event, callback) => { listeners[event] = callback; } },
+    ResizeObserver: class {
+      constructor(callback) { listeners.containerResize = callback; }
+      observe() {}
+    },
+    setupStars: () => setupStarsCalls.push(true),
+    syncFullscreenButton() { fullscreenUpdates++; },
+    frozen: false, modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false,
+    aimSlot: null, aimDragging: false, aimCancel: false, flashAim: false, pointerSeen: false,
+    syncAimCancel() {}, joystick: { reset() { joystickResets++; } },
+    skillPresses: [{ btn: skillButton, press: { pointerId: 3 } }],
     lastFrame: 0, accumulator: 0, hudTime: 0, renderTime: 0, pressed: new Set(), autoAttackHeld: false,
-    audio: { tickBattleSounds() {}, update() {} }, battleLocked: () => false,
-    battleState: () => ({ inputBlocked: false }), moveVector: () => ({ x: 0, y: 0 }),
+    audio: { tickBattleSounds() {}, update() {}, voice: { stop() { voiceStops++; } } },
+    battleState: () => ({ inputBlocked: world.paused, isOver: !!world.winner }),
+    moveVector: () => ({ x: 0, y: 0 }),
     clamp: (x, lo, hi) => Math.min(hi, Math.max(lo, x)), getHero: () => ({}), drainHitShakes: () => 0,
-    peek: { step() {} }, moveRipples: new Map(), updateGuideArrow() {}, updateHUD() {}, drawMinimap() {},
-    minimap: {}, requestAnimationFrame() {}, $: id => id === '#fps' ? fps : null,
+    peek: { step() {} }, moveRipples: new Map(), updateGuideArrow() {}, updateHUD() {},
+    drawMinimap: (_minimap, _world, r) => minimaps.push([r.width, r.height]),
+    minimap: {}, requestAnimationFrame() {}, canvas: { focus() {} }, escape: String,
+    $: id => {
+      if (id === '#fps') return fps;
+      if (!elements.has(id)) elements.set(id, { setAttribute() {}, querySelector() {}, addEventListener() {} });
+      return elements.get(id);
+    },
     SETTINGS_KEY: 'sf-rebuild-settings', storage: { write() {} },
   };
-  runInNewContext(displayRuntime + section('function frame(', '\nrequestAnimationFrame(frame);'), ctx);
+  runInNewContext(
+    displayRuntime + section('function battleLocked(', 'function syncMatchPause(') + pauseRuntime +
+    section('function onVisibilityChange(', 'const starCanvas') +
+    section("document.addEventListener('fullscreenchange'", 'const quickButton') +
+    section("window.addEventListener('resize',resize);", 'function fpsClass(') +
+    section('function frame(', '\nrequestAnimationFrame(frame);'),
+    ctx,
+  );
   ctx.resetBattlePerformance();
   let now = 0;
   const frames = (count, interval) => {
     for (let n = 0; n < count; n++) ctx.frame(now += interval);
   };
   ctx.frame(now);
+  return {
+    ctx, world, renderer, frames, resizes, draws, fps, box, listeners, setupStarsCalls, minimaps,
+    get voiceStops() { return voiceStops; },
+    get joystickResets() { return joystickResets; },
+    get captureReleases() { return captureReleases; },
+    get fullscreenUpdates() { return fullscreenUpdates; },
+  };
+}
 
+test('battle RAF applies bidirectional DPR hysteresis only across continuous gameplay draws', () => {
+  const { ctx, world, renderer, frames, resizes, draws, fps } = battleFrameHarness();
   for (const [owner, key, value] of [
     [ctx, 'modalType', 'shop'], [world, 'paused', true], [ctx.document, 'hidden', true],
     [ctx, 'frozen', true], [renderer, 'lost', true],
@@ -195,6 +253,163 @@ test('battle RAF applies bidirectional DPR hysteresis only across continuous gam
   assert.deepEqual(resizes.at(-1), [1.5, 2, 2, 1]);
   assert.deepEqual(draws.at(-1), [world, 'medium', 1.5], 'manual quality redraws immediately while paused');
   assert.equal(world.time, pausedTime);
+});
+
+test('the RAF downshifts strictly below 26 FPS after three full windows', () => {
+  const { ctx, frames, resizes, fps } = battleFrameHarness();
+  const below = 1000 / 25.9;
+  frames(78, below); // Two 39-frame windows below 26 FPS.
+  frames(39, 1000 / 26); // Exactly 26 FPS breaks the streak.
+  frames(116, below);
+  assert.equal(fps.textContent, '26 FPS');
+  assert.equal(ctx.displayPerformance.resolutionScale, 1);
+  assert.equal(resizes.length, 0);
+  frames(1, below);
+  assert.equal(ctx.displayPerformance.resolutionScale, .85);
+  assert.equal(resizes.length, 0);
+  frames(1, below);
+  assert.deepEqual(resizes, [[1.7, 2, 4, 2]]);
+});
+
+test('backgrounding clears held input and resumes the same match only when its pauses are released', () => {
+  const game = battleFrameHarness();
+  const { ctx, world, frames, draws, listeners } = game;
+  const visibility = hidden => {
+    ctx.document.hidden = hidden;
+    listeners.visibilitychange();
+  };
+  frames(16, 200); // Two slow windows before the background interruption.
+  frames(1, 5);
+  const time = world.time, drawCount = draws.length;
+  ctx.pressed.add('d');
+  ctx.autoAttackHeld = true;
+  ctx.aimSlot = 0;
+  ctx.aimDragging = ctx.aimCancel = ctx.flashAim = true;
+  world.input = { x: 1, y: 1 };
+
+  visibility(true);
+  assert.equal(world.paused, true);
+  assert.equal(ctx.battle.dataset.matchState, 'paused');
+  assert.ok(ctx.battle.classList.contains('is-locked'));
+  assert.equal(ctx.pressed.size, 0);
+  assert.deepEqual([world.input.x, world.input.y], [0, 0]);
+  assert.deepEqual([ctx.aimSlot, ctx.aimDragging, ctx.aimCancel, ctx.flashAim, ctx.autoAttackHeld],
+    [null, false, false, false, false]);
+  assert.deepEqual([game.joystickResets, game.captureReleases, game.voiceStops], [1, 1, 1]);
+  assert.equal(ctx.accumulator, 0);
+  assert.equal(ctx.lastBattleDraw, null);
+  frames(3, 30000);
+  assert.equal(world.time, time);
+  assert.equal(draws.length, drawCount);
+
+  visibility(false);
+  assert.equal(world.paused, false);
+  assert.equal(ctx.battle.dataset.matchState, 'running');
+  assert.equal(ctx.battle.classList.contains('is-locked'), false);
+  frames(1, 30000);
+  assert.equal(world.time, time, 'first foreground frame starts a fresh clock');
+  assert.strictEqual(draws.at(-1)[0], world);
+  frames(8, 200);
+  assert.ok(world.time > time);
+  assert.equal(ctx.displayPerformance.resolutionScale, 1, 'pre-hide slow windows were discarded');
+
+  ctx.showModal('settings', '', { pause: true });
+  visibility(true);
+  visibility(false);
+  assert.equal(ctx.modalType, 'settings');
+  assert.equal(world.paused, true);
+  visibility(true);
+  ctx.closeModal();
+  assert.equal(world.paused, true, 'closing settings in the background preserves the visibility pause');
+  visibility(false);
+  assert.equal(world.paused, false);
+
+  world.paused = true;
+  visibility(true);
+  visibility(false);
+  assert.equal(world.paused, true, 'an existing pause stays in effect');
+  world.paused = false;
+  world.winner = 'blue';
+  visibility(true);
+  visibility(false);
+  assert.equal(world.paused, false);
+  assert.equal(ctx.battle.dataset.matchState, 'finished');
+});
+
+test('viewport and container events reflow a paused battle on the next drawable frame', () => {
+  const game = battleFrameHarness();
+  const { ctx, world, renderer, frames, resizes, draws, box, listeners, setupStarsCalls, minimaps } = game;
+  let msaaSyncs = 0;
+  const recordResize = renderer.resize;
+  Object.setPrototypeOf(renderer, Renderer3D.prototype);
+  Object.assign(renderer, {
+    camera: { x: 4, y: 9 }, bound: 57.5,
+    view: new Float32Array(16), vp: new Float32Array(16), ivp: new Float32Array(16),
+    canvas: {}, overlay: {},
+    _syncMsaaTarget() { msaaSyncs++; },
+    resize(...args) {
+      Renderer3D.prototype.resize.apply(this, args);
+      recordResize.apply(this, args);
+    },
+  });
+  ctx.resizeBattle();
+  frames(1, 16);
+  const firstProjection = renderer.proj;
+  const firstFootprint = renderer.viewCorners();
+  ctx.showModal('settings', '', { pause: true });
+  const time = world.time;
+  const priorDraws = draws.length;
+
+  Object.assign(box, { width: 0, height: 0 });
+  listeners.resize();
+  listeners.visualResize();
+  listeners.orientationchange();
+  listeners.fullscreenchange();
+  listeners.containerResize();
+  assert.equal(game.fullscreenUpdates, 1);
+  assert.equal(resizes.length, 1, 'event handlers defer measurement');
+  frames(1, 16);
+  assert.equal(resizes.length, 1, 'empty layout preserves existing buffers');
+  assert.equal(draws.length, priorDraws);
+  assert.equal(setupStarsCalls.length, 2, 'one setup for the burst, plus initialization');
+
+  for (let n = 0; n < 90; n++) ctx.displayPerformance.sampleFrame(.05);
+  ctx.battleScaleDirty = true;
+  Object.assign(box, { width: 360, height: 640 });
+  ctx.window.devicePixelRatio = 1.5;
+  frames(1, 16);
+  assert.equal(resizes.length, 2, 'layout and pending adaptive DPR share a resize');
+  assert.equal(msaaSyncs, 2);
+  assert.deepEqual(resizes.at(-1), [1.275, 1.5, 4, 2]);
+  assert.equal(draws.length, priorDraws + 1);
+  assert.deepEqual(draws.at(-1), [world, 'high', 1.275]);
+  assert.deepEqual(renderer.canvas, { width: 459, height: 816 });
+  assert.deepEqual(renderer.overlay, { width: 540, height: 960 });
+  assert.notStrictEqual(renderer.proj, firstProjection);
+  const footprint = renderer.viewCorners();
+  assert.ok(footprint.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y)));
+  assert.notDeepEqual(footprint, firstFootprint);
+  assert.deepEqual(renderer.camera, { x: 4, y: 9 });
+  assert.deepEqual(minimaps.at(-1), [360, 640], 'minimap uses the new projection on the redraw');
+  assert.equal(world.time, time);
+  assert.equal(world.paused, true);
+  frames(1, 16);
+  assert.equal(resizes.length, 2);
+
+  Object.assign(box, { width: 700, height: 400 });
+  listeners.containerResize();
+  frames(1, 16);
+  assert.equal(resizes.length, 3, 'container-only changes trigger a reflow');
+  assert.deepEqual(minimaps.at(-1), [700, 400]);
+
+  Object.assign(box, { width: 800, height: 450 });
+  listeners.resize();
+  ctx.setDisplayQuality('medium'); // The setting can consume the pending layout before RAF.
+  assert.equal(resizes.length, 4);
+  assert.deepEqual(minimaps.at(-1), [700, 400]);
+  frames(1, 16);
+  assert.equal(resizes.length, 4);
+  assert.deepEqual(minimaps.at(-1), [800, 450]);
 });
 
 test('WebGL MSAA allocates the requested supported count and releases superseded buffers', () => {
@@ -307,5 +522,26 @@ test('battle settings apply all three tiers to the next draw without replacing t
     assert.equal(current.usesTarget, actual > 0);
     assert.equal(current.presentError, 0);
   }
+  // Wait for a draw with the new CSS viewport while settings still own the pause.
+  await page.evaluate(() => {
+    const r = window.__starfall.renderer;
+    const draw = r.draw;
+    r.draw = function (...args) {
+      draw.apply(this, args);
+      window.tierProbe.viewport = [this.width, this.height];
+    };
+  });
+  await page.setViewportSize({ width: 820, height: 460 });
+  await page.waitForFunction(() => window.tierProbe.viewport?.join() === '820,460');
+  const resized = await page.evaluate(() => {
+    const { world, renderer: r } = window.__starfall;
+    const probe = window.tierProbe;
+    return {
+      sameMatch: world === probe.world && r === probe.renderer && world.time === probe.time,
+      paused: world.paused,
+      canvas: [r.canvas.width, r.canvas.height], overlay: [r.overlay.width, r.overlay.height],
+    };
+  });
+  assert.deepEqual(resized, { sameMatch: true, paused: true, canvas: [1640, 920], overlay: [1640, 920] });
   assert.deepEqual(errors, []);
 });

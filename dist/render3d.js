@@ -2549,9 +2549,13 @@ export class Renderer3D extends GLBase {
     const nativeDpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1));
     this.overlayDpr = clamp(overlayDpr ?? Math.max(this.dpr, nativeDpr), 1, 2);
     const w = Math.round(this.width * this.dpr), h = Math.round(this.height * this.dpr);
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
-    if (this.overlay && (this.overlay.width !== ow || this.overlay.height !== oh)) { this.overlay.width = ow; this.overlay.height = oh; }
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
+    if (this.overlay) {
+      const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
+      if (this.overlay.width !== ow) this.overlay.width = ow;
+      if (this.overlay.height !== oh) this.overlay.height = oh;
+    }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
     if (displayTier) this._syncMsaaTarget();
     // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.

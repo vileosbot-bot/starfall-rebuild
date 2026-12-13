@@ -983,3 +983,36 @@ DONE
 - 交付 `dist/app.js`、`dist/render3d.js`、`tests/display-wiring.test.mjs`、`HANDOVER.md`、`REPORT.md`。只用本地 shell 与指定验证范围，未操作 Git。
 
 DONE
+
+## r163 显示接线第三批 · starfall-polish-r163-display-wiring3-20261213
+
+### 接手
+
+已读工作树交接和报告中的显示分档沿革。基线为已完成的 polish-r157-display-wiring2，本轮在其帧率与画质接线上复核降档并补后台暂停恢复及尺寸重排。
+
+### 原版复核
+
+已静态读取本地 `tracks/visual-refine-01/orig-ref/index.html`，以下为零基 UTF-8 字节偏移。 `RI.trackPerformance` 722988 对至少 1.5 秒的窗口比较平均帧间隔，严格大于 1/26 秒且连续三窗才降档，单次乘 0.85、下限 0.6。现有控制器符合该降档门槛，沿用四个连续至少 50 FPS 窗口升档的本项目规则。 `RI.resize` 717659 更新画布、后处理尺寸、相机宽高比和画布矩形；对局帧回调 1995060 消费尺寸更新标记，1995674 附近由 ResizeObserver、窗口 resize 与 orientationchange 置位。1826743 附近在后台打开暂停设置，1661262 附近清输入，1995880 重置循环时钟。本轮依简报采用返回前台时自动解除由切后台触发的暂停，并保留手动暂停。
+
+### 运行时进度
+
+已落盘暂停与重排。前后台切换清空模拟累积、渲染间隔和帧率采样窗口，隐藏期间挂起绘制与模拟，返回首帧重新计时。后台暂停与手动暂停共享对局状态，恢复时只解除应用已持有且无其他暂停理由的状态。窗口、方向、可视视口、全屏及战场容器尺寸事件在绘制前合并，空尺寸等待有效布局，同帧刷新战场与小地图。WebGL 画布仅写入实际变化的像素轴。
+
+定点测试已落盘，沿用原帧循环回归并新增 26 FPS 边界、真实绑定的可见性回调及尺寸事件测试。尺寸用例调用实际 Renderer3D 投影并检查场景、独立覆盖层和同帧小地图刷新。
+
+### 15:02 续跑
+
+已读交接与报告末尾，沿用已有运行时实现及定点用例。前一进程在验证阶段中断，本次重新执行允许的检查。
+
+当前工作树没有 `orig-ref`，本续跑沿用本节已记的原版文件与偏移。首轮显示、相机、渲染和 FPS HUD 单文件检查通过，Chromium 用例启动失败后跳过。随后补齐画质切换先于 RAF 消费尺寸队列的边缘路径，下一次绘制仍在同帧更新小地图。同步更新两处旧 HUD 用例的战场桩和暂停断言，保留实际控件锁定覆盖。
+
+旧的小地图交互 VM 用例仍提取早期帧门控分支，并缺少画布上下文丢失监听依赖。已改为执行现有绘制分支并补测试桩，继续验证原有小地图手势、相机跟随和鼠标俯仰断言。
+
+### 本地验证与交付
+
+- `npm run check` 通过。Node v24.22.1 下逐文件执行 `node --test --test-isolation=none tests/<文件>.test.mjs`，共 55 项通过、0 失败、4 项跳过。
+- 各文件通过／跳过数为 `display-wiring` 6／1、`display` 13／0、`render3d` 3／0、`hud-fps-shopbar` 4／0、`camera-align` 7／0、`hud-stats-lock` 5／0、`hud-system-r99` 4／0、`tips-ripple-settings` 4／1、`touch` 1／2、`minimap-peek` 8／0。
+- 显示浏览器用例单独诊断，在 Chromium 启动阶段复现 `sandbox_host_linux.cc:41` 的 `shutdown: Operation not permitted`。四项 Chromium 用例均因启动失败跳过，真实浏览器画面与事件结果留待具备 Chromium 运行条件的环境验证。定点 Node 用例已覆盖降档阈值、可见性监听、暂停所有权、恢复首帧、尺寸事件合并、画布像素尺寸、相机投影及小地图刷新。
+- 交付 `dist/app.js`、`dist/render3d.js`、`tests/display-wiring.test.mjs`、`tests/hud-stats-lock.test.mjs`、`tests/hud-system-r99.test.mjs`、`tests/minimap-peek.test.mjs`、`HANDOVER.md` 与 `REPORT.md`。仅用本地 shell 执行指定检查和相关单文件测试，未操作 Git，未运行全量、visual 或 character 套件。
+
+DONE
