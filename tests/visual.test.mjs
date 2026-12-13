@@ -74,6 +74,18 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
 
     // ---- battlefield at the spawn: WebGL2, 46 degrees, hero ≈ 1/8, HUD layout -------------------
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+    // The loading lineup and match-start/HUD feedback use wall-clock timers;
+    // startFrozen freezes simulation time only, so drain transient overlays first.
+    await page.waitForFunction(() => {
+      const banner = document.querySelector('#announce-banner-wrap');
+      return document.querySelector('#match-loading').hidden &&
+        !!banner && banner.hidden &&
+        !document.querySelector('#announcement').classList.contains('show') &&
+        document.querySelector('#toast').children.length === 0 &&
+        document.querySelector('#killfeed').children.length === 0 &&
+        document.querySelector('#kill-banner').hidden &&
+        document.querySelector('#fps').hidden;
+    }, null, { timeout: 30000 });
     const cam = await page.evaluate(() => { const r = window.__starfall.renderer, w = window.__starfall.world, p = w.player, a = r.worldToScreen(p.x, p.y), b = r.worldToScreen(p.x + 1, p.y), c = r.worldToScreen(p.x, p.y - 1), d = r.worldToScreen(p.x, p.y - 6), e = r.worldToScreen(p.x + 1, p.y - 6);
       return { kind: document.querySelector('#battle').dataset.renderer, is3D: !!r.is3D, pitch: r.pitchDegrees, hero: r.heroScreenFraction(), back: r.screenToWorld(a.x, a.y), p: { x: p.x, y: p.y }, a, unitNear: b.x - a.x, unitFar: e.x - d.x, up: a.y - c.y, h: innerHeight, w: innerWidth, tris: r.triangles }; });
     assert.equal(cam.kind, 'webgl2'); assert.equal(cam.is3D, true);
