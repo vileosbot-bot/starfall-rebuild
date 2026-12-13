@@ -464,6 +464,15 @@ export const STATUS_VFX = Object.freeze({
   unstoppable: (e, now) => e._unstoppableUntil > now,
 });
 const statusReaders = Object.entries(STATUS_VFX).filter(([, read]) => read);
+const controlIcons = {
+  stun: { kind: 'glint', color: '#ffdd75', height: 2.52, rise: .6, radius: .6, interval: .19, size: .32 },
+  slow: { kind: 'streak', color: '#8cdcff', height: .73, rise: -1.25, radius: .8, interval: .26, size: .24 },
+};
+
+function effectVisible(unit, team) {
+  return unit.team === team || unit.team === 'neutral' ||
+    (unit.visibleTo?.[team] !== false && !(unit.invisibleTimer > 0));
+}
 
 export class VfxController {
   constructor() {
@@ -477,6 +486,7 @@ export class VfxController {
     this.ribbons = [];
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
     this.statusFx = new Map(); // unitId -> Map of active status instances
+    this.shieldAuras = new Map(); // unitId -> pulsing ground decal
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
     this.orbitShields = new Map(); // unitId -> { x, y, team, radius, age, plates: 3, angularSpeed: 1.1 }
     this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
@@ -549,6 +559,7 @@ export class VfxController {
     this.ribbons.length = 0;
     this.motions.clear();
     this.statusFx.clear();
+    this.shieldAuras.clear();
     this.shieldState.clear();
     this.orbitShields.clear();
     this.critAuras.clear();
@@ -675,8 +686,8 @@ export class VfxController {
   }
 
   _updateStatuses(world, step) {
-    // Instances only own frame-drawn geometry. Removing the entry releases
-    // everything without leaving emitters or delayed jobs behind.
+    // Frame-drawn geometry and control particles share each status instance.
+    // Deleting the entry invalidates any particles it owns.
     for (const effects of this.statusFx.values()) effects.seen = false;
     for (const e of world.entities || []) {
       if (!e.alive) continue;
@@ -695,6 +706,7 @@ export class VfxController {
         }
         fx.age += step;
         fx.value = value;
+        fx.unit = e;
       }
       if (effects) effects.seen = true;
     }
@@ -703,10 +715,56 @@ export class VfxController {
     }
   }
 
+  _emitControlIcons(world, quality, playerTeam) {
+    for (const unit of world.entities || []) {
+      if (!unit.alive || !effectVisible(unit, playerTeam)) continue;
+      for (const fx of this.statusFx.get(unit.id)?.values() || []) {
+        const spec = controlIcons[fx.kind];
+        if (!spec || fx.age < (fx.nextIconAt ?? 0)) continue;
+        fx.nextIconAt = fx.age + spec.interval * (quality === 'low' ? 1.65 : 1);
+        const phase = unit.id * 1.7 + fx.age * 5.2;
+        const size = unit.type === 'hero' ? 1 : clamp((unit.radius || .5) * 1.4, .55, 1.6);
+        const vp = this.visualPos(unit);
+        this._addParticle({
+          kind: spec.kind, x: vp.x + Math.cos(phase) * spec.radius * size,
+          y: vp.lift + spec.height * size, z: vp.y + Math.sin(phase) * spec.radius * size,
+          vy: spec.rise * size,
+          life: .38, size0: spec.size * size, size1: .07 * size, color: spec.color,
+          control: { fx, phase, spec, size },
+        }, quality);
+      }
+    }
+  }
+
+  _updateShieldAuras(world, playerTeam) {
+    const active = new Set();
+    for (const unit of world.entities || []) {
+      if (!unit.alive || unit.type !== 'hero' || !(unit.shield > 0) || !effectVisible(unit, playerTeam)) continue;
+      active.add(unit.id);
+      let decal = this.shieldAuras.get(unit.id);
+      if (!decal || !this.decals.includes(decal)) {
+        const radius = clamp((unit.radius || .6) * 1.85, 1.1, 2.1);
+        decal = this.holdDecal({
+          kind: 'ripple', x: unit.x, y: unit.y, radius, followId: unit.id, life: Infinity,
+          color: SHIELD_BODY_COLORS[unit.team] || SHIELD_BODY_COLORS.blue,
+          pulseRadius: radius, pulseRate: 10,
+        });
+        this.shieldAuras.set(unit.id, decal);
+      }
+      decal.pulseRate = unit.shieldTimer > 0 && unit.shieldTimer <= .8 ? 22 : 10;
+    }
+    for (const [id, decal] of this.shieldAuras) {
+      if (active.has(id)) continue;
+      this.shieldAuras.delete(id);
+      this.releaseDecal(decal, 0);
+    }
+  }
+
   update(world, dt = 1 / 60, quality = 'high', playerTeam = 'blue') {
     if (!world) return;
     if (this.world !== world) this.reset(world);
-    const step = Math.max(0, Number(dt) || 0);
+    const seconds = Number(dt);
+    const step = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     this.time += step;
     this._updateStatuses(world, step);
     const lowQ = quality === 'low';
@@ -1032,13 +1090,30 @@ export class VfxController {
     }
 
     // 6. Advance decals, shapes, ribbons, particles
+    this._updateShieldAuras(world, playerTeam);
     this.decals = this.decals.filter(d => {
       let follow = null;
       if (d.followId != null) {
         const u = world.entities?.find(e => e.id === d.followId);
-        if (u && u.alive) { const vp = this.visualPos(u); follow = { x: vp.x, y: vp.y }; }
+        if (u?.alive && (!d.pulseRadius || effectVisible(u, playerTeam))) {
+          const vp = this.visualPos(u);
+          follow = { x: vp.x, y: vp.y };
+        }
       }
+      if (d.pulseRadius && d.followId != null && !follow) return false;
       const s = advanceDecal(d, step, follow);
+      if (d.pulseRadius) {
+        if (d.mode === 'hold') {
+          s.age += step;
+          s.vis = clamp(s.age / DECAL_HOLD_FADE_IN, 0, 1);
+        }
+        const phase = (d.pulsePhase || 0) + d.pulseRate * step;
+        d.pulsePhase = phase % TAU;
+        const pulse = .5 - .5 * Math.cos(d.pulsePhase);
+        const growth = d.mode === 'hold' ? 1 : lerp(.82, 1.15, clamp(s.age / d.life, 0, 1));
+        d.radius = d.radius0 = d.pulseRadius * growth * lerp(.91, 1.09, pulse);
+        s.vis *= lerp(.58, 1, pulse);
+      }
       d.age = s.age; d.delay = s.delay; d.x = s.x; d.y = s.y; d.mode = s.mode; d.vis = s.vis; d.fadeRate = s.fadeRate;
       return s.alive;
     });
@@ -1152,38 +1227,69 @@ export class VfxController {
     });
 
     this.particles = this.particles.filter(p => {
-      if (p.delay > 0) { p.delay -= step; return true; }
-      p.age += step;
-      if (p.orbit) {
+      const anchor = p.healAnchor && world.entities?.find(e => e.id === p.healAnchor.id);
+      if (p.healAnchor && (!anchor?.alive || !effectVisible(anchor, playerTeam))) return false;
+      // Only the part of this frame after the delay advances the particle.
+      const activeStep = Math.max(0, step - p.delay);
+      p.delay = Math.max(0, p.delay - step);
+      if (p.delay > 0) return true;
+      p.age += activeStep;
+      if (!(p.age < p.life)) return false;
+      if (anchor) {
+        const vp = this.visualPos(anchor);
+        p.x = vp.x + p.healAnchor.dx;
+        p.y = vp.lift + .32 + p.vy * p.age;
+        p.z = vp.y + p.healAnchor.dz;
+      } else if (p.control) {
+        const { fx, phase, spec, size } = p.control;
+        const { unit } = fx;
+        if (this.statusFx.get(unit.id)?.get(fx.kind) !== fx || !effectVisible(unit, playerTeam)) return false;
+        const vp = this.visualPos(unit);
+        const a = phase + p.age * 3;
+        p.x = vp.x + Math.cos(a) * spec.radius * size;
+        p.y = vp.lift + (spec.height + spec.rise * p.age) * size;
+        p.z = vp.y + Math.sin(a) * spec.radius * size;
+      } else if (p.orbit) {
         if (p.centerId != null) {
           const cu = world.entities?.find(e => e.id === p.centerId);
           if (cu) { const vp = this.visualPos(cu); p.cx = vp.x; p.cz = vp.y; }
         }
         const t = clamp(p.age / Math.max(.001, p.life), 0, 1);
-        p.ang = (p.ang || 0) + (p.angVel || -6) * step;
+        p.ang = (p.ang || 0) + (p.angVel || -6) * activeStep;
         const rad = lerp(p.r0 ?? 1, p.r1 ?? 4, t);
         const nx = (p.cx ?? 0) + Math.cos(p.ang) * rad;
         const nz = (p.cz ?? 0) + Math.sin(p.ang) * rad;
-        if (step > 1e-5) { p.vx = (nx - p.x) / step; p.vz = (nz - p.z) / step; }
+        if (activeStep > 1e-5) { p.vx = (nx - p.x) / activeStep; p.vz = (nz - p.z) / activeStep; }
         p.x = nx; p.z = nz;
-        p.y += (p.vy || 0) * step;
+        p.y += (p.vy || 0) * activeStep;
       } else {
-        p.x += p.vx * step;
-        p.y += p.vy * step;
-        p.z += p.vz * step;
+        p.x += p.vx * activeStep;
+        p.y += p.vy * activeStep;
+        p.z += p.vz * activeStep;
         if (p.gravity) {
-          p.vy -= p.gravity * step;
+          p.vy -= p.gravity * activeStep;
           if (p.y < .06) { p.y = .06; p.vy *= -.28; p.vx *= .7; p.vz *= .7; }
         }
       }
-      return p.age < p.life;
+      return true;
     });
+    this._emitControlIcons(world, quality, playerTeam);
+    const excess = this.particles.length - this._cap(quality);
+    if (excess > 0) this.particles.splice(0, excess);
   }
 
   _onEffect(fx, world, quality, playerTeam, scaleN) {
     // Generic hit layer (3 tiers: physical / magic / crit)
     if (fx.kind === 'hit') {
-      this._spawnHit(fx, quality, scaleN);
+      this._spawnHit(fx, world, quality, scaleN);
+      return;
+    }
+    if (fx.kind === 'heal') {
+      this._spawnHealPulse(fx, world, playerTeam, quality, scaleN);
+      return;
+    }
+    if (fx.kind === 'death') {
+      this._spawnDeathDissolve(fx, world, playerTeam, quality, scaleN);
       return;
     }
 
@@ -1269,10 +1375,20 @@ export class VfxController {
     });
   }
 
-  _spawnHit(fx, quality, scaleN) {
+  _spawnHit(fx, world, quality, scaleN) {
     const r = makeRng((fx.id * 419 + 7) >>> 0);
     const tier = fx.hitType || (fx.critical ? 'crit' : fx.dtype === 'magic' ? 'magic' : 'physical');
-    const a = Number.isFinite(fx.dirAngle) ? fx.dirAngle : r() * TAU;
+    // Sim uses zero as a placeholder on source-less damage.
+    let direction = fx.sourceId === null ? undefined : fx.dirAngle;
+    if (!Number.isFinite(direction) && fx.sourceId != null) {
+      const source = world.entities?.find(e => e.id === fx.sourceId);
+      if (Number.isFinite(source?.x) && Number.isFinite(source?.y) && (source.x !== fx.x || source.y !== fx.y)) {
+        direction = Math.atan2(fx.y - source.y, fx.x - source.x);
+      }
+    }
+    const hasDirection = Number.isFinite(direction);
+    const a = hasDirection ? direction : r() * TAU;
+    const sparkAngle = (spread) => hasDirection ? a + (r() - .5) * spread : r() * TAU;
     const dx = Math.cos(a), dz = Math.sin(a);
     const big = fx.isHeroTarget !== false;
 
@@ -1297,7 +1413,7 @@ export class VfxController {
       });
       const n = scaleN(12);
       for (let i = 0; i < n; i++) {
-        const sp = a + (r() - .5) * 1.9, spd = 5 + r() * 7;
+        const sp = sparkAngle(1.9), spd = 5 + r() * 7;
         this._addParticle({
           kind: 'debris', x: fx.x, y: 1.05, z: fx.y,
           vx: Math.cos(sp) * spd, vy: 1.5 + r() * 4.5, vz: Math.sin(sp) * spd, gravity: 11,
@@ -1318,7 +1434,7 @@ export class VfxController {
       });
       const n = scaleN(big ? 6 : 3);
       for (let i = 0; i < n; i++) {
-        const sp = r() * TAU, spd = 2.4 + r() * 3.8;
+        const sp = sparkAngle(2.2), spd = 2.4 + r() * 3.8;
         this._addParticle({
           kind: 'mote', x: fx.x, y: 1.0 + (r() - .5) * .35, z: fx.y,
           vx: Math.cos(sp) * spd, vy: 1.2 + r() * 2.6, vz: Math.sin(sp) * spd,
@@ -1345,11 +1461,62 @@ export class VfxController {
     }
     const n = scaleN(big ? 7 : 4);
     for (let i = 0; i < n; i++) {
-      const sp = a + (r() - .5) * 1.4, spd = 4 + r() * 5.5;
+      const sp = sparkAngle(1.4), spd = 4 + r() * 5.5;
       this._addParticle({
         kind: 'debris', x: fx.x, y: 1.0, z: fx.y,
         vx: Math.cos(sp) * spd, vy: 1.2 + r() * 3.2, vz: Math.sin(sp) * spd, gravity: 10,
         life: .22 + r() * .12, size0: .2, size1: .05, color: VFX_PALETTES.common.physWarm, color2: VFX_PALETTES.common.physDeep,
+      }, quality);
+    }
+  }
+
+  _spawnHealPulse(fx, world, playerTeam, quality, scaleN) {
+    const followId = fx.followId ?? fx.unitId;
+    const unit = followId == null ? null : world.entities?.find(e => e.id === followId);
+    if (followId != null && (!unit?.alive || !effectVisible(unit, playerTeam))) return;
+    const life = clamp(fx.maxLife ?? fx.life ?? .8, .3, 1.05);
+    const radius = clamp(fx.radius || 1.8, .8, 2.5);
+    const color = fx.color || '#72f2a3';
+    const pos = unit ? this.visualPos(unit) : fx;
+    this._addDecal({
+      kind: 'ripple', x: pos.x, y: pos.y, radius, followId: unit?.id, life, color,
+      pulseRadius: radius * .8, pulseRate: TAU * 2 / life,
+    });
+    const r = makeRng(fx.id * 499 + 31);
+    const count = scaleN(7);
+    for (let i = 0; i < count; i++) {
+      const a = i * TAU / count + r() * .4, rad = radius * (.24 + r() * .2);
+      const dx = Math.cos(a) * rad, dz = Math.sin(a) * rad;
+      this._addParticle({
+        kind: 'glint', x: pos.x + dx, y: .32 + (pos.lift || 0), z: pos.y + dz,
+        vy: 1.7 + r() * 1.1, delay: i / count * life * .45, life: life * .65,
+        size0: .27, size1: .11, color, color2: '#ddffe6',
+        healAnchor: unit ? { id: unit.id, dx, dz } : null,
+      }, quality);
+    }
+  }
+
+  _spawnDeathDissolve(fx, world, playerTeam, quality, scaleN) {
+    // Neutral and structure deaths keep their existing renderer paths.
+    if (fx.team !== 'blue' && fx.team !== 'red') return;
+    const unit = world.entities?.find(e => e.alive === false && e.team === fx.team &&
+      e.x === fx.x && e.y === fx.y && (e.type === 'tower' || e.type === 'core' || e.type === 'hero' || e.type === 'minion'));
+    if (unit && (unit.type === 'tower' || unit.type === 'core' || !effectVisible(unit, playerTeam))) return;
+    const color = fx.color || (fx.team === 'red' ? '#ff9d98' : '#86bdff');
+    const radius = clamp((fx.radius || 1.5) / 3, .28, 1.1);
+    const hero = unit?.type === 'hero';
+    const count = scaleN(hero ? 14 : 7);
+    const r = makeRng(fx.id * 571 + 29);
+    for (let i = 0; i < count; i++) {
+      const a = i / count * TAU + r() * .4;
+      const rad = radius * (.2 + r() * .8);
+      const speed = .35 + r() * 1.15;
+      this._addParticle({
+        kind: i % 3 === 0 ? 'dust' : 'glint',
+        x: fx.x + Math.cos(a) * rad, y: rad + r() * (hero ? 1.5 : .65), z: fx.y + Math.sin(a) * rad,
+        vx: Math.cos(a) * speed, vy: .65 + r() * 1.45, vz: Math.sin(a) * speed,
+        life: .38 + r() * (hero ? .56 : .31), delay: i / count * (hero ? .24 : .12),
+        size0: i % 3 === 0 ? .4 : .25, size1: i % 3 === 0 ? .86 : .045, color,
       }, quality);
     }
   }
