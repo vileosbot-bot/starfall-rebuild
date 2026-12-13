@@ -882,3 +882,16 @@ DONE — 六项已覆盖，两个相关单文件共 26 项通过。
 - 变更文件为 dist/sim.js、tests/cast-system.test.mjs、tests/tower-collision.test.mjs、HANDOVER.md、REPORT.md。
 
 DONE — 简报七项均有定点覆盖，五个相关单文件共 106 项通过。
+
+## r128 建筑摧毁事件与特效 · 2026-12-13
+
+请求 starfall-polish-r128-structure-events-20261213，基线 polish-r120-sim-gaps。
+沙盒未找到 orig-ref/index.html 或独立台账，无法核对原版偏移与完整字段。依据 /home/aiwork/briefs/polish-r128-structure-events-brief.md「任务」所列 GAP-400 至 GAP-403，字段沿用本地 dist/sim.js 的 World._event、_effect、_kill 与公告约定，特效参考 dist/vfx.js 的 _spawnTankUltLand、_spawnMageS2Burst。未引入原版美术。
+
+- GAP-400、402 在 _kill 的 death 效果上附加 unitId 和 vfx。VfxController._onEffect 按 tower_destroyed、core_destroyed 分发至 _spawnStructureBurst。塔产生地裂和重力碎片，水晶产生光柱、延迟涟漪和上升光粒。共用闪光与冲击环，沿用效果 ID 去重和低画质粒子缩放。
+- GAP-401 增加 towerDestroyed，team 为拆塔方，载荷含 towerId、towerTeam、towerName、lane、tier、killerId、x、y。保留 tower、公告、奖励和后续建筑解锁。
+- GAP-403 World.endTime 初值 null，水晶被摧毁时记录模拟秒数。gameOver 的 team 为胜方，载荷含 winner、loser、endTime、coreId、killerId、x、y。保留 victory 和胜负公告。两个新事件均使用空 text 和标准 id、time，非英雄补刀的 killerId 为 null。
+- tests/objective-announce.test.mjs 验证双方英雄和小兵拆塔、重复伤害及公告。tests/gameover-announce.test.mjs 验证双方胜负、终局时间及重复结算保护。新增 tests/structure-vfx.test.mjs 验证高低画质下三座塔及水晶的标签、位置、分发、跨帧去重和回收。调试时将普通命中环与建筑死亡环分开断言，并按 60 FPS 推进延迟涟漪。
+- npm run check 通过。逐个执行 node --test tests/<文件名>.test.mjs，objective-announce 5/5、gameover-announce 2/2、structure-vfx 2/2、sim 53 通过，后者因缺少 Playwright 跳过 1 项键盘与双指施法测试。未运行全量、visual 或 character 套件，未操作 Git。
+
+DONE — GAP-400 至 GAP-403 均已实现并定点验证。共 62 项通过，0 失败，1 跳过。

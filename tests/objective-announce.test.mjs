@@ -33,7 +33,7 @@ test('tower announcements credit both teams and identify hero and minion last hi
   const world = new World();
   world._spawnWave();
   world._processPending();
-  const destroyed = [];
+  const destroyed = [], events = [];
   for (const [team, type, lane] of [['blue', 'hero', 'mid'], ['red', 'hero', 'bot'], ['red', 'minion', 'top']]) {
     const source = world.entities.find(e => e.team === team && e.type === type);
     const tower = world.entities.find(e => e.type === 'tower' && e.team !== team && e.lane === lane && e.tier === 1);
@@ -41,6 +41,12 @@ test('tower announcements credit both teams and identify hero and minion last hi
     destroyed.push(expected('tower_destroyed', '摧毁防御塔', team, {
       killerId: type === 'hero' ? source.id : null, lane, tier: 1, towerName: tower.name
     }));
+    events.push({
+      type: 'towerDestroyed', text: '', team, time: world.time, towerId: tower.id, towerTeam: tower.team,
+      x: tower.x, y: tower.y, killerId: type === 'hero' ? source.id : null, lane, tier: 1, towerName: tower.name
+    });
+    world._damage(source, tower, 1e7, 'true');
+    assert.deepEqual(world.events.filter(e => e.type === 'towerDestroyed').map(({ id, ...event }) => event), events);
     assert.deepEqual(announcements(world, 'tower_destroyed'), destroyed);
   }
   assert.equal(world.events.filter(e => e.type === 'tower').length, destroyed.length);

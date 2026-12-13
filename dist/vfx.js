@@ -1179,6 +1179,29 @@ export class VfxController {
     });
   }
 
+  _spawnStructureBurst({ id, vfx, x, y, radius, color }, quality, scaleN) {
+    const core = vfx === 'core_destroyed';
+    const rng = makeRng(id);
+    this._addParticle({ kind: 'flash', x, y: 1.5, z: y, life: .25, size0: radius * .3, size1: radius, color: '#ffffff', color2: color }, quality);
+    this._addDecal({ kind: 'ring', x, y, radius0: .6, radius, life: .55, color });
+    if (core) {
+      this._addShape({ kind: 'pillar', x, y: 0, z: y, radius0: 1.2, radius1: .2, height: 10, life: .9, color: '#ffffff', color2: color });
+      this._addDecal({ kind: 'ripple', x, y, radius0: 1, radius: radius * 1.3, delay: .12, life: .8, color });
+    } else {
+      this._addDecal({ kind: 'cracks', x, y, radius: radius * .7, life: 1.2, rot: rng() * TAU, color, under: VFX_PALETTES.tank.dark });
+    }
+    const count = scaleN(core ? 24 : 12);
+    for (let i = 0; i < count; i++) {
+      const angle = (i + rng()) * TAU / count, speed = radius * (.5 + rng() * .5);
+      this._addParticle({
+        kind: core ? 'mote' : 'debris', x, y: 1.5, z: y,
+        vx: Math.cos(angle) * speed, vy: 3 + rng() * 4, vz: Math.sin(angle) * speed,
+        gravity: core ? 3 : 16, life: 1, size0: .4, size1: .08,
+        color, color2: core ? '#ffffff' : VFX_PALETTES.tank.earthDark
+      }, quality);
+    }
+  }
+
   _onEffect(fx, world, quality, playerTeam, scaleN) {
     // Generic hit layer (3 tiers: physical / magic / crit)
     if (fx.kind === 'hit') {
@@ -1219,7 +1242,9 @@ export class VfxController {
     }
 
     // Specific VFX tags
-    if (fx.vfx === 'tank_shield_break') {
+    if (fx.vfx === 'tower_destroyed' || fx.vfx === 'core_destroyed') {
+      this._spawnStructureBurst(fx, quality, scaleN);
+    } else if (fx.vfx === 'tank_shield_break') {
       const st = this.shieldState.get(fx.unitId);
       if (st) st.shatteredAt = this.time;
       this._spawnTankShieldBreak(fx.x, fx.y, fx.unitId, quality, scaleN);

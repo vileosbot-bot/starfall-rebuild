@@ -18,10 +18,17 @@ for (const [team, opponent, key, text] of [
       assert.ok(world.isStructureVulnerable(core(side)));
     }
 
+    assert.equal(world.endTime, null);
+    world.time = 123.75;
     const start = world.events.length;
     world._damage(hero(team), core(opponent), 1e7, 'true');
     assert.equal(core(opponent).alive, false);
-    const expected = [{ type: 'victory', text, team }, { type: 'announce', key, text, team }];
+    assert.equal(world.endTime, 123.75);
+    assert.equal(world.events[start].time, world.endTime);
+    const expected = [{
+      type: 'gameOver', text: '', team, winner: team, loser: opponent, endTime: 123.75,
+      coreId: core(opponent).id, killerId: hero(team).id, x: core(opponent).x, y: core(opponent).y
+    }, { type: 'victory', text, team }, { type: 'announce', key, text, team }];
     const events = () => world.events.slice(start).map(({ id, time, ...payload }) => payload);
     assert.deepEqual(events(), expected);
 
@@ -29,6 +36,8 @@ for (const [team, opponent, key, text] of [
     world._damage(hero(opponent), core(team), 1e7, 'true');
     world.step(.05);
     assert.equal(world.winner, team);
+    assert.equal(world.endTime, 123.75);
+    assert.equal(world.effects.filter(f => f.vfx === 'core_destroyed').length, 1);
     assert.deepEqual(events(), expected);
   });
 }

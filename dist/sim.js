@@ -2826,7 +2826,7 @@ function botOutput(h, seconds, target, readyAt, time) {
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
-    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.hitShakes = []; this.winner = null;
+    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.hitShakes = []; this.winner = null; this.endTime = null;
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
     this._superAnnounced = new Set();
@@ -3657,7 +3657,7 @@ export class World {
     target.alive = false; target.hp = 0; target._deadAt = this.time; target.shield = 0; target._shields = []; this._stop(target);
     target._marks?.clear();
     target._shieldSlowUntil = 0;
-    this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
+    const death = this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
     if (target.type === 'hero') {
       target._passiveHits = target._empoweredUntil = 0;
       if (target.heroId === 'assassin') this.effects = this.effects.filter(fx => !(fx.shadow && fx.followId === target.id));
@@ -3712,14 +3712,27 @@ export class World {
     } else if (target.type === 'tower') {
       const team = OTHER[target.team], rewards = [120, 140, 160][target.tier - 1];
       for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0), 'tower');
-      this._event('tower', `${team === 'blue' ? '我方' : '敌方'}摧毁${target.name}`, team, { lane: target.lane, tier: target.tier });
-      this._event('announce', '摧毁防御塔', team, {
-        key: 'tower_destroyed', killerId: source?.type === 'hero' ? source.id : null,
+      death.vfx = 'tower_destroyed';
+      death.unitId = target.id;
+      const info = {
+        killerId: source?.type === 'hero' ? source.id : null,
         lane: target.lane, tier: target.tier, towerName: target.name
+      };
+      this._event('tower', `${team === 'blue' ? '我方' : '敌方'}摧毁${target.name}`, team, { lane: target.lane, tier: target.tier });
+      this._event('towerDestroyed', '', team, {
+        ...info, towerId: target.id, towerTeam: target.team, x: target.x, y: target.y
       });
+      this._event('announce', '摧毁防御塔', team, { key: 'tower_destroyed', ...info });
       for (const e of this.entities) if (e.type === 'tower' || e.type === 'core') e.protected = !this.isStructureVulnerable(e);
     } else if (target.type === 'core') {
+      death.vfx = 'core_destroyed';
+      death.unitId = target.id;
       this.winner = OTHER[target.team];
+      this.endTime = this.time;
+      this._event('gameOver', '', this.winner, {
+        winner: this.winner, loser: target.team, endTime: this.endTime,
+        coreId: target.id, killerId: source?.type === 'hero' ? source.id : null, x: target.x, y: target.y
+      });
       const key = this.winner === 'blue' ? 'victory' : 'defeat';
       const text = key === 'victory' ? '胜利 · 敌方水晶已摧毁' : '失败 · 我方水晶已摧毁';
       this._event('victory', text, this.winner);
