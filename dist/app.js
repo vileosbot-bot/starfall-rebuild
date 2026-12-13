@@ -753,6 +753,33 @@ function consumeHitShakes(){
   if(best>0)renderer?.shake?.(best);
   return best;
 }
+// Keep the projected direction, but move an edge marker clear of the actual HUD boxes.
+function fitEdgeGuide(el,m){
+  const parts=[el.querySelector('.ga-arrow'),$('#guide-label')].map(e=>e.getBoundingClientRect());
+  const box={left:Math.min(...parts.map(r=>r.left)),right:Math.max(...parts.map(r=>r.right)),
+    top:Math.min(...parts.map(r=>r.top)),bottom:Math.max(...parts.map(r=>r.bottom))};
+  const frame=battle.getBoundingClientRect(),gap=4;
+  const blockers=['#minimap','.mini-tools','#scorebar','#wave-time','#objective','.hud-top-right',
+    '#hero-card','#joystick','#skill-controls','#hud-autobuy','#quick-buy']
+    .map(s=>$(s).getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
+  const clear=(dx,dy)=>box.left+dx>=frame.left+gap&&box.right+dx<=frame.right-gap&&
+    box.top+dy>=frame.top+gap&&box.bottom+dy<=frame.bottom-gap&&
+    blockers.every(r=>box.right+dx<=r.left-gap||box.left+dx>=r.right+gap||
+      box.bottom+dy<=r.top-gap||box.top+dy>=r.bottom+gap);
+  if(clear(0,0))return;
+  const xs=[0,frame.left+gap-box.left,frame.right-gap-box.right],
+    ys=[0,frame.top+gap-box.top,frame.bottom-gap-box.bottom];
+  for(const r of blockers){
+    xs.push(r.left-gap-box.right,r.right+gap-box.left);
+    ys.push(r.top-gap-box.bottom,r.bottom+gap-box.top);
+  }
+  let best=null,distance=Infinity;
+  for(const dx of xs)for(const dy of ys){
+    const d=dx*dx+dy*dy;
+    if(d<distance&&clear(dx,dy)){best={dx,dy};distance=d;}
+  }
+  if(best)el.style.transform=`translate(${m.x+best.dx}px,${m.y+best.dy}px)`;
+}
 function updateGuideArrow(){
   const el=$('#guide-arrow');
   const target=world&&renderer&&settings.objectiveHints?objectiveTarget(world):null;
@@ -765,7 +792,11 @@ function updateGuideArrow(){
   el.classList.toggle('is-edge',m.mode==='edge');el.classList.toggle('is-on',m.mode==='on');
   el.style.transform=`translate(${m.x}px,${m.y}px)`;
   el.style.setProperty('--ga-angle',`${m.angleDeg}deg`);
-  if(m.mode==='edge')$('#guide-label').textContent=`${target.label} ${Math.round(Math.hypot(target.x-world.player.x,target.y-world.player.y))}`;
+  if(m.mode==='edge'){
+    const label=$('#guide-label'),text=`${target.label} ${Math.round(Math.hypot(target.x-world.player.x,target.y-world.player.y))}`;
+    if(label.textContent!==text)label.textContent=text;
+    fitEdgeGuide(el,m);
+  }
 }
 function syncAimCancel(){
   const s=aimCancelState(aimDragging,aimSlot,aimCancel),el=$('#aim-cancel');
@@ -819,7 +850,18 @@ autoBuyButton.addEventListener('click',()=>{
   openShop();
 });
 
-function updateAutoBuy(model){
+// Manual recommendations are display-only; actual auto-purchase toasts keep their own lifetime.
+let recommendationWindow=null;
+function updateAutoBuy(model,now=performance.now()){
+  if(model?.warn){
+    const key=`${model.item.id}:${model.price}`;
+    if(recommendationWindow?.world!==world||recommendationWindow?.key!==key)
+      recommendationWindow={world,key,since:null};
+    // The fountain quick-buy button takes precedence; start counting only when shown.
+    if(!quickButton.hidden){autoBuyButton.hidden=true;return;}
+    recommendationWindow.since??=now;
+    if(now-recommendationWindow.since>=10000)model=null;
+  }else recommendationWindow=null;
   autoBuyButton.hidden=!model;
   if(!model)return;
   const {item,price,warn,tag}=model;
@@ -862,6 +904,7 @@ function updateHUD(){
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
   const shopState=updateShopbar(p);
+  if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   updateAutoBuy(autoBuyModel(shopState));
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#card-gold').textContent=gold;
@@ -932,7 +975,6 @@ function updateHUD(){
     $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
   }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
-  if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   if(modalType==='shop'){
     if(p.items.join()!==shopInventoryKey)renderShop();
     else if(Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
