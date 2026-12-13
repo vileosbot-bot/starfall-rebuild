@@ -490,3 +490,202 @@ export function hudState(world, enabled) {
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };
 }
+
+const GUIDE_STEPS = ['移动', '普攻补兵', '放技能', '回城与出装', '推塔', '获胜'];
+
+function guideLesson(world, step, goals, touch) {
+  const { player } = world;
+  const late = world._teams[player.team].phase === 'late';
+  switch (step) {
+    case 0:
+      return {
+        text: touch ? '拖动左下角摇杆移动英雄。' : '按 W A S D 移动，或鼠标右键点地面。',
+        target: '#joystick',
+        done: dist(player, goals.origin) > 2
+      };
+    case 1: {
+      const jungle = player.lane === 'jungle';
+      const count = jungle ? goals.monsters : player.cs - goals.cs;
+      const total = jungle ? 1 : 2;
+      const attack = touch ? '轻点普攻键' : '按空格普攻';
+      return {
+        title: jungle ? '清理野怪' : GUIDE_STEPS[step],
+        text: jungle ? `${attack}，击杀野区营地的怪物。` : `${attack}，给残血小兵最后一击。`,
+        count: `${Math.min(count, total)}/${total}`,
+        target: '#attack-button',
+        done: count >= total
+      };
+    }
+    case 2:
+      return {
+        text: touch ? '轻点一技能释放，按住拖动可以瞄准。' : '按 Q 瞄准，再点击释放一技能。',
+        target: '.sk-q',
+        done: player._castAt[0] !== goals.castAt
+      };
+    case 3: {
+      const equipped = player.items.some(Boolean);
+      const recall = touch ? '点回城按钮' : '按 B 回城';
+      const buy = player.autoBuy ? '金币够了会自动购买，钱袋可打开商店。'
+        : touch ? '点小地图下的钱袋购买装备。' : '按 P 打开商店购买装备。';
+      return {
+        text: goals.recalled ? buy : `${recall}，站定 5 秒返回泉水。之后可购置装备。`,
+        count: `${Number(goals.recalled) + Number(equipped)}/2`,
+        target: goals.recalled ? '#shop-bag' : '#recall',
+        done: goals.recalled && equipped
+      };
+    }
+    case 4:
+      return {
+        text: late ? '等己方小兵进塔再打塔，塔下没兵就退出来。' : '跟随己方兵线推进，等小兵承受塔的攻击再打塔。',
+        done: world.entities.some(unit => unit.type === 'tower' && unit.team !== player.team && !unit.alive)
+      };
+    default:
+      return { text: '沿同一路拆掉一塔、二塔和高地塔，再摧毁敌方水晶即可获胜。' };
+  }
+}
+
+// The app owns the match and the tutorial setting. Upgrade its existing HUD nodes
+// at the same boundaries it already publishes through the DOM.
+export function installMatchHud(document, readGame, portraitURL) {
+  const find = selector => document.querySelector(selector);
+  const tutorial = find('#tutorial');
+  const title = find('#tutorial-title'), text = find('#tutorial-text'), steps = find('#tutorial-steps');
+  const count = find('#tutorial-count'), next = find('#tutorial-next');
+  const battle = find('#battle'), modal = find('#overlay');
+  const touch = document.defaultView.matchMedia('(pointer: coarse)');
+  let world, goals, step = 0, active = false, highlighted = null;
+  const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+
+  function resetGuide(match) {
+    const { x, y, cs, _castAt } = match.player;
+    step = 0;
+    goals = { origin: { x, y }, cs, castAt: _castAt[0], monsters: 0, recalled: false,
+      eventId: match.events.at(-1)?.id ?? 0 };
+  }
+
+  function renderGuide() {
+    const game = readGame();
+    if (!game) return;
+    if (world !== game.world) {
+      world = game.world;
+      active = !!world && !tutorial.hidden;
+      if (world) resetGuide(world);
+    }
+    const visible = active && step < GUIDE_STEPS.length && game.screen === 'battle' && !world?.winner;
+    if (tutorial.hidden === visible) tutorial.hidden = !visible;
+    let target = null;
+    if (visible) {
+      for (let i = world.events.length - 1; i >= 0 && world.events[i].id > goals.eventId; i--) {
+        const event = world.events[i];
+        if (event.type === 'gold' && event.reason === 'monster' && event.unitId === world.player.id) goals.monsters++;
+        if (event.type === 'recall' && event.team === world.player.team) goals.recalled = true;
+      }
+      goals.eventId = world.events.at(-1)?.id ?? goals.eventId;
+      const isTouch = touch.matches || document.defaultView.navigator.maxTouchPoints > 0;
+      let lesson = guideLesson(world, step, goals, isTouch);
+      while (lesson.done && step < GUIDE_STEPS.length - 1) {
+        step++;
+        lesson = guideLesson(world, step, goals, isTouch);
+      }
+      setText(steps, `${step + 1}/${GUIDE_STEPS.length}`);
+      setText(title, lesson.title ?? GUIDE_STEPS[step]);
+      setText(text, lesson.text);
+      setText(count, lesson.count ?? '');
+      if (count.hidden === Boolean(lesson.count)) count.hidden = !lesson.count;
+      setText(next, step === GUIDE_STEPS.length - 1 ? '收起引导' : '下一步');
+      if (lesson.target && world.player.alive && modal.hidden) target = find(lesson.target);
+    }
+    if (target !== highlighted) {
+      highlighted?.classList.remove('is-guide-target');
+      highlighted = target;
+      highlighted?.classList.add('is-guide-target');
+    }
+  }
+
+  tutorial.addEventListener('click', event => {
+    const id = event.target.id;
+    if (id !== 'tutorial-next' && id !== 'close-tutorial') return;
+    event.stopPropagation();
+    if (id === 'tutorial-next') step++;
+    else active = false;
+    renderGuide();
+  }, true);
+  document.addEventListener('click', event => {
+    if (event.target.id !== 'tutorial-replay' || !world) return;
+    resetGuide(world);
+    active = true;
+    renderGuide();
+  });
+  document.addEventListener('change', event => {
+    if (event.target.id !== 'setting-tutorial' || !world || readGame().screen !== 'battle') return;
+    active = event.target.checked;
+    if (active && step >= GUIDE_STEPS.length) resetGuide(world);
+    renderGuide();
+  });
+
+  const loading = find('#loading'), panel = find('#match-loading');
+  const progress = find('#loading-progress'), percent = find('#loading-percent');
+  const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
+  let previousWorld, loadId = 0, closeTimer;
+  const setProgress = value => {
+    progress.value = value;
+    setText(percent, `${value}%`);
+  };
+
+  function renderTeam(list, team, match) {
+    const cards = match.entities.filter(unit => unit.type === 'hero' && unit.team === team).map(hero => {
+      const card = document.createElement('li');
+      const img = document.createElement('img');
+      const name = document.createElement('span');
+      img.src = portraitURL(hero.heroId);
+      img.alt = '';
+      name.textContent = hero.name;
+      card.classList.toggle('is-player', hero.isPlayer);
+      if (hero.isPlayer) name.setAttribute('aria-label', `${hero.name}（你）`);
+      card.append(img, name);
+      return card;
+    });
+    list.replaceChildren(...cards);
+    return cards.map(card => card.firstChild.decode());
+  }
+
+  function renderLoading() {
+    const game = readGame();
+    if (!game) return;
+    const id = ++loadId;
+    clearTimeout(closeTimer);
+    if (!loading.hidden) {
+      previousWorld = game.world;
+      blue.replaceChildren();
+      red.replaceChildren();
+      setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
+      setProgress(0);
+      panel.hidden = false;
+      return;
+    }
+    if (game.screen !== 'battle' || game.world === previousWorld) {
+      panel.hidden = true;
+      return;
+    }
+    const match = game.world;
+    if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
+    setProgress(50);
+    Promise.allSettled([...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)]).then(() => {
+      if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+      setProgress(100);
+      closeTimer = setTimeout(() => { panel.hidden = true; }, 800);
+    });
+  }
+
+  new MutationObserver(renderGuide).observe(find('#match-time'), { childList: true });
+  new MutationObserver(renderGuide).observe(tutorial, {
+    attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true
+  });
+  const screenObserver = new MutationObserver(() => {
+    if (battle.hidden && loading.hidden) panel.hidden = true;
+    renderGuide();
+  });
+  screenObserver.observe(battle, { attributes: true, attributeFilter: ['hidden'] });
+  screenObserver.observe(modal, { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(renderLoading).observe(loading, { attributes: true, attributeFilter: ['hidden'] });
+}
