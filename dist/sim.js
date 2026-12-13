@@ -3619,7 +3619,12 @@ export class World {
         target._lastSupportCombat = this.time;
         if (source.type === 'hero') source._lastSupportCombat = this.time;
       }
-      if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
+      // orig-ref/index.html @1897395: every hostile attacker can draw minion aggro.
+      if (source && source.team !== target.team) {
+        source._hitHeroAt = this.time;
+        source._hitHeroTeam = target.team;
+      }
+      if (source?.type === 'hero') target._damagers.set(source.id, this.time);
     }
     if (target.type === 'monster' && source?.alive && source.team !== 'neutral') this._wakeCamp(target, source);
     if (source?.type === 'hero') source._lastCombat = this.time;
@@ -5318,17 +5323,29 @@ export class World {
       const allowHero = laneProjection(e, e.lane).distance <= 9;
       // Cover the largest live enemy radius, including structures.
       const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
-      const targets = this._near(e.x, e.y, 8 + maxRadius).filter(t => t.team === OTHER[e.team] &&
-        this._validTarget(e, t) && distance(e, t) - t.radius <= 8 && (allowHero || t.type !== 'hero'));
-      targets.sort((a, b) => distance(e, a) - distance(e, b));
-      const helping = targets.find(t => t.type === 'hero' && t._hitHeroAt >= this.time - 2 && t._hitHeroTeam === e.team);
-      const minion = targets.find(t => t.type === 'minion');
-      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
-      if (helping) target = helping;
-      else if (!keep || (target.type === 'hero' && minion)) {
-        target = minion || targets.find(t => t.type === 'hero') ||
-          targets.find(t => t.type === 'tower' || t.type === 'core') || null;
+      // orig-ref/index.html pS @1917110: compare edges for acquisition, centers for retention.
+      let best = null, bestRank = Infinity, bestEdge = Infinity;
+      let attacker = null, attackerEdge = Infinity;
+      for (const t of this._near(e.x, e.y, 8 + maxRadius)) {
+        if (t.team !== OTHER[e.team] || t.type === 'monster' || (!allowHero && t.type === 'hero') || !this._validTarget(e, t)) continue;
+        const edge = distance(e, t) - t.radius;
+        if (edge > 8) continue;
+        if (t._hitHeroAt >= this.time - 2 && edge < attackerEdge) {
+          attacker = t;
+          attackerEdge = edge;
+        }
+        const rank = t.type === 'minion' ? 0 : t.type === 'hero' ? 1 : 2;
+        if (rank < bestRank || (rank === bestRank && edge < bestEdge)) {
+          best = t;
+          bestRank = rank;
+          bestEdge = edge;
+        }
       }
+      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
+      // Entering or leaving helping always triggers a fresh choice.
+      const helping = attacker !== null;
+      if (!keep || helping !== !!e._helping) target = attacker ?? best;
+      e._helping = helping;
       e.targetId = target?.id || null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
