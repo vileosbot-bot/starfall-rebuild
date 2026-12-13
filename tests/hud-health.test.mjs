@@ -67,56 +67,68 @@ test('dead player remains low but has no fullscreen warning', () => {
   assert.equal(m.text,'0/3000');
 });
 
-// Local design values, not original trail parameters (U-02).
-test('health trail timing constants are local design values', () => {
-  assert.equal(HEALTH_TRAIL_DELAY,.35);
-  assert.equal(HEALTH_TRAIL_RATE,.5);
+// Original overhead bar parameters (orig-ref/index.html @916700): .32s hold + constant/proportional ease.
+test('health trail timing constants match original parameters', () => {
+  assert.equal(HEALTH_TRAIL_DELAY, .32);
+  assert.equal(HEALTH_TRAIL_RATE, .9);
 });
 
 test('health trail initializes at current health', () => {
-  assert.deepEqual(stepHealthTrail(null,3000,3000,0),{value:3000,hold:0});
+  assert.deepEqual(stepHealthTrail(null, 3000, 3000, 0), { value: 3000, hold: 0 });
 });
 
 test('health trail stays still throughout the hold', () => {
-  const m=stepHealthTrail({value:3000,hold:0},1500,3000,.35);
-  approx(m.value,3000);
-  approx(m.hold,.35);
+  const m = stepHealthTrail({ value: 3000, hold: 0 }, 1500, 3000, .32);
+  approx(m.value, 3000);
+  approx(m.hold, .32);
+  assert.equal(m.hp, 1500);
 });
 
-test('health trail catches up after the hold', () => {
-  const held=stepHealthTrail({value:3000,hold:0},1500,3000,.35);
-  const m=stepHealthTrail(held,1500,3000,.2);
-  approx(m.value,2700);
-  approx(m.hold,.35);
+test('health trail catches up smoothly after the hold', () => {
+  const held = stepHealthTrail({ value: 3000, hold: 0 }, 1500, 3000, .32);
+  const m = stepHealthTrail(held, 1500, 3000, .2);
+  const base = 3000 * .9 / 4;
+  const expected = 1500 + (3000 - 1500 + base) * Math.exp(-4 * .2) - base;
+  approx(m.value, expected);
+  approx(m.hold, .32);
 });
 
 test('health trail one-step and split-step updates agree', () => {
-  const initial={value:3000,hold:0};
-  const one=stepHealthTrail(initial,1500,3000,.55);
-  const split=stepHealthTrail(stepHealthTrail(initial,1500,3000,.35),1500,3000,.2);
-  approx(one.value,2700);
-  approx(one.value,split.value);
-  approx(one.hold,split.hold);
+  const initial = { value: 3000, hold: 0 };
+  const one = stepHealthTrail(initial, 1500, 3000, .52);
+  const split = stepHealthTrail(stepHealthTrail(initial, 1500, 3000, .32), 1500, 3000, .2);
+  approx(one.value, split.value);
+  approx(one.hold, split.hold);
+});
+
+test('health trail resets hold on a subsequent hit', () => {
+  const afterFirst = stepHealthTrail({ value: 3000, hold: 0 }, 2000, 3000, .25);
+  approx(afterFirst.value, 3000);
+  approx(afterFirst.hold, .25);
+  const afterSecond = stepHealthTrail(afterFirst, 1400, 3000, .05);
+  approx(afterSecond.value, 3000);
+  approx(afterSecond.hold, 0);
+  assert.equal(afterSecond.hp, 1400);
 });
 
 test('health trail stops at health and resets its hold', () => {
-  const m=stepHealthTrail({value:1600,hold:.35},1500,3000,1);
-  assert.deepEqual(m,{value:1500,hold:0});
-  const next=stepHealthTrail(m,1000,3000,.2);
-  approx(next.value,1500);
-  approx(next.hold,.2);
+  const m = stepHealthTrail({ value: 1600, hold: .32, hp: 1500 }, 1500, 3000, 1);
+  assert.deepEqual(m, { value: 1500, hold: 0 });
+  const next = stepHealthTrail(m, 1000, 3000, .2);
+  approx(next.value, 1500);
+  approx(next.hold, .2);
 });
 
 test('health trail immediately follows healing above the trail', () => {
-  assert.deepEqual(stepHealthTrail({value:1500,hold:.35},2800,3000,.01),{value:2800,hold:0});
+  assert.deepEqual(stepHealthTrail({ value: 1500, hold: .32, hp: 1200 }, 2800, 3000, .01), { value: 2800, hold: 0 });
 });
 
 test('health trail is pure and does not move at zero elapsed time', () => {
-  const initial={value:3000,hold:.35};
-  const moved=stepHealthTrail(initial,1500,3000,.2);
-  approx(moved.value,2700);
-  assert.deepEqual(initial,{value:3000,hold:.35});
-  const still=stepHealthTrail(initial,1500,3000,0);
-  assert.deepEqual(still,{value:3000,hold:.35});
-  assert.notEqual(still,initial);
+  const initial = { value: 3000, hold: .32, hp: 1500 };
+  const moved = stepHealthTrail(initial, 1500, 3000, .2);
+  assert.ok(moved.value < 3000 && moved.value > 1500);
+  assert.deepEqual(initial, { value: 3000, hold: .32, hp: 1500 });
+  const still = stepHealthTrail(initial, 1500, 3000, 0);
+  assert.deepEqual(still, { value: 3000, hold: .32, hp: 1500 });
+  assert.notEqual(still, initial);
 });

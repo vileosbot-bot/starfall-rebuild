@@ -1032,6 +1032,25 @@
   #match-loading .loading-lineup li{aspect-ratio:10 / 11}
 }
 
+/* r138 HUD combat feedback: serial personal/assist banners, skill ready flash, HP hit flash & trail */
+.kill-banner.is-personal{animation:kb-queue-in .26s cubic-bezier(.16,1,.3,1)}
+.kill-banner.is-assist{background:linear-gradient(90deg,transparent,rgba(24,116,154,.56) 16%,rgba(38,156,198,.62) 50%,rgba(24,116,154,.56) 84%,transparent);border-top-color:#9be7ff;border-bottom-color:#9be7ff;color:#e6f9ff}
+@keyframes kb-queue-in{from{opacity:0;translate:0 -6px}to{opacity:1;translate:none}}
+
+.hc-bar.hp #health-trail{background:linear-gradient(#fff0c2,#e5a93b);transition:none}
+.hc-bar.hp.is-hit-flash::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;background:linear-gradient(180deg,rgba(255,255,255,.9),rgba(255,244,218,.68));animation:hp-hit-flash .14s ease-out both}
+.hc-bar.hp.is-hit-flash #health-trail{background:linear-gradient(#ffffff,#ffe39c)}
+@keyframes hp-hit-flash{0%{opacity:.92}100%{opacity:0}}
+
+.sk.is-cooldown-ready .sk-face{animation:sk-ready-flash .46s cubic-bezier(.2,1,.3,1)}
+.sk.is-cooldown-ready:not(.on-cooldown) .sk-face::before{content:"";position:absolute;inset:0;z-index:2;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(255,250,224,.78) 0%,rgba(255,214,112,.48) 54%,rgba(255,214,112,0) 76%);animation:sk-ready-ring .46s ease-out both}
+@keyframes sk-ready-flash{0%{transform:scale(1);filter:brightness(1.45);box-shadow:0 0 0 2px rgba(255,236,170,.92),0 0 18px rgba(255,214,108,.85)}45%{transform:scale(1.07);filter:brightness(1.22);box-shadow:0 0 0 3px rgba(255,230,152,.55),0 0 14px rgba(255,204,96,.5)}100%{transform:scale(1);filter:brightness(1);box-shadow:0 0 0 1.5px rgba(92,61,12,.56),0 3px 8px rgba(0,0,0,.34),inset 0 0 8px rgba(0,0,0,.28)}}
+@keyframes sk-ready-ring{0%{opacity:.9;transform:scale(.62)}100%{opacity:0;transform:scale(1.25)}}
+
+@media(prefers-reduced-motion:reduce){
+  .kill-banner.is-personal,.hc-bar.hp.is-hit-flash::before,.sk.is-cooldown-ready .sk-face,.sk.is-cooldown-ready:not(.on-cooldown) .sk-face::before{animation:none}
+}
+
 @media(orientation:portrait){
   #hud:has(#guide-arrow:not([hidden]),#tutorial:not([hidden])) .fps{
     position:absolute;left:calc(100% + 6px);top:30px;right:auto;bottom:auto;
