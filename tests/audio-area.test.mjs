@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GameAudio } from '../dist/audio.js';
-import { World } from '../dist/sim.js';
+import { MAP, World } from '../dist/sim.js';
 
 function fixture() {
   const audio=new GameAudio();
@@ -95,8 +95,8 @@ test('late completion of a fading voice preserves a reused ID',()=>{
 test('locked, muted and out-of-range areas can start when audible, and suspended endings clean up immediately',()=>{
   const audio=fixture();
   const ctx=audio.ctx;
-  const zone={style:'spin',x:26,y:0};
-  const world={_zones:[zone],player:{x:0,y:0}};
+  const zone={style:'spin',x:52,y:-48};
+  const world={_zones:[zone],player:{x:26,y:-48}};
   audio.ctx=null;
   audio.syncAreaSounds(world);
   assert.equal(audio.active.size,0);
@@ -107,14 +107,14 @@ test('locked, muted and out-of-range areas can start when audible, and suspended
   audio.setMuted(false);
   audio.syncAreaSounds(world);
   assert.equal(audio.active.size,0);
-  world.player.x=20;
+  world.player.x=46;
   audio.syncAreaSounds(world);
   const voice=audio.areaVoices.get(zone);
   assert.ok(voice);
   audio.setMuted(true);
   assert.deepEqual(audio.outputGain.gain.events.at(-1),['target',0,1,.03]);
   audio.setMuted(false);
-  world.player.x=26;
+  world.player.x=52;
   audio.syncAreaSounds(world);
   assert.equal(audio.areaVoices.get(zone),voice);
   assert.deepEqual(voice.panner.pan.events.at(-1),['target',0,1,.03]);
@@ -213,9 +213,103 @@ test('pause ends live voices and resume only restarts areas still present',()=>{
 
 test('unknown zone styles use damage-type beds with a generic fallback',()=>{
   const audio=fixture();
-  const zones=['magic','physical','true'].map(dtype=>({dtype,x:0,y:0}));
-  audio.syncAreaSounds({_zones:zones,player:{x:0,y:0}});
+  const zones=['magic','physical','true'].map(dtype=>({dtype,x:54,y:-54}));
+  audio.syncAreaSounds({_zones:zones,player:{x:54,y:-54}});
   assert.deepEqual(zones.map(zone=>audio.areaVoices.get(zone).sources[0].frequency.value),[220,82.41,110]);
   audio.syncAreaSounds(null);
   assert.equal(audio.areaVoices.size,0);
+});
+
+
+const ambience=(audio,type)=>[...audio.areaVoices.values()].find(voice=>
+  voice.sources.length===1&&voice.sources[0].next?.type===type);
+
+test('the frame sync fades river and jungle beds by position and permits overlap with skill zones',()=>{
+  const audio=fixture(), world=new World({noBots:true,noSpawns:true});
+  const player=world.player;
+  audio.syncAreaSounds(world);
+  assert.equal(audio.areaVoices.size,0);
+
+  Object.assign(player,MAP.river[1]);
+  audio.syncAreaSounds(world);
+  const river=ambience(audio,'lowpass');
+  assert.ok(river);
+  assert.equal(river.sources[0].loop,true);
+  assert.equal(river.panner.next,audio.sfxGain);
+  assert.ok(river.level<=.04);
+  assert.equal(river.spatial.gain.value,1);
+  assert.equal(river.panner.pan.value,0);
+
+  Object.assign(player,{x:-10,y:4});
+  const zone={style:'mage',x:player.x,y:player.y};
+  world._zones.push(zone);
+  audio.syncAreaSounds(world);
+  const jungle=ambience(audio,'bandpass');
+  assert.ok(jungle);
+  assert.ok(jungle.level<river.level);
+  assert.equal(jungle.panner.next,audio.sfxGain);
+  assert.ok(audio.areaVoices.has(zone));
+  assert.equal(ambience(audio,'lowpass'),river);
+  const [,riverGain,,smoothing]=river.spatial.gain.events.at(-1);
+  assert.ok(riverGain>0&&riverGain<1);
+  assert.equal(smoothing,.12);
+  assert.ok(river.panner.pan.events.at(-1)[1]>0);
+  const edgeGain=jungle.spatial.gain.value;
+  assert.ok(edgeGain>0&&edgeGain<1);
+
+  Object.assign(player,MAP.camps[2]);
+  audio.ctx.currentTime=2;
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,'bandpass'),jungle);
+  assert.deepEqual(jungle.spatial.gain.events.at(-1),['target',1,2,.12]);
+  assert.equal(ambience(audio,'lowpass'),undefined);
+  assert.deepEqual(river.sources[0].stops,[2.25]);
+  river.sources[0].finish();
+  assert.equal(river.sources[0].disconnects,1);
+
+  Object.assign(player,MAP.fountains.blue);
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,'bandpass'),undefined);
+  assert.deepEqual(jungle.sources[0].stops,[2.25]);
+});
+
+test('ambient loops handle volume, missing buffers, battle lifecycle and stop through frame sync',()=>{
+  const audio=fixture();
+  const world={player:{...MAP.river[1],alive:true}};
+  const buffer=audio.noiseBuffer;
+  audio.noiseBuffer=null;
+  audio.syncAreaSounds(world);
+  assert.equal(audio.active.size,0);
+  audio.noiseBuffer=buffer;
+  audio.setVolumes({sfx:0});
+  audio.syncAreaSounds(world);
+  assert.equal(audio.active.size,0);
+  audio.setVolumes({sfx:.9});
+
+  for(const [state,key,off] of [
+    [world,'paused',true],[world,'winner','blue'],[world.player,'alive',false]
+  ]) {
+    audio.syncAreaSounds(world);
+    const voice=ambience(audio,'lowpass');
+    assert.ok(voice);
+    state[key]=off;
+    audio.syncAreaSounds(world);
+    assert.equal(audio.areaVoices.size,0);
+    assert.deepEqual(voice.sources[0].stops,[audio.ctx.currentTime+.25]);
+    voice.sources[0].finish();
+    delete state[key];
+  }
+
+  audio.syncAreaSounds(world);
+  const first=ambience(audio,'lowpass');
+  audio.ctx.state='suspended';
+  audio.syncAreaSounds(null);
+  assert.equal(first.sources[0].disconnects,1);
+  assert.equal(audio.active.size,0);
+  audio.ctx.state='running';
+  audio.syncAreaSounds(world);
+  assert.ok(ambience(audio,'lowpass'));
+  audio.stop();
+  assert.equal(audio.areaVoices.size,0);
+  assert.equal(audio.active.size,0);
 });

@@ -1,4 +1,6 @@
 /** Small, original Web Audio score and game effects. Audio starts only after unlock(). */
+import { MAP } from './sim.js';
+
 const clampVolume = (value, fallback) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
 
 /** MIDI note number to frequency in Hz (ref: orig-ref/game-only.js It @8163). */
@@ -66,11 +68,18 @@ export const ANN_VARIANT_KEYS=Object.freeze([...ANN_VARIANT]);
 export function isEnemyVariant(key,team) { return team==='red'&&ANN_VARIANT.has(key); }
 // U-05: conservative per-sound defaults, not exact original values.
 export const JITTER_BY_KEY=Object.freeze({attack:.03,hit:.03,hit_physical:.03,hit_magic:.03,hit_crit:.03,cast:.02,kill:.01,death:.01,tower:.01,ui:0,coin:0,coin_big:0,purchase:0,start:0,recall:0,victory:0,defeat:0});
+const SKILL_IMPACTS=new Set([
+  'fx_tank_s1_impact','fx_tank_shield_break','fx_tank_ult_land',
+  'fx_mage_passive_burst','fx_mage_s2_burst','fx_mage_ult_meteor',
+  'fx_marksman_s1_hit','fx_marksman_s2_land','fx_marksman_ult_tick',
+  'fx_assassin_s2_hit','fx_assassin_ult_strike','fx_fighter_ult_tick'
+]);
 export function jitterFor(key) {
   if(typeof key!=='string') return .02;
   if(key.startsWith('ann_')) return 0;
   if(Object.hasOwn(JITTER_BY_KEY,key)) return JITTER_BY_KEY[key];
-  if(key.startsWith('cast_')||key.startsWith('fx_')) return .02;
+  if(key.startsWith('atk_')&&key.endsWith('_hit')) return .04;
+  if(SKILL_IMPACTS.has(key)) return .035;
   return .02;
 }
 export function resolvePitch(key,team,rand) {
@@ -279,12 +288,44 @@ const AREA_SOUNDS = {
   area_mage_s2: { type:'sine', hz:392, cutoff:1050, tone:.060, noise:.07 },
   area_physical: { type:'triangle', hz:82.41, cutoff:900, tone:.06, noise:.11 },
   area_magic: { type:'sine', hz:220, cutoff:1900, tone:.065, noise:.09 },
-  area_default: { type:'sine', hz:110, cutoff:700, tone:.04, noise:.08 }
+  area_default: { type:'sine', hz:110, cutoff:700, tone:.04, noise:.08 },
+  ambient_river: { cutoff:950, noise:.033 },
+  ambient_jungle: { cutoff:2100, noise:.023, filterType:'bandpass' }
 };
 const ZONE_SOUNDS = new Map([
   ['tank','area_tank_ult'], ['spin','area_fighter_ult'],
   ['mage','area_mage_ult'], ['arrows','area_marksman_ult']
 ]);
+const RIVER_BED = Symbol('river');
+const JUNGLE_BED = Symbol('jungle');
+const JUNGLE_CAMPS = MAP.camps.filter(camp=>camp.side!=='neutral');
+
+function riverMix(player) {
+  let nearest=null;
+  let distance=Infinity;
+  for(let i=1;i<MAP.river.length;i++) {
+    const a=MAP.river[i-1], b=MAP.river[i];
+    const x=b.x-a.x, y=b.y-a.y;
+    const t=clampVolume(((player.x-a.x)*x+(player.y-a.y)*y)/(x*x+y*y),0);
+    const dx=a.x+x*t-player.x, dy=a.y+y*t-player.y;
+    const gap=Math.hypot(dx,dy);
+    if(gap<distance) {
+      nearest={dx,dy};
+      distance=gap;
+    }
+  }
+  return nearest?locate(nearest.dx,nearest.dy,MAP.riverWidth/2+6):{gain:0,pan:0};
+}
+
+function jungleMix(player) {
+  let strongest={gain:0,pan:0};
+  for(const camp of JUNGLE_CAMPS) {
+    const mix=locate(camp.x-player.x,camp.y-player.y,camp.radius+10);
+    if(mix.gain>strongest.gain) strongest=mix;
+  }
+  return strongest;
+}
+
 const AREA_ATTACK_SEC = .06;
 const AREA_RELEASE_SEC = .25;
 
@@ -579,26 +620,33 @@ export class GameAudio {
     if(id==null||this.areaVoices.has(id)||!this.sfxGain||ctx?.state!=='running'
       ||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!(mix.gain>.004)
       ||!Object.hasOwn(AREA_SOUNDS,key)) return false;
-    const {type,hz,cutoff,tone,noise}=AREA_SOUNDS[key];
+    const {type,hz,cutoff,tone,noise,filterType='lowpass'}=AREA_SOUNDS[key];
+    if(!hz&&!this.noiseBuffer) return false;
+    const level=tone??noise;
     const started=ctx.currentTime;
-    const oscillator=ctx.createOscillator(), envelope=ctx.createGain(), spatial=ctx.createGain();
-    oscillator.type=type;
-    oscillator.frequency.value=hz;
-    oscillator.connect(envelope);
-    const sources=[oscillator], nodes=[oscillator,envelope,spatial];
+    const envelope=ctx.createGain(), spatial=ctx.createGain();
+    const sources=[], nodes=[envelope,spatial];
+    if(hz) {
+      const oscillator=ctx.createOscillator();
+      oscillator.type=type;
+      oscillator.frequency.value=hz;
+      oscillator.connect(envelope);
+      sources.push(oscillator);
+      nodes.push(oscillator);
+    }
     if(this.noiseBuffer) {
       const air=ctx.createBufferSource(), filter=ctx.createBiquadFilter(), airGain=ctx.createGain();
       air.buffer=this.noiseBuffer;
       air.loop=true;
-      filter.type='lowpass';
+      filter.type=filterType;
       filter.frequency.value=cutoff;
-      airGain.gain.value=noise/tone;
+      airGain.gain.value=noise/level;
       air.connect(filter); filter.connect(airGain); airGain.connect(envelope);
       sources.push(air);
       nodes.push(air,filter,airGain);
     }
     envelope.gain.setValueAtTime(0,started);
-    envelope.gain.linearRampToValueAtTime(tone,started+AREA_ATTACK_SEC);
+    envelope.gain.linearRampToValueAtTime(level,started+AREA_ATTACK_SEC);
     envelope.connect(spatial);
     spatial.gain.value=mix.gain;
     let panner;
@@ -612,7 +660,7 @@ export class GameAudio {
       for(const node of nodes) node.disconnect();
       if(this.areaVoices.get(id)===voice) this.areaVoices.delete(id);
     };
-    const voice={sources,envelope,spatial,panner,started,tone,disconnect};
+    const voice={sources,envelope,spatial,panner,started,level,disconnect};
     let remaining=sources.length;
     for(const source of sources) {
       this.active.add(source);
@@ -635,7 +683,7 @@ export class GameAudio {
     if(running) {
       const param=voice.envelope.gain;
       // Hold the current attack level even when the region ends during onset.
-      const level=voice.tone*Math.min(1,Math.max(0,(now-voice.started)/AREA_ATTACK_SEC));
+      const level=voice.level*Math.min(1,Math.max(0,(now-voice.started)/AREA_ATTACK_SEC));
       param.cancelScheduledValues(now);
       param.setValueAtTime(level,now);
       param.linearRampToValueAtTime(0,end);
@@ -654,26 +702,31 @@ export class GameAudio {
     const live=new Set();
     if(world?.player&&!world.paused&&!world.winner&&this.ctx&&this.ctx.state!=='closed') {
       const {player}=world;
-      const sync=(id,key,position)=>{
+      const sync=(id,key,mix,smoothing=.03)=>{
         live.add(id);
-        const mix=locate(position.x-player.x,position.y-player.y,24);
         const voice=this.areaVoices.get(id);
         if(!voice) {
           this.areaStart(id,key,mix);
         } else if(this.ctx.state==='running') {
           const now=this.ctx.currentTime;
-          voice.spatial.gain.setTargetAtTime(mix.gain,now,.03);
-          voice.panner?.pan.setTargetAtTime(mix.pan,now,.03);
+          voice.spatial.gain.setTargetAtTime(mix.gain,now,smoothing);
+          voice.panner?.pan.setTargetAtTime(mix.pan,now,smoothing);
         }
       };
+      if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)) {
+        const river=riverMix(player), jungle=jungleMix(player);
+        if(river.gain>0) sync(RIVER_BED,'ambient_river',river,.12);
+        if(jungle.gain>0) sync(JUNGLE_BED,'ambient_jungle',jungle,.12);
+      }
+      const zoneMix=position=>locate(position.x-player.x,position.y-player.y,24);
       // The simulation preserves each zone and pending job object until it ends.
       for(const zone of world._zones??[]) {
         const key=ZONE_SOUNDS.get(zone.style)
           ??(zone.dtype==='magic'?'area_magic':zone.dtype==='physical'?'area_physical':'area_default');
-        sync(zone,key,zone);
+        sync(zone,key,zoneMix(zone));
       }
       for(const job of world._pending??[]) {
-        if(job.kind==='circle'&&job.vfx==='mage_s2_burst') sync(job,'area_mage_s2',job);
+        if(job.kind==='circle'&&job.vfx==='mage_s2_burst') sync(job,'area_mage_s2',zoneMix(job));
       }
     }
     for(const id of this.areaVoices.keys()) {
@@ -817,8 +870,10 @@ export class GameAudio {
     const variant=isEnemyVariant(key,team);
     const pitch=strummed?1:resolvePitch(key,team,this.jitterRandom());
     const input=spatial?spatialInput(this.ctx,this.sfxGain||this.master,spatial):null;
+    // Vary the filtered transient along with the oscillator on impact cues.
+    const impactPitch=jitterFor(key)>=.03?pitch:1;
     const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
-      this._noise(duration,level,cutoff,delaySec+delay,'sfx',type,input);
+      this._noise(duration,level,cutoff*impactPitch,delaySec+delay,'sfx',type,input);
     const tone=(f,d,t,v,delay=0,end=null)=>{
       const level=variantLevel(key,team,f,t,v)*gain;
       if(level>0) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input);
@@ -1003,9 +1058,14 @@ export class GameAudio {
         noise(.24,.11,1150,0,'bandpass');
         noise(.03,.065,4200,.05,'highpass'); break;
       case 'kill':
-        [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,.32,'triangle',.15,i*.075)); tone(98,.4,'sine',.22); break;
+        tone(98,.19,'sine',.17,0,57); noise(.045,.065,3100,0,'highpass');
+        [392,493.88,587.33,783.99].forEach((n,i)=>tone(n,i===3?.29:.16,'triangle',.12,.045+i*.065));
+        tone(1567.98,.18,'sine',.045,.25); break;
       case 'death': tone(220,.65,'triangle',.15,0,55); tone(164.81,.65,'sine',.12,.08,41.2); noise(.2,.08,900); break;
-      case 'tower': tone(82,.6,'sine',.3,0,35); noise(.5,.15,800); tone(147,.25,'triangle',.11,.08,62); break;
+      case 'tower':
+        tone(82,.52,'sine',.24,0,35); noise(.12,.12,1100);
+        tone(147,.25,'triangle',.095,.08,62);
+        noise(.20,.095,1750,.075,'bandpass'); noise(.34,.07,570,.20); break;
       case 'recall': [261.63,392,523.25].forEach((n,i)=>tone(n,.7,'sine',.08,i*.13)); break;
       case 'purchase': [784,1046.5,1318.5].forEach((n,i)=>tone(n,.16,'sine',.14,i*.075)); break;
       case 'victory':

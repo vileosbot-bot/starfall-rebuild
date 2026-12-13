@@ -46,7 +46,7 @@ test('enemy announcement variant is restricted to the 13 frozen keys', () => {
 test('jitter uses per-sound defaults and all announcements have zero jitter', () => {
   for(const [key,value] of [
     ['ann_penta_kill',0],['ann_epic_spawn',0],['attack',.03],['hit_crit',.03],
-    ['cast_mage_ult',.02],['fx_tank_ult_land',.02],['kill',.01],['ui',0],
+    ['cast_mage_ult',.02],['fx_tank_ult_land',.035],['atk_panyue_hit',.04],['kill',.01],['ui',0],
     ['coin_big',0],['unknown_key',.02],[undefined,.02],
   ]) assert.equal(jitterFor(key),value, String(key));
 });
@@ -101,6 +101,51 @@ test('play samples its injected jitter random source once per playback', () => {
   play('ann_first_blood','red');
   play('hit','red');
   assert.equal(calls,2);
+});
+
+test('each basic and skill impact varies pitch coherently across its layers', () => {
+  const {audio,play}=spied();
+  for(const [key,spread] of [
+    ['atk_panyue_hit',.04],['atk_chijin_hit',.04],['atk_yeque_hit',.04],
+    ['atk_xingli_hit',.04],['atk_fengling_hit',.04],
+    ['fx_tank_s1_impact',.035],['fx_mage_s2_burst',.035],['fx_marksman_s1_hit',.035],
+    ['fx_assassin_s2_hit',.035],['fx_fighter_ult_tick',.035],['hit_magic',.03]
+  ]) {
+    let samples=0;
+    const render=random=>{
+      audio.jitterRandom=()=>{samples++;return random;};
+      return play(key);
+    };
+    const mid=render(.5);
+    assert.ok(mid.tones.length>0,key);
+    for(const [random,ratio] of [[0,1-spread],[1,1+spread]]) {
+      const variant=render(random);
+      assert.equal(variant.tones.length,mid.tones.length,key);
+      for(const [i,tone] of variant.tones.entries()) {
+        approx(tone[0],mid.tones[i][0]*ratio);
+        if(tone[5]!==null) approx(tone[5],mid.tones[i][5]*ratio);
+        assert.deepEqual(tone.slice(1,5),mid.tones[i].slice(1,5),key);
+      }
+      assert.equal(variant.noises.length,mid.noises.length,key);
+      for(const [i,noise] of variant.noises.entries()) approx(noise[2],mid.noises[i][2]*ratio);
+    }
+    assert.equal(samples,3,key);
+  }
+});
+
+test('kill rises from a short accent while tower collapses into a delayed rubble tail', () => {
+  const {play}=spied();
+  const kill=play('kill');
+  const melody=kill.tones.filter(tone=>tone[2]==='triangle');
+  assert.ok(melody.length>=3);
+  assert.ok(melody.every((tone,i)=>i===0?tone[4]>0:tone[0]>melody[i-1][0]&&tone[4]>melody[i-1][4]));
+  assert.equal(kill.noises[0][3],0);
+  assert.ok(kill.noises[0][0]<.06);
+
+  const tower=play('tower');
+  assert.ok(tower.tones.every(tone=>tone[5]<tone[0]));
+  assert.equal(tower.noises[0][3],0);
+  assert.ok(tower.noises.some(noise=>noise[3]>0&&noise[2]<tower.noises[0][2]&&noise[0]>tower.noises[0][0]));
 });
 
 function makeParam(value=0) {

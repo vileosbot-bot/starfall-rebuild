@@ -935,3 +935,16 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - **交付**。只改 `dist/audio.js`、`tests/audio-spatial.test.mjs`、`tests/audio-music.test.mjs`、`HANDOVER.md` 和本节。未改 `dist/app.js` 或 `dist/sim.js`，未修改 Git 状态、提交或推送。
 
 DONE · GAP-409、GAP-410、GAP-411 已实现并通过定点验证。
+
+## r131 音效变体与环境音（starfall-polish-r131-audio-variants-20261213）
+
+- 按简报以 r125 为基线，仅修改音频模块、相关测试和交接文档。
+- 接手时 `dist/audio.js` 与本地 r125 工作树同文件一致。已读 r125 的空间链、普攻时序及拨弦，r104 的区域声部生命周期，以及探索/战斗双图层与播报队列。现有 `app.js` 帧循环已调用 `syncAreaSounds(world)`，可传递玩家位置、暂停与终局状态。
+- 英雄普攻命中 ±4%，专用技能命中 ±3.5%，沿用通用命中 ±3%。每声一次随机采样，使起音、滑音终点与该声的噪声截止频率同步变化。保留星离指定拨弦索引的固定音高、敌队播报变体、冷却和既有 duck 归属。
+- 环境层用地图河道中心线及双方普通野怪营地计算距离和声像，通过现有区域声部和 SFX 总线淡入淡出。河道低通水声与野区带通底噪可在边界叠加。击杀声以短冲击引出上行提示，塔毁声由低频下坠、断裂和延迟碎石尾声组成，沿用各自旧事件键。
+- `audio-variant` 从实际播放路径采样普通攻击与技能命中的首尾音高、噪声频带和同声采样次数，并校验击杀、推塔提示层的时序。`audio-area` 用真实地图校验河道与野区增益和声像、与技能区域共存、暂停和停止清理。
+- 首轮 `npm run check` 与变体测试通过。环境音测试首轮唯一失败源自重叠点选择，`(-8,7)` 距最近普通营地约 14.33，超出该营地 12.8 听距。已改为河道及营地听距均覆盖的 `(-10,4)`，保留实现中的范围参数。
+- 本机未找到 `orig-ref/index.html`、`orig-ref/game-only.js` 或独立 GAP 台账。本轮以 r131 简报、现有 REPORT 条目与代码中的原版引用为依据。命中家族见 `orig-ref/index.html` 的 `fx_hit_*` @40986–41827，普攻时序见同文件 ET/RT/CT @114399，区域声部生命周期见同文件 `areaStart/areaEnd` @116500/@131000（r104）。简报和台账记录未提供环境音、普通击杀或塔毁提示的原版参数和段落。环境层按本地 `dist/sim.js` 的 `MAP.river`、`MAP.riverWidth` 和 `MAP.camps` 计算，音色、增益和时间采用本地 Web Audio 合成，没有引入素材。
+- `dist/app.js` 的 `frame` 已调用 `syncAreaSounds`，退场、后台、暂停或终局均可结束环境声。`updateHUD` 现有的 `kill`、`tower` 入口会播放新的合成层。即刻的击杀与塔毁调用未传队伍或事件位置，仍按全局提示播放。带队伍和位置的即时提示仍缺 `updateHUD` 参数接线。独立的队伍播报由 `playAnnounceBatch` 调度。既有战斗双图层仍可由 `setBattleMusicMix` 控制，当前 app 没有在帧循环中传入战斗权重。本轮未涉及这处接线。
+- 最终使用本地 Node v24.22.3，`npm run check` 通过。逐文件运行 `node --test`，`audio-variant` 12/12、`audio-area` 13/13、`audio-spatial` 21/21、`audio-music` 9/9、`audio-layers` 3/3、`audio-announce-tts` 17/17、`feedback-align` 8/8，共 83 项通过，失败和跳过均为 0。未做浏览器试听，未运行全量、visual 或 character 测试。
+- **DONE** · 普攻和技能命中变体、河道与野区环境层、击杀与塔毁提示层全部落盘。与本地 r125 工作树对比，仅 `dist/audio.js`、`tests/audio-area.test.mjs`、`tests/audio-variant.test.mjs`、`HANDOVER.md`、`REPORT.md` 有差异。未操作 Git。
