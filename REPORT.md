@@ -880,3 +880,33 @@ DONE
 - `node --test tests/minimap-markers.test.mjs` 14/14 通过。按简报未运行全量或 visual，未操作 Git。核对 `dist/app.js` 与 `dist/touch.js` 的 SHA-256 与接手时一致。
 
 DONE
+
+# 第 133 轮 · 小地图标记细节
+
+请求 `starfall-polish-r133-minimap-detail-20261213`，基线 `polish-r114-minimap-peek`。在 r114 已完成的窥视与指令实现上接续。
+
+### 第一步 · 基线、原版和输入
+
+- `dist/minimap.js` 与 r114 工作树同文件逐字节一致。已阅读 14/s 窥视、45 单位跳转、按住与回跟，以及 app 指针和逐帧接线。本轮沿用这些调用。
+- 原版文件为本地 `tracks/codex-astra/capture/orig-ref/index.html`，以下为从 0 开始的 UTF-8 字节偏移。小地图 `mG` 从 1732125 起。营地 `B`（1736291）画空心等待图标和进度弧，史诗营地显示向上取整的倒计时。塔和水晶 `G`（1737536）用方形和菱形、深色外边与白心，只接收活体。英雄 `I`（1735333）和 `q`（1738037）使用 7.4/6.2 半径、深色外沿与队色描边。合成 `mt`（1741037）先敌方后我方、自身最后。引导 `rt`（1740224）是 1.2 秒双波循环，通过 `setGuide`（1742820 附近）外部开关。事件标记 `ct`（1739350）有整段衰减，alert 总时长 2.4 秒。
+- 本地输入已核对。营地从 `World.camps` 公开快照取 `respawnIn`，首刷与再刷时长沿用 `MAP.camps`。塔可直接读取 `alive` 和模拟器在塔被摧毁后更新的 `protected`。
+
+### 第二步 · 绘制实现
+
+- `dist/minimap.js` 用暗色底环和营地色进度弧表示营地等待。史诗怪保留紫三角、金菱形及各自存活外环，等待时全程显示倒计时。普通营地最后 10 秒显示较小的秒数，减少开局标签拥挤。保留本地首刷与再刷各自的进度分母。
+- 可攻击塔画实心方形和白心，保护塔画队色方框和横杠，摧毁塔留淡方框和叉号。英雄用深色外沿，敌方、队友、自身半径分别为 5.4、6.2、7.4 个小地图参考像素，按此顺序叠放，保留敌方视野与隐身过滤。
+- 普通 ping 使用 2.4 秒线性整段衰减，应用到两圈、中心和连线。`persistent: true` 保留原版引导型标记的循环语义。塔三态、普通营地的 10 秒提示、敌方较小尺寸和普通 ping 整段衰减是本轮细化设计。绘制仅使用 Canvas 图元。
+
+### 第三步 · 定点覆盖
+
+- `tests/minimap-markers.test.mjs` 覆盖普通营地提示边界、史诗倒计时格式、普通 ping 的衰减和精确过期、持续引导兼容。
+- `tests/minimap-system.test.mjs` 通过 `drawMinimap` 捕获 Canvas 调用，覆盖底环、实际营地状态切换、实际外塔摧毁和内塔解锁、双方英雄叠放与视野过滤、ping 全部图元的透明度及 alert 绘制状态隔离。
+
+### 第四步 · 验证与接线余项
+
+- `npm run check` 通过。Node v24.22.1 用 `node --test --test-isolation=none` 分别运行 `tests/minimap-markers.test.mjs`（15/15）、`tests/minimap-system.test.mjs`（10/10）、`tests/minimap-peek.test.mjs`（9/9）和 `tests/controls-align.test.mjs`（7/7）。`tests/hud.test.mjs` 的营地快照与坐标换算定点用例通过（2/2）。
+- `dist/app.js`、`dist/hud.js` 和 `dist/minimap.js` 的坐标换算与窥视代码段和 r114 逐字节一致。对照 r114 的 `dist/`、`tests/`，差异仅有小地图模块及两个专项测试。
+- `dist/app.js:1345,1358` 已转发 `world.ping` / `world.alerts`，当前 `dist/` 内没有这两个字段的生产端。页面触发仍需由输入或事件层写入世界坐标与模拟时钟 `t0`，需长驻的教程引导可设置 `persistent: true`，并在目标撤销时清除。常规绘制与 HUD 一起约 10 Hz，原版 `mG.update` 在引导或事件活动时约 30 Hz。如需原版刷新率，接线层需单独调度小地图。r114 已记录的指针分派余项仍见上一节。
+- `tests/hud.test.mjs` 单文件 15/15 通过，含上述 2 个定点用例。五个单文件共 56/56。未运行全量、visual 或 character 套件。未提交、未推送。
+
+DONE
