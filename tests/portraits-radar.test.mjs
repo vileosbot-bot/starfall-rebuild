@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { HEROES } from '../dist/sim.js';
-import { PORTRAIT_CAST, RADAR_AXES, heroRadarValues, portraitSVG, portraitURL, observePortraitStatus, observeRadarMotion } from '../dist/portraits.js';
+import { PORTRAIT_CAST, RADAR_AXES, heroRadarValues, portraitSVG, portraitURL, observePortraitStatus, observeRadarMotion, observeRadarComparison } from '../dist/portraits.js';
 import { radarVertices, heroRadarSVG, observeHeroRadar } from '../dist/render.js';
 
 const scores = {
@@ -209,7 +211,127 @@ test('the presentation stylesheet is installed for the HUD and honors reduced mo
   assert.match(style.textContent, /#battle\.player-dead #player-portrait > img,[\s\S]*?#team-strip \.ts-mate\.down > img,[\s\S]*?\.is-dead \.score-avatar > img \{ filter: grayscale\(1\)/);
   assert.match(style.textContent, /\.portrait-respawn:not\(:empty\),\s*#team-strip \.ts-mate\.down > em \{\s*display: grid;\s*place-items: center/);
   assert.match(style.textContent, /\[data-radar-enter\] \{[^}]*animation: sf-radar-enter \.36s/);
+  assert.match(style.textContent, /#killfeed \.feed-face\.killer > img,\s*#kill-banner:not\(\[hidden\]\) #kb-killer > img \{\s*animation: sf-portrait-kill \.48s ease-out;\s*\}/);
+  assert.match(style.textContent, /#killfeed \.feed-assists::after \{[^}]*content: "\+" \/ "助攻"/);
+  assert.match(style.textContent, /polygon:last-of-type \{[^}]*stroke: #8ed6ff/);
+  assert.match(style.textContent, /\[data-radar-foe\] \{[^}]*stroke: #ff9e94;[^}]*stroke-dasharray:/);
   const reducedMotion = style.textContent.split('@media (prefers-reduced-motion: reduce)')[1];
   assert.match(reducedMotion, /\{ transition: none; \}/);
+  assert.match(reducedMotion, /#kb-killer > img \{ animation: none; \}/);
   assert.match(reducedMotion, /\[data-radar-enter\] \{ animation: none; \}/);
+});
+
+test('comparison uses the same five axes and persists through hero and skill refreshes', t => {
+  const calls = captureObserver(t);
+  const select = { value:'' };
+  let onChange;
+  select.addEventListener = (event, callback) => {
+    assert.equal(event,'change');
+    onChange = callback;
+  };
+  const controls = { querySelector: () => select };
+  const attributes = new Map();
+  const foe = {
+    setAttribute: (key, value) => attributes.set(key,value),
+    remove() { this.chart = null; },
+  };
+  function makeChart(id) {
+    const label = heroRadarSVG(HEROES.find(hero => hero.id === id)).match(/aria-label="([^"]+)"/)[1];
+    const chart = {
+      label,
+      getAttribute: () => chart.label,
+      setAttribute: (key, value) => { assert.equal(key,'aria-label'); chart.label = value; },
+      parentElement: {
+        classList: { add: value => assert.equal(value,'radar-comparison') },
+        append: node => assert.equal(node,controls),
+      },
+      querySelectorAll: selector => {
+        assert.equal(selector,'line');
+        return radarVertices([10,10,10,10,10]).map(({x,y}) => ({
+          getAttribute: key => (key === 'x2' ? x : y).toFixed(1),
+        }));
+      },
+      querySelector: selector => {
+        assert.equal(selector,'polygon:last-of-type');
+        return { before: node => { assert.equal(node,foe); foe.chart = chart; } };
+      },
+    };
+    return chart;
+  }
+  let chart = null;
+  const detail = { querySelector: selector => {
+    assert.equal(selector,'.ability > svg.radar[role="img"]');
+    return chart;
+  } };
+  const observer = observeRadarComparison({
+    getElementById: () => detail,
+    createElement: () => controls,
+    createElementNS: (ns, tag) => {
+      assert.deepEqual([ns,tag],['http://www.w3.org/2000/svg','polygon']);
+      return foe;
+    },
+  });
+  assert.deepEqual(calls,[[detail,{childList:true,subtree:true}]]);
+  assert.ok(controls.innerHTML.includes('我方') && controls.innerHTML.includes('敌方'));
+  for (const { id, name } of HEROES) assert.ok(controls.innerHTML.includes(`value="${id}">${name}</option>`));
+
+  chart = makeChart('tank');
+  observer.refresh();
+  const ownLabel = chart.label;
+  assert.equal(foe.chart,null);
+  select.value = 'mage';
+  onChange();
+  assert.equal(foe.chart,chart);
+  assert.equal(attributes.get('data-radar-foe'),'');
+  const vertices = attributes.get('points').split(' ');
+  const expected = radarVertices(scores.mage);
+  assert.equal(vertices.length,expected.length);
+  for (const [i, point] of vertices.entries()) {
+    const [x,y] = point.split(',').map(Number);
+    assert.ok(Math.hypot(x-expected[i].x,y-expected[i].y)<.13);
+  }
+  assert.ok(chart.label.startsWith(`我方 ${ownLabel}。敌方 王昭君`));
+  observer.refresh();
+  assert.equal(chart.label.match(/敌方/g).length,1);
+
+  for (const id of ['tank','mage']) {
+    chart = makeChart(id); // Skill refresh, then a hero switch to the same hero as the opponent.
+    observer.refresh();
+    assert.equal(foe.chart,chart);
+    assert.ok(chart.label.includes('敌方 王昭君'));
+    assert.deepEqual(attributes.get('points').split(' '),vertices);
+  }
+  select.value = '';
+  onChange();
+  assert.equal(foe.chart,null);
+  assert.equal(chart.label,makeChart('mage').label);
+});
+
+test('only hero-kill rows supply a killer portrait and assisted kills supply an assist group', () => {
+  const source = readFileSync(new URL('../dist/app.js',import.meta.url),'utf8');
+  const start = source.indexOf('function feedFace(');
+  const end = source.indexOf('function showKillBanner(',start);
+  const heroes = [
+    { id:1, heroId:'tank', team:'blue', name:'樊哙', isPlayer:true, type:'hero' },
+    { id:2, heroId:'mage', team:'red', name:'王昭君', type:'hero' },
+    { id:3, heroId:'fighter', team:'blue', name:'程咬金', type:'hero' },
+  ];
+  const build = runInNewContext(source.slice(start,end)+'\nbuildFeedRow', {
+    world: { player:heroes[0], getEntity:id => heroes.find(hero => hero.id === id) },
+    document: { createElement: () => ({}) },
+    portrait: id => `<img alt="${id}">`,
+    iconSVG: () => '',
+    escape: value => value,
+    feedObjectiveModel: () => null,
+  });
+  const kill = { type:'kill', team:'blue', text:'击败', killerId:1, victimId:2 };
+  const solo = build(kill).innerHTML;
+  assert.match(solo, /feed-face me killer"[^>]*><img alt="tank">/);
+  assert.match(solo, /feed-face enemy victim dead"[^>]*><img alt="mage">/);
+  assert.doesNotMatch(solo, /feed-assists/);
+  const assisted = build({ ...kill, assists:[1,2,3] }).innerHTML;
+  assert.match(assisted, /feed-assists"><span class="feed-face ally assist"[^>]*><img alt="fighter">/);
+  assert.equal(assisted.match(/ assist"/g).length,1);
+  const objective = build({ ...kill, type:'tower' });
+  assert.equal(objective.innerHTML,undefined);
 });

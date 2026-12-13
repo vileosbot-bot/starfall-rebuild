@@ -966,3 +966,20 @@ DONE
 - 本轮工作落在 `dist/cloth3d.js`、`dist/portraits.js`、`tests/character-cloth-verlet.test.mjs`、`tests/portraits-radar.test.mjs`、`HANDOVER.md`、`REPORT.md`。沿用半成品及 r134 约束。未操作 Git，未运行全量、visual 或 character 全套。浏览器实绘未验收。
 
 DONE · r142 布料移速响应、阵亡头像与复活倒计时、选人雷达入场已落盘，定点验证全部通过。
+
+## r156 布料与头像第三批
+
+- 请求 `starfall-polish-r156-cloth-portraits3-20261213`，基线 `polish-r142-cloth-portraits2`。已读取交接。接手时两个运行时文件与本地 r142 对应文件逐字一致。
+- 本地原版 `../../goals/1-1/tracks/visual-refine-01/orig-ref/index.html` 仅供只读对照。下文偏移以零基 Unicode 字符计。布料见 `bU.simulate` @1107614、倒地骨架段 @1119750、`skeleton.solve/simulate` 连续调用 @1324248。击杀流 `handleEvent(heroKill)` @1691824 由 `assistIds` 生成头像组及加号，`Na/Dl` @1578959 区分阵营头像框，`.sf-hud__face` @1645193 定义阵营和阵亡样式。雷达 `AH` @1513360 只显示当前英雄并使用其调色板，敌我叠图为本轮扩展。
+- 受击和倒地沿现有 posed 挂点进入主链求解。快速倾转时减弱对旋转分量的跟随，平移分量沿用既有比例，风、碰撞和约束仍由 Verlet 求解。现有布料定点首跑 12/12。
+- 击杀者在击杀流及横幅亮起一次，击杀流助攻组后显示加号。选人页在五轴雷达旁提供敌方英雄选择，己方蓝实线、敌方红虚线，叠图共用既有五轴，默认单图，朗读标签包括两组分数。
+- 验证加入五英雄实战用骨架混合与固定跟随量对照、约束逐帧检查、雷达对照切换及击杀流真实模板。新增倒地测试的初始 0.002 收敛阈值低于实测，按画面生命周期改用距峰值至少衰减 85% 且残差小于 .015 的双限制，实测五英雄残差均小于 .010。
+
+### r156 验收
+
+- Node 24.22.1 上 `npm run check` 通过。逐文件执行 `node tests/character-cloth-verlet.test.mjs` 13/13、`node tests/portraits-radar.test.mjs` 10/10、`node tests/scoreboard-death-feed.test.mjs` 14/14，共 37 项通过，零失败、零跳过。
+- 与固定跟随量对照，实战骨架路径的主链布端额外偏移峰值为受击 .018–.111、倒地 .079–.594 模型单位，连续帧检查通过链长、关节锥角、身体间隙及蒙皮矩阵约束。保留同帧传送重置断言并加入快速倾转和后续帧。新响应覆盖使用 Verlet 主链的高、中画质。
+- 击杀闪光为 480 ms，遵从减少动态效果设置。助攻加号沿用原版标记的含义，使用现有助攻头像组。雷达敌方对照由用户在选人页选择，保留选中对象跨技能和英雄刷新，支持镜像对照和恢复单图。原版代码和美术均未复制进仓库。
+- 仅修改 `dist/cloth3d.js`、`dist/portraits.js`、`tests/character-cloth-verlet.test.mjs`、`tests/portraits-radar.test.mjs`、`HANDOVER.md`、`REPORT.md`。按简报只用本地 shell，未操作 Git，未跑全量、visual 或 character 全套。界面验证为 DOM 替身、模板和样式断言，浏览器实绘未验收。
+
+DONE

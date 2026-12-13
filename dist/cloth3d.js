@@ -64,7 +64,22 @@ export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres 
 // centers. Output matrices map bind-space vertices directly to that space.
 export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, spheres, chainIndex = 0) {
   const rest = state.rest ??= rig.points.map(() => [0,0,0]);
-  const lastX = rest[0][0], lastZ = rest[0][2];
+  const scale = Math.hypot(frame[0],frame[1],frame[2]);
+  const carry = rig.carry ?? .65;
+  let turnCarry = carry;
+  if (rig.travelSway && scale > 0 && dt > 0) {
+    // Let the free points lag behind quick changes in the mount's tilt,
+    // such as a hit recoil or a fall. Measure the posed up axis so yaw on
+    // level ground does not add sway.
+    const x = frame[4]/scale, y = frame[5]/scale, z = frame[6]/scale;
+    const up = state.up ??= [x,y,z];
+    const tiltSpeed = Math.hypot(x-up[0],y-up[1],z-up[2])/dt;
+    turnCarry *= 1-.4*clamp((tiltSpeed-.8)/3,0,1);
+    up[0] = x; up[1] = y; up[2] = z;
+  }
+  const [rootX,rootY,rootZ] = rig.points[0];
+  const mountTravel = rest[0].map((previous,k) =>
+    frame[k]*rootX + frame[4+k]*rootY + frame[8+k]*rootZ + frame[12+k] - previous);
   for (let i=0; i<rest.length; i++) {
     const [x,y,z] = rig.points[i];
     for (let k=0; k<3; k++) {
@@ -72,14 +87,14 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
       // Carry a fraction of mount motion in both samples, preserving velocity.
       // A fast flip should carry the feather socket and leave its tip trailing.
       if (i && state.p) {
-        const carry = (posed-rest[i][k]) * (rig.carry ?? .65);
-        state.p[i][k] += carry;
-        state.prev[i][k] += carry;
+        const travel = mountTravel[k];
+        const shift = travel*carry + (posed-rest[i][k]-travel)*turnCarry;
+        state.p[i][k] += shift;
+        state.prev[i][k] += shift;
       }
       rest[i][k] = posed;
     }
   }
-  const scale = Math.hypot(frame[0],frame[1],frame[2]);
   if (!state.p || norm(sub(rest[0],state.p[0])) > 2*scale || dt > .15) {
     state.p = rest.map(p => [...p]);
     state.prev = rest.map(p => [...p]);
@@ -104,7 +119,7 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
   if (rig.travelSway && dt > 0) {
     // Use the posed mount's horizontal displacement, since move is a gait
     // blend. Gate on locomotion so an idle pose or a hit does not create drag.
-    const dx = rest[0][0] - lastX, dz = rest[0][2] - lastZ;
+    const dx = mountTravel[0], dz = mountTravel[2];
     const speed = state.h ? Math.hypot(dx,dz)/dt : 0;
     const weight = speed > 0 ? Math.min(1,12/speed)*clamp(move,0,1)/dt : 0;
     const blend = 1-Math.exp(-dt*10);

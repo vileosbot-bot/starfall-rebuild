@@ -423,6 +423,52 @@ const portraitPresentation = `
 #battle .portrait-respawn { font-size: clamp(16px, 3.4vmin, 22px); font-weight: 800; }
 #team-strip .ts-mate > em { display: none; }
 
+#killfeed .feed-face.killer > img,
+#kill-banner:not([hidden]) #kb-killer > img {
+  animation: sf-portrait-kill .48s ease-out;
+}
+@keyframes sf-portrait-kill {
+  0% { filter: brightness(1.65) sepia(.55); }
+  100% { filter: none; }
+}
+#killfeed .feed-assists::after {
+  content: "+";
+  content: "+" / "助攻";
+  margin-left: .28em;
+  color: #ffe7a0;
+  font-weight: 800;
+}
+
+#hero-detail .ability.radar-comparison { flex-wrap: wrap; }
+#hero-detail .radar-compare {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .85em;
+  flex: 0 0 100%;
+  font-size: 12px;
+}
+.radar-compare > span { color: #8ed6ff; }
+.radar-compare > label { color: #ff9e94; }
+.radar-compare select {
+  max-width: 100%;
+  font: inherit;
+  color: #f0f3ff;
+  background: #14223a;
+  border: 1px solid #7c5b66;
+  border-radius: 4px;
+}
+#hero-detail .radar-comparison > svg.radar > polygon:last-of-type {
+  fill: #55b9ff38;
+  stroke: #8ed6ff;
+}
+#hero-detail .radar > [data-radar-foe] {
+  fill: #ff776828;
+  stroke: #ff9e94;
+  stroke-width: 3;
+  stroke-dasharray: 3 2;
+  stroke-linejoin: round;
+}
 #hero-detail .radar > [data-radar-enter] {
   transform-box: view-box;
   transform-origin: 50% 52.38%;
@@ -435,6 +481,8 @@ const portraitPresentation = `
 @media (prefers-reduced-motion: reduce) {
   #battle .hc-portrait, #team-strip .ts-mate,
   #player-portrait > img, #team-strip .ts-mate > img { transition: none; }
+  #killfeed .feed-face.killer > img,
+  #kill-banner:not([hidden]) #kb-killer > img { animation: none; }
   #hero-detail .radar > [data-radar-enter] { animation: none; }
 }
 `;
@@ -484,10 +532,61 @@ export function observeRadarMotion(root) {
   return observer;
 }
 
+export function observeRadarComparison(root) {
+  const detail = root.getElementById('hero-detail');
+  if (!detail) return;
+  const controls = root.createElement('div');
+  controls.className = 'radar-compare';
+  const options = Object.entries(CAST).map(([id, hero]) => `<option value="${id}">${hero.name}</option>`).join('');
+  controls.innerHTML = `<span>我方</span><label>敌方 <select><option value="">仅显示我方</option>${options}</select></label>`;
+  const select = controls.querySelector('select');
+  const foe = root.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  foe.setAttribute('data-radar-foe', '');
+  let activeChart, activeOpponent, ownLabel;
+
+  function refresh() {
+    const chart = detail.querySelector('.ability > svg.radar[role="img"]');
+    if (!chart || (chart === activeChart && select.value === activeOpponent)) return;
+    if (chart !== activeChart) {
+      ownLabel = chart.getAttribute('aria-label');
+      const ability = chart.parentElement;
+      ability.classList.add('radar-comparison');
+      ability.append(controls);
+    }
+    activeChart = chart;
+    activeOpponent = select.value;
+    const scores = abilityScores[activeOpponent];
+    if (!scores) {
+      foe.remove();
+      chart.setAttribute('aria-label', ownLabel);
+      return;
+    }
+
+    // Use the existing axis endpoints so the comparison shares the chart's
+    // center, scale and orientation. Insert before the animated own polygon.
+    const points = Array.from(chart.querySelectorAll('line'), (line, i) => {
+      const x = Number(line.getAttribute('x2')), y = Number(line.getAttribute('y2'));
+      const ratio = scores[i] / RADAR_AXES[i].max;
+      return `${(60+(x-60)*ratio).toFixed(1)},${(60+(y-60)*ratio).toFixed(1)}`;
+    });
+    foe.setAttribute('points', points.join(' '));
+    chart.querySelector('polygon:last-of-type').before(foe);
+    const description = RADAR_AXES.map(({label,max}, i) => `${label} ${scores[i]}/${max}`).join('，');
+    chart.setAttribute('aria-label', `我方 ${ownLabel}。敌方 ${CAST[activeOpponent].name} ${description}`);
+  }
+
+  select.addEventListener('change', refresh);
+  const observer = new MutationObserver(refresh);
+  observer.observe(detail, { childList: true, subtree: true });
+  refresh();
+  return observer;
+}
+
 if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
   const style = document.createElement('style');
   style.textContent = portraitPresentation;
   document.head.append(style);
   observePortraitStatus(document);
   observeRadarMotion(document);
+  observeRadarComparison(document);
 }

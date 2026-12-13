@@ -248,8 +248,51 @@ test('the extra travel response settles after stopping and resets on a same-fram
     frame[14] = 12+6*i*dt;
     solveCloth(moving,rig,frame,dt,4+i*dt,0,1,0,[]);
   }
+  M.rotX(.8,frame);
   frame[12] = 25;
   const fresh = {};
-  for (const state of [moving,fresh]) solveCloth(state,rig,frame,dt,5.5+dt,0,1,0,[]);
-  assert.deepEqual(moving.p,fresh.p);
+  for (let i=1; i<=2; i++) {
+    for (const state of [moving,fresh]) solveCloth(state,rig,frame,dt,5.5+i*dt,0,1,0,[]);
+    assert.deepEqual(moving.p,fresh.p);
+  }
+});
+
+test('rapid skeletal recoil and collapse increase main-cloth lag and settle afterward', t => {
+  for (const [id, build] of Object.entries(HERO_BUILDERS)) {
+    const model = build(), rig = CAPES[id], scale = model.worldScale;
+    const fixedCarryRig = { ...rig, travelSway: false };
+    const r = Object.create(Renderer3D.prototype);
+    model.meshes = model.groups;
+    model.extraMeshes = model.extras;
+    r._jointMats = Object.fromEntries(model.joints.map(j => [j,M.ident()]));
+    for (const key of ['_rotBuf','_localBuf','_offBuf','_heroRootBuf']) r[key] = M.ident();
+    r._draw = () => {};
+    const root = M.scale(scale);
+    const peaks = {};
+    for (const action of ['hit','dead']) {
+      const cloth = {}, fixedCarry = {};
+      const blendState = { blendT:1, blendDur:.12 };
+      let peak = 0, tail = 0;
+      for (let i=-60; i<=165; i++) {
+        const age = i*dt, time = 2+age;
+        const hitAmp = action === 'hit' ? computeHitPoseAmp(age) : 0;
+        const dead = action === 'dead' && i>=0 ? age+dt : 0;
+        blendState.blendT = Math.min(1,blendState.blendT + dt/blendState.blendDur);
+        r._drawHero16(model,root,{ cloth, blendState, clothDt:dt, t:time, move:0, atk:-1, hitAmp, dead });
+        const { hips, torso } = r._jointMats;
+        const anchor = id === 'tank' ? hips : torso;
+        const spheres = clothSpheres(rig,r._jointMats,scale);
+        solveCloth(fixedCarry,fixedCarryRig,anchor,dt,time,0,0,1,spheres);
+        verify(cloth[0],rig,spheres,`${id}/${action}/${i}`);
+        const extra = distance(cloth[0].p.at(-1),fixedCarry.p.at(-1))/scale;
+        if (i<0) assert.ok(extra<1e-6, id+' idle');
+        else peak = Math.max(peak,extra);
+        if (i>=150) tail = Math.max(tail,extra);
+      }
+      peaks[action] = { peak, tail };
+      assert.ok(peak>.008, `${id} ${action} lag ${peak}`);
+      assert.ok(tail<.015 && tail<peak*.15, `${id} ${action} recovery ${tail}`);
+    }
+    t.diagnostic(id+' '+JSON.stringify(peaks));
+  }
 });
