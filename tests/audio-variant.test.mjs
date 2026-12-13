@@ -181,7 +181,7 @@ test('queued kill and tower cues layer longer signatures over their short event 
 });
 
 function makeParam(value=0) {
-  return {value,targets:[],setTargetAtTime(value,now,timeConstant){
+  return {value,targets:[],cancelScheduledValues(){},setTargetAtTime(value,now,timeConstant){
     this.value=value;
     this.targets.push([value,now,timeConstant]);
   }};
@@ -266,7 +266,10 @@ test('unlock wires buses through pre gain, compressor, post gain, trim, shaper a
   await withFakeAudioContext(FakeCtx,audio=>{
     assert.equal(audio.master.gain.value,.8);
     assert.equal(audio.sfxGain.connections[0],audio.master);
-    assert.deepEqual(audio.routineGain.connections,[audio.sfxGain]);
+    assert.deepEqual(audio.routineGain.connections,[audio.combatCompressor]);
+    assert.deepEqual(audio.combatCompressor.connections,[audio.sfxGain]);
+    const {threshold,knee,ratio,attack,release}=audio.combatCompressor;
+    assert.deepEqual([threshold.value,knee.value,ratio.value,attack.value,release.value],[-18,6,8,.003,.16]);
     assert.equal(audio.routineGain.gain.value,1);
     assert.equal(audio.musicGain.connections[0],audio.master);
     const limiter=audio.master.connections[0];
@@ -312,5 +315,27 @@ test('unlock bypasses the shaper when createWaveShaper is unavailable', async ()
     assert.equal(audio.waveshaper,null);
     assert.equal(audio.trimGain.connections[0],audio.outputGain);
     assert.equal(audio.outputGain.connections[0],audio.ctx.destination);
+  });
+});
+
+test('the combat compressor receives the mixed ordinary battle cues and leaves foreground cues direct', async () => {
+  await withFakeAudioContext(FakeCtx,audio=>{
+    const inputs=[];
+    audio._tone=(...args)=>inputs.push(args[7]);
+    audio._noise=(...args)=>inputs.push(args[6]);
+    const sources=key=>{
+      const start=inputs.length;
+      audio.play(key);
+      const added=inputs.slice(start);
+      assert.ok(added.length>0,key);
+      return new Set(added);
+    };
+    assert.deepEqual(sources('attack'),new Set([audio.routineGain]));
+    assert.deepEqual(sources('cast_mage_s2'),new Set([audio.combatCompressor]));
+    assert.deepEqual(sources('fx_mage_s2_burst'),new Set([audio.combatCompressor]));
+    assert.deepEqual(sources('hit_crit'),new Set([audio.combatCompressor]));
+    assert.deepEqual(sources('fx_tank_ult_land'),new Set([null]));
+    assert.deepEqual(sources('ann_first_blood'),new Set([null]));
+    assert.deepEqual(sources('ui'),new Set([null]));
   });
 });

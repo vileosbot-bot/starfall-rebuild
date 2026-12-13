@@ -32,7 +32,17 @@ function startSettings(localStorage) {
     'openSettings(); audio;'
   ].join('\n'),{
     $,localStorage,GameAudio,screen:'home',world:null,renderer:null,
-    showModal(){},closeModal(){},clickSound(){},syncObjectiveHints(){},
+    showModal(type,html){
+      for(const [,id,attrs] of html.matchAll(/<input id="(setting-[^"]+)"([^>]*)>/g)) {
+        const control=$('#'+id);
+        control.value=attrs.match(/ value="([^"]*)"/)?.[1];
+        control.checked=/ checked(?:\s|$)/.test(attrs);
+      }
+      for(const [,id,label] of html.matchAll(/<span class="setting-val" id="([^"]+)">([^<]+)<\/span>/g)) {
+        $('#'+id).textContent=label;
+      }
+    },
+    closeModal(){},clickSound(){},syncObjectiveHints(){},
     autoBuyNote:()=>({text:'',warn:false})
   });
   const change=(id,type,props)=>{
@@ -40,7 +50,7 @@ function startSettings(localStorage) {
     Object.assign(control,props);
     control.handlers.get(type)({target:control});
   };
-  return {audio,change,reset:()=>$('#settings-reset').handlers.get('click')()};
+  return {audio,change,$,reset:()=>$('#settings-reset').handlers.get('click')()};
 }
 
 function memoryStorage(initial=null) {
@@ -92,4 +102,54 @@ test('legacy master volume migrates on save and malformed values use safe defaul
   assert.equal(saved.musicVolume,.25);
   assert.deepEqual(audioSettings(startSettings(legacy).audio),[0,1,.25,false,true]);
   assert.deepEqual(audioSettings(startSettings(memoryStorage('{broken')).audio),[.8,.9,.5,false,true]);
+});
+
+test('muted slider edits synchronize labels and gains, and reset restores the saved controls',()=>{
+  const storage=memoryStorage();
+  const {audio,change,$,reset}=startSettings(storage);
+  const gain=()=>({
+    value:1,
+    setTargetAtTime(value){this.value=value;}
+  });
+  audio.ctx={state:'running',currentTime:1};
+  audio.outputGain={gain:gain()};
+  audio.sfxGain={gain:gain()};
+  audio.musicGain={gain:gain()};
+  let previews=0;
+  audio._tone=()=>previews++;
+  audio._noise=()=>{};
+
+  change('muted','change',{checked:true});
+  change('volume','input',{value:'65'});
+  change('sfx-volume','input',{value:'45'});
+  change('music-volume','input',{value:'30'});
+  change('sfx-volume','change',{});
+  assert.equal(previews,0);
+  assert.equal(audio.outputGain.gain.value,0);
+  assert.equal(audio.sfxGain.gain.value,.45);
+  assert.equal(audio.musicGain.gain.value,.30);
+  assert.equal(audio.voice.volume,0);
+
+  const ui=select=>[
+    ...['volume','sfx-volume','music-volume'].map(id=>[
+      select('#setting-'+id).value, select('#setting-'+id+'-val').textContent
+    ]),
+    select('#setting-muted').checked,select('#setting-music').checked
+  ];
+  assert.deepEqual(ui($),[['65','65'],['45','45'],['30','30'],true,true]);
+  assert.deepEqual(ui(startSettings(storage).$),ui($));
+
+  change('muted','change',{checked:false});
+  assert.equal(audio.outputGain.gain.value,.65);
+  assert.equal(audio.voice.volume,.65*.45);
+  change('sfx-volume','change',{});
+  assert.ok(previews>0);
+  change('music','change',{checked:false});
+  change('music-volume','input',{value:'70'});
+  assert.equal(audio.musicGain.gain.value,0);
+  assert.equal(audio.musicVolume,.7);
+  reset();
+  assert.deepEqual(ui($),[['80','80'],['90','90'],['50','50'],false,true]);
+  assert.deepEqual(ui(startSettings(storage).$),ui($));
+  assert.equal(audio.musicGain.gain.value,.5);
 });

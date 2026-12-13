@@ -239,6 +239,8 @@ const BASIC_PHASE_DELAY_SEC = .035;
 const BASIC_IMPACT_GAP_SEC = .015;
 const COMBAT_WINDOW_SEC = .12;
 const COMBAT_BURST_GAINS = [1,.65,.38];
+const SKILL_MERGE_WINDOW_SEC = .12;
+const SKILL_MERGE_RADIUS = 5;
 const FOREGROUND_CUES = new Set([
   'heartbeat','execute','level_up','kill','death','tower','victory','defeat',
   'epic_roar','epic_fall','core_destroyed','fx_tank_ult_land','fx_assassin_ult_strike'
@@ -260,9 +262,13 @@ function combatGroup(key) {
   return null;
 }
 
-// A cast's range is gameplay reach.
+// Audible ranges in world units, independent of gameplay reach.
 export function soundRange(key) {
   if(key?.startsWith('atk_')) return key.endsWith('_charge') ? 12 : key.endsWith('_hit') ? 16 : 18;
+  if(key==='cast'||key?.startsWith('cast_')) {
+    return key.endsWith('_ult')||key.endsWith('_2')?24:20;
+  }
+  if(SKILL_IMPACTS.has(key)) return key.includes('_ult')?28:22;
   if(key?.includes('_ult')) return 24;
   return DEFAULT_SOUND_RANGE;
 }
@@ -396,9 +402,12 @@ export class GameAudio {
     this.master=null;
     this.sfxGain=null;
     this.routineGain=null;
+    this.combatCompressor=null;
+    this.recentSkills=new Map();
     this.combatBursts=new Map();
     this.executeTargets=new Set();
     this.musicGain=null;
+    this.musicMix=null;
     this.explorationGain=null;
     this.battleLayerGain=null;
     this.explorationLevel=1;
@@ -455,18 +464,27 @@ export class GameAudio {
         this.sfxGain=this.ctx.createGain();
         this.sfxGain.gain.value=this.sfxVolume;
         this.musicGain=this.ctx.createGain();
-        this.musicGain.gain.value=this.musicVolume;
+        this.musicGain.gain.value=this.musicEnabled?this.musicVolume:0;
         this.sfxGain.connect(this.master);
+        this.combatCompressor=this.ctx.createDynamicsCompressor();
+        this.combatCompressor.threshold.value=-18;
+        this.combatCompressor.knee.value=6;
+        this.combatCompressor.ratio.value=8;
+        this.combatCompressor.attack.value=.003;
+        this.combatCompressor.release.value=.16;
+        this.combatCompressor.connect(this.sfxGain);
         this.routineGain=this.ctx.createGain();
-        this.routineGain.connect(this.sfxGain);
+        this.routineGain.connect(this.combatCompressor);
         this.musicGain.connect(this.master);
-        // Both layers pass through the same volume and duck envelope, including the delay send.
+        // Announcement ducking has its own envelope. The slider controls dry and delayed output.
+        this.musicMix=this.ctx.createGain();
+        this.musicMix.connect(this.musicGain);
         this.explorationGain=this.ctx.createGain();
         this.explorationGain.gain.value=this.explorationLevel;
-        this.explorationGain.connect(this.musicGain);
+        this.explorationGain.connect(this.musicMix);
         this.battleLayerGain=this.ctx.createGain();
         this.battleLayerGain.gain.value=this.battleLayerLevel;
-        this.battleLayerGain.connect(this.musicGain);
+        this.battleLayerGain.connect(this.musicMix);
         if(typeof this.ctx.createDelay==='function') {
           const cfg=TRACK_CONFIG[this.track]||TRACK_CONFIG.menu;
           this.musicDelay=this.ctx.createDelay(1.5);
@@ -478,12 +496,12 @@ export class GameAudio {
           this.musicDelayFb.gain.value=.3;
           this.musicDelayWet=this.ctx.createGain();
           this.musicDelayWet.gain.value=.22;
-          this.musicGain.connect(this.musicDelay);
+          this.musicMix.connect(this.musicDelay);
           this.musicDelay.connect(this.musicDelayLp);
           this.musicDelayLp.connect(this.musicDelayFb);
           this.musicDelayFb.connect(this.musicDelay);
           this.musicDelayLp.connect(this.musicDelayWet);
-          this.musicDelayWet.connect(this.master);
+          this.musicDelayWet.connect(this.musicGain);
         }
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
@@ -527,7 +545,7 @@ export class GameAudio {
     if(music!==undefined) {
       const prev=this.musicVolume;
       this.musicVolume=clampVolume(music,this.musicVolume);
-      if(this.musicVolume<=0) this._fadeOutMusic(.08);
+      if(prev>0&&this.musicVolume<=0) this._fadeOutMusic(.08);
       if(prev<=0&&this.musicVolume>0&&this.musicEnabled) {
         const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
         this.musicStep-=this.musicStep%spb;
@@ -545,16 +563,17 @@ export class GameAudio {
     const now=this.ctx.currentTime;
     if(this.outputGain) this.outputGain.gain.setTargetAtTime(this.muted?0:Math.max(0,Math.min(1,this.masterVolume)),now,.03);
     if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.03);
-    if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicVolume,now,.03);
+    if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicEnabled?this.musicVolume:0,now,.03);
   }
   setMusic(value) {
     const next=!!value;
-    const prev=this.musicEnabled;
+    if(next===this.musicEnabled) return;
     this.musicEnabled=next;
+    this._gain();
     if(!next) {
       this._fadeOutMusic(.12);
       this.nextMusic=0;
-    } else if(!prev) {
+    } else {
       const spb=(TRACK_CONFIG[this.track]||TRACK_CONFIG.menu).stepsPerBar;
       this.musicStep-=this.musicStep%spb;
       this.nextMusic=0;
@@ -604,17 +623,15 @@ export class GameAudio {
       }
     }
   }
-  /** Temporarily duck musicGain during major announcements/events (ref: Ny.duck @92606). */
+  /** Temporarily duck the music mix during major announcements/events (ref: orig-ref/index.html Ny.duck @97597). */
   duck(ratio=.65,hold=.22) {
     if(!this.ctx||this.ctx.state!=='running'||!this.musicEnabled||this.muted||this.musicVolume<=0) return;
-    const param=this.musicGain?.gain;
-    if(!param||typeof param.setTargetAtTime!=='function') return;
+    const param=this.musicMix?.gain;
+    if(!param) return;
     const now=this.ctx.currentTime;
-    const base=this.musicVolume;
-    const target=Math.max(0,Math.min(base,base*ratio));
-    param.cancelScheduledValues?.(now);
-    param.setTargetAtTime(target,now,.04);
-    param.setTargetAtTime(base,now+hold,.12);
+    param.cancelScheduledValues(now);
+    param.setTargetAtTime(clampVolume(ratio,.65),now,.04);
+    param.setTargetAtTime(1,now+hold,.12);
   }
   _fadeOutMusic(duration=.3) {
     if(!this.ctx||!this.musicActive.size) return;
@@ -631,7 +648,7 @@ export class GameAudio {
   }
   _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx',input=null) {
     if(!this.ctx||this.ctx.state!=='running') return;
-    const busGain=bus==='music'?this.musicGain:this.sfxGain;
+    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
     const target=input||busGain||this.master;
     if(!target) return;
     const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
@@ -658,7 +675,7 @@ export class GameAudio {
   }
   _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null) {
     if(!this.ctx||!this.noiseBuffer||this.ctx.state!=='running') return;
-    const busGain=bus==='music'?this.musicGain:this.sfxGain;
+    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
     const target=input||busGain||this.master;
     if(!target) return;
     const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
@@ -713,11 +730,12 @@ export class GameAudio {
     spatial.gain.value=mix.gain;
     let panner;
     try { panner=ctx.createStereoPanner?.(); } catch { /* Stereo panning is optional. */ }
+    const target=key.startsWith('area_')?this.combatCompressor||this.sfxGain:this.sfxGain;
     if(panner) {
       panner.pan.value=mix.pan;
-      spatial.connect(panner); panner.connect(this.sfxGain);
+      spatial.connect(panner); panner.connect(target);
       nodes.push(panner);
-    } else spatial.connect(this.sfxGain);
+    } else spatial.connect(target);
     const disconnect=()=>{
       for(const node of nodes) node.disconnect();
       if(this.areaVoices.get(id)===voice) this.areaVoices.delete(id);
@@ -955,6 +973,7 @@ export class GameAudio {
   }
   _resetCombatMix() {
     this.combatBursts.clear();
+    this.recentSkills.clear();
     const now=this.ctx?.currentTime;
     this.routineGain?.gain.cancelScheduledValues(now);
     this.routineGain?.gain.setValueAtTime(1,now);
@@ -972,19 +991,33 @@ export class GameAudio {
     }
     const now=this.ctx.currentTime;
     const strummed=(key==='attack'||key==='atk_xingli_fire') && strumIndex!==null;
-    const cooldown=floor||strummed?0:EFFECT_COOLDOWNS.get(key)??.08;
+    const family=combatGroup(key);
+    const onset=now+delaySec;
+    // Use audible onset and world-space proximity for overlapping skill cues.
+    const positionedSkill=spatial&&(family==='cast'||SKILL_IMPACTS.has(key));
+    const cooldown=floor||strummed||positionedSkill?0:EFFECT_COOLDOWNS.get(key)??.08;
     if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) return;
+    let recent;
+    if(positionedSkill) {
+      recent=(this.recentSkills.get(key)??[]).filter(cue=>now<cue.onset+SKILL_MERGE_WINDOW_SEC);
+      if(recent.some(cue=>onset<cue.onset+SKILL_MERGE_WINDOW_SEC
+        &&cue.onset<onset+SKILL_MERGE_WINDOW_SEC
+        &&Math.hypot(position.x-cue.x,position.y-cue.y)<=SKILL_MERGE_RADIUS)) return;
+    }
     const foreground=FOREGROUND_CUES.has(key)||(typeof key==='string'&&key.startsWith('ann_'));
-    const group=foreground?null:(strummed?'release':combatGroup(key));
+    const group=foreground?null:(strummed?'release':family);
     if(group) {
       gain*=this._combatBurstGain(group,now);
       if(!gain) return;
     }
     if(cooldown) this.last.set(key,now);
+    if(recent) {
+      recent.push({x:position.x,y:position.y,onset});
+      this.recentSkills.set(key,recent);
+    }
     // Lower routine attacks already under way as well as new ones.
     if(foreground&&this.routineGain) {
       const param=this.routineGain.gain;
-      const onset=now+delaySec;
       param.cancelScheduledValues(onset);
       param.setTargetAtTime(.42,onset,.012);
       param.setTargetAtTime(1,onset+.34,.10);
@@ -993,8 +1026,10 @@ export class GameAudio {
     if(key==='kill'||key==='tower'||key==='fx_tank_ult_land') this.duck(.65,.24);
     const variant=isEnemyVariant(key,team);
     const pitch=strummed?1:resolvePitch(key,team,this.jitterRandom());
-    const routine=group&&group!=='cast'&&group!=='impact'?this.routineGain:null;
-    const input=spatial?spatialInput(this.ctx,routine||this.sfxGain||this.master,spatial):routine;
+    const combatInput=group
+      ? (group==='cast'||group==='impact'?this.combatCompressor:this.routineGain)
+      : null;
+    const input=spatial?spatialInput(this.ctx,combatInput||this.sfxGain||this.master,spatial):combatInput;
     // Vary the filtered transient along with the oscillator on impact cues.
     const impactPitch=jitterFor(key)>=.03?pitch:1;
     const noise=(duration,level,cutoff,delay=0,type='lowpass')=>

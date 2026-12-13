@@ -290,7 +290,7 @@ test('musicEnabled defaults to true, setMusic toggles scheduling, and musicVolum
   assert.ok(tones.length > countAtZero, 'restoring musicVolume resumes scheduling');
 });
 
-test('major SFX duck musicGain and recover; spatial delay and track crossfade wire cleanly', async () => {
+test('major SFX duck the music mix and recover; spatial delay and track crossfade wire cleanly', async () => {
   const { FakeAudioContext, created } = createFakeAudioEnv();
   const prevAC = globalThis.AudioContext;
   globalThis.AudioContext = FakeAudioContext;
@@ -299,27 +299,28 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
     audio.setVolumes({ master: .8, sfx: .9, music: .6 });
     assert.equal(await audio.unlock(), true);
 
-    // Spatial feedback delay chain wired off musicGain while preserving musicGain -> master at [0]
-    assert.equal(audio.musicGain.connections[0], audio.master, 'dry music routes directly to master');
+    // Dry and wet signals both pass through the music slider gain.
+    assert.equal(audio.musicMix.connections[0], audio.musicGain);
+    assert.equal(audio.musicGain.connections[0], audio.master);
     assert.equal(created.delays.length, 1, 'creates feedback delay node');
     assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 66) * .75) < 1e-6, 'menu delayTime = dotted eighth at 66 BPM');
     assert.equal(audio.musicDelayLp.type, 'lowpass');
     assert.equal(audio.musicDelayLp.frequency.value, 2600);
-    assert.ok(audio.musicGain.connections.includes(audio.musicDelay), 'musicGain feeds spatial delay');
-    assert.ok(audio.musicDelayWet.connections.includes(audio.master), 'delay wet send routes to master');
+    assert.ok(audio.musicMix.connections.includes(audio.musicDelay), 'music mix feeds spatial delay');
+    assert.ok(audio.musicDelayWet.connections.includes(audio.musicGain), 'music slider controls the delayed return');
 
     // Start menu music so active music voices exist
     audio.update();
     assert.ok(audio.musicActive.size > 0, 'tracks active music voices for crossfade');
 
-    // Small SFX does NOT duck musicGain
-    audio.musicGain.gain.targets.length = 0;
+    // Small SFX does NOT duck the music mix
+    audio.musicMix.gain.targets.length = 0;
     audio.play('ui');
-    assert.equal(audio.musicGain.gain.targets.length, 0, 'ui click does not duck music');
+    assert.equal(audio.musicMix.gain.targets.length, 0, 'ui click does not duck music');
 
     for (const key of ['victory','defeat','first_blood']) {
       audio.ctx.currentTime += 3;
-      const gain = audio.musicGain.gain;
+      const gain = audio.musicMix.gain;
       gain.targets.length = 0;
       const [play] = scheduleAnnounces([{key}],0,0).plays;
       audio.play('ann_'+key);
@@ -327,7 +328,7 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
       if (play.duck) audio.duck(.5,play.occupySec);
       const now = audio.ctx.currentTime;
       if (key === 'first_blood') {
-        assert.deepEqual(gain.targets, [[.3,now,.04],[.6,now+play.occupySec,.12]]);
+        assert.deepEqual(gain.targets, [[.5,now,.04],[1,now+play.occupySec,.12]]);
       } else {
         audio.play(key);
         assert.deepEqual(gain.targets, [], key+' leaves music unchanged on both paths');
@@ -338,17 +339,17 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
 
     for (const key of ['kill','tower','fx_tank_ult_land']) {
       audio.ctx.currentTime += 2;
-      audio.musicGain.gain.targets.length = 0;
+      audio.musicMix.gain.targets.length = 0;
       const tNow = audio.ctx.currentTime;
       audio.play(key);
-      const targets = audio.musicGain.gain.targets;
-      assert.equal(targets.length, 2, `${key} schedules duck-down and recovery targets on musicGain`);
+      const targets = audio.musicMix.gain.targets;
+      assert.equal(targets.length, 2, `${key} schedules duck-down and recovery targets on the music mix`);
       const [downVal, downT, downTc] = targets[0];
       const [upVal, upT, upTc] = targets[1];
-      assert.ok(Math.abs(downVal - .6 * .65) < 1e-6, `${key} lowers musicGain by 35%`);
+      assert.ok(Math.abs(downVal - .65) < 1e-6, `${key} lowers the music mix by 35%`);
       assert.equal(downT, tNow, `${key} ducks immediately`);
       assert.ok(downTc <= .05, `${key} fast duck attack`);
-      assert.ok(Math.abs(upVal - .6) < 1e-6, `${key} restores musicGain to full musicVolume`);
+      assert.ok(Math.abs(upVal - 1) < 1e-6, `${key} restores the music mix to unity`);
       assert.ok(upT === downT + .24, `${key} schedules recovery after brief hold`);
       assert.ok(upTc <= .35, `${key} recovers smoothly within 0.35s time constant`);
     }
