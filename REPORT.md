@@ -946,3 +946,24 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - 本机使用临时离线路由读取 dist，以原 startFrozen 参数运行出生点段，等待稳定后暂停重复绘制并用 Chromium 逐帧截图。截图时开场短公告已淡出。页面错误列表为空，调试时有 WebGL uniform3fv 警告，未确定与本次漂移有关。已清理本轮 tests/.r124 临时探针与缓存。未跑全量、character 或其他视觉场景，未操作 Git。标准浏览器环境留 CI 复核。
 
 DONE
+
+## r137 音效空间化 · starfall-polish-r137-audio-spatial-20261213
+
+基线 `polish-batch-20261213-0002`。沿用已有距离衰减、StereoPanner 和低血量双拍合成。已从本地台账和原版参考核对三项。以下原版偏移采用台账的 `orig-ref/index.html` 字符偏移口径。
+- GAP-134：原版 `At @20469` 为普通音效定义 26 单位听距，`locate/at @121281` 在 3 单位内全额，之后按 1.6 次幂衰减，增益 ≤.004 时跳过。英雄普攻（`FS @30325`）、通用命中（`fx_hit_physical @40986`）及技能施放（`GS @56994`）沿用默认值。本轮将现有定位单次音效从旧的 12/16/18/24 特例对齐至 26。事件专用 `soundRange` 或显式听距仍可覆盖，技能的玩法 `range` 不参与音频计算。
+- GAP-135：原版 `locate @121281` 取事件相对玩家的世界 X，按 `clamp(dx / 13, -1, 1) × .85` 得到左右声像，`Ny.play @95530` 经 StereoPanner。现有同一空间节点承载音调和噪声，工厂不可用时直通。复核当前战斗相机的世界 +X 对应画面右侧。
+- GAP-148：原版 `tickPlayerBeds @131123` 在存活且血量低于 25% 时播心跳，在发拍时按血量设定下一拍间隔（.95 至 .70 秒）与本拍增益（.60 至 1.00）；`heartbeat @82512` 为双拍。本轮保留本地双拍音色，按模拟时钟固定已排定的下一拍时间，恢复到阈值、死亡、结算或更换玩家后重新判定。暂停期间不发声，音频未解锁、静音或受冷却拦截时不消耗下一拍。
+
+### 接线缺口
+
+- `dist/app.js` 的即时战斗特效和延迟落点已有坐标接线，模拟步已有 `audio.tickBattleSounds(world)`，本轮复用。玩家本人的指令反馈、结算、UI 和播报继续走无坐标声路。
+- 世界事件处理目前用无坐标的通用 `kill`、`death`、`tower`，史诗野怪和水晶缺少独立的位置音效调用。原版塔倒塌听距为 46（`fx_tower_destroyed @77569`），史诗出现、阵亡与水晶倒塌的专用听距为 400，并在 `handleEvents/onFx @127483/@127644/@128451` 传 .3/.3/.6 保底增益。该接线及保底属于 GAP-409 的剩余项，需要事件坐标及专用音效入口，按白名单留在报告。
+- r104 的持续区域声源沿用其独立 24 单位混音设定。本轮 26 单位对齐适用于现有定位单次音效。
+
+### 验证
+
+- 本地 Node v24.22.1，`npm run check` 通过。
+- 逐文件执行 `node --test --test-isolation=none`：`audio-spatial` 19、`audio-area` 11、`audio-music` 9、`audio-layers` 3、`audio-variant` 10、`audio-announce-tts` 17。共 69 项通过，0 失败，0 跳过。声像和触发使用模拟 Web Audio 节点，未做浏览器听感验证。
+- 仅落盘 `dist/audio.js`、`tests/audio-spatial.test.mjs`、`HANDOVER.md`、`REPORT.md`。未提交或推送，未运行全量、visual 或 character 测试。
+
+DONE

@@ -32,13 +32,14 @@ test('full gain through three units, then power decay to the specified range',()
 
 test('inaudible cues skip synthesis and leave the cooldown free',()=>{
   const audio=fixture();
-  const {gain}=locate(17.6,0);
+  const {gain}=locate(25.3,0);
   assert.ok(gain>0 && gain<=.004);
-  audio.play('attack','blue',{x:21.6,y:5},listener);
+  audio.play('attack','blue',{x:29.3,y:5},listener);
   assert.equal(audio.active.size,0);
   assert.equal(audio.last.has('attack'),false);
-  audio.play('attack','blue',{x:21.4,y:5},listener);
+  audio.play('attack','blue',{x:29.2,y:5},listener);
   assert.equal(audio.active.size,2);
+  assert.equal(locate(26,0).gain,0);
 });
 
 test('pan clamps at both ends and is centered on the listener',()=>{
@@ -67,6 +68,18 @@ test('tone and noise share the event gain, lowpass and stereo panner',()=>{
   assert.equal(input.next.next.next,audio.sfxGain);
 });
 
+test('positioned cues beyond 18 units use their offset from the listener for stereo',()=>{
+  for(const side of [-1,1]) {
+    const audio=fixture();
+    const player={x:40,y:50,facing:Math.PI};
+    audio.play('hit_magic','red',{x:player.x+side*6.5,y:player.y+19},player);
+    const tone=[...audio.active].find(source=>source.frequency);
+    const input=tone.next.next;
+    assert.equal(input.gain.value,Math.pow(1-(Math.hypot(6.5,19)-3)/23,1.6));
+    assert.equal(input.next.next.pan.value,side*.425);
+  }
+});
+
 test('missing or failing stereo panner leaves a connected signal',()=>{
   for(const factory of [undefined,()=>{throw new Error('unsupported');}]) {
     const audio=fixture();
@@ -88,12 +101,12 @@ test('unpositioned UI and announcement tones feed the SFX bus directly',()=>{
 
 test('event range overrides cue defaults before cutoff and panning',()=>{
   const audio=fixture();
-  const point={x:17,y:5};
+  const point={x:17,y:5,soundRange:12};
   const key=BASIC_SOUNDS.mage.charge;
-  assert.equal(soundRange(key),12);
+  assert.equal(soundRange(key),26);
   audio.play(key,'blue',point,listener);
   assert.equal(audio.active.size,0);
-  audio.play(key,'blue',{...point,soundRange:23},listener);
+  audio.play(key,'blue',point,listener,23);
   const input=[...audio.active][0].next.next;
   assert.equal(input.gain.value,Math.pow(.5,1.6));
   assert.equal(input.next.next.pan.value,.85);
@@ -123,6 +136,51 @@ test('heartbeat curve, strict threshold, simulation clock and reset',()=>{
   world.winner='red';
   tick(5);
   assert.equal(levels.length,3);
+});
+
+test('heartbeat keeps the interval set at the last beat and reads fresh HP on the next beat',()=>{
+  const audio=fixture();
+  const world=new World({heroId:'tank',noBots:true,noSpawns:true});
+  const p=world.player, beats=[];
+  audio._tone=(f,d,t,v,delay)=>{if(!delay) beats.push(v);};
+  const tick=time=>{
+    world.time=time;
+    audio.ctx.currentTime=1+time;
+    audio.tickBattleSounds(world);
+  };
+
+  p.hp=p.maxHp*.125;
+  audio.ctx.state='suspended';
+  tick(1);
+  assert.deepEqual(beats,[]);
+  audio.ctx.state='running';
+  tick(1.1);
+  assert.deepEqual(beats,[.2]);
+
+  p.hp=p.maxHp*.0625;
+  tick(1.85);
+  tick(1.9);
+  assert.deepEqual(beats,[.2]);
+  tick(1.93);
+  assert.deepEqual(beats,[.2,.225]);
+
+  world.paused=true;
+  tick(3);
+  assert.equal(beats.length,2);
+  world.paused=false;
+  tick(3);
+  assert.equal(beats.length,3);
+  p.hp=p.maxHp*.25;
+  tick(3.1);
+  p.hp=p.maxHp*.125;
+  tick(3.2);
+  assert.deepEqual(beats,[.2,.225,.225,.2]);
+
+  const next=new World({heroId:'tank',noBots:true,noSpawns:true});
+  next.player.hp=next.player.maxHp*.125;
+  audio.ctx.currentTime+=.2;
+  audio.tickBattleSounds(next);
+  assert.equal(beats.length,5);
 });
 
 test('five heroes have twelve distinct synthesized basic cues',()=>{
@@ -183,5 +241,5 @@ test('cast reach does not limit audible range',()=>{
   const audio=fixture();
   audio.play('cast_tank_ult','blue',{kind:'cast',x:17,y:5,range:4},listener);
   const [tone]=audio.active;
-  assert.equal(tone.next.next.gain.value,locate(13,0,24).gain);
+  assert.equal(tone.next.next.gain.value,locate(13,0,26).gain);
 });

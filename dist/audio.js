@@ -219,11 +219,11 @@ export const BASIC_SOUNDS = Object.freeze({
   marksman: { charge:'atk_fengling_charge', fire:'atk_fengling_fire', hit:'atk_fengling_hit' }
 });
 
-// Local mix distances in world units. A cast's range is gameplay reach.
-export function soundRange(key) {
-  if(key?.startsWith('atk_')) return key.endsWith('_charge') ? 12 : key.endsWith('_hit') ? 16 : 18;
-  if(key?.includes('_ult')) return 24;
-  return 18;
+// The original one-shot SFX preset defaults to 26 world units.
+const DEFAULT_SOUND_RANGE=26;
+
+export function soundRange() {
+  return DEFAULT_SOUND_RANGE;
 }
 
 export function heartbeatCurve(ratio) {
@@ -231,8 +231,9 @@ export function heartbeatCurve(ratio) {
   return {interval:.95-.25*urgency,gain:.6+.4*urgency};
 }
 
-// Offsets are in world units relative to the listener.
-export function locate(dx,dy,range=18) {
+// Offsets are relative to the listener. World +X is screen right for the
+// battle camera, regardless of which way the hero is facing.
+export function locate(dx,dy,range=DEFAULT_SOUND_RANGE) {
   const distance=Math.hypot(dx,dy);
   const gain=distance<=3?1:distance>=range?0:Math.pow(1-(distance-3)/(range-3),1.6);
   const pan=Math.max(-1,Math.min(1,dx/13))*.85;
@@ -685,11 +686,11 @@ export class GameAudio {
       this.beatPlayer=null;
       return;
     }
+    if(world.paused || (this.beatPlayer===p && world.time<this.nextBeat)) return;
     const {interval,gain}=heartbeatCurve(p.hp/p.maxHp);
-    if(this.beatPlayer===p && world.time<this.lastBeat+interval) return;
+    if(!this.play('heartbeat',p.team,null,null,undefined,null,gain)) return;
     this.beatPlayer=p;
-    this.lastBeat=world.time;
-    this.play('heartbeat',p.team,null,null,18,null,gain);
+    this.nextBeat=world.time+interval;
   }
   playMageBasics(world) {
     this.playBasicLaunches(world,'mage');
@@ -714,7 +715,7 @@ export class GameAudio {
       // within even the shortest (50 ms) flight.
       this.play(cues.charge,fx.team,fx,world.player);
       const note=owner.heroId==='mage'?this.strum(owner,world.time):null;
-      this.play(cues.fire,fx.team,fx,world.player,soundRange(cues.fire),note);
+      this.play(cues.fire,fx.team,fx,world.player,undefined,note);
     }
   }
   tickBattleSounds(world) {
@@ -765,9 +766,9 @@ export class GameAudio {
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
   play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1) {
-    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return;
+    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return false;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range):null;
-    if(spatial && !(spatial.gain>.004)) return;
+    if(spatial && !(spatial.gain>.004)) return false;
     let key=name;
     if(typeof key==='string'&&key.startsWith('cast_')) {
       const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
@@ -777,7 +778,7 @@ export class GameAudio {
     const limits={attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,coin:.06,coin_big:.15,fx_mage_ult_meteor:.07};
     const strummed=(key==='attack'||key==='atk_xingli_fire') && strumIndex!==null;
     if(!strummed) {
-      if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return;
+      if(now-(this.last.get(key)??-999)<(limits[key]??.08)) return false;
       this.last.set(key,now);
     }
     // Announcement ducking belongs to the queue. Settlement cues leave music alone.
@@ -1043,6 +1044,7 @@ export class GameAudio {
         noise(.32,.11,760,0); break;
       default: tone(480,.1,'sine',.09); break;
     }
+    return true;
   }
   _stepMusic(step,stepTime,s,now) {
     let fade=1;
