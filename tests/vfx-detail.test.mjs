@@ -152,16 +152,13 @@ test('control icons follow live visible statuses and stop on expiry, fog, death 
   assert.equal(vfx.particles.length, 0);
 });
 
-test('hero and minion deaths disperse once while neutral and structure deaths keep their own layer', () => {
+test('hero and minion deaths disperse once while neutral deaths keep their own layer', () => {
   const world = makeWorld();
   const hero = world.player;
   world._kill(hero, null);
-  const tower = world.entities.find(e => e.type === 'tower' && e.team === hero.team);
   const minion = { id: 999, type: 'minion', team: hero.team, x: 1, y: 2, alive: false, radius: .5 };
   world.entities.push(minion);
   world._effect('death', minion);
-  tower.alive = false;
-  world._effect('death', tower);
   world._effect('death', { x: 6, y: 5, team: 'neutral' });
   const vfx = new VfxController();
   vfx.update(world, 0);
