@@ -1,7 +1,10 @@
 """r110 Blender procedural map & base-building asset generator.
 
 Run headless with Blender 4.5+:
-  ~/tools/blender/blender -b --factory-startup --python-exit-code 1 --python scripts/blender/gen_map_r110.py
+  sh scripts/build-blender.sh
+
+To also regenerate preview PNGs and JSON, run:
+  blender -b --factory-startup --python-exit-code 1 --python scripts/blender/gen_map_r110.py
 
 Coordinate convention:
 - Built in Blender right-handed Z-up (+Y points inland/upstairs for laneSteps & riverBank).
@@ -21,7 +24,7 @@ import bpy
 from mathutils import Vector
 
 REPO = Path(__file__).resolve().parents[2]
-LOADER_TEMPLATE = REPO / "tools/blender/loader.js.in"
+LOADER_TEMPLATE = Path(__file__).with_name("loader.js.in")
 OUT_JS = REPO / "dist/blender-assets.js"
 PREVIEW_ROOT = REPO / "assets/preview"
 
@@ -830,8 +833,6 @@ def render_preview_and_manifest(name, assets, encoded_map, scenery_summary, buil
         or nan_count
         or tris > meta["budget"]
         or export_bytes > 200000
-        or scenery_summary["total"] > SCENERY_BUDGET
-        or scenery_summary["totalWithBuildingNetDelta"] > SCENERY_BUDGET
     ):
         raise ValueError(f"Budget/integrity check failed for {name}: {manifest}")
 
@@ -857,14 +858,9 @@ def main():
         assets[name] = fn(PIECE_META[name]["seed"]).export(name)
 
     encoded_map = {k: encode(v) for k, v in assets.items()}
-    payload = json.dumps(encoded_map, separators=(",", ":"), allow_nan=False)
-    template = LOADER_TEMPLATE.read_text(encoding="utf8")
-    OUT_JS.write_text(template.replace("__ASSETS__", payload), encoding="utf8")
-    print(f"Exported {len(assets)} pieces: payload={len(payload)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
-
     # Compute static scenery & building replacement accounting
     tri_of = lambda k: len(assets[k]["indices"]) // 3
-    additive_added = tri_of("laneSteps") * 3 + tri_of("riverBank") * 6
+    additive_added = sum(tri_of(k) * PIECE_META[k]["instances"] for k in ("laneSteps", "riverBank"))
     scenery_rep_added = sum(tri_of(k) * PIECE_META[k]["instances"] for k in ("grassWall", "jungleRock", "jungleTree"))
     scenery_rep_removed = sum(PIECE_META[k]["replacedTriangles"] for k in ("grassWall", "jungleRock", "jungleTree"))
     scenery_total = SCENERY_FALLBACK + additive_added + scenery_rep_added - scenery_rep_removed
@@ -894,9 +890,28 @@ def main():
     print("SCENERY_SUMMARY:", json.dumps(scenery_summary))
     print("BUILDING_SUMMARY:", json.dumps(building_summary))
 
+    if max(scenery_total, scenery_total + bldg_net) >= SCENERY_BUDGET:
+        raise ValueError(f"Triangle budget requires headroom below {SCENERY_BUDGET}: {scenery_summary}")
+
+    for name in assets:
+        if tri_of(name) > PIECE_META[name]["budget"] or len(encoded_map[name]) > 200000:
+            raise ValueError(f"Mesh budget exceeded for {name}")
+        if bpy.data.objects[name].data.attributes.get("COLOR_0") is None:
+            raise ValueError(f"Missing vertex colors for {name}")
+
     if "--no-preview" not in sys.argv:
         for name in assets:
             render_preview_and_manifest(name, assets, encoded_map, scenery_summary, building_summary)
+
+    payload = json.dumps(encoded_map, separators=(",", ":"), allow_nan=False)
+    metadata = json.dumps(PIECE_META, separators=(",", ":"), allow_nan=False)
+    template = LOADER_TEMPLATE.read_text(encoding="utf8")
+    output = (template.replace("__ASSETS__", payload)
+              .replace("__METADATA__", metadata)
+              .replace("__SCENERY_FALLBACK__", str(SCENERY_FALLBACK))
+              .replace("__SCENERY_BUDGET__", str(SCENERY_BUDGET)))
+    OUT_JS.write_text(output, encoding="utf8")
+    print(f"Exported {len(assets)} pieces: payload={len(payload)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
 
 
 if __name__ == "__main__":
