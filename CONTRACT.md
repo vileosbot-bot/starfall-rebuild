@@ -21,6 +21,10 @@ world.step(1 / 30);
 
 实体按 id 查询，通用字段包括 type、team、x、y、hp、maxHp、radius、alive、name。死亡英雄和建筑仍可留在列表，失效小兵会清理。英雄另有 heroId、role、mp/maxMp、level、gold、kills/deaths/assists、skillLevels、cooldowns、flashCooldown、healCooldown、respawnTimer、recallTimer、facing 和战斗属性。小兵按 lane 和 variant（melee/ranged/siege/super）区分，野怪按 variant 区分。塔有 lane 和 tier。建筑保护用 `isStructureVulnerable(entity)` 判断，同路低阶塔须先拆掉，任一路三阶塔失守即可攻击水晶。
 
+## 对局存档
+
+`world.serialize()` 返回含 version、nodes、checksum 的快照。`World.deserialize(snapshot)` 校验版本、校验和及状态后恢复实例，数据损坏或不兼容时抛错。存储操作留在浏览器层。hud.js 提供 SAVE_SLOTS 和 readSaveSlot、writeSaveSlot、loadSaveSlot、deleteSaveSlot，app.js 管理确认操作及设置和引导状态的恢复。
+
 ## 指令与事件
 
 `world.command({type, ...参数})` 返回 `{ok, message?, queued?}`。接受排队技能不代表已经命中。由模拟检查状态、经济、目标、等级、法力和冷却，界面只提交意图。

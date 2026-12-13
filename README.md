@@ -14,7 +14,7 @@ python3 serve.py
 
 Windows 可双击 `start-game.cmd`，需要已安装 Python 3。浏览器打开 `http://127.0.0.1:8080/`。也可以用任意静态服务器提供 `dist/` 目录。ES 模块需要 HTTP 服务，直接双击 `dist/index.html` 不属于支持的运行方式。
 
-运行游戏不需要 npm、外部 CDN、后端、账号、外部图片或音频下载。WebAudio 需要首次点击后才会发声。设置与对战记录保存在当前浏览器的 localStorage；当前对局不支持关闭页面后恢复。
+运行游戏不需要 npm、外部 CDN、后端、账号、外部图片或音频下载。WebAudio 需要首次点击后才会发声。设置、对战记录与手动存档保存在当前浏览器的 localStorage。对局中打开设置，选择“存档 / 读档”保存到 5 个档位之一。下次用同一浏览器访问同一地址，在标题页点“读档”继续。档位和读写逻辑见 [hud.js](dist/hud.js)。
 
 ## 游戏内容
 
@@ -91,7 +91,7 @@ npx --no-install playwright-core install chromium --with-deps
 npm test
 ```
 
-在 `d750cb2` 上有 104 个 `tests/*.test.mjs` 文件。[主线全量 CI](https://github.com/vileosbot-bot/starfall-rebuild/actions/runs/49098507726) 的 TAP 合计 957 项，扣除两片重复执行的 2 项后为 **955 项**，含 1 项需设置 `BLENDER_BIN` 的 Blender 重建检查。视觉套件 8 项，按场景 2 项、界面 6 项分组。增加视觉用例时同步更新 [分组前缀](tests/visual-shards.mjs)，CI 检查漏选和重复。
+在 `c404497` 上有 108 个 `tests/*.test.mjs` 文件。[对应合批全量 CI](https://github.com/vileosbot-bot/starfall-rebuild/actions/runs/49107832479) 的 TAP 合计 972 项，扣除两片重复执行的 2 项后为 **970 项**，含 1 项需设置 `BLENDER_BIN` 的 Blender 重建检查。视觉套件 8 项，按场景 2 项、界面 6 项分组。增加视觉用例时同步更新 [分组前缀](tests/visual-shards.mjs)，CI 检查漏选和重复。
 
 可用 `PLAYWRIGHT_MODULE` 指向 node_modules，用 `CHROMIUM_PATH` 指定浏览器。缺少浏览器时部分用例会跳过，请核对 TAP 中的 skipped。视觉基线位于 `tests/visual-baseline/`，仅在确认画面变更后使用 `UPDATE_VISUAL=1 npm test` 并复核图片差异。
 
