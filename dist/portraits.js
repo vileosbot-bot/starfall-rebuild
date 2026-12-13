@@ -39,6 +39,7 @@ function bodyTank(g) { return `
   <!-- Bareheaded upward-bristling black mane (戟张怒发, NO horns/helmet) -->
   <path data-part="tank-mane" d="M122 122L108 98L120 72L108 42L138 66L154 28L174 62L198 32L202 68L226 54L214 94L222 122L204 126L190 104L168 106L142 102Z" fill="#221c1c"/>
   <path d="M142 74L154 40L168 68L188 44L194 78L168 86Z" fill="#3d3230"/>
+  <path d="M117 58L138 75L154 35L162 54M178 64L196 40L198 68" fill="none" stroke="#bc8254" stroke-width="3" stroke-linejoin="round"/>
   <!-- Crimson headband (赤红抹额) & trailing red tie ribbons -->
   <path data-part="tank-headband" d="M120 108Q166 96 212 108L210 122Q166 112 122 122Z" fill="#a8302a" stroke="#6e1f1c" stroke-width="2"/>
   <path d="M122 116L96 144L106 154L128 124Z" fill="#a8302a"/>
@@ -121,6 +122,7 @@ function bodyFighter(g) { return `
   <g data-part="fighter-helmet">
     <path d="M114 130Q118 70 166 64Q214 70 218 130Z" fill="#2c2729" stroke="#7c767a" stroke-width="3"/>
     <path d="M126 116Q136 78 166 74Q186 78 192 114Z" fill="#524d52" opacity=".55"/>
+    <path d="M124 111Q132 80 159 72L143 88L135 108Z" fill="#a49da2" opacity=".65"/>
     <!-- Brass brow rim & frontal boss -->
     <path d="M112 122Q166 110 220 122L218 134Q166 122 114 134Z" fill="#e2a13a" stroke="#ffd67a" stroke-width="2"/>
     <circle cx="166" cy="108" r="10" fill="#e2a13a" stroke="#ffd67a" stroke-width="2"/>
@@ -167,6 +169,7 @@ function bodyMage(g) { return `
   <path d="M204 122L218 182L224 224L204 210L196 150Z" fill="#1c1a22"/>
   <!-- Snow-white fur hat brim (雪白毛帽箍) -->
   <path data-part="mage-fur-brim" d="M112 96Q136 72 166 74Q196 72 220 96Q216 112 198 108Q166 96 134 108Q116 112 112 96Z" fill="#faf7f0" stroke="#c9cfdd" stroke-width="2.5"/>
+  <path d="M116 96Q122 104 132 100Q140 94 150 98Q164 91 178 97Q190 94 200 101Q210 104 216 96" fill="none" stroke="#dcdde8" stroke-width="4" stroke-linecap="round"/>
   <!-- Gold hairband, gold buyao hairpin with dangling gold beads & crimson forehead huadian (花钿) -->
   <path data-part="mage-gold-buyao" d="M142 66Q166 56 190 66" fill="none" stroke="#f0c060" stroke-width="4"/>
   <path d="M182 54L224 44" stroke="#f0c060" stroke-width="3.5" stroke-linecap="round"/>
@@ -233,6 +236,7 @@ function bodyMarksman(g) { return `
     <path d="M180 54Q218 14 276 32Q236 32 194 62Z" fill="#a07242" stroke="#2a1c12" stroke-width="2"/>
     <path d="M232 26L248 30M212 36L228 42M254 28L270 34" stroke="#2a1c12" stroke-width="3.5"/>
   </g>
+  <path d="M144 56Q116 33 76 31M187 56Q218 31 254 30" fill="none" stroke="#f1c47c" stroke-width="2.5" stroke-linecap="round"/>
   <!-- Right-hip leather quiver with white-fletched arrows -->
   <path d="M62 296L94 288L108 370L74 376Z" fill="#5a3e22" stroke="#c99a45" stroke-width="2.4"/>
   <path d="M68 292L60 248M78 290L74 242M88 288L90 248" stroke="#c8a870" stroke-width="2.8"/>
@@ -278,6 +282,7 @@ function bodyAssassin(g) { return `
     <ellipse cx="166" cy="56" rx="22" ry="18" fill="#18161c"/>
     <path d="M144 64Q166 58 188 64L186 74Q166 68 146 74Z" fill="#ece8de"/>
     <path d="M148 70L122 92L130 98L152 76Z" fill="#ece8de"/>
+    <path d="M147 54Q153 37 175 42Q156 46 155 56Z" fill="#655784"/><path d="M148 70Q164 65 184 70" fill="none" stroke="#a7b9c9" stroke-width="2"/>
     <!-- Loose forehead hair strands -->
     <path d="M138 96L132 132M152 94L148 124M180 94L186 126M196 98L202 130" stroke="#18161c" stroke-width="4" stroke-linecap="round"/>
   </g>
@@ -368,4 +373,19 @@ export function iconSVG(name, {size=32,color='currentColor'}={}) {
   const s=Math.max(8,Math.min(256,Number(size)||32));
   const c=String(color).replace(/[<>"']/g,'');
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[key]}</svg>`;
+}
+
+// Keep the selection panel's four scores (app.js renderSelected) and native star scale.
+export const RADAR_AXES = [
+  { label: '生存', max: 5 }, { label: '输出', max: 5 },
+  { label: '机动', max: 5 }, { label: '控制', max: 5 },
+  { label: '难度', max: 3 },
+];
+const abilityScores = {
+  tank: [5, 2, 2, 4], fighter: [4, 4, 3, 3], mage: [2, 5, 2, 4],
+  marksman: [2, 5, 3, 2], assassin: [2, 5, 5, 3],
+};
+
+export function heroRadarValues(hero) {
+  return [...abilityScores[hero.id], hero.difficulty];
 }

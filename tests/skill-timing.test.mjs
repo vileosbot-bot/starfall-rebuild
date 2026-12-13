@@ -80,12 +80,14 @@ test('GAP-027: assassin s1 subtracts 40 percent of CDR-adjusted maximum cooldown
   w._skillHit = (source, target, ...args) => {
     hit(source, target, ...args);
     if (source === h && target === e) {
-      assert.ok(Math.abs(h.cooldowns[0] - cdMax) < 1e-8);
+      assert.ok(Math.abs(h.cooldowns[0] - (cdMax - .05)) < 1e-8);
       h.cooldowns[0] = cdMax - .2;
       hitHero = true;
     }
   };
   assert.equal(w._cast(h, 0, e.x, e.y).ok, true);
+  assert.equal(hitHero, false);
+  w.step(.05);
   assert.equal(hitHero, true);
   assert.ok(Math.abs(h.cooldowns[0] - Math.max(0, cdMax - .2 - cdMax * .4)) < 1e-8);
 });

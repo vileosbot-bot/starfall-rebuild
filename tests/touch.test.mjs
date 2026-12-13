@@ -136,14 +136,27 @@ test('HUD hit targets, live record and central play area in both orientations', 
       const bounds = await page.evaluate(() => {
         const ids = ['#minimap','#scorebar','#wave-time','#kda','#cs','#gold-chip','#pause-button','#fullscreen-button','#scoreboard-button','#tutorial','#objective','#hero-card','#joystick','#flash','#heal','#recall','.sk-q','.sk-e','.sk-r','#attack-button'];
         const els = ids.map(id => document.querySelector(id));
-        return els.map((el,i) => ({id: ids[i], ...el.getBoundingClientRect().toJSON(), ancestor: els.findIndex((o,j) => j !== i && o.contains(el))}));
+        const cluster = document.querySelector('#skill-controls');
+        return els.map((el,i) => {
+          const r = el.getBoundingClientRect().toJSON();
+          return {
+            id: ids[i], ...r,
+            cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+            isSkill: !!(cluster && cluster.contains(el) && el.classList.contains('sk')),
+            ancestor: els.findIndex((o,j) => j !== i && o.contains(el))
+          };
+        });
       });
       for (const [i,a] of bounds.entries()) {
         assert.ok(a.width > 0 && a.left >= 0 && a.top >= 0 && a.right <= width && a.bottom <= height, a.id);
         for (const [j,b] of bounds.entries()) {
           if (j <= i) continue;
           if (a.ancestor === j || b.ancestor === i) continue; // nested label (e.g. #wave-time under #scorebar) is intentional, not a collision
-          assert.ok(a.right <= b.left+1 || b.right <= a.left+1 || a.bottom <= b.top+1 || b.bottom <= a.top+1, a.id+' overlaps '+b.id);
+          if (a.isSkill && b.isSkill) {
+            assert.ok(Math.hypot(a.cx - b.cx, a.cy - b.cy) >= (a.width + b.width) / 2 - 1, a.id + ' circle overlaps ' + b.id);
+          } else {
+            assert.ok(a.right <= b.left+1 || b.right <= a.left+1 || a.bottom <= b.top+1 || b.bottom <= a.top+1, a.id+' overlaps '+b.id);
+          }
         }
       }
       const gold = await page.locator('#card-gold').boundingBox();

@@ -5,22 +5,28 @@ export class EnvFxTracker {
   reset() { this.state.clear(); }
 
   update(snapshots, dt) {
-    dt = Math.max(0, Number(dt) || 0);
+    dt = Number.isFinite(+dt) ? Math.max(0, +dt) : 0;
     const events = [], seen = new Set();
     for (const s of snapshots) {
-      const { id, x, y, radius, alive, moving, inRiver, bushId, motion, vanished } = s;
+      const { id, x, y, radius, alive, moving, inRiver, motion, vanished } = s;
+      // Invisible frames cannot establish ground contact or a pending landing.
+      if (!alive || vanished || motion === 'vanish') continue;
       seen.add(id);
+      const bushId = motion === 'leap' ? -1 : s.bushId;
       let state = this.state.get(id);
       const first = !state;
       if (first) {
-        state = { bushId, motion, inRiver, rippleAcc: 0 };
+        state = { x, y, bushId, motion, inRiver, rippleAcc: 0 };
         this.state.set(id, state);
       }
-      if (!alive || vanished) {
-        Object.assign(state, { bushId, motion, inRiver, rippleAcc: 0 });
-        continue;
-      }
-      const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, ...extra });
+      // Unit displacement gives a bounded direction even on a long frame.
+      const dx = x - state.x, dy = y - state.y;
+      const distance = Math.hypot(dx, dy);
+      const dirX = distance > .001 ? dx / distance : 0;
+      const dirY = distance > .001 ? dy / distance : 0;
+      state.x = x;
+      state.y = y;
+      const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, dirX, dirY, ...extra });
       if (!first && bushId !== state.bushId) {
         emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId });
       }
@@ -36,9 +42,9 @@ export class EnvFxTracker {
         }
       }
 
-      if (!inRiver || landSplash) {
+      if (!inRiver || landSplash || motion === 'leap') {
         state.rippleAcc = 0;
-      } else if (motion !== 'leap') {
+      } else {
         const dashing = motion === 'dash' || motion === 'roll';
         const period = dashing ? ENV_FX.rippleDash : moving ? ENV_FX.rippleMove : ENV_FX.rippleIdle;
         const wade = () => {
@@ -52,9 +58,9 @@ export class EnvFxTracker {
         } else {
           state.rippleAcc += dt;
           let n = 0;
-          while (state.rippleAcc >= period && n < 4) {
+          while (state.rippleAcc + 1e-9 >= period && n < 4) {
             wade();
-            state.rippleAcc -= period;
+            state.rippleAcc = Math.max(0, state.rippleAcc - period);
             n++;
           }
           if (n === 4) state.rippleAcc = 0;
@@ -211,12 +217,13 @@ export function groundRingPlan({ role = 'ally', yaw = 0, time = 0 } = {}) {
   if (!Number.isFinite(time)) time = 0;
   const player = role === 'player', minion = role === 'minion';
   const style = player ? 3 : minion ? 1 : 2;
+  const beat = player ? Math.sin(time * 4) : 0;
   return {
     style,
     ringR: player ? 1.25 : minion ? 1.32 : 1.05,
-    pulse: player ? 1 + Math.sin(time * 4) * .04 : 1,
+    pulse: 1 + beat * .04,
     color: player ? [.35, 1, .45, .95] : minion ? null : role === 'enemy' ? [1, .32, .28, .75] : [.35, .65, 1, .75],
-    halo: player ? { rScale: 1.45, alpha: .16 } : minion ? { rScale: 1.35, alpha: .10 } : { rScale: 1.4, alpha: .13 },
+    halo: player ? { rScale: 1.45, alpha: .16 + beat * .02 } : minion ? { rScale: 1.35, alpha: .10 } : { rScale: 1.4, alpha: .13 },
     gap: style === 2 ? { a0: yaw + RING_GAP_HALF, a1: yaw + Math.PI * 2 - RING_GAP_HALF } : null,
     arrow: style === 2 ? { angle: yaw, rIn: 0.98, rOut: 1.34, half: 0.20 } : null,
     ticks: player ? Array.from({ length: RING_TICK_COUNT }, (_, i) => time * RING_TICK_SPEED + i * Math.PI * 2 / RING_TICK_COUNT) : null,
@@ -585,32 +592,35 @@ export class VfxController {
     for (const ev of events) {
       this._envSeq = (this._envSeq || 0) + 1;
       const r = makeRng(((ev.id * 131 + this._envSeq * 17) >>> 0) || 1337);
+      // Water trails behind the feet. Leaves and landing spray carry momentum.
+      const { dirX = 0, dirY = 0 } = ev;
+      const carry = ev.motion === 'leap' ? 0 : .85;
       if (ev.type === 'wade-ripple') {
-        this._addDecal({ kind: 'ripple', x: ev.x, y: ev.y, radius0: .3, radius: .9 + ev.radius * .6, life: .55, color: VFX_PALETTES.common.magicIce });
+        this._addDecal({ kind: 'ripple', x: ev.x - dirX * ev.radius * .35, y: ev.y - dirY * ev.radius * .35, radius0: .3, radius: .9 + ev.radius * .6, life: .55, color: VFX_PALETTES.common.magicIce });
         this.stats.envRipples++;
       } else if (ev.type === 'wade-droplet') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .6, spd = 1.2 + r() * 1.4;
-          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .12, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd, vy: 2.2 + r() * 1.6, vz: Math.sin(a) * spd, gravity: 9.5, life: .42 + r() * .18, size0: .16, size1: .07, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
+          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .12, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd - 1.2 * dirX, vy: 2.2 + r() * 1.6, vz: Math.sin(a) * spd - 1.2 * dirY, gravity: 9.5, life: .42 + r() * .18, size0: .16, size1: .07, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
         }
         this.stats.envDroplets += ev.count;
       } else if (ev.type === 'bush-leaf') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 1.6 + r() * 1.8;
-          this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
+          this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd + 1.4 * dirX, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd + 1.4 * dirY, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
         }
         this.stats.envLeaves += ev.count;
       } else if (ev.type === 'land-splash') {
         this._addDecal({ kind: 'ripple', x: ev.x, y: ev.y, radius0: .4, radius: 1.5, life: .5, color: VFX_PALETTES.common.magicIce });
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 2.2 + r() * 2.2;
-          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .15, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd, vy: 3.0 + r() * 2.0, vz: Math.sin(a) * spd, gravity: 9.5, life: .5 + r() * .2, size0: .18, size1: .08, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
+          this._addParticle({ kind: 'droplet', x: ev.x + Math.cos(a) * ev.radius * .5, y: .15, z: ev.y + Math.sin(a) * ev.radius * .5, vx: Math.cos(a) * spd + carry * dirX, vy: (ev.motion === 'leap' ? 3.8 : 3) + r() * 2, vz: Math.sin(a) * spd + carry * dirY, gravity: 9.5, life: .5 + r() * .2, size0: .18, size1: .08, color: '#dff4ff', color2: VFX_PALETTES.common.magicIce }, quality);
         }
         this.stats.envLandSplashes += ev.count;
       } else if (ev.type === 'land-dust') {
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .4, spd = 2.0 + r() * 1.6;
-          this._addParticle({ kind: 'dust', x: ev.x + Math.cos(a) * ev.radius * .6, y: .22, z: ev.y + Math.sin(a) * ev.radius * .6, vx: Math.cos(a) * spd, vy: .6 + r() * .9, vz: Math.sin(a) * spd, life: .65 + r() * .25, size0: .7, size1: 1.45, color: VFX_PALETTES.tank.dust, color2: VFX_PALETTES.tank.dustDark }, quality);
+          this._addParticle({ kind: 'dust', x: ev.x + Math.cos(a) * ev.radius * .6, y: .22, z: ev.y + Math.sin(a) * ev.radius * .6, vx: Math.cos(a) * spd + carry * dirX, vy: (ev.motion === 'leap' ? 1 : .6) + r() * .9, vz: Math.sin(a) * spd + carry * dirY, life: .65 + r() * .25, size0: .7, size1: 1.45, color: VFX_PALETTES.tank.dust, color2: VFX_PALETTES.tank.dustDark }, quality);
         }
         this.stats.envLandDust += ev.count;
       }
@@ -727,8 +737,27 @@ export class VfxController {
       this.delayed = keep;
     }
 
-    // 3. Advance render-side motions (Fan Kuai s1 dash, Fan Kuai ult leap)
+    // 3. Advance render-side motions and consume stepwise dash results
     for (const [uid, m] of this.motions.entries()) {
+      if (m.kind === 'dash') {
+        const unit = world.entities?.find(e => e.id === uid);
+        const cast = m.castFx;
+        // Simulation appends only first contacts, in order. Read each entry once.
+        if (cast.hitPts) {
+          while (m.hitsSeen < cast.hitPts.length) {
+            const { x, y } = cast.hitPts[m.hitsSeen++];
+            if (m.heroId === 'assassin') this._spawnAssassinS1Hit(x, y, m.yaw, quality, scaleN);
+            else this._spawnFighterS2Hit(x, y, m.yaw, quality, scaleN);
+          }
+        }
+        if (!unit?.alive || unit._dash?.castFx !== cast) {
+          // A buffered flash can already have moved the unit past this endpoint.
+          if (unit?.alive) m.onArrive?.(cast.toX, cast.toY);
+          this.motions.delete(uid);
+          continue;
+        }
+      }
+
       m.age += step;
       const t = clamp(m.age / Math.max(.001, m.dur), 0, 1);
       const pos = this.visualPos({ id: uid, x: m.toX, y: m.toY });
@@ -776,15 +805,6 @@ export class VfxController {
             gravity: 9.5, life: .42 + r() * .2, size0: .22, size1: .1, color: VFX_PALETTES.assassin.ink, color2: VFX_PALETTES.assassin.deep,
           }, quality);
         }
-        if (Array.isArray(m.hitPts)) {
-          const traveled = t * (m.dist || 1);
-          for (const hp of m.hitPts) {
-            if (!hp.triggered && traveled >= hp.d - .6) {
-              hp.triggered = true;
-              this._spawnAssassinS1Hit(hp.x, hp.y, m.yaw, quality, scaleN);
-            }
-          }
-        }
       }
       if (m.kind === 'dash' && m.heroId === 'fighter') {
         m.emitAcc = (m.emitAcc || 0) + step;
@@ -798,17 +818,8 @@ export class VfxController {
             gravity: 7, life: .28 + r() * .14, size0: .22, size1: .05, color: VFX_PALETTES.fighter.hot, color2: VFX_PALETTES.fighter.deep,
           }, quality);
         }
-        if (Array.isArray(m.hitPts)) {
-          const traveled = t * (m.dist || 1);
-          for (const hp of m.hitPts) {
-            if (!hp.triggered && traveled >= hp.d - .6) {
-              hp.triggered = true;
-              this._spawnFighterS2Hit(hp.x, hp.y, m.yaw, quality, scaleN);
-            }
-          }
-        }
       }
-      if (m.age >= m.dur) {
+      if (m.kind !== 'dash' && m.age >= m.dur) {
         if (!m.finished) {
           m.finished = true;
           m.onArrive?.();
@@ -1209,7 +1220,12 @@ export class VfxController {
     }
 
     // Specific VFX tags
-    if (fx.vfx === 'tank_shield_break') {
+    if (fx.vfx === 'tank_s1_impact') {
+      const m = this.motions.get(fx.unitId);
+      const charge = m?.kind === 'dash' && m.heroId === 'tank' ? m : null;
+      if (charge) this.motions.delete(fx.unitId);
+      this._spawnTankS1Impact(fx.x, fx.y, fx.facing ?? charge?.yaw ?? 0, fx.radius || 2.6, charge?.castFx.id ?? fx.id, quality, scaleN);
+    } else if (fx.vfx === 'tank_shield_break') {
       const st = this.shieldState.get(fx.unitId);
       if (st) st.shatteredAt = this.time;
       this._spawnTankShieldBreak(fx.x, fx.y, fx.unitId, quality, scaleN);
@@ -1487,16 +1503,16 @@ export class VfxController {
     }
 
     // 5. Arrival收势 flash + 5 forward sparks + 3 braking dust puffs
-    const spawnEnd = () => {
+    const spawnEnd = (endX = ex, endY = ey) => {
       this._addParticle({
-        kind: 'flash', x: ex, y: 1.15, z: ey,
+        kind: 'flash', x: endX, y: 1.15, z: endY,
         life: .16, size0: .9, size1: 1.9, color: '#ffffff', color2: P.hot,
       }, quality);
       for (let i = 0; i < 5; i++) {
         const sp = yaw + (r() - .5) * .9, spd = 6.5 + r() * 5.0;
         this._addParticle({
           kind: 'ember', tag: 'fighter_s2_end_spark',
-          x: ex, y: 1.0 + (r() - .5) * .3, z: ey,
+          x: endX, y: 1.0 + (r() - .5) * .3, z: endY,
           vx: Math.cos(sp) * spd, vy: 1.6 + r() * 2.2, vz: Math.sin(sp) * spd,
           gravity: 9.5, life: .28 + r() * .12, size0: .24, size1: .06,
           color: P.spark, color2: P.deep,
@@ -1506,19 +1522,19 @@ export class VfxController {
         const sp = yaw + (r() - .5) * 1.1, spd = 2.4 + r() * 2.6;
         this._addParticle({
           kind: 'dust', tag: 'fighter_s2_end_dust',
-          x: ex + (r() - .5) * .5, y: .22, z: ey + (r() - .5) * .5,
+          x: endX + (r() - .5) * .5, y: .22, z: endY + (r() - .5) * .5,
           vx: Math.cos(sp) * spd, vy: .7 + r() * 1.0, vz: Math.sin(sp) * spd,
           life: .46 + r() * .18, size0: .55, size1: 1.2, color: P.sand, color2: P.dustDark,
         }, quality);
       }
     };
 
-    if (fx.unitId != null && dist > .2) {
+    if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'dash', heroId: 'fighter',
         startX: sx, startY: sy, toX: ex, toY: ey,
-        dirX: dx, dirY: dy, dist, yaw, age: 0, dur,
-        hitPts: (fx.hitPts || []).map(hp => ({ ...hp, triggered: false })),
+        dirX: dx, dirY: dy, yaw, age: 0, dur,
+        castFx: fx, hitsSeen: 0,
         emitAcc: 0, rng: makeRng((fx.id * 577 + 3) >>> 0),
         onArrive: spawnEnd,
       });
@@ -1689,7 +1705,6 @@ export class VfxController {
     const speed = fx.dashSpeed || 22;
     const dur = clamp(dist / speed, .14, .42);
     const width = fx.width || 2.2;
-    const impactRadius = fx.impactRadius || 2.6;
 
     // Takeoff reverse dust (7) & earth debris (4)
     for (let i = 0; i < scaleN(7); i++) {
@@ -1733,15 +1748,11 @@ export class VfxController {
       });
     }
 
-    // Render-layer dash interpolation -> triggers impact burst upon arrival
-    const spawnImpact = () => this._spawnTankS1Impact(ex, ey, yaw, impactRadius, fx.id, quality, scaleN);
-    if (fx.unitId != null && dist > .2) {
+    if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'dash', heroId: 'tank', startX: sx, startY: sy, toX: ex, toY: ey,
-        dirX: dx, dirY: dy, yaw, age: 0, dur, rng: r, emitAcc: 0, onArrive: spawnImpact,
+        dirX: dx, dirY: dy, yaw, age: 0, dur, rng: r, emitAcc: 0, castFx: fx,
       });
-    } else {
-      spawnImpact();
     }
   }
 
@@ -2208,7 +2219,6 @@ export class VfxController {
     const dx = Math.cos(yaw), dy = Math.sin(yaw);
     const speed = fx.dashSpeed || 30;
     const dur = clamp(dist / speed, .12, .3);
-    const hitPts = Array.isArray(fx.hitPts) ? fx.hitPts.map(p => ({ ...p, triggered: false })) : [];
 
     // 1. Ground dry-brush calligraphy ink stroke (width 1.24, life 1.3s, ink base + cold-steel highlight)
     this._addDecal({
@@ -2255,27 +2265,26 @@ export class VfxController {
     }
 
     // 5. Endpoint burst (cold-white flash + 5 forward ink dots + optional hero CD-refund glint)
-    const onArrive = () => {
-      for (const hp of hitPts) if (!hp.triggered) { hp.triggered = true; this._spawnAssassinS1Hit(hp.x, hp.y, yaw, quality, scaleN); }
-      this._addParticle({ kind: 'flash', x: ex, y: 1.05, z: ey, life: .15, size0: .85, size1: 1.9, color: '#ffffff', color2: P.steel }, quality);
+    const onArrive = (endX = ex, endY = ey) => {
+      this._addParticle({ kind: 'flash', x: endX, y: 1.05, z: endY, life: .15, size0: .85, size1: 1.9, color: '#ffffff', color2: P.steel }, quality);
       for (let i = 0; i < 5; i++) {
         const sp = yaw + (r() - .5) * .9, spd = 4.2 + r() * 3.8;
         this._addParticle({
-          kind: 'inkDot', x: ex, y: .7 + r() * .4, z: ey,
+          kind: 'inkDot', x: endX, y: .7 + r() * .4, z: endY,
           vx: Math.cos(sp) * spd, vy: 1.6 + r() * 2.0, vz: Math.sin(sp) * spd,
           gravity: 9.5, life: .42 + r() * .16, size0: .24, size1: .1, color: P.ink, color2: P.deep,
         }, quality);
       }
       if (fx.refunded) {
         this.stats.assassinS1Refunds++;
-        this._addDecal({ kind: 'ring', x: ex, y: ey, radius0: .35, radius: 1.75, life: .32, color: P.steel });
-        this._addParticle({ kind: 'glint', x: ex, y: 1.35, z: ey, life: .22, size0: .55, size1: 1.35, color: '#ffffff', color2: P.steel }, quality);
+        this._addDecal({ kind: 'ring', x: endX, y: endY, radius0: .35, radius: 1.75, life: .32, color: P.steel });
+        this._addParticle({ kind: 'glint', x: endX, y: 1.35, z: endY, life: .22, size0: .55, size1: 1.35, color: '#ffffff', color2: P.steel }, quality);
       }
     };
-    if (fx.unitId != null && dist > .2) {
+    if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'dash', heroId: 'assassin', startX: sx, startY: sy, toX: ex, toY: ey,
-        dist, dirX: dx, dirY: dy, yaw, age: 0, dur, rng: r, emitAcc: 0, hitPts, onArrive,
+        dirX: dx, dirY: dy, yaw, age: 0, dur, rng: r, emitAcc: 0, castFx: fx, hitsSeen: 0, onArrive,
       });
     } else {
       onArrive();

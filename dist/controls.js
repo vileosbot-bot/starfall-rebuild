@@ -32,6 +32,8 @@ export function movementAim(world, slot, x, y, range) {
   const app = globalThis.window?.__starfall;
   const live = app?.world === world;
   const press = skillTap?.slot === slot ? skillTap : null;
+  // A skill drag supplies an explicit world target. Only taps inherit movement.
+  if (press?.dragged && Number.isFinite(x) && Number.isFinite(y)) return { x, y };
   const held = press ?? (live ? app.input : world.input);
   const length = Math.hypot(held.x, held.y);
   if (length > 0) {
@@ -61,4 +63,27 @@ export function movementAim(world, slot, x, y, range) {
   return nearestAimTarget(units, player) || {
     x: player.x + range * Math.cos(player.facing), y: player.y + range * Math.sin(player.facing)
   };
+}
+
+// Signed ground-Y offset for a viewport-local pointer (CSS pixels, down positive).
+// Unit output by default. The camera supplies its world-space limit and reach state.
+export function pointerPan(pointerY, height, { reach = false, maxOffset = 1 } = {}) {
+  if (reach || !Number.isFinite(pointerY) || !Number.isFinite(height) || height <= 0 ||
+      !Number.isFinite(maxOffset) || maxOffset <= 0) return 0;
+  const y = 2 * (pointerY / height) - 1;
+  const t = Math.min(1, Math.abs(y));
+  return Math.sign(y) * maxOffset * t * t * (3 - 2 * t);
+}
+
+// Inject minimap.js's miniToMap to avoid controls -> minimap -> sim -> controls.
+// Call on minimap pointerdown before claiming the pointer for camera peek.
+export function minimapMoveCommand(event, rect, miniToMap) {
+  if (event.button !== 2 || event.pointerType === 'touch') return null;
+  const { left, top, width, height } = rect;
+  if (![left, top, width, height, event.clientX, event.clientY].every(Number.isFinite) ||
+      width <= 0 || height <= 0) return null;
+  const u = (event.clientX - left) / width, v = (event.clientY - top) / height;
+  if (u < 0 || u > 1 || v < 0 || v > 1) return null;
+  const { x, y } = miniToMap(u, v, 1);
+  return { type: 'move', x, y };
 }

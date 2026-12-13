@@ -760,3 +760,217 @@ DONE
 - visual.test.mjs 整文件运行 6/8 通过，另一次超时为第 795 行等待开场横幅隐藏超过 15 秒。公告测试单独重跑通过。两项超时均已按原断言复测通过。未修改运行时代码，未提交或推送。
 
 DONE
+
+
+## r101 自动购买小药丸与 HUD 全面半透明化（2026-12-12）
+
+响应卫勒 2026-12-12 23:38–23:39 实玩反馈，完成两项对齐与视觉优化：
+1. 将常驻、不透明、挡视野的自动购买大卡重构为原版式瞬时小药丸；
+2. 全面盘点战斗 HUD 覆盖层并统一半透明化，保持文字与图标可读对比度。
+
+### 原版出处与核对口径
+本机沙盒无 `orig-ref/index.html`，按总管简报核实偏移与结构口径实现：
+- `orig-ref/index.html` CSS 偏移约 `@1723778`：自动购买提示为 HUD 流内 `position: relative` 小药丸（商店入口附近）、`height: max(40px, 46u)`、`padding: 0 13u 0 4u`、`border-radius: 9u`、`pointer-events: none`、深色暖金渐变底（`rgba(64,48,14,.94)`，按追加要求进一步降不透明度至 `.62 → .54`），默认隐藏，自动购买触发时带入场动画短暂显示后自动消失。
+- `orig-ref/index.html` JS 偏移约 `@1743171`：内部为图标槽（`38u`）+ 小字标签（`11u`，「已自动购买 / 已自动升级」）+ 装备名（`--sf-fs-sm`）。
+- 另设手动模式可购买时的「推荐 · 可购买」小按钮（可点击）；设置项 `autoBuy` 默认开，文案对齐「金币够了自动购买推荐出装的下一件，阵亡时也会买」。
+
+### 改动文件与段落清单（最小面，规避 r99 冲突）
+仅修改白名单文件，**未碰** `dist/sim.js`、`dist/app.js`、`dist/render3d.js`、`dist/audio.js`、`dist/style.css`、`dist/index.html`：
+1. `dist/hud.js`（3 处局部改动）：
+   - `L9–11`：`autoBuyNote(true)` 文案对齐原版「金币够了自动购买推荐出装的下一件，阵亡时也会买」。
+   - `L365–412`：新增 `AUTOBUY_PILL_SEC = 3.2` 与纯函数 `recentAutoPurchase(world, windowSec)`；在 `buildSteps(player)` 记录当前刷新玩家引用；重构 `autoBuyModel(state, world)`——自动出装攒钱态返回 `null`（去掉常驻大卡，保留 `#shop-bag` 钱袋外圈攒钱进度环），仅在真实自动购买/升级事件发生后的 3.2 秒窗口内返回瞬时小药丸模型（`已自动购买` / `已自动升级`，`warn: false`），满栏自动升鞋同样弹出后自动消失；关闭自动出装且金币足够时返回小型可点击推荐按钮模型（`推荐 · 可购买`，`warn: true`）。
+   - `L453–458`：`hudState(world, enabled)` 同步缓存含事件列表的 `world` 快照供同帧 `autoBuyModel` 读取（返回值不变，隔离单元测试不串扰）。
+2. `dist/hud.css`（1 处集中新增区块，未改写前半段旧规则，避免与 r99 GAP-366/367/368/371 冲突；位于 `L782` 之前、避开 `L802` 既有未闭合竖屏媒体查询）：
+   - `L782–922`（`/* r101: original-aligned transient auto-buy pill & unified HUD translucency */`）：
+     - `#hud-autobuy.sf-hud__autobuy` 与 `#quick-buy.sf-hud__quick`：原版式紧凑小药丸（桌面高 `max(40px, calc(44 * var(--u)))`、图标槽 `34u`、`padding: 0 13u 0 4u`、`border-radius: 9u`；横屏小屏 `height: 36px`、图标 `26×26px`、位于左侧 `#shop-bag` 下方 HUD 流内，仅超矮屏 `max-height: 340px` 右移避让摇杆）；自动购买瞬时态 `pointer-events: none` + `autobuy-pill-in` 入场动画，手动可购态 `pointer-events: auto`；通过更高优先级覆盖 `style.css` L38–44 旧样式而不改动 `style.css`。
+     - 战斗 HUD 覆盖层全面半透明化（背景 alpha 统一压至 `0.22–0.64`，文字加 `text-shadow` 维持高对比度），同时分离横屏底部 `#opening-tips` 与 `.toast` 纵向间距消除重叠加盖。
+3. `tests/hud-skill-state.test.mjs`（`L5`、`L111–149`）：更新 `autoBuyModel` 两条断言以匹配去常驻大卡 + 瞬时自动购买药丸 / 手动可购按钮行为。
+4. `tests/hud-autobuy-ui.test.mjs`（新增）：覆盖原版设置文案、真实 `World` 自动购鞋/购成装/满栏自动升鞋的瞬时弹出与 3.2 秒自动消失、手动购买不误触、以及 r101 CSS 药丸尺寸 / `pointer-events: none` / 全覆盖层半透明契约。
+
+### HUD 覆盖层半透明盘点与改前/改后实测数值
+
+实测方式：本地 `/tmp/chromium`（Chromium 158.0.8127.0，SwiftShader WebGL2，CDP `--remote-debugging-pipe`），种子 `1122`，英雄 `fighter`（程咬金），同场景对比：
+
+| 覆盖层 / 元素 | 改前（计算样式 / 尺寸） | 改后（计算样式 / 尺寸） |
+|---|---|---|
+| `#hud-autobuy` 攒钱态（844×390） | 常驻大卡 `156.4, 150.4` `123.6×42px`，`pe=auto`，全不透明 `rgb(34,59,80)→rgb(16,29,53)`，伸入战场中左部 | **隐藏**（`display: none`），仅小地图下 `#shop-bag` 环形进度提示攒钱 |
+| `#hud-autobuy` 自动购买瞬时（844×390） | 立即跳下一件常驻大卡，全不透明 `pe=auto` | 小药丸 `10, 198.4` `136×36px`，`pe=none`，`rgba(64,48,14,.62)→rgba(14,22,40,.54)`，「已自动购买 · ◈ 1800 / 吸血环首刀」，3.2s 后自动消失 |
+| `#hud-autobuy` 自动购买瞬时（1280×720） | `10, 319.8` `144.2×45px`，全不透明 `pe=auto` | 小药丸 `10, 319.8` `167.9×44px`，`pe=none`，图标槽 `34×34px`，`rgba(64,48,14,.62)→rgba(14,22,40,.54)` |
+| `#hud-autobuy` 手动可购（844×390） | 伸入战场 `156.4, 150.4` `121.1×42px`，全不透明 | 贴角小药丸 `10, 198.4` `161×36px`，`pe=auto`，`rgba(72,52,16,.64)→rgba(16,28,50,.56)`，「推荐 · 可购买 · ◈ 1800」 |
+| `#opening-tips`（底部提示条） | `rgba(17,30,52,.93)→rgba(8,16,32,.91)`（近不透明，且与 toast 重叠） | `rgba(14,24,44,.50)→rgba(8,14,28,.46)`（半透明，与 toast 纵向错开无重叠） |
+| `.toast-item` | `#101b2ff0`（0.94 不透明） | `rgba(14,24,44,.54)` |
+| `#objective`（当前目标条） | `rgba(10,16,32,.56)`，徽标全不透明 | `rgba(10,16,32,.40)`，徽标 `rgba(.76)` |
+| `#scorebar` / `.sb-wave`（战况比分条） | `rgba(.56→.64)` / `rgba(.60)` | `rgba(.40→.46)` / `rgba(.42)` |
+| `.hud-top-right`（KDA / 金币 / 按钮） | `rgba(.56–.64)` | `rgba(.40–.48)` |
+| `#minimap` / `#shop-bag` / `.mini-follow` | `bg .68 op .84` / `rgba(.84–.86)` / `rgba(.58)` | `bg .48 op .76` / `rgba(.60–.64)` / `rgba(.40)` |
+| `#hero-card`（底部状态卡） | `rgba(.54–.64)`，血蓝槽 `.60`，装备格 `.56–.76` | `rgba(.38–.46)`，血蓝槽 `.44`，装备格 `.40–.58` |
+| `.sk-face`（普攻与全技能钮底） | `rgba(.70–.78)`，缺蓝态全不透明 | `rgba(.48–.58)`，缺蓝态 `rgba(.52–.58)` |
+| `#joystick`（摇杆盘与摇杆头） | `rgba(.36–.58)` / `rgba(.82–.88)` | `rgba(.22–.38)` / `rgba(.56–.64)` |
+| `.killfeed` / `.kill-banner` / `.announce-banner` | `rgba(.84–.90)` / `.74–.78` / `.82` | `rgba(.52–.60)` / `.56–.62` / `.60` |
+
+移动端横屏（`844×390`，触屏）防遮挡核验：
+- 小地图 `y: 10..150.4`，商店钱袋 `y: 156.4..192.4`，自动购买/手动可购小药丸 `x: 10, y: 198.4..234.4`（高 `36px`），摇杆顶边 `y: 250`（净间距 `15.6px`），技能区在右侧 `x: 649.9..830`——零重叠、不遮挡小地图/摇杆/技能键。
+
+### 截图对比（worktree `shots/`）
+- 移动端横屏攒钱态（大卡去除 + HUD 半透明）：`shots/before-mobile-saving-844x390.png` vs `shots/after-mobile-saving-844x390.png`
+- 移动端横屏自动购买瞬时弹出（小药丸贴角 + 不挡视野）：`shots/before-mobile-autobuy-844x390.png` vs `shots/after-mobile-autobuy-844x390.png`
+- 移动端横屏手动可购（推荐 · 可购买小药丸）：`shots/before-mobile-manual-844x390.png` vs `shots/after-mobile-manual-844x390.png`
+- 桌面横屏攒钱态：`shots/before-desktop-saving-1280x720.png` vs `shots/after-desktop-saving-1280x720.png`
+- 桌面横屏自动购买瞬时弹出：`shots/before-desktop-autobuy-1280x720.png` vs `shots/after-desktop-autobuy-1280x720.png`
+
+### 本地验证结果
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查通过）。
+- 单文件定点测试（Node v18.19.1）：
+  - `node --test tests/hud-autobuy-ui.test.mjs`：4/4 通过，0 失败，0 跳过。
+  - `node --test tests/hud-skill-state.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - `node --test tests/shop-quick-progress.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - `node --test tests/hud-fps-shopbar.test.mjs`：4/4 通过，0 失败，0 跳过。
+  - `node --test tests/hud-stats-lock.test.mjs`：5/5 通过，0 失败，0 跳过。
+  - `node --test tests/scoreboard-death-feed.test.mjs`：14/14 通过，0 失败，0 跳过。
+  - `node --test tests/tips-ripple-settings.test.mjs`：4/5 通过，0 失败，1 跳过（本地未装 Playwright 模块）。
+  - 注：全量测试与 CI 视觉基线更新留 CI；未操作 Git。
+
+DONE
+
+## r102 合批返工 · CI 48995238204
+
+已定位 logic-1 两个用例在 tests/hud-system-r99.test.mjs，两个 visual 作业共用 tests/visual.test.mjs 的出生点占比断言。
+
+- Node v24.22.1 默认 node --test tests/hud-system-r99.test.mjs 只报文件失败，追加 --test-isolation=none 定点复现 2/4 失败。GAP-367 的 VM 仍注入 panPointer，实际 app.js 声明 peek=null。GAP-371 在自动攒钱时解引用空模型，实际 updateAutoBuy 会隐藏按钮并提前返回。两处都是测试过时。
+- 已改 tests/hud-system-r99.test.mjs。GAP-367 将 VM 的旧指针变量替换为 peek:null，保留锁定、淡出断言。GAP-371 将钱袋报价与小药丸分开检查，沿用 hudState → updateShopbar → autoBuyModel 调用顺序，覆盖自动攒钱、资金足够但尚未成交、手动推荐、自动升级提示及 3.2 秒窗口后隐藏、出装完成。node --test --test-isolation=none tests/hud-system-r99.test.mjs 通过 4/4。
+- 已改 tests/visual.test.mjs。visual-ui 与 visual-scenes 共用的旧断言要求 9%–11%，与 r89 的 46° 横屏构图不符，定性为测试旧断言。该断言守卫出生点缩放，仰角另有独立断言。按 dist/render3d.js 的 960×540 相机参数（46°、垂直视场 32°、距离 27.5、目标高度 1.2、前移量 -2.87、地面偏移 1.2/tan(46°)）投影高度 2.5×1.12 的头脚差，手算复核为 0.12419391，与 CI 的 0.12419390756035113 一致，约 67.06 px。取 67±2 个参考像素（约 ±3%），即 65/540–69/540（12.04%–12.78%），限制拉远和拉近，保留仰角、跟随和透视收敛检查。
+
+### r102 验证与交付
+
+- 修后默认命令 node --test tests/hud-system-r99.test.mjs 也通过。node --check tests/visual.test.mjs 与 npm run check 均退出 0。
+- 未在本地运行 visual、character-* 全套、帧耗或全量 CI。visual-ui、visual-scenes 的浏览器结果留 CI 判定。未改运行时代码、视觉基线或工作流，未操作 Git。
+- 改动文件清单
+  - tests/hud-system-r99.test.mjs
+  - tests/visual.test.mjs
+  - REPORT.md
+  - HANDOVER.md
+
+DONE
+## r104 区域技能持续音（2026-12-13）
+- 请求 `starfall-polish-r104-area-audio-20261213`，基线 `polish-batch-20261213-0002`，目标 GAP-145。简报记录原版 `orig-ref/index.html @116500/@131000` 使用 `areaStart`、`areaEnd` 和 `areaVoices`，结束时淡出 0.25 秒。本机未找到参考文件，无法逐键核对或比对原版音色。
+- `dist/audio.js` 新增八个本地 `area_*` 合成预设，涵盖四个大招持续区域、星离二技能蓄力区，以及物理、法术、通用三个回退预设。复用振荡器、已有噪声缓冲和 SFX 总线，按玩家与区域的距离和横向位置调整增益及声像。
+- 区域与蓄力任务的对象引用作为稳定 ID。重复启动复用当前状态，同类区域可并存。区域离开模拟列表后立即移出活动池，运行中的声源同时淡出 0.25 秒，结束后断开节点。解锁前、静音或音量为零时，仍存活的区域在可听后可启动。已活动声部共用既有静音与音量控制。AudioContext 暂停时即时断开已结束区域，避免恢复时播放旧区域。
+- `dist/app.js` 只增加区域音频接线。战斗帧在模拟推进后同步，机器人与玩家共用同一生命周期，盘古落地时区域才创建。暂停、胜负已决、切出战斗、切换对局和页面隐藏时收尾。
+- `tests/audio-area.test.mjs` 新增 11 项定点测试，覆盖重复 ID、重叠区域、淡入途中释放、0.25 秒淡出、旧回调与 ID 重用、解锁和静音、空间增益、暂停与恢复、真实区域到期、跟随型区域随施法者死亡消失及回退预设。
+- 最终本地 Node 24.22.3 执行 `npm run check` 通过。逐文件运行 `audio-area` 11/11、`audio-spatial` 17/17、`audio-music` 9/9、`audio-layers` 3/3、`audio-variant` 10/10、`audio-announce-tts` 17/17，共 67 项通过。初跑系统 Node 18 时，`audio-music` 的既有用例因缺少 `import.meta.dirname` 失败，使用本地 Node 24 复跑通过。按简报仅运行上述检查与相关单文件测试。
+## r105 技能簇极坐标弧形布局（GAP-161，2026-12-13）
+基线：`polish-batch-20261213-0002`（分支 `polish-r105-skill-arc`，完整保留 r101 半透明 HUD 与自动购买小药丸）。
+### 原版依据与布局口径
+- 参照 `orig-ref/index.html` N2/R3/N4（`@1596067`）极坐标布局，以 `--sk` 为单位自技能簇右下角量测：
+  - 普攻锚点 `(0.86, 0.86)`，直径 `1.62`。
+  - 内弧（半径 `1.52`）：Q `187°`（直径 `1.00`）、E `138.5°`（直径 `1.00`）、R `90°`（直径 `1.16`），相邻角距对称 `48.5°`。
+  - 外弧（半径 `2.62`）：闪现 F `159.5°`、疗伤 G `138.5°`、回城 B `117.5°`（直径均为 `0.84`），相邻角距对称 `21°`，E/G 共射线 `138.5°`。
+  - `SKILL_CLUSTER_F4_ENABLED = false`（F4 备用召唤师槽坐标不启用）。
+- 极坐标外包络尺寸：`3.7341 × 3.6040`（`--sk` 单位）；7 枚圆形按键两两最小圆周净距 `0.1149 * --sk`（闪现–疗伤 / 疗伤–回城对称）。
+### 改动文件清单（严格白名单，零回退 r101）
+1. `dist/hud.js`（`L229–263`）：新增 `SKILL_CLUSTER_F4_ENABLED`、`SKILL_CLUSTER_LAYOUT` 与 `skillClusterPositions()`。
+2. `dist/index.html`（`L68`）：`#skill-controls` 增加 `data-layout="polar"`，保留既有 7 键 DOM、pips 与交互绑定。
+3. `dist/hud.css`（`L926–964`）：在 `/* r101:` 之后、`#battle.is-locked` 之前追加 `/* r105:` 极坐标弧形规则（`.sc-col/.sc-main` `display:contents`，圆形绝对定位、标签胶囊与 `<kbd>` 贴圆边定位、矮横屏字号收紧），未改动 r101 半透明 HUD 与自动购买小药丸规则，保留冷却/缺蓝/禁用/锁定/pips 状态样式。
+4. `tests/hud-skill-arc.test.mjs`（新增）：4 条 GAP-161 单测，覆盖 N2/R3/N4 常量与 F4 关闭、7 键边界与两两圆周净距、CSS 数值与 r101/状态样式契约、以及 `1280×720` / `844×390` 响应式避让。
+5. `tests/touch.test.mjs`（`L139–159`）：圆形技能按键两两碰撞断言更新为圆心距非重叠判定，技能按键与其它 HUD 元素维持矩形非重叠。
+### 截图核验与三视口几何校验
+全部 4 张截图均存在、非空且已肉眼复核（未无故重拍）：
+- `shots/r105-desktop-1280x720.png`（1280×720，923 KB）：桌面默认态，7 键双弧极坐标排布清晰、无重叠，r101 半透明 HUD 与自动购买小药丸完整可见。
+- `shots/r105-desktop-states-1280x720.png`（1280×720，914 KB）：桌面状态态，冷却倒计时（闪现 42 / 爆发 5）、缺蓝水滴、禁用红斜线与技能等级 pips 正常显示，`<kbd>` 贴圆边且与「疗伤」标签无挤压。
+- `shots/r105-mobile-844x390.png`（844×390，411 KB）：移动端横屏默认态，双弧清晰无重叠，与底部英雄卡及左下摇杆净距充足，自动购买小药丸与半透明 HUD 正常。
+- `shots/r105-mobile-states-844x390.png`（844×390，408 KB）：移动端横屏状态态，冷却/缺蓝/禁用态清晰可读，按键间零重叠。
+三视口几何校验汇总：
+| 视口 | `--sk` | 技能簇边界 `[L, T, R, B]` | 全键在屏内 | 最小键间圆周净距 | 与摇杆水平净距 | 与英雄卡净距 |
+|---|---:|---|---:|---:|---:|---:|
+| 桌面 `1280×720` | `53.28px` | `[1067.0, 514.0, 1266.0, 706.0]` | 是 | `6.12px` | `865.0px` | 水平 `212.0px` |
+| 移动横屏 `844×390` | `44.00px` | `[665.7, 217.4, 830.0, 376.0]` | 是 | `5.06px` | `525.7px` | 水平 `74.9px` |
+| 移动竖屏 `390×844`（仅几何校验） | `39.00px` | `[238.4, 619.4, 384.0, 760.0]` | 是 | `4.48px` | `136.8px` | 纵向 `~9.9px`（高于 `--above-card: 84px` 且距底部提示条 `~70px`） |
+### 本地验证结果（Node v18.19.1）
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查通过，退出码 0）。
+- `node --test tests/hud-skill-arc.test.mjs tests/touch.test.mjs`：7 项中 5 通过、0 失败、2 跳过（`hud-skill-arc.test.mjs` 4/4 通过；`touch.test.mjs` 1/1 纯逻辑通过，2 项浏览器多点触控与 HUD 布局用例因本地无 Playwright 模块跳过，留 CI 跑）。
+- `node --test tests/hud-autobuy-ui.test.mjs`（r101 防回退复核）：4/4 通过，0 失败，0 跳过。
+- 注：未运行全量/visual 测试，未执行任何 Git 写操作（未提交、未推送）。
+## r106 合批 visual 镜头断言返工 · 2026-12-13
+request-id: starfall-polish-r106-camera-assert-20261213
+- CI 49007962378 的 visual-ui / visual-scenes 共用出生点断言。按 camera-align 构造 Renderer3D，960×540、fighter、normal、seed 1122，推进 60 × 1/30 秒后 resetCamera。玩家 (-54,54)，bound 57.5，中心像素反投影地面 (-54.00004,51.13005)，符合 y − 2.87，跟随路径未钳制。英雄高度 67.06471 px。
+- worldToScreen 使用出生台高度 0.28，实测 a = (479.9999915,335.2797166)，相对中心偏移 (-0.0000085,+65.2797166) px。46° 仰角下视深为 27.5 + 1.2/sin46° − 2.87 cos46° − 0.28 sin46° ≈ 26.973。焦距 270/tan16°，像素比例 34.909 px/单位，向下偏移为 (2.87 sin46° − 0.28 cos46°) × 34.909 ≈ 65.28 px。旧绝对值上限 540 × 12% = 64.8 px，属测试过时，渲染实现符合设计。
+- tests/visual.test.mjs 保留横向偏移绝对值 <3 px（横移 0.1 单位即约 3.49 px），纵向按 540p 向下 65.28 ± 2 px 双侧限制，沿用相邻英雄高度的参考像素容差。补充推导和分轴失败信息。
+- npm run check 退出 0，node --test tests/camera-align.test.mjs 通过 7/7。Node 定点探针抽取新断言验证，正常出生点通过，lead 归零（−6.32 px）、反向（−68.70 px）及相机沿任一轴偏移 ±0.1 单位均触发断言。
+- 仅改 tests/visual.test.mjs、HANDOVER.md、REPORT.md。未操作 Git，未运行 visual 或全量测试。浏览器两片待 CI 验证。
+## r103 普通冲刺逐帧化 · GAP-097 / GAP-098（2026-12-13）
+请求 `starfall-polish-r103-dash-20261213`，基线 `polish-batch-20261213-0002`。本机未找到 `orig-ref/index.html`，Hm/py @1914749、py @1916923 的行为依据来自简报，未直接复核原版源码。
+### 模拟改动
+- `dist/sim.js` 的普通冲刺在施放时记录方向、速度、剩余距离和命中集合。每帧沿原方向推进至多 speed × dt，末帧按剩余距离截断。复用每段不超过 0.25 的地形与建筑检查，遇阻停在最后可达点。冲刺中暂停常规走位及身体挤推，死亡清理状态。后续技能走待施放队列，闪现沿用翻滚的方向缓存，回城在冲刺中不可用。
+- 每帧只扫掠实际可达线段，沿用技能半宽加目标半径，按首次接触顺序处理。坦克一技能（22，7.5）遇英雄提前结束，在实际停止点结算一次范围伤害和击飞。战士二技能（24，5.5）和刺客一技能（30，6.5）穿透，每个目标只受击一次。战士攻速增益仍在施放时生效，刺客首次命中英雄时扣减施放时完整冷却的 40%。技能表、耗蓝、伤害公式和冷却数值未改。
+- 闪现和刺客大招瞬移独立到 `_blink`，保持即时位移。射手翻滚和坦克大招跳跃继续走原有逻辑。
+### 测试时序调整
+- 新增 `tests/dash-timing.test.mjs`，覆盖三种速度、末帧、墙体、提前停止、途中移入移出、穿透去重及返还、帧间擦边伤害、死亡取消、续放与闪现。墙体用例在 y=21 穿过上路空地靠近 x=-46.5 墙边，避开高地塔。移动目标保持可见以隔离草丛因素。
+- `tests/sim.test.mjs` 的方向、偏轴碰撞与冻结输入用例推进模拟帧。坦克断言改为沿轴接触并击飞，旧断言要求同帧到达目标中心投影。
+- `tests/skill-timing.test.mjs` 的 GAP-027 在首次接触帧验证返还，计入已流逝的 0.05 秒，并保留按完整冷却扣减的验证。
+- `tests/skill-vfx-{fanwang,chengyaojin,jingke-liguang}.test.mjs` 改为施放时无伤害、模拟推进后命中，视觉中间位置与最大距离比较。冻结的浏览器场景同步推进模拟，避免后续技能仍在等待冲刺结束。
+### 本地验证
+`npm run check` 通过。逐文件执行 `node --test`，共 91 项通过，0 失败。dash-timing 12、skill-timing 8、cast-system 14、ai-hero-tactics 18、ai-skill-tactics 10、tower-collision 7、unit-collision 11。另按名称筛选 sim 的方向、偏轴和目标大招 8 项，以及上述三份 skill-vfx 中各 1 项对应英雄的 Node 单测。未运行全量、visual 或浏览器端到端测试，未操作 Git。
+### 验收注意
+模拟层会回写实际落点与命中点。白名单外的 `dist/vfx.js` 在读取施放事件时缓存预计落点并复制命中点，提前停止时坦克视觉冲击位置可能偏离，后续新增的穿透命中特效也可能遗漏。未修改渲染层，未做视觉验收。
+## r107 冲刺特效跟随实际落点（2026-12-13）
+请求 `starfall-polish-r107-dash-vfx-20261213`，基线为简报指定的 `polish-r103-dash`（`2e0fe0b`）。
+### 实现
+- 坦克一技能由模拟结算时的 `tank_s1_impact` 事件触发，冲击环、裂纹、地面冲击波使用该事件的实际坐标。现有事件 ID 水位保证连续渲染只播一次。击飞仍由模拟在同一坐标结算。冲刺途中死亡时清除渲染插值，模拟没有发出冲击事件。
+- 战士二技能与刺客一技能保留原始施放对象引用。模拟按目标首次接触顺序追加 `hitPts`，VFX 按本次施放的已读索引播放新增命中。目标可在施放后进入路径，也可在最后一帧才命中。冲刺结束后使用模拟回写的 `toX/toY` 播放收尾，缓冲闪现已经发生时仍取冲刺落点。
+- 复用现有结算事件与状态回写即可，无需新增模拟事件。冲刺插值、拖尾和施放时的路径装饰沿用原有预览轨迹，冲击、命中与收尾使用实际结果。穿透冲刺没有独立的完成或取消事件，渲染以对应 `_dash` 结束且施法者存活判断是否播收尾。如果冲刺结束和施法者死亡都发生在两次渲染之间，已追加的命中仍播出，收尾闪光省略。`dist/sim.js` 未修改。
+### 本地验证
+- `npm run check` 通过。
+- `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
+- `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
+- 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r124 合批 0002 返工（starfall-polish-r124-batchfix-20261213）
+
+基线按简报为 9382a1d，针对 CI 49020109983。
+- r124 续接 00:04:14 已通读简报和交接，沿用 AI 修复及离线路由方案，检查 spawn 进度。
+- AI 单文件复查通过，已留存各基线 SHA-256。沿用 tests/.r124/probe.mjs，排查 Chromium 建页停滞。
+- 复核 ai-dodge 5/5、dash-timing 12/12 和 npm run check 通过。默认 Chromium 本地 shutdown 被拒，沙箱外审批请求失败，继续在沙箱内离线验证。
+- 已核对旧图和 r89、r97 简报。旧图英雄脚点约 y=290，r89 预期 y=335。单进程离线浏览器已能建页，正排查帧回调。
+- 沙箱内单进程、软件合成已建立 WebGL2，首次截图超时，延长探针等待。控制台有 uniform3fv invalid size 警告，待核图。
+- 临时副本复核旧断言 4/5，仅 dodge 0.9 失败。r103 后施放时 t=1.25 距离 0.7071，推进两个 0.05 秒完整帧到 t=1.35 距离 3.7071，超过原安全线 3.43，早于首跳 t=1.40。保留组合技计时与原阈值。
+- 普通截图接口在简单页面也超时，切换本机 Chromium HeadlessExperimental.beginFrame 驱动帧并获取 PNG，保持 960×540 和原冻结场景。
+- 已看新旧实拍。旧图对当前 mean 40.817、bad 0.3843。出生台、金环、蓝水晶、英雄清晰，中央无遮挡无黑屏。构图变化符合 r89，半透明 HUD、小药丸和右下双弧符合 r101/r105。仅授权 spawn 写入。
+- UPDATE_VISUAL=1 仅写 spawn.png，与核图像素差为零。后续同场景断言暴露 r101 小地图金边 alpha 0.72，核 CSS 和实拍同步修正闪现边框及 r105 外弧位置。
+- 关闭 UPDATE_VISUAL 独立重跑 spawn 段（含 HUD 和小地图像素）通过，mean 0、bad 0。另四图 SHA-256 不变。npm run check、visual 语法及 ai-dodge、dash-timing、hud-skill-arc、hud-autobuy-ui 单文件均通过。
+
+### r124 结论与验收范围
+
+- 逻辑故障为旧测试假定施放即位移。沿用接手时的 tests/ai-dodge.test.mjs 修复，保持 0.899 和 0.9 的决策分界。未改 dist。
+- 两个视觉任务共用 tests/visual-baseline/spawn.png。r89 把横屏 FOV 从 40° 调到 32°，距离固定为 27.5，lead 为 -2.87。实测俯角 46°，主角占高 12.419%，脚点 (480,335.28)。地砖、金环与水晶随镜头整体放大移位。r97 接入的场景面数为 81732，与预期一致，冻结出生点无手动平移。主要差异来自构图，另有模型与 HUD 局部变化。石色 44.91%、金色 3.84%、蓝色 5.84%、暗像素 1.68%。
+- tests/visual.test.mjs 仅调整出生点 HUD 断言。保留金色 RGB，精确校验小地图和闪现边框 alpha 0.72、0.82。闪现、疗伤、回城实测圆心依次为 (800.2,449.8)、(821.8,413.8)、(854.9,387.9)，按外弧向右上排列检查。未放宽图差阈值。
+- 本机使用临时离线路由读取 dist，以原 startFrozen 参数运行出生点段，等待稳定后暂停重复绘制并用 Chromium 逐帧截图。截图时开场短公告已淡出。页面错误列表为空，调试时有 WebGL uniform3fv 警告，未确定与本次漂移有关。已清理本轮 tests/.r124 临时探针与缓存。未跑全量、character 或其他视觉场景，未操作 Git。标准浏览器环境留 CI 复核。
+
+DONE
+
+## r144 合批 0002 返工 2 · starfall-polish-r144-batchfix2-20261213
+- Sun Dec 13 01:12:30 UTC 2026 已完整读取简报与交接，保留 r124，开始离线核对 river。
+- 已留存五图 SHA-256，核对原 river 段与浏览器辅助函数，准备临时离线单段探针。
+- Chromium 启动报 shutdown EPERM，沙箱外审批请求失败，继续核查本地离线运行配置。
+- visual 语法、npm run check 通过。核对 r89 镜头与 r97 场景预算 81732 面。
+- 续接已读交接、报告及完整简报。沿用已存探针，保留 r124，核查本机浏览器及五图摘要。
+- 已保存五图 SHA-256。本机无现成浏览器路径，使用本地 npm 缓存离线解包 Chromium 158 和 Playwright Core 1.66。
+- 系统 Node 18 不满足 Playwright 要求，已切换本机新版 Node。移除草稿中过期的 LD_PRELOAD，离线路由已加载游戏，开始单段实拍。
+- 离线候选图实测 mean 33.98、bad 0.3212，水色 19.99%、绿色 31.95%、暗色 0.81%。页面错误为空，尚未写基线。
+- 新旧图并排核验通过。王昭君脚点从约 y=294 下移至 341.54，蓝河、睡莲、右下石桥、岸边草丛和技能轨迹清晰，中央无遮挡。实测 46°、中心地面 (-6,-11.87)、81732 面，符合 r89/r106 镜头及 r88/r97 场景接线。
+- UPDATE_VISUAL=1 仅写入 river.png，与已核图逐字节一致。另四图摘要复核通过，开始关闭更新独立复跑。
+- 独立进程关闭更新复跑 1/1 通过，mean 0、bad 0。river 段与原测试逐行一致，施法、冷却、法强及购装断言通过。npm run check 和 node --check tests/visual.test.mjs 退出 0。
+
+### r144 验收结论
+- 简报基线 9849e38，CI 49049109721 两片共用 river。复现同方向大幅漂移。960×540、mage、seed 1122，镜头 FOV 32°、距离 27.5、lead −2.87。河面与出生台高度不同，脚点不能直接套用 r106 出生台的 335.28。河岸草叶、树石外形符合 grassWall、jungleTree、jungleRock 接线。未发现实现缺陷。
+- 本地 Node 24.22.3，Chromium 158 单进程 SwiftShader，离线路由和 beginFrame 截图。开场短公告已淡出，左侧购鞋提示仍可见。标准浏览器两片待 CI 验证。
+- 更新前五图 SHA-256，除 river 外其余四图在更新后与复跑后均通过校验。
+    0c6cc2226216eb4955448ce7e1bf05b94e3642b4845de2ab6c74e192107280b4  tests/visual-baseline/dead.png
+    ec6559dfe9e019b3de1277cf01e1c47bb09a2d9290551ba79307192a57766551  tests/visual-baseline/river.png
+    1b20c6d6fe7fdce0e4a22b74a1c8ae667a3f04ee2114e91db604ce77461a155e  tests/visual-baseline/select.png
+    ccc8725213d7c5cee084c631a24e342d12e9663d89bfbdc13d7ed87c92b6ffba  tests/visual-baseline/spawn.png
+    748e1b05c69a888afa81342d12de36fede2ec37fd8e833cbf785c51d7c4a2a81  tests/visual-baseline/title.png
+
+更新后 river SHA-256 为 aff5edf362600273ec3590be183ccaec5e5c4e34ae070ac8b3c152492cac38ac。
+- 已清理上轮探针及本轮解包目录与临时文件。交付仅 river.png、HANDOVER.md、REPORT.md。保留 r124，不改 dist、测试和阈值，未操作 Git，未跑全量。
+
+DONE

@@ -1,0 +1,38 @@
+{
+  "name": "jungleRock",
+  "objects": 1,
+  "triangles": 59,
+  "materials": 1,
+  "dimensionsXYZ": [
+    1.3702,
+    0.9255,
+    1.0148
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 64,
+  "instanceTriangles": 3776,
+  "scenery": {
+    "baseline": 89775,
+    "added": 33760,
+    "total": 81732,
+    "budget": 90000,
+    "removed": 41803,
+    "net": -8043
+  },
+  "boundsXYZ": {
+    "min": [
+      -0.7681,
+      -0.08,
+      -0.4688
+    ],
+    "max": [
+      0.6021,
+      0.8455,
+      0.546
+    ]
+  },
+  "replacedTriangles": 4864,
+  "exportBytes": 3192
+}

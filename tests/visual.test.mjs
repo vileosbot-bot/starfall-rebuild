@@ -1,6 +1,6 @@
 // Visual regression for the WebGL2 3D edition (brief sections B, C, D).
 // Three layers of checks on deterministic, frozen scenes:
-//   1. structure  - renderer type, 45 degree camera, hero = 1/10 of the viewport, HUD layout boxes;
+//   1. structure  - renderer type, 46 degree camera, hero ≈ 1/8 of the viewport, HUD layout boxes;
 //   2. content    - colour statistics of the rendered frame (grass / water / stone / gold) and minimap pixels;
 //   3. baselines  - tolerant pixel comparison against tests/visual-baseline/*.png
 //                   (regenerate with UPDATE_VISUAL=1 npm test after an intended visual change).
@@ -59,17 +59,27 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const pedestal = await analyse(page, selectShot, { x: Math.round(stage.x), y: Math.round(stage.y + stage.h * .25), w: Math.round(stage.w), h: Math.round(stage.h * .75) });
     assert.ok(pedestal.gold > .01, `hero stage shows the gold-rimmed pedestal and armour (${pedestal.gold})`);
 
-    // ---- battlefield at the spawn: WebGL2, 45 degrees, hero = 1/10, HUD layout -------------------
+    // ---- battlefield at the spawn: WebGL2, 46 degrees, hero ≈ 1/8, HUD layout -------------------
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
     const cam = await page.evaluate(() => { const r = window.__starfall.renderer, w = window.__starfall.world, p = w.player, a = r.worldToScreen(p.x, p.y), b = r.worldToScreen(p.x + 1, p.y), c = r.worldToScreen(p.x, p.y - 1), d = r.worldToScreen(p.x, p.y - 6), e = r.worldToScreen(p.x + 1, p.y - 6);
       return { kind: document.querySelector('#battle').dataset.renderer, is3D: !!r.is3D, pitch: r.pitchDegrees, hero: r.heroScreenFraction(), back: r.screenToWorld(a.x, a.y), p: { x: p.x, y: p.y }, a, unitNear: b.x - a.x, unitFar: e.x - d.x, up: a.y - c.y, h: innerHeight, w: innerWidth, tris: r.triangles }; });
     assert.equal(cam.kind, 'webgl2'); assert.equal(cam.is3D, true);
-    assert.ok(Math.abs(cam.pitch - 45) < .01, `camera elevation is 45 degrees (${cam.pitch})`);
-    assert.ok(Math.abs(cam.hero - 1 / 10) < .01, `hero covers 1/10 of the viewport height (${cam.hero})`);
-    assert.ok(Math.abs(cam.a.x - cam.w / 2) < 3 && Math.abs(cam.a.y - cam.h / 2) < cam.h * .12, 'camera follows the hero');
-    // 1/10 camera (approved 2026-11-22): pulling the camera back weakens perspective
-    // convergence vs the 1/6 camera (measured ratio 0.867 in the frozen scene, was < 0.82).
-    // 0.90 still catches a flat/orthographic view (ratio 1.0).
+    assert.ok(Math.abs(cam.pitch - 46) < .01, `camera elevation is 46 degrees (${cam.pitch})`);
+    // At 16:9, the r89 framing (46° pitch, 32° FOV, distance 27.5, lead -2.87)
+    // projects the 2.8-unit hero to 12.42% or 67 px at 540p, matching CI.
+    // Allow ±2 reference pixels (~3%) for small framing shifts while guarding zoom both ways.
+    assert.ok(cam.hero >= 65 / 540 && cam.hero <= 69 / 540,
+      `hero height should be 65–69 px at 540p (${cam.hero * 540} px)`);
+    // No lateral lead or spawn clamp. At depth 26.973, (270 / tan 16°) / 26.973
+    // gives 34.91 px/unit, so the existing 3 px limit catches even 0.1 unit of drift.
+    const dx = cam.a.x - cam.w / 2, dy540 = (cam.a.y - cam.h / 2) * 540 / cam.h;
+    assert.ok(Math.abs(dx) < 3, `camera follows the hero horizontally (dx = ${dx} px)`);
+    // Lead -2.87 puts the hero south of center, on a 0.28-high spawn dais.
+    // (2.87 sin 46° - 0.28 cos 46°) × 34.91 = 65.28 px down. Allow the same
+    // ±2 px as for hero height above. Zero and reversed lead give -6.32 and -68.70 px.
+    assert.ok(Math.abs(dy540 - 65.28) <= 2,
+      `hero should be 65.28 ± 2 px below center at 540p (dy = ${dy540} px)`);
+    // A flat/orthographic view would give a far-to-near ratio of 1.0.
     assert.ok(cam.unitFar < cam.unitNear * .90, `ground converges with distance (${cam.unitNear.toFixed(1)} -> ${cam.unitFar.toFixed(1)} px per unit)`);
     assert.ok(cam.up > 0 && cam.up < cam.unitNear, 'north is up-screen and foreshortened by the tilt');
     assert.ok(Math.hypot(cam.back.x - cam.p.x, cam.back.y - cam.p.y) < .35, 'screenToWorld inverts worldToScreen');
@@ -82,7 +92,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.ok(mini.w / VIEW.width > .17 && mini.w / VIEW.width < .23, `minimap is about 1/5 of the width (${(mini.w / VIEW.width).toFixed(3)})`);
     const miniStyle = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#minimap')); return { radius: parseFloat(s.borderTopLeftRadius), border: s.borderTopColor, bw: parseFloat(s.borderTopWidth), transform: s.transform }; });
     assert.ok(miniStyle.radius >= 6 && miniStyle.bw <= 2 && miniStyle.transform === 'none', 'rounded, thin frame, not rotated into a diamond');
-    assert.equal(miniStyle.border, 'rgb(226, 182, 78)', 'gold frame');
+    assert.equal(miniStyle.border, 'rgba(226, 182, 78, 0.72)', 'gold frame');
     assert.ok(bag.y >= mini.y + mini.h && bag.x < mini.x + mini.w, 'money-bag shop button hangs below the minimap');
     assert.ok(Math.abs(score.cx - VIEW.width / 2) < 4 && score.y < 20, 'score bar top-centre'); assert.ok(objective.y > score.y + score.h - 2 && Math.abs(objective.cx - VIEW.width / 2) < 4);
     assert.ok(top.x > VIEW.width * .65 && top.y < 20, 'record/gold top-right');
@@ -91,8 +101,8 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.ok(cluster.x + cluster.w > VIEW.width - 30 && cluster.y + cluster.h > VIEW.height - 20, 'skill cluster bottom-right');
     const sk = {}; for (const [k, s] of Object.entries({ attack: '#attack-button', ult: '.sk-skill[data-skill="2"]', flash: '#flash', heal: '#heal', recall: '#recall', move: '.sk-skill[data-skill="1"]', burst: '.sk-skill[data-skill="0"]' })) sk[k] = await box(s + ' .sk-face');
     assert.ok(Object.values(sk).every(b => b.w <= sk.attack.w) && sk.attack.w > sk.ult.w && sk.ult.w > sk.flash.w, 'attack is the largest button, then the ultimate');
-    assert.ok(sk.flash.cx > sk.heal.cx && sk.flash.cy < sk.move.cy, 'flash is upper right');
-    assert.ok(Math.abs(sk.heal.cx - sk.recall.cx) < 2 && sk.heal.cy < sk.recall.cy, 'heal and recall share the left column');
+    assert.ok(sk.flash.cx < sk.heal.cx && sk.heal.cx < sk.recall.cx, 'outer arc runs left to right from flash through heal to recall');
+    assert.ok(sk.flash.cy > sk.heal.cy && sk.heal.cy > sk.recall.cy, 'outer arc rises from flash through heal to recall');
     assert.ok(sk.attack.cx > sk.burst.cx && sk.attack.cy > sk.move.cy && sk.attack.cy > sk.ult.cy, 'attack is bottom right, below dash and ultimate');
     assert.deepEqual(await page.evaluate(() => ['#flash', '#heal', '#recall', '.sk-skill[data-skill="1"]', '.sk-skill[data-skill="2"]', '.sk-skill[data-skill="0"]'].map(s => document.querySelector(s + ' small').textContent)), ['闪现', '疗伤', '回城', '位移', '大招', '爆发']);
     const hud = await page.evaluate(() => ({ time: document.querySelector('#match-time').textContent, wave: document.querySelector('#wave-time').textContent, objective: document.querySelector('#objective').textContent, gold: document.querySelector('#gold').textContent, stats: document.querySelector('.hc-stats').textContent, hp: document.querySelector('#health-text').textContent,
@@ -102,7 +112,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.match(hud.stats, /程咬金.*物攻 172.*护甲 104.*魔抗 55.*移速 6\.8/);
     assert.equal(hud.hp, '3450/3450');
     assert.deepEqual(hud.locked.sort(), [['0', false, 'none'], ['1', true, 'block'], ['2', true, 'block']], 'E and R show the padlock at level 1');
-    assert.equal(hud.border, 'rgb(226, 182, 78)'); assert.equal(hud.round, '50%');
+    assert.equal(hud.border, 'rgba(226, 182, 78, 0.82)'); assert.equal(hud.round, '50%');
 
     // ---- minimap pixels: navy frame ground, green jungle, blue river, sand lanes, team markers ----
     const mm = await page.evaluate(() => { const c = document.querySelector('#minimap'), g = c.getContext('2d'), S = c.width, at = (x, y) => [...g.getImageData(Math.round((x + 57.5) / 115 * S), Math.round((y + 57.5) / 115 * S), 1, 1).data.slice(0, 3)];

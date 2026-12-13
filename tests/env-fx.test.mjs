@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { EnvFxTracker, VfxController, ENV_FX } from '../dist/vfx.js';
+import { EnvFxTracker, VfxController, ENV_FX, groundRingPlan } from '../dist/vfx.js';
 import { Geo, VERTEX_STRIDE, rng, windOffset, MESH_VS, CLOUD_FS, GROUND_FS } from '../dist/glkit.js';
 import { ENV_COLORS, CLOUD_SEA, cloudSeaGeometry, environmentQuality, addWindTree } from '../dist/render3d.js';
 
@@ -242,4 +242,102 @@ test('GAP-374/375: low quality skips wind, second cloud layer and shadow', () =>
   assert.match(source, /uCloudShadow, env\.cloudShadow/);
   assert.match(source, /this\._drawCloudSea\(env\.cloudLayers\)/);
   assert.match(source, /uWind, env\.wind[\s\S]*this\.tuftChunks[\s\S]*uWind, 0/);
+});
+
+test('GAP-306: 60 Hz deadlines do not slip and infinite dt does not create a burst', () => {
+  for (const [moving, frames] of [[true, 15], [false, 72]]) {
+    const tracker = new EnvFxTracker();
+    const water = Object.freeze(snap({ inRiver: true, moving }));
+    tracker.update([water], 0);
+    assert.deepEqual(tracker.update([water], Infinity), []);
+    for (let i = 1; i < frames; i++) assert.deepEqual(tracker.update([water], 1 / 60), []);
+    assert.deepEqual(types(tracker.update([water], 1 / 60)), ['wade-ripple']);
+  }
+});
+
+test('GAP-306/307: wake trails movement while leaves follow it, even across a long step', () => {
+  const tracker = new EnvFxTracker();
+  tracker.update([snap()], 0);
+  const events = tracker.update([snap({ x: 30, y: -40, motion: 'dash', inRiver: true, bushId: 0 })], .1);
+  const moving = new VfxController(), still = new VfxController();
+  moving.emitEnvFx(events);
+  still.emitEnvFx(events.map(e => ({ ...e, dirX: 0, dirY: 0 })));
+  assert.ok(moving.decals[0].x < 30 && moving.decals[0].y > -40);
+  assert.equal(moving.particles.length, 9);
+  moving.particles.forEach((p, i) => {
+    const bias = p.kind === 'grass' ? 1.4 : -1.2;
+    assert.ok(Math.abs(p.vx - still.particles[i].vx - .6 * bias) < 1e-9);
+    assert.ok(Math.abs(p.vz - still.particles[i].vz + .8 * bias) < 1e-9);
+  });
+});
+
+test('GAP-307/308: only takeoff and touchdown touch bushes during a leap', () => {
+  const tracker = new EnvFxTracker();
+  const frame = (bushId, motion) => tracker.update([snap({ bushId, motion, inRiver: true })], .3);
+  frame(0, null);
+  const exit = frame(0, 'leap');
+  assert.deepEqual(types(exit), ['bush-leaf']);
+  assert.equal(exit[0].prevBushId, 0);
+  assert.deepEqual(frame(1, 'leap'), []);
+  assert.deepEqual(frame(2, 'leap'), []);
+  const landing = frame(2, null);
+  assert.deepEqual(types(landing), ['bush-leaf', 'land-splash']);
+  assert.equal(landing[0].bushId, 2);
+  assert.deepEqual(frame(2, null), []);
+});
+
+test('GAP-307/308: dead or vanished samples cannot seed a later landing or bush exit', () => {
+  for (const hidden of [{ alive: false }, { vanished: true }, { motion: 'vanish' }]) {
+    const tracker = new EnvFxTracker();
+    const dash = snap({ motion: 'dash', bushId: 2, radius: .75 });
+    tracker.update([dash], 0);
+    assert.deepEqual(tracker.update([{ ...dash, ...hidden }], .1), []);
+    assert.deepEqual(tracker.update([snap({ radius: .75 })], .1), []);
+  }
+});
+
+test('GAP-308: dash carries spray and dust forward, leap lifts them higher', () => {
+  for (const inRiver of [true, false]) {
+    const land = motion => {
+      const tracker = new EnvFxTracker(), vfx = new VfxController();
+      tracker.update([snap({ motion })], 0);
+      vfx.emitEnvFx(tracker.update([snap({ x: 1, radius: .7, inRiver })], .05));
+      return vfx.particles;
+    };
+    const dash = land('dash'), leap = land('leap');
+    assert.equal(dash.length, inRiver ? 10 : 8);
+    assert.equal(leap.length, dash.length);
+    dash.forEach((p, i) => {
+      assert.ok(p.vx > leap[i].vx && p.vy < leap[i].vy);
+      assert.equal(p.vz, leap[i].vz);
+    });
+  }
+});
+
+test('GAP-306/307: simultaneous bush entry and capped dash catch-up cost at most 18 particles', () => {
+  const tracker = new EnvFxTracker(), vfx = new VfxController();
+  const water = snap({ motion: 'dash', inRiver: true });
+  tracker.update([water], 0);
+  const burst = tracker.update([{ ...water, bushId: 1 }], 10);
+  vfx.emitEnvFx(burst, 'low');
+  assert.equal(vfx.decals.length, 4);
+  assert.equal(vfx.particles.length, 18);
+  for (let i = 0; i < 12; i++) vfx.emitEnvFx(burst, 'low');
+  assert.equal(vfx.particles.length, 200);
+});
+
+test('GAP-309: arrow stays inside the facing gap across wrap, player halo pulses with rotating ticks', () => {
+  for (const role of ['ally', 'enemy']) {
+    for (const yaw of [-Math.PI, 0, Math.PI, 2 * Math.PI]) {
+      const { gap, arrow } = groundRingPlan({ role, yaw });
+      assert.equal(arrow.angle, yaw);
+      assert.ok(arrow.angle + arrow.half < gap.a0);
+      assert.ok(arrow.angle - arrow.half > gap.a1 - 2 * Math.PI);
+    }
+  }
+  const peak = groundRingPlan({ role: 'player', time: Math.PI / 8 });
+  const trough = groundRingPlan({ role: 'player', time: 3 * Math.PI / 8 });
+  assert.ok(peak.pulse > trough.pulse && peak.halo.alpha > trough.halo.alpha);
+  assert.equal(peak.ticks.length, 12);
+  peak.ticks.forEach((a, i) => assert.ok(Math.abs(trough.ticks[i] - a - .9 * Math.PI / 4) < 1e-9));
 });

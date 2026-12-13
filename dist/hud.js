@@ -7,7 +7,7 @@ export function skillManaState(skill, rank, mp) {
 }
 
 export function autoBuyNote(enabled, player) {
-  if (enabled) return { text: '金币足够时自动购买当前英雄的推荐装备', warn: false };
+  if (enabled) return { text: '金币够了自动购买推荐出装的下一件，阵亡时也会买', warn: false };
   if (player && player.items.filter(Boolean).length < 6) {
     const owned = ITEMS.filter(item => player.items.includes(item.id));
     const build = HEROES.find(hero => hero.id === player.heroId)?.build || [];
@@ -226,6 +226,41 @@ export function guideArrowModel({sx,sy,w,h,wasEdge,behind=false}) {
   return {mode:'edge',x:px,y:py,angleDeg:(behind?Math.atan2(dy,dx):Math.atan2(sy-py,sx-px))*180/Math.PI};
 }
 
+// GAP-161: original polar skill-cluster layout (orig-ref/index.html N2/R3/N4 @1596067),
+// measured in --sk units from the cluster's bottom-right corner.
+// F4 summoner-slot alternate coordinates have an undetermined activation condition and are not enabled here.
+export const SKILL_CLUSTER_F4_ENABLED = false;
+export const SKILL_CLUSTER_LAYOUT = Object.freeze({
+  anchor: Object.freeze({ x: .86, y: .86 }),
+  innerRadius: 1.52,
+  outerRadius: 2.62,
+  buttons: Object.freeze({
+    attack: Object.freeze({ angleDeg: null, radius: 0, diameter: 1.62 }),
+    q: Object.freeze({ angleDeg: 187, radius: 1.52, diameter: 1 }),
+    e: Object.freeze({ angleDeg: 138.5, radius: 1.52, diameter: 1 }),
+    r: Object.freeze({ angleDeg: 90, radius: 1.52, diameter: 1.16 }),
+    flash: Object.freeze({ angleDeg: 159.5, radius: 2.62, diameter: .84 }),
+    heal: Object.freeze({ angleDeg: 138.5, radius: 2.62, diameter: .84 }),
+    recall: Object.freeze({ angleDeg: 117.5, radius: 2.62, diameter: .84 }),
+  }),
+});
+
+export function skillClusterPositions(layout = SKILL_CLUSTER_LAYOUT) {
+  const { anchor, buttons } = layout;
+  const out = {};
+  let width = 0, height = 0;
+  for (const [key, spec] of Object.entries(buttons)) {
+    const rad = spec.angleDeg == null ? 0 : spec.angleDeg * Math.PI / 180;
+    const right = spec.radius ? anchor.x - Math.cos(rad) * spec.radius : anchor.x;
+    const bottom = spec.radius ? anchor.y + Math.sin(rad) * spec.radius : anchor.y;
+    const half = spec.diameter / 2;
+    width = Math.max(width, right + half);
+    height = Math.max(height, bottom + half);
+    out[key] = { right, bottom, diameter: spec.diameter, angleDeg: spec.angleDeg, radius: spec.radius };
+  }
+  return { buttons: out, width, height };
+}
+
 // GAP-288: original cancel-area geometry in skill-button units.
 export const AIM_CANCEL={size:1.16,right:4.4,bottom:2.7};
 // U-05: preserve the existing drag threshold.
@@ -362,7 +397,12 @@ export function shopOffer(player, item) {
   return { price, reason, ratio:savingRatio(player.gold, price), full, blocked:!!blocked };
 }
 
+export const AUTOBUY_PILL_SEC = 3.2;
+let lastHudWorld = null;
+let lastShopPlayer = null;
+
 export function buildSteps(player) {
+  lastShopPlayer = player || null;
   const build = HEROES.find(h => h.id === player.heroId)?.build || [];
   const boots = player.items.map(id => shopItems.get(id)).find(i => i?.category === 'boots');
   let found = false;
@@ -376,12 +416,35 @@ export function buildSteps(player) {
   });
 }
 
-// Share the shop ring's next step and discounted offer.
-export function autoBuyModel({ item, offer, saving }) {
-  if (!item || !offer || offer.blocked || offer.full) return null;
-  const warn = !offer.reason;
-  const tag = saving ? (warn ? '待自动购买' : '自动购买') : (warn ? '可购买' : '手动购买');
-  return { item, price: offer.price, warn, tag };
+export function recentAutoPurchase(world, windowSec = AUTOBUY_PILL_SEC) {
+  const events = world?.events;
+  if (!Array.isArray(events) || !Number.isFinite(world?.time)) return null;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e?.type !== 'purchase' || !e.auto) continue;
+    const age = world.time - e.time;
+    if (!(age >= 0 && age <= windowSec)) return null;
+    const item = shopItems.get(e.itemId);
+    if (!item) return null;
+    const upgraded = typeof e.text === 'string' && e.text.startsWith('已自动升级');
+    const tag = upgraded ? '已自动升级' : '已自动购买';
+    const price = upgraded && item.category === 'boots' ? Math.max(0, item.price - Math.floor(250 * .6)) : item.price;
+    return { item, price, warn: false, tag, time: e.time, age };
+  }
+  return null;
+}
+
+// Original-aligned auto-buy pill: transient toast on auto-purchase; small manual button when auto-buy is off.
+export function autoBuyModel({ item, offer, saving } = {}, world) {
+  const liveWorld = world !== undefined ? world : (lastHudWorld && lastHudWorld.player === lastShopPlayer ? lastHudWorld : null);
+  if (!saving && item && offer && !offer.blocked && !offer.full && !offer.reason) {
+    return { item, price: offer.price, warn: true, tag: '推荐 · 可购买' };
+  }
+  if (saving || liveWorld?.player?.autoBuy || world !== undefined) {
+    const recent = recentAutoPurchase(liveWorld);
+    if (recent) return { item: recent.item, price: recent.price, warn: false, tag: recent.tag };
+  }
+  return null;
 }
 
 export function shopCard(player, item, steps) {
@@ -422,6 +485,7 @@ export function statsTooltip(p) {
 }
 
 export function hudState(world, enabled) {
+  lastHudWorld = world && Array.isArray(world.events) ? world : null;
   const isOver = !!world?.winner;
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { autoBuyModel, buildSteps, shopOffer, skillManaState } from '../dist/hud.js';
+import { AUTOBUY_PILL_SEC, autoBuyModel, buildSteps, shopOffer, skillManaState } from '../dist/hud.js';
 import { World, HEROES } from '../dist/sim.js';
 
 const read = name => readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8');
@@ -108,34 +108,43 @@ const shopState = runInNewContext(
   app.slice(app.indexOf('function shopbarState('), app.indexOf('function updateShopbar(')) + '\nshopbarState',
   { buildSteps, shopOffer }
 );
-test('next item follows the shop ring and warns at the purchase threshold in either mode', () => {
+test('auto-buy hides the permanent saving card and only shows transient pill or affordable manual button', () => {
   const p = { heroId: 'tank', items: [], gold: 249.99, autoBuy: true };
-  const model = () => autoBuyModel(shopState(p));
-  assert.equal(model().item.id, 'boots');
-  assert.equal(model().warn, false);
-  assert.equal(model().tag, '自动购买');
+  const model = (world) => autoBuyModel(shopState(p), world);
+  assert.equal(model(), null);
   p.gold = 250;
-  assert.equal(model().warn, true);
-  assert.equal(model().tag, '待自动购买');
+  assert.equal(model(), null);
+  const recent = { time: 1.5, player: p, events: [{ type: 'purchase', auto: true, itemId: 'boots', text: '已自动购买 移速草鞋', time: 1.2 }] };
+  assert.equal(model(recent).item.id, 'boots');
+  assert.equal(model(recent).warn, false);
+  assert.equal(model(recent).tag, '已自动购买');
+  recent.time = 1.2 + AUTOBUY_PILL_SEC + 0.1;
+  assert.equal(model(recent), null);
   p.autoBuy = false;
-  assert.equal(model().tag, '可购买');
+  assert.equal(model().item.id, 'boots');
+  assert.equal(model().tag, '推荐 · 可购买');
   assert.equal(model().warn, true);
   p.items.push('boots');
-  assert.notEqual(model().item.id, 'boots');
-  assert.equal(model().tag, '手动购买');
-  assert.equal(model().warn, false);
+  assert.equal(model(), null);
 });
 
-test('full inventory permits a discounted boot upgrade and hides the widget once complete', () => {
-  const p = { heroId: 'tank', autoBuy: true, gold: 559.99,
+test('full inventory permits a discounted boot upgrade and hides once complete or expired', () => {
+  const p = { heroId: 'tank', autoBuy: false, gold: 559.99,
     items: ['boots','thorn_mail','undying_heart','astral_staff','winter_scepter','void_crown'] };
-  const model = () => autoBuyModel(shopState(p));
-  assert.equal(model().price, 560);
-  assert.equal(model().warn, false);
+  const model = (world) => autoBuyModel(shopState(p), world);
+  assert.equal(model(), null);
   p.gold = 560;
+  assert.equal(model().price, 560);
   assert.equal(model().warn, true);
+  assert.equal(model().tag, '推荐 · 可购买');
   p.items[0] = model().item.id;
   assert.equal(model(), null);
+  p.autoBuy = true;
+  const upgraded = { time: 20.5, player: p, events: [{ type: 'purchase', auto: true, itemId: 'boots_guard', text: '已自动升级 护甲铁靴', time: 20 }] };
+  assert.equal(model(upgraded).item.id, 'boots_guard');
+  assert.equal(model(upgraded).price, 560);
+  assert.equal(model(upgraded).tag, '已自动升级');
+  assert.equal(model(upgraded).warn, false);
   p.items = HEROES.find(h => h.id === p.heroId).build.filter(id => id !== 'boots');
   assert.equal(model(), null);
 });

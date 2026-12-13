@@ -1,0 +1,38 @@
+{
+  "name": "grassWall",
+  "objects": 1,
+  "triangles": 16,
+  "materials": 1,
+  "dimensionsXYZ": [
+    1.0817,
+    1.397,
+    1.0294
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 854,
+  "instanceTriangles": 13664,
+  "scenery": {
+    "baseline": 89775,
+    "added": 33760,
+    "total": 81732,
+    "budget": 90000,
+    "removed": 41803,
+    "net": -8043
+  },
+  "boundsXYZ": {
+    "min": [
+      -0.5208,
+      -0.0274,
+      -0.5932
+    ],
+    "max": [
+      0.5609,
+      1.3696,
+      0.4362
+    ]
+  },
+  "replacedTriangles": 14139,
+  "exportBytes": 1280
+}
