@@ -87,7 +87,7 @@ test('reward float: player gold has a coin icon, rounded label and reason-depend
   const ev = { type: 'gold', isPlayer: true, amount: 123, reason: 'lastHit' };
   assert.deepEqual(rewardFloatSpec(ev), { kind: 'gold', label: '+123', scale: 1, life: 1.2, color: '#ffd866', icon: 'coin' });
   for (const reason of ['share', 'assist']) assert.equal(rewardFloatSpec({ ...ev, reason }).scale, 0.8);
-  for (const reason of ['kill', 'tower', 'epic', 'monster']) assert.equal(rewardFloatSpec({ ...ev, reason }).scale, 1);
+  for (const reason of ['tower', 'epic', 'monster']) assert.equal(rewardFloatSpec({ ...ev, reason }).scale, 1);
   assert.equal(rewardFloatSpec({ ...ev, amount: 123.6 }).label, '+124');
 });
 

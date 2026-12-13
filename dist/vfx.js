@@ -20,7 +20,8 @@ export class EnvFxTracker {
         this.state.set(id, state);
       }
       // Unit displacement gives a bounded direction even on a long frame.
-      const dx = x - state.x, dy = y - state.y;
+      const prevX = state.x, prevY = state.y;
+      const dx = x - prevX, dy = y - prevY;
       const distance = Math.hypot(dx, dy);
       const dirX = distance > .001 ? dx / distance : 0;
       const dirY = distance > .001 ? dy / distance : 0;
@@ -28,7 +29,7 @@ export class EnvFxTracker {
       state.y = y;
       const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, dirX, dirY, ...extra });
       if (!first && bushId !== state.bushId) {
-        emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId });
+        emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId, prevX, prevY });
       }
       state.bushId = bushId;
 
@@ -235,13 +236,19 @@ export const GOLD_FLOAT_LIFE = 1.2;
 export const LEVEL_FLOAT_LIFE = 1.5;
 export const GOLD_FLOAT_PASSIVE_SCALE = 0.8;
 
+const COMBAT_REWARD_STYLES = {
+  kill: { scale: 1.28, life: 1.35, color: '#ffe69a', spark: '#fff6ca', count: 8 },
+  assist: { scale: GOLD_FLOAT_PASSIVE_SCALE, life: 1.1, color: '#f3cb80', spark: '#ffe6ad', count: 3 },
+};
+
 export function rewardFloatSpec(ev) {
   if (!ev) return null;
   if (ev.type === 'gold' && ev.isPlayer && Number.isFinite(ev.amount) && ev.amount > 0) {
+    const style = Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason) ? COMBAT_REWARD_STYLES[ev.reason] : null;
     return {
       kind: 'gold', label: '+' + Math.round(ev.amount),
-      scale: ev.reason === 'share' || ev.reason === 'assist' ? GOLD_FLOAT_PASSIVE_SCALE : 1,
-      life: GOLD_FLOAT_LIFE, color: '#ffd866', icon: 'coin',
+      scale: style?.scale ?? (ev.reason === 'share' ? GOLD_FLOAT_PASSIVE_SCALE : 1),
+      life: style?.life ?? GOLD_FLOAT_LIFE, color: style?.color ?? '#ffd866', icon: 'coin',
     };
   }
   if (ev.type === 'level' && Number.isFinite(ev.level) && ev.level >= 2) {
@@ -483,7 +490,7 @@ export class VfxController {
   constructor() {
     this.world = null;
     this.seenFx = 0;
-    this.seenLevelEvent = 0;
+    this.seenEvent = 0;
     this.time = 0;
     this.castCircles = []; // Legacy cast descriptors exposed by the 3D renderer.
     this.decals = [];
@@ -491,6 +498,8 @@ export class VfxController {
     this.particles = [];
     this.ribbons = [];
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
+    this.fallbackBushTracker = new EnvFxTracker();
+    this.externalEnvFx = false;
     this.statusFx = new Map(); // unitId -> Map of active status instances
     this.shieldAuras = new Map(); // unitId -> pulsing ground decal
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
@@ -557,7 +566,7 @@ export class VfxController {
   reset(world) {
     this.world = world;
     this.seenFx = 0;
-    this.seenLevelEvent = 0;
+    this.seenEvent = 0;
     this.time = 0;
     this.castCircles.length = 0;
     this.decals.length = 0;
@@ -565,6 +574,7 @@ export class VfxController {
     this.particles.length = 0;
     this.ribbons.length = 0;
     this.motions.clear();
+    this.fallbackBushTracker.reset();
     this.statusFx.clear();
     this.shieldAuras.clear();
     this.shieldState.clear();
@@ -613,6 +623,8 @@ export class VfxController {
   }
 
   emitEnvFx(events, quality = 'high') {
+    // WebGL supplies interpolated, visibility-filtered environment snapshots.
+    this.externalEnvFx = true;
     this._setParticleQuality(quality);
     for (const ev of events) {
       this._envSeq = (this._envSeq || 0) + 1;
@@ -630,6 +642,7 @@ export class VfxController {
         }
         this.stats.envDroplets += ev.count;
       } else if (ev.type === 'bush-leaf') {
+        this._spawnBushRipples(ev);
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 1.6 + r() * 1.8;
           this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd + 1.4 * dirX, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd + 1.4 * dirY, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
@@ -649,6 +662,38 @@ export class VfxController {
         }
         this.stats.envLandDust += ev.count;
       }
+    }
+  }
+
+  _spawnBushRipples(ev) {
+    const enters = ev.bushId >= 0, exits = ev.prevBushId >= 0;
+    if (exits) {
+      this._addDecal({
+        kind: 'ripple', x: enters ? ev.prevX ?? ev.x : ev.x, y: enters ? ev.prevY ?? ev.y : ev.y,
+        radius0: ev.radius * .65, radius: ev.radius + 1, life: .46, color: '#93b768',
+      });
+    }
+    if (enters) {
+      this._addDecal({
+        kind: 'ripple', x: ev.x, y: ev.y,
+        radius0: ev.radius * .4, radius: ev.radius + 1.35, life: .58, color: '#c2dc85',
+      });
+    }
+  }
+
+  _updateFallbackBushRipples(world, playerTeam) {
+    if (this.externalEnvFx) return;
+    const snapshots = [];
+    for (const unit of world.entities || []) {
+      if (unit.type !== 'hero' || !unit.alive || !effectVisible(unit, playerTeam)) continue;
+      const pos = this.visualPos(unit);
+      snapshots.push({
+        id: unit.id, x: pos.x, y: pos.y, radius: unit.radius || .6,
+        bushId: unit.inBush ?? -1, motion: pos.kind ?? null, alive: true, vanished: pos.vanished,
+      });
+    }
+    for (const ev of this.fallbackBushTracker.update(snapshots, 0)) {
+      if (ev.type === 'bush-leaf') this._spawnBushRipples(ev);
     }
   }
 
@@ -1105,7 +1150,7 @@ export class VfxController {
 
     // 6. Advance decals, shapes, ribbons, particles
     this._updateRecallColumns(playerTeam);
-    this._emitLevelAuras(world, quality, playerTeam);
+    this._emitRewardEffects(world, quality, playerTeam, scaleN);
     this._updateShieldAuras(world, playerTeam);
     this.decals = this.decals.filter(d => {
       if (d.warningOwner != null && !world.entities?.find(e => e.id === d.warningOwner)?.alive) return false;
@@ -1255,8 +1300,8 @@ export class VfxController {
     });
 
     this.particles = this.particles.filter(p => {
-      const anchor = p.healAnchor && world.entities?.find(e => e.id === p.healAnchor.id);
-      if (p.healAnchor && (!anchor?.alive || !effectVisible(anchor, playerTeam))) return false;
+      const anchor = p.unitAnchor && world.entities?.find(e => e.id === p.unitAnchor.id);
+      if (p.unitAnchor && (!anchor?.alive || !effectVisible(anchor, playerTeam))) return false;
       // Only the part of this frame after the delay advances the particle.
       const activeStep = Math.max(0, step - p.delay);
       p.delay = Math.max(0, p.delay - step);
@@ -1265,9 +1310,9 @@ export class VfxController {
       if (!(p.age < p.life)) return false;
       if (anchor) {
         const vp = this.visualPos(anchor);
-        p.x = vp.x + p.healAnchor.dx;
-        p.y = vp.lift + .32 + p.vy * p.age;
-        p.z = vp.y + p.healAnchor.dz;
+        p.x = vp.x + p.unitAnchor.dx + p.vx * p.age;
+        p.y = vp.lift + p.unitAnchor.height + p.vy * p.age;
+        p.z = vp.y + p.unitAnchor.dz + p.vz * p.age;
       } else if (p.control) {
         const { fx, phase, spec, size } = p.control;
         const { unit } = fx;
@@ -1302,6 +1347,7 @@ export class VfxController {
       return true;
     });
     this._emitControlIcons(world, quality, playerTeam);
+    this._updateFallbackBushRipples(world, playerTeam);
   }
 
   _updateRecallColumns(playerTeam) {
@@ -1315,15 +1361,20 @@ export class VfxController {
     }
   }
 
-  _emitLevelAuras(world, quality, playerTeam) {
+  _emitRewardEffects(world, quality, playerTeam, scaleN) {
     const leveled = new Map();
-    let maxSeen = this.seenLevelEvent;
+    let maxSeen = this.seenEvent;
     for (const ev of world.events || []) {
-      if (!(ev.id > this.seenLevelEvent)) continue;
+      if (!(ev.id > this.seenEvent)) continue;
       maxSeen = Math.max(maxSeen, ev.id);
-      if (ev.type === 'level' && (world.time ?? 0) - (ev.time ?? 0) < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
+      const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
+      if (ev.type === 'level' && age < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
+      if (ev.type === 'gold' && ev.isPlayer === true && Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason)
+          && Number.isFinite(ev.amount) && ev.amount > 0 && age < .25) {
+        this._spawnCombatReward(ev, world, quality, scaleN);
+      }
     }
-    this.seenLevelEvent = maxSeen;
+    this.seenEvent = maxSeen;
     for (const [id, ev] of leveled) {
       const unit = world.entities?.find(e => e.id === id);
       if (!unit?.alive || !effectVisible(unit, playerTeam)) continue;
@@ -1339,6 +1390,35 @@ export class VfxController {
         });
       }
       this._spawnLightColumn(x, y, LEVEL_LIGHT, '#fff2b0', 6.5, quality, follow, age);
+    }
+  }
+
+  _spawnCombatReward(ev, world, quality, scaleN) {
+    const unit = world.entities?.find(e => e.id === ev.unitId);
+    const pos = unit?.alive ? this.visualPos(unit) : { x: ev.x, y: ev.y, lift: 0 };
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+    const style = COMBAT_REWARD_STYLES[ev.reason];
+    const kill = ev.reason === 'kill';
+    const height = kill ? 2.85 : 2.65;
+    if (kill) {
+      this._addParticle({
+        kind: 'flash', x: pos.x, y: height + pos.lift, z: pos.y,
+        unitAnchor: unit?.alive ? { id: unit.id, dx: 0, dz: 0, height } : null, vy: 1.3,
+        life: .26, size0: .48, size1: 1.36, color: style.spark, color2: style.color,
+      }, quality);
+    }
+    const r = makeRng(ev.id * 617 + 41), count = scaleN(style.count);
+    for (let i = 0; i < count; i++) {
+      const angle = i / count * TAU + r() * .36;
+      const dx = Math.cos(angle) * .38, dz = Math.sin(angle) * .38;
+      const speed = kill ? 1.7 : .7;
+      this._addParticle({
+        kind: 'glint', x: pos.x + dx, y: height + pos.lift, z: pos.y + dz,
+        unitAnchor: unit?.alive ? { id: unit.id, dx, dz, height } : null,
+        vx: Math.cos(angle) * speed, vz: Math.sin(angle) * speed, vy: 1.35 + r() * .75,
+        delay: i * .035, life: kill ? .64 : .46, size0: kill ? .33 : .22, size1: .05,
+        color: style.spark, color2: style.color,
+      }, quality);
     }
   }
 
@@ -1602,17 +1682,20 @@ export class VfxController {
         kind: 'glint', x: pos.x + dx, y: .32 + (pos.lift || 0), z: pos.y + dz,
         vy: 1.7 + r() * 1.1, delay: i / count * life * .45, life: life * .65,
         size0: .27, size1: .11, color, color2: '#ddffe6',
-        healAnchor: unit ? { id: unit.id, dx, dz } : null,
+        unitAnchor: unit ? { id: unit.id, dx, dz, height: .32 } : null,
       }, quality);
     }
   }
 
   _spawnDeathDissolve(fx, world, playerTeam, quality, scaleN) {
-    // Neutral and structure deaths keep their existing renderer paths.
     if (fx.team !== 'blue' && fx.team !== 'red') return;
     const unit = world.entities?.find(e => e.alive === false && e.team === fx.team &&
       e.x === fx.x && e.y === fx.y && (e.type === 'tower' || e.type === 'core' || e.type === 'hero' || e.type === 'minion'));
-    if (unit && (unit.type === 'tower' || unit.type === 'core' || !effectVisible(unit, playerTeam))) return;
+    if (unit?.type === 'tower' || unit?.type === 'core') {
+      this._spawnStructureCollapse(fx, unit, quality, scaleN);
+      return;
+    }
+    if (unit && !effectVisible(unit, playerTeam)) return;
     const color = fx.color || (fx.team === 'red' ? '#ff9d98' : '#86bdff');
     const radius = clamp((fx.radius || 1.5) / 3, .28, 1.1);
     const hero = unit?.type === 'hero';
@@ -1628,6 +1711,61 @@ export class VfxController {
         vx: Math.cos(a) * speed, vy: .65 + r() * 1.45, vz: Math.sin(a) * speed,
         life: .38 + r() * (hero ? .56 : .31), delay: i / count * (hero ? .24 : .12),
         size0: i % 3 === 0 ? .4 : .25, size1: i % 3 === 0 ? .86 : .045, color,
+      }, quality);
+    }
+  }
+
+  _spawnStructureCollapse(fx, unit, quality, scaleN) {
+    const core = unit.type === 'core';
+    const { x, y: z } = fx;
+    const color = unit.team === 'red' ? '#ff745f' : '#6db5ff';
+    const hot = unit.team === 'red' ? '#ffd5bd' : '#d5f3ff';
+    const radius = unit.radius || (core ? 2.5 : 1.4);
+    const delay = core ? .5 : 0;
+    const r = makeRng(fx.id * 773 + 79);
+    if (core) {
+      this._addDecal({ kind: 'ring', x, y: z, radius0: radius * 2.4, radius: radius * .8, life: delay, color: hot });
+      const count = scaleN(16);
+      for (let i = 0; i < count; i++) {
+        const ang = i / count * TAU + r() * .25;
+        const r0 = radius * (1.35 + r() * .75);
+        this._addParticle({
+          kind: 'glint', orbit: true, cx: x, cz: z, ang, angVel: 4,
+          r0, r1: radius * .14, x: x + Math.cos(ang) * r0, z: z + Math.sin(ang) * r0,
+          y: 1.5 + r() * 3.5, vy: r() * 1.5, delay: r() * .07,
+          life: delay, size0: .42, size1: .18, color: hot, color2: color,
+        }, quality);
+      }
+    }
+    this._addDecal({ kind: 'ripple', x, y: z, radius0: radius * .65, radius: radius * (core ? 4.3 : 3.35), life: core ? .9 : .62, delay, color: hot });
+    this._addDecal({ kind: 'cracks', x, y: z, radius: radius * 2.4, life: core ? 2.4 : 1.65, delay, rot: r() * TAU, color, under: '#383136' });
+    this._addParticle({
+      kind: 'flash', x, y: core ? 3.4 : 2.2, z, delay, life: core ? .42 : .3,
+      size0: radius * .75, size1: radius * 2.3, color: hot, color2: color,
+    }, quality);
+    const fragments = scaleN(core ? 32 : 20);
+    for (let i = 0; i < fragments; i++) {
+      const a = i / fragments * TAU + r() * .48;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const speed = (core ? 6.5 : 4.5) + r() * 5;
+      const spark = i % 3 === 0;
+      this._addParticle({
+        kind: spark ? (core ? 'streak' : 'ember') : 'debris',
+        x: x + dx * radius * .45, y: radius * (.65 + r()), z: z + dz * radius * .45,
+        vx: dx * speed, vy: (core ? 4 : 2.6) + r() * 4, vz: dz * speed, gravity: spark ? 6 : 14,
+        delay: delay + r() * .12, life: .47 + r() * (core ? 1 : .65),
+        size0: spark ? .28 : .48 + r() * .45, size1: spark ? .04 : .18,
+        color: spark ? hot : core ? color : '#a99682',
+      }, quality);
+    }
+    const dust = scaleN(core ? 15 : 11);
+    for (let i = 0; i < dust; i++) {
+      const a = i / dust * TAU + r() * .4, dx = Math.cos(a), dz = Math.sin(a);
+      this._addParticle({
+        kind: 'dust', x: x + dx * radius * .6, y: .28, z: z + dz * radius * .6,
+        vx: dx * 2.5, vy: .7 + r() * 1.7, vz: dz * 2.5, delay: delay + r() * .32,
+        life: .85 + r() * .75, size0: radius * .55, size1: radius * (1 + r() * .65),
+        color: core ? '#77798a' : '#887664',
       }, quality);
     }
   }
