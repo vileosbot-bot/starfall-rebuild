@@ -93,3 +93,15 @@ DONE
 - 无头 Chromium 在沙箱内启动时因 `shutdown: Operation not permitted` 退出，沙箱外测试的审批请求失败。改用本地 Node 事件夹具加载现有 app 输入监听与真实 World，覆盖本轮行为。
 - 新增键鼠定点测试已通过，使用现有 app 事件处理器与真实 World 验证施放、节流、锁敌、方向别名、指令优先和失焦。现有 controls、controls-align、minimap-peek 和 hud-stats-lock 单文件也已通过，正在做最终复核。
 - DONE · 白名单内完成 `dist/controls.js` 与 `tests/keyboard-mouse.test.mjs`。原版出处、接线取舍及浏览器验证限制已写入 REPORT。本地 `npm run check` 和六份定点单文件共 45 项通过，0 失败。未提交、未推送。
+
+# r165 操控细节第二批 · 交接（2026-12-13 UTC）
+
+请求 `starfall-polish-r165-controls-detail2-20261213`，基线 `polish-r132-controls`。已按续跑简报读取交接与报告，保留原有 r165 报告条目并续写。
+
+- 原版已通过本地只读 `orig-ref/index.html` 核对。A$ 内 T/E @1652640/@1652905、C @1653416、rt @1654106、st @1655149、键盘与清理 @1657810–1661400。r122 的完成实现来自本地 r122 工作区。
+- `dist/controls.js` 完成键鼠与触屏技能瞄准占用、取消、冲突提示及 HUD 普攻长按仲裁。保留 r132 的物理键位、松键或左键确认、右键拖地节流及 Space/J 连发。
+- `dist/touch.js` 恢复 r122 触点起摇、14% 渐进死区、12 CSS px 技能拖拽阈值、1.2 倍取消圈及独立摇杆捕获。进死区、松手、取消和失去捕获同步为零方向与回中；旧对局的按压不会补发技能。
+- `npm run check` 通过。逐文件定点共 59 项通过、0 失败；touch 的两项现有 Chromium 用例因浏览器启动失败跳过。混合输入、第三指取消、摇杆回中和冲突提示通过 Node 事件级用例。
+- 仅改 `dist/controls.js`、`dist/touch.js`、`tests/controls-align.test.mjs`、`tests/keyboard-mouse.test.mjs`、`HANDOVER.md`、`REPORT.md`。未操作 Git，未跑全量、visual 或 character 套件。
+
+DONE
