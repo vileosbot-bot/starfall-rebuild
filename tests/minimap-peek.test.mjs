@@ -45,6 +45,7 @@ function setup() {
   const moves = [];
   const state = {
     window, canvas, renderer, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
+    document: { hidden: false }, stepDelayedShakes() {},
     world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), peek: createMinimapPeek(renderer),
     battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
@@ -111,7 +112,7 @@ test('the app steps peek before drawing and forwards world markers', () => {
   Object.assign(state, { frozen:true, renderTime:.1, aim:null, settings:{}, alpha:1 });
   runInNewContext(frame, state);
   state.frozen = false;
-  state.renderTime = .1;
+  state.renderTime = .25;
   runInNewContext(frame, state);
   assert.deepEqual(draws[0], [0, 0]);
   assert.ok(Math.abs(draws[1][0] - miniToMap(75,50,100).x * (1-Math.exp(-1.4))) < 1e-9);

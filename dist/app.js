@@ -60,6 +60,8 @@ let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new S
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
+const delayedShakes = [];
+let shakeTime = 0;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -130,16 +132,16 @@ function syncBattleState(){
   battle.classList.toggle('is-over',isOver);
   battle.classList.toggle('is-locked',locked);
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
-  if(pauseForModal){world.paused=true;syncBattleState();}
+  if(pauseForModal){world.paused=true;renderTime=0;syncBattleState();}
   $('#modal').className=`modal ${wide}`;$('#modal').setAttribute('aria-label',title||'游戏对话框');
   $('#modal').innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
   $('#overlay').hidden=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
   $('#modal').querySelector('button,select,input')?.focus({preventScroll:true});
 }
-function closeModal(){if(pauseForModal&&world){world.paused=false;syncBattleState();}pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
+function closeModal(){if(pauseForModal&&world){world.paused=false;renderTime=0;syncBattleState();}pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
 function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
@@ -223,6 +225,7 @@ async function startMatch(options={}){
   try{
     if(options.heroId)selectedHero=options.heroId;
     audio.syncAreaSounds(null);
+    resetDelayedShakes();renderTime=0;
     world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
     world.command({type:'autoBuy',enabled:settings.autoBuy});
     renderer??=makeRenderer();
@@ -704,9 +707,31 @@ function showAnnounceBanner(e,pairedKill=null){
 }
 function shakeStrengthForPos(pos,nearAmount,farFloor=0){
   if(!pos||!renderer?.camera)return nearAmount;
-  const dist=Math.hypot(pos.x-renderer.camera.x,pos.y-renderer.camera.y);
+  const {camera,targetX,targetZ,groundOffset=0}=renderer;
+  // WebGL raises its look-at along the view ray. Use the corresponding ground focus.
+  const x=targetX??camera.x,y=targetZ==null?camera.y:targetZ-groundOffset;
+  const dist=Math.hypot(pos.x-x,pos.y-y);
   const atten=dist<=12?1:dist>=32?0:1-(dist-12)/20;
   return farFloor+(nearAmount-farFloor)*atten;
+}
+function resetDelayedShakes(){
+  delayedShakes.length=0;
+  shakeTime=0;
+}
+function queueShake(pos,amount,delay){
+  delayedShakes.push({pos,amount,at:shakeTime+delay});
+}
+function stepDelayedShakes(dt){
+  if(dt<=0)return;
+  shakeTime+=dt;
+  let pending=0;
+  for(const shake of delayedShakes){
+    if(shake.at<=shakeTime+1e-9){
+      const strength=shakeStrengthForPos(shake.pos,shake.amount);
+      if(strength>0)renderer.shake(strength);
+    }else delayedShakes[pending++]=shake;
+  }
+  delayedShakes.length=pending;
 }
 function hitShakeAmount(hit,playerId){
   if(!hit)return 0;
@@ -963,10 +988,10 @@ function updateHUD(){
     if(e.type==='announce'){
       if(e.key==='epic_slain'){
         const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
-        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.4:.3,0)),variant==='star_colossus'?1000:1800);
+        if(camp)queueShake(camp,variant==='star_colossus'?.4:.3,variant==='star_colossus'?1:1.8);
       }else if(e.key==='epic_spawn'){
         const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
-        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.3:.2,0)),variant==='star_colossus'?1100:1700);
+        if(camp)queueShake(camp,variant==='star_colossus'?.3:.2,variant==='star_colossus'?1.1:1.7);
       }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
         const prio=ANNOUNCE_PRIORITY[e.key]??0;
@@ -985,8 +1010,8 @@ function updateHUD(){
     if(e.type==='victory'){
       const core=world.entities.find(u=>u.type==='core'&&u.team!==e.team)||null;
       renderer?.shake?.(shakeStrengthForPos(core,.25,0));
-      setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.5,0)),500);
-      for(let i=1;i<=7;i++)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.15,0)),500+i*270);
+      queueShake(core,.5,.5);
+      for(let i=1;i<=7;i++)queueShake(core,.15,.5+i*.27);
     }
     if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
@@ -1278,7 +1303,7 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
-document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();if(document.hidden){audio.voice?.stop();audio.syncAreaSounds(null);}});
+document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;renderTime=0;pressed.clear();joystick?.reset();if(document.hidden){audio.voice?.stop();audio.syncAreaSounds(null);}});
 
 const starCanvas=$('#stars'),starContext=starCanvas.getContext('2d');let stars=[],meteors=[],starWidth=0,starHeight=0;
 function setupStars(){starWidth=window.innerWidth;starHeight=window.innerHeight;const dpr=Math.min(devicePixelRatio||1,1.5);starCanvas.width=starWidth*dpr;starCanvas.height=starHeight*dpr;starContext.setTransform(dpr,0,0,dpr,0,0);let s=4181;const rand=()=>{s=(Math.imul(1664525,s)+1013904223)>>>0;return s/4294967296;};stars=Array.from({length:Math.min(390,Math.round(starWidth*starHeight/3400))},()=>({x:rand()*starWidth,y:rand()*starHeight,r:rand()<.06?1.5:rand()*.9+.2,a:rand(),phase:rand()*6.28}));meteors=[{x:.13,y:.65,len:.27,speed:.02,phase:0},{x:.88,y:.72,len:.18,speed:.012,phase:.4}];}
@@ -1333,17 +1358,19 @@ function frame(now){
     }
     renderTime+=dt;
     if(!modalType||renderTime>.1){
-      const drawTime=frozen?0:renderTime;
+      const drawTime=frozen?0:Math.min(renderTime,.1);
       peek.step(drawTime);
       const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
       renderTime=0;
     }
     if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
-    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}
+    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
+    drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
@@ -1355,7 +1382,7 @@ window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.messa
 window.__starfall={
   get world(){return world;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
-  freeze(value=true){frozen=!!value;},
+  freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
   advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
   hud:()=>updateHUD()

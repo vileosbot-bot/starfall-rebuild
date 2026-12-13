@@ -923,3 +923,23 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r126 镜头差距批（GAP-404–408）
+
+请求 `starfall-polish-r126-camera-gaps-20261213`，基线 `polish-batch-20261213-0002`。已核对本机原版快照 `tracks/codex-astra/capture/orig-ref/index.html`。第 49 轮登记沿用的偏移对应快照中的字符位置，本节也注明实测字节位置。
+
+- GAP-404：原版 `after` @879230（字节 @895343）登记截止时间，`begin` @879916（字节 @896029）按渲染 dt 推进。史诗怪与水晶序列改用对局内渲染计时队列，保留原有幅度与间隔。暂停、后台、冻结或 WebGL 上下文丢失时停止推进，离场或重开清队列。胜负已决后的有效渲染帧仍可推进水晶序列。
+- GAP-405：原版帧入口 `P` @717424（字节 @729952，简报 @717649 为同段后部）将 dt 钳在 [0, 0.1]。对局渲染与 peek 共用 `min(renderTime, .1)`，保留模拟帧的既有步长和降频规则。
+- GAP-406：原版衰减包装 @879816（字节 @895929）从 `rig.getFocus` 取点。3D 复用实际视图的 `targetX` 和 `targetZ - groundOffset`，计入 lead、瞄准偏移和钳制后的 peek，排除震动本身。2D 使用实际的 `camera` 坐标。12 单位内全量，32 单位起归零，中间线性衰减。延迟项使用到期帧的焦点。
+- GAP-407：原版小地图 `mG` @1695155（字节 @1732125）。本地把现有小地图绘制移到对局每帧，在镜头更新后读取视野框、玩家坐标与 ping/alerts，并继续复用地图底图缓存。其余 HUD 维持既有刷新节拍。
+- GAP-408：原版跟随 `y` @714631（字节 @727159 附近）统一给 rig 设置跟随目标。2D 重置、平滑跟随与远距瞬移共用 -1.65 的 Y 偏移，消除重置后首帧的额外追赶。
+
+续接复核已确认原版 `getFocus` @673228（字节 @685413）返回平滑后的地面焦点。原版 `P` 先更新 rig 再执行组件更新，因此本地在绘制更新焦点后处理到期项，震动由下一次绘制采样。旧定点测试对 `setTimeout` 的断言和浏览器冻结后等待墙钟的用法需同步更新。
+已更新反馈测试以保留水晶和史诗怪的延时、脉冲数与强度断言，peek 测试覆盖超长帧钳制。已有浏览器史诗震动用例改为推进实际渲染帧并固定世界状态。
+已新增 `tests/camera-gaps.test.mjs`。以可控帧时间验证暂停、隐藏、冻结、上下文丢失、胜负已决、离场清理、限幅、到期时焦点、衰减边界、小地图帧顺序以及 2D reset/平滑/瞬移。开始本地验证。
+本地 Node v24.22.1 验证通过。`npm run check` 退出 0。以 `node --test --test-isolation=none` 逐文件复核，camera-gaps 5/5、feedback-align 8/8、minimap-peek 8/8、camera-align 7/7、minimap-markers 14/14、minimap-system 6/6、hit-shake 6/6、camera-shake 逻辑用例 5/5，共 59 项。默认隔离模式在当前环境仅输出文件级汇总，以上来自实际用例级输出。
+
+原版 `mG.update` 的画布重绘间隔为 1/30 或 1/12 秒。原版同一绘制函数在 @1704584（字节 @1741580）附近绘出玩家标记后再绘视野框。本轮按简报要求逐帧调用现有小地图绘制。
+本轮文件限于 `dist/app.js`、`dist/render.js`、`tests/camera-gaps.test.mjs`、`tests/camera-shake.test.mjs`、`tests/feedback-align.test.mjs`、`tests/minimap-peek.test.mjs` 和两份交接文档。摄像机浏览器用例留待 CI，未运行全量、visual 或 character 套件。全程只用本地 shell，未写入 Git、提交或推送。
+
+DONE

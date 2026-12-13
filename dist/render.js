@@ -9,6 +9,7 @@ const DEPTH = Math.sin(46 * Math.PI / 180);
 const HEIGHT = Math.cos(46 * Math.PI / 180);
 const TAU = Math.PI * 2;
 const SHAKE_DECAY = 2.4;
+const CAMERA_FOLLOW_Y_OFFSET = -1.65;
 const PALETTE = {
   blue: { light: '#bcf6ff', main: '#43bded', dark: '#185d90', glow: '#7fe7ff', stone: '#ced6d8', trim: '#e5c577' },
   red: { light: '#ffcfaf', main: '#f17261', dark: '#9b3943', glow: '#ff9b73', stone: '#70636b', trim: '#deb07d' },
@@ -186,7 +187,7 @@ export class Renderer {
   screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
   viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
   worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y - 1.5; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_Y_OFFSET; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; }
   follow() { this.manualTime = 0; }
 
@@ -346,7 +347,12 @@ export class Renderer {
     const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){const dx=p.x-this.camera.x,dy=p.y-1.65-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=p.y-1.65;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    else if(p){
+      const targetY=p.y+CAMERA_FOLLOW_Y_OFFSET;
+      const dx=p.x-this.camera.x,dy=targetY-this.camera.y;
+      if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}
+      else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}
+    }
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
