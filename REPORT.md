@@ -905,3 +905,63 @@ DONE
 - `REPORT.md`
 
 DONE
+
+
+## r130 地图氛围（request-id: starfall-polish-r130-map-atmosphere-20261213）
+
+- **基线**：`polish-r109-shadow-bloom`
+- **目标**：地图氛围精细化——河流水面流动/反光动画、野区雾效与光照层次、草墙风吹摆动（低成本顶点动画）、基地光晕；低档分级可关并与现有 FPS 分级只读接线（不改 `dist/app.js`，缺口留记本节）；保持静态地形面数预算 `<= 90000` 不变。
+- **原版依据**：原版参考包（`orig-ref/`）不在本机沙盒内，本轮严格依据简报 `/home/aiwork/briefs/polish-r130-map-atmosphere-brief.md` 与仓库既有台账/渲染管线契约实施：
+  - 河道流向与水岸参数沿用 `dist/glkit.js` `GROUND_FS` 现有对角流向 `along = dot(p, vec2(0.7071, 0.7071))`、`across = dot(p, vec2(0.7071, -0.7071))` 及 `shore`/`depth` 定义；
+  - 太阳主光方向沿用 `dist/glkit.js` `SUN_DIR` / `MESH_FS` 既定 `L = normalize(vec3(-0.42, 0.80, 0.43))`；
+  - 草墙顶点弯曲权重沿用 `dist/render3d.js` `_buildScenery()` `plantGrass` / `addGrassTuft` 已烘焙的 `aCol.a = 2 + bend`（零新增静态三角形，美术资产零原样迁入）；
+  - 分级档位沿用 `dist/app.js` 现有 `settings.quality`（`high` / `medium` / `low`）及 `fpsClass(fps)` 阈值（`>= 50` 高、`30..49` 中、`< 30` 低）。
+
+### 实现概要
+1. **河流水面流动与反光动画（`dist/glkit.js` `groundAtmoGLSL` → `evalRiverAtmo`）**
+   - 在 `GROUND_FS` 新增 `uniform vec4 uAtmo`（`x=riverAnim`, `y=jungleFog`, `z=baseGlow`, `w=jungleLight`），保留 `GROUND_FS` 既有核心 `uniform` 声明与 `tests/map-terrain.test.mjs` 契约不变。
+   - `evalRiverAtmo` 基于两层逆向卷曲采样的噪声扰动水面法线 `wN`，计算菲涅尔天空反射（`fres`）、主光宽/尖双层高光（`specBroad` + `specGlint`）、顺流亮纹（`streak`）及浅滩微光（`shallowGlow`）；当 `uAtmo.x <= 0.001` 时直接早退返回原水面色。
+2. **野区雾效与光照层次（`dist/glkit.js` `evalJungleAtmo` / `meshAtmoGLSL` + `dist/render3d.js` `evaluateJungleMistPlan`）**
+   - 地面着色器 `evalJungleAtmo` 结合 `uMaskA`/`uMaskB` 区分兵线、基地广场、河道与野区林冠/空地：林冠下压冷色阴影、林间叠加慢速漂移光斑（`dapple`）、兵线与营地空地保持明暗反差，并在野区通道与河岸边缘叠加按蓝/红半区冷暖过渡的低浓度漂移雾（上限 `0.28`）。
+   - 网格着色器 `meshAtmoGLSL`（`applyMeshAtmosphere`）为野区内的树木、岩石与单位施加一致的高度衰减低空雾（`exp(-y * 0.92)`）与林冠光照冷暖调制；`HeroStage` / `PortraitStage` 与 `prewarm()` 将 `uAtmo` 置零，无任何 UI/选人台回归。
+   - `dist/render3d.js` 新增确定性零静态面数雾片规划器 `evaluateJungleMistPlan`（`high` 档每个非中立营地 2 层、`medium` 档 1 层、`low`/关闭为 0），通过现有 `FX` 柔尘图元（`DUST`）在 `_drawMapAtmosphereFx` 视锥裁剪后合批绘制。
+3. **草墙风吹摆动——低成本顶点动画（`dist/glkit.js` `grassWallWindOffset` / `grassWallWind` + `dist/render3d.js`）**
+   - 在 `MESH_VS` 与 `SHADOW_VS` 共享 `uGrassWind` 与 `grassWallWind(w.xz, uTime, bend, wave)`：基于已烘焙的顶高权重 `bend = clamp(aCol.a - 2.0, 0.0, 1.2)` 执行二次弯曲（`bend * bend`）、行进风阵波、横向微摆与弧长守恒垂直下垂（`dip = -min(dot(disp, disp) * 0.55, bend * 0.18)`），并在 `MESH_VS` 附带轻度叶尖高光微闪（`gTip`），确保草根严格锚定地面。
+   - `Renderer3D.draw()` 仅在绘制 `tuftChunks` 时打开 `uGrassWind = profile.grassWind`（静态墙体/树木 `chunks` 与动态单位均置 `0`），零新增顶点与面数；`low` 档关闭草风并沿用 `tuftChunks` 跳过策略。
+4. **基地光晕（`dist/glkit.js` `evalBaseGlow` / `meshAtmoGLSL` + `dist/render3d.js` `evaluateBaseAuraPlan`）**
+   - 地面着色器 `evalBaseGlow` 在蓝方 `(-47,47)/(-54,54)` 与红方 `(47,-47)/(54,-54)` 水晶与泉水周边叠加按阵营着色的脉动广场光晕与向外扩散能量波；`meshAtmoGLSL` 为近基地建筑/英雄补充随法线与高度衰减的地面反光。
+   - `evaluateBaseAuraPlan` 通过零新增面数的 `FX` 精灵（`BLOB` / `RING` / `SPARK` / `GLINT`）绘制泉水金环、脉动光圈、水晶体光晕及高档环绕星尘粒子；水晶被摧毁（`coreAlive === false`）时自动停止水晶光晕发射。
+5. **低档可关、FPS 只读分级接线与 `app.js` 缺口**
+   - `dist/render3d.js` 导出 `ATMOSPHERE_TIERS`（`high=1.0`、`medium=0.55..0.75`、`low=0` 全关），合入 `RENDER_TIERS` 与 `resolveRenderProfile`，并新增 `Renderer3D.prototype.setAtmosphereOptions`（及 `setPostOptions` 兼容总开关 `atmosphere` 与单通道覆盖 `riverAnim`/`jungleFog`/`jungleLight`/`grassWind`/`baseGlow`），`this.stats` 暴露 `atmosphere` 与五项氛围通道数值。
+   - **只读 FPS 分级接线**：复用 r109 建立的 `readFpsTierFromDom()` + `stepFpsTierState()` 滞回状态机（2s 预热、2s 降档、4s 升档）及 `options.fps` / `options.fpsTier` 保守取低档策略（`min(quality, fpsTier)`）：FPS 跌至 `30..49` 自动切至 `medium` 档氛围，跌破 `30` 自动关闭全部氛围通道，且高 FPS 绝不越过用户手动 `low` 档。
+   - **`dist/app.js` 接线缺口（遵循纪律未改 `dist/app.js`）**：
+     1. `dist/app.js` 的 `frame()` 仍仅将 `fps` 与 `fpsClass(fps)` 写入 `#fps` DOM，尚未把 `fps`/`fpsTier` 直接透传至 `renderer.draw(world, options)`；
+     2. 设置面板（`dist/app.js` + `dist/index.html`）当前仅提供统一 `high`/`medium`/`low` 画质档，尚无独立的地图氛围总开关或四项氛围子开关 UI 项，待后续 `app.js` 侧透传 `options.atmosphere` 或调用 `renderer.setAtmosphereOptions(...)` 即可直连。
+
+### 截图对比（落盘 `docs/shots/`，1280×720，Mesa OpenGL ES 3.2 实机渲染，ON vs OFF）
+| 场景 | 开（high：全氛围开启） | 关（atmosphere=false：全氛围关闭） | 像素差异统计（ON vs OFF） |
+|---|---|---|---|
+| 河道 + 草墙（水面流动法线/菲涅尔反光/太阳高光 + 草墙风摆） | `docs/shots/r130-river-on.png` | `docs/shots/r130-river-off.png` | `1280×720`, `mean=9.774`, `changed(>2)=68.76%`, `strong(>12)=33.44%`, `bad(>40)=1.63%`, `max=167` |
+| 野区营地 + 林冠（冷暖野区雾效、林冠阴影与林间光斑、草墙摆动） | `docs/shots/r130-jungle-on.png` | `docs/shots/r130-jungle-off.png` | `1280×720`, `mean=10.397`, `changed(>2)=78.93%`, `strong(>12)=36.05%`, `bad(>40)=0.77%`, `max=133` |
+| 蓝方基地泉水与水晶（广场光晕、泉水/水晶脉动光环与环绕星尘） | `docs/shots/r130-base-on.png` | `docs/shots/r130-base-off.png` | `1280×720`, `mean=8.957`, `changed(>2)=54.72%`, `strong(>12)=28.96%`, `bad(>40)=3.24%`, `max=129` |
+
+### 本地验证结果
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查退出码 0）。
+- Mesa OpenGL ES 3.2 实机着色器编译与链接验证（`OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.2` / `llvmpipe`）：全部 9 套管线（`mesh`、`shadow`、`outline`、`ground`、`cloud`、`fx`、`bloomExtract`、`bloomBlur`、`bloomComposite`）编译链接通过，`glGetError() === 0`。
+- 面数预算核验：`Renderer3D.this.triangles = 81732`（无 Blender 资产回退 `89049`），较基线零新增，严格满足 `<= 90000`。
+- 单文件定点测试（Node v18.19.1）：
+  - `node --test tests/render-map-atmosphere.test.mjs tests/render-shadow-bloom.test.mjs tests/map-terrain.test.mjs tests/render3d.test.mjs tests/env-fx.test.mjs tests/blender-assets.test.mjs`：**60/60 通过**（0 失败，0 跳过；其中新增 `tests/render-map-atmosphere.test.mjs` 6/6 通过）。
+  - `node --test tests/render-attach-prewarm.test.mjs tests/render-pose.test.mjs tests/render-xray-decal.test.mjs tests/render-ring-float.test.mjs tests/hud-fps-shopbar.test.mjs tests/camera-align.test.mjs tests/fountain-env.test.mjs`：**60/60 通过**（0 失败，0 跳过）。
+- 留待 CI 项：全量测试套件、`visual-scenes` / `visual-ui`（含氛围开启后的视觉基线复核/更新决策）、`character-*` 全套及帧耗探针均按简报留交 CI；未修改 `dist/app.js`，未操作 Git。
+
+### 改动文件清单
+- `dist/glkit.js`
+- `dist/render3d.js`
+- `tests/render-map-atmosphere.test.mjs`
+- `docs/shots/r130-river-on.png`、`docs/shots/r130-river-off.png`
+- `docs/shots/r130-jungle-on.png`、`docs/shots/r130-jungle-off.png`
+- `docs/shots/r130-base-on.png`、`docs/shots/r130-base-off.png`
+- `HANDOVER.md`
+- `REPORT.md`
+
+DONE

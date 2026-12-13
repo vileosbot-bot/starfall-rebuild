@@ -1,12 +1,18 @@
-# r109 实时阴影+bloom · 2026-12-13
-request-id: starfall-polish-r109-shadow-bloom-20261213
-基线: polish-batch-20261213-0002
-状态: 本地完成（DONE），待总管验收与 CI 验证。进行中：无。
-范围确认: 仅修改 dist/glkit.js、dist/render3d.js、tests/render-shadow-bloom.test.mjs、docs/shots/r109-*.png、HANDOVER.md、REPORT.md；未改 dist/app.js，未操作 Git；面数预算 81732/90000 不变。
-已完成:
-- GAP-186 实时方向光阴影：glkit.js 新增 M.ortho、SUN_DIR、computeShadowVP（纹素对齐防抖）、SHADOW_VS/FS、sampleShadowOcc（高档 1024+5-tap PCF、中档 512、低档回退 blob）。
-- GAP-189 轻量 Bloom 后处理：glkit.js 新增 POST_VS 与 1/4 分辨率提取/分离高斯模糊/ACES 护肩合成着色器；render3d.js 接入 MSAA+离屏 FBO，高档开、中/低档关（零离屏开销）。
-- FPS 分级只读接线：复用 quality 与 #fps DOM 只读滞回（2s 预热、2s 降档、4s 升档），并支持 options.fps/fpsTier/shadows/bloom 与 setPostOptions()；app.js 接线缺口已记入 REPORT.md。
-- 验证：npm run check 通过；渲染/地形/预算/FPS/相机相关单测 111/111 通过；Mesa OpenGL ES 3.2 实机编译链接 9/9 着色器（glGetError=0）并落盘 6 张开/关对比图至 docs/shots/r109-{spawn,tower,fight}-{on,off}.png。
-下一步:
-- 总管验收后由 CI 跑 visual-scenes、visual-ui、character-* 及帧耗探针。
+# r130 地图氛围 · 2026-12-13
+request-id: starfall-polish-r130-map-atmosphere-20261213
+基线: polish-r109-shadow-bloom
+状态: DONE（步骤 5/5：实现、定点测试、Mesa ES 3.2 着色器校验、6 张开关对比图及 REPORT.md 已全部落盘验收）。
+范围约束: 仅修改 dist/glkit.js、dist/render3d.js、tests/render-map-atmosphere.test.mjs、docs/shots/r130-*.png、HANDOVER.md、REPORT.md；未改 dist/app.js，未操作 Git，面数预算 <= 90000（实测 81732 / 回退 89049）零新增。
+交付摘要:
+- 河流水面流动与反光：GROUND_FS evalRiverAtmo（双层流动扰动法线、菲涅尔天空反射、主光双层高光、流纹与浅滩微光，uAtmo.x=0 早退）。
+- 野区雾效与光照层次：GROUND_FS evalJungleAtmo + MESH_FS applyMeshAtmosphere（林冠阴影、林间漂移光斑、高度/半区雾效）+ render3d.js evaluateJungleMistPlan 零静态面数营地雾片。
+- 草墙低成本顶点风摆：glkit.js grassWallWindOffset/grassWallWind（MESH_VS/SHADOW_VS 二次弯曲、行进风阵、弧长下垂与叶尖微闪，仅作用于 tuftChunks）。
+- 基地光晕：GROUND_FS evalBaseGlow + MESH_FS 基地反光 + render3d.js evaluateBaseAuraPlan（蓝/红泉水与水晶脉动光环与环绕星尘，水晶摧毁后自动停发）。
+- 分档与 FPS 只读接线：ATMOSPHERE_TIERS 接入 RENDER_TIERS / resolveRenderProfile / setAtmosphereOptions，沿用 #fps DOM 滞回状态机低档全关；app.js 透传与设置 UI 缺口已记入 REPORT.md。
+验证结果:
+- npm run check：15/15 dist/*.js 通过（退出码 0）。
+- Mesa OpenGL ES 3.2（llvmpipe）：全部 9 套着色器程序编译链接通过，glErr=0。
+- 单文件定点测试：13 个相关测试文件合计 120/120 通过（含 tests/render-map-atmosphere.test.mjs 6/6）。
+- 截图对比：docs/shots/r130-{river,jungle,base}-{on,off}.png（1280×720）实机落盘并完成 ON/OFF 肉眼与像素差核验。
+待总管/CI 接续:
+- 提交/开 PR 后由 CI 运行全量逻辑、visual（核对氛围基线）、character-* 与帧耗探针；如需独立开关 UI 或直接透传 fps，后续在 app.js 侧对接即可。
