@@ -883,3 +883,7 @@ DONE
 - 改动 dist/models3d.js、tests/character-idle-pose.test.mjs、tests/models-field.test.mjs、docs/shots/r112-before.png、docs/shots/r112-after.png、HANDOVER.md、REPORT.md。原版只读分析，未搬入材料。未操作 Git，未跑全量或 visual。
 
 DONE
+
+## r139 模型精细化第二批 · starfall-polish-r139-models-detail2-20261213
+
+以 r112 完成态为基线。预算沿用渲染器的 `Geo.count / 3`，双队各一份英雄和兵（含英雄 extras）、中立六怪各一份，另将双队各三阶塔和一套水晶的 base/gem/ruin 纳入守卫。

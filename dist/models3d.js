@@ -1274,18 +1274,10 @@ function fighter(team) {
   // Wide beveled double-sided Xuanhua crescent axe blades (steelDark -> steel)
   const hY = A.headY; // 1.00 -> blade spans 0.64..1.31, width ±0.48
   for (const side of [-1, 1]) {
+    const cuttingEdge = [[.37,-.34],[.46,-.25],[.505,-.12],[.51,.025],[.47,.17],[.36,.30]];
+    const outline = [[.04,-.14],[.19,-.14],[.28,-.22],...cuttingEdge,[.25,.19],[.16,.13],[.04,.12]];
     g.weaponR.style({ mat: MAT.metal, team: 0, line: 1, ao: 1.0 }).color(P.steel);
-    extrude(g.weaponR, [
-      [side * 0.04, hY - 0.14],
-      [side * 0.20, hY - 0.19],
-      [side * 0.37, hY - 0.34],
-      [side * 0.47, hY - 0.18],
-      [side * 0.49, hY + 0.00],
-      [side * 0.45, hY + 0.18],
-      [side * 0.35, hY + 0.30],
-      [side * 0.18, hY + 0.15],
-      [side * 0.04, hY + 0.12],
-    ], 0.056, { bevel: 0.016, m: wm });
+    extrude(g.weaponR, outline.map(([x,y])=>[side*x,hY+y]), .056, { bevel: .016, m: wm });
     // Recessed-looking steel cheeks, leaving a continuous silver cutting bevel.
     for(const face of [-1,1]) {
       g.weaponR.at(wm).color(P.steelDark);
@@ -1294,14 +1286,8 @@ function fighter(team) {
     }
     // Blazing orange glowing cutting edge (#ffb057, glow:0.14, MAT.crystal, line:0) along outer crescent
     g.weaponR.at(wm).style({ mat: MAT.crystal, team: 0, line: 0, ao: 1.0 }).color(P.edge, 0.14);
-    const edgePts = [];
-    for (let k = 0; k <= 8; k++) {
-      const u = (k / 8) * 2 - 1; // -1..+1
-      const ey = hY + u * 0.31;
-      const ex = side * (0.505 - 0.145 * u * u);
-      edgePts.push([ex, ey, 0]);
-    }
-    tube(g.weaponR, edgePts, 0.015, { seg: 4, caps: true, c0: P.edge, c1: P.edgeHi });
+    tube(g.weaponR, cuttingEdge.map(([x,y])=>[side*x,hY+y,0]), [.008,.016,.018,.018,.015,.008],
+      { seg: 4, c0: P.edge, c1: P.edgeHi });
   }
   // Bagua brass medallion & 6 radial trigrams on both faces of the axe head (orig SU @1155050)
   for (const face of [-1, 1]) {
@@ -1572,6 +1558,17 @@ function buildTankShield(geo, mountM, pal) {
   rimPts.push(rimPts[0]);
   geo.style({ mat: MAT.leather, team: 0, line: 1, ao: 1.0 }).color(pal.red);
   tube(geo, rimPts, 0.028, { seg: 5, caps: false, c0: pal.red, c1: pal.redDark });
+
+  // Bronze corner shoes bridge the lacquer rim and the front panel.
+  geo.style({ mat: MAT.metal, team: 0, line: 1 }).color(pal.bronze);
+  for (const u of [0,1]) {
+    const inner=lerp(u,.5,.27);
+    for (const v of [0,1]) {
+      const inset=lerp(v,.5,.16);
+      tube(geo, [surf(inner,v,.027),surf(u,v,.02),surf(u,inset,.023)], [.014,.043,.016],
+        {seg:5,c0:pal.bronzeDark,c1:pal.bronze});
+    }
+  }
 
   // Center vertical team-colored stripe (team: 1, line: 0)
   geo.style({ mat: MAT.cloth, team: 1.0, line: 0, ao: 1.0 }).color('#ffffff');
@@ -1887,15 +1884,20 @@ function tank(team) { // 樊哙（原版 panyue）: 无盔赤红抹额怒发 + �
   extrude(g.weaponR, [[0, 0.115], [0.038, 0.016], [0.038, -0.016], [0, -0.115], [-0.038, -0.016], [-0.038, 0.016]], 0.046, {
     bevel: 0.012, m: M.chain(swM, M.translate(0, 0, 0.085)),
   });
+  // The flared bronze throat bridges the crossguard and the first blade facet.
+  g.weaponR.at(swM).color(P.bronzeDark);
+  tube(g.weaponR, [[0,0,.098],[0,0,.17],[0,0,.205]], [.057,.051,.032],
+    {seg:4,scaleX:.37,c0:P.bronze,c1:P.bronzeDark});
+
   // Straight diamond-section Han steel blade (+0.10..+1.02 -> length 0.92, total sword 1.185)
   g.weaponR.at(swM).style({ mat: MAT.metal, team: 0, line: 1, ao: 1.0 }).color(P.steel);
   tube(g.weaponR, [
     [0, 0, 0.10],
-    [0, 0, 0.32],
-    [0, 0, 0.82],
-    [0, 0, 0.94],
+    [0, 0, 0.26],
+    [0, 0, 0.75],
+    [0, 0, 0.92],
     [0, 0, 1.02],
-  ], [0.050, 0.054, 0.046, 0.028, 0.002], { seg: 4, scaleX: 0.28, scaleY: 1.0, caps: true, c0: P.steelDark, c1: P.steel });
+  ], [0.050, 0.069, 0.054, 0.032, 0.002], { seg: 4, scaleX: 0.28, scaleY: 1.0, caps: true, c0: P.steelDark, c1: P.steel });
   g.weaponR.at(null);
 
   for(const side of [-1,1])
@@ -2117,9 +2119,12 @@ function mage(team) { // 王昭君（原版 xingli）: 出塞绛红斗篷 + 雪�
   extrude(g.head, [[0, 0.05], [0.03, 0.01], [0.018, -0.03], [-0.018, -0.03], [-0.03, 0.01]], 0.009, {
     m: M.chain(M.translate(-0.20, bunY + 0.062, 0.065), M.rotY(-28 * DEG), M.rotZ(28 * DEG)),
   });
-  g.head.style({ mat: MAT.metal, team: 0, line: 0.7, ao: 1.0 }).color('#ffea98', 0.16)
-    .sphere(0.015, 0.019, 0.015, -0.19, bunY - 0.012, 0.075, 6, 4)
-    .sphere(0.013, 0.017, 0.013, -0.215, bunY - 0.024, 0.055, 6, 4);
+  for (const [x,y,z] of [[-.203,bunY-.032,.084],[-.253,bunY-.063,.066]]) {
+    g.head.color(P.gold);
+    tube(g.head,[[-.203,bunY+.056,.064],[(x-.21)*.5,y+.042,z], [x,y+.012,z]],.006,
+      {seg:4,caps:false,c0:P.goldDark,c1:P.gold});
+    g.head.color('#ffea98',.16).crystal(.018,.047,5,x,y-.023,z,.55);
+  }
 
   // ---- 6. Pear-Shaped Four-String Pipa (weaponL, exact inverse FK mount so cradle pose locks hands to neck & strings) ----
   const invForeL = M.invert(foreArmFK(s, MAGE_CRADLE_POSE.armL, MAGE_CRADLE_POSE.foreL));
@@ -2154,6 +2159,10 @@ function mage(team) { // 王昭君（原版 xingli）: 出塞绛红斗篷 + 雪�
   for (let i = sbProf.length - 1; i >= 0; i--) sbPoly.push([-sbProf[i][1], sbProf[i][0]]);
   g.weaponL.style({ mat: MAT.leather, team: 0, line: 1, ao: 1.0 }).color(P.wood);
   extrude(g.weaponL, sbPoly, 0.024, { bevel: 0.006, m: M.chain(pm, M.translate(0, 0, 0.030)), sideColor: P.woodShade, capColor: P.wood });
+  // A dark binding and lighter rim frame the pear-shaped soundboard.
+  g.weaponL.at(pm).color(P.woodDark);
+  const boardRim=sbPoly.map(([x,y])=>[x*1.02,y,.030]);
+  tube(g.weaponL,[...boardRim,boardRim[0]],.011,{seg:4,caps:false,c0:P.woodDeep,c1:P.woodDark});
   // Crimson guard-plate + gold crescent inlay + dark bridge + 5 frets (品柱)
   g.weaponL.style({ mat: MAT.leather, team: 0, line: 0, ao: 1.0 }).color(P.cloak);
   extrude(g.weaponL, [[-0.085, 0.05], [0.085, 0.05], [0.10, -0.03], [0.06, -0.06], [-0.06, -0.06], [-0.10, -0.03]], 0.007, { m: M.chain(pm, M.translate(0, -0.06, 0.044)) });
@@ -2528,7 +2537,7 @@ function marksman(team) {
       const u = k / 6;
       const z = sgn * (0.06 + u * (B.tip - 0.06));
       limbPts.push([0, curveY(u), z]);
-      limbRads.push(lerp(0.037, 0.021, u));
+      limbRads.push(lerp(.037,.021,u)+.017*Math.sin(Math.PI*u)**2);
     }
     limbGeo.at(bowBaseM).style({ mat: MAT.leather, team: 0, line: 1, ao: 0.96 });
     tube(limbGeo, limbPts, limbRads, { seg: 6, scaleX: 0.78, caps: true, c0: P.lacquer, c1: P.lacquerDark });
@@ -2536,10 +2545,14 @@ function marksman(team) {
     const bellyPts = [];
     for (let k = 0; k <= 4; k++) {
       const u = lerp(0.24, 0.58, k / 4);
-      bellyPts.push([0, curveY(u) + 0.013, sgn * (0.06 + u * (B.tip - 0.06))]);
+      bellyPts.push([0, curveY(u) + .035, sgn * (0.06 + u * (B.tip - 0.06))]);
     }
     limbGeo.style({ mat: MAT.crystal, team: 0, line: 0, ao: 1.0 }).color(P.bone);
     tube(limbGeo, bellyPts, [0.012, 0.014, 0.014, 0.012, 0.010], { seg: 4, scaleX: 0.62, caps: true, c0: P.bone, c1: '#a8946c' });
+    // A brass nock collar travels with the articulated outer limb.
+    limbGeo.style({mat:MAT.metal,team:0,line:1}).color(P.brass);
+    tube(limbGeo,[.86,.94].map(u=>[0,curveY(u),sgn*lerp(.06,B.tip,u)]),[.03,.026],
+      {seg:6,scaleX:.82,c0:P.brassDark,c1:P.brass});
     // Recurved ivory bone siyah tip (象牙骨梢 #e8dcc0, MAT.crystal)
     const tipZ = sgn * B.tip;
     limbGeo.style({ mat: MAT.crystal, team: 0, line: 1, ao: 1.0 }).color(P.bone);
@@ -2782,8 +2795,13 @@ function assassin(team) {
     // Bronze crossguard
     wp.style({ mat: MAT.metal, team: 0, line: 1, ao: 1.0 });
     tube(wp, [[0, 0, -0.058], [0, 0, -0.082]], 0.036, { seg: 6, scaleX: 0.62, scaleY: 1.35, caps: true, c0: P.bronze, c1: P.bronzeDark });
-    // Main dagger: bronze ring pommel; offhand dagger: simple small bronze pommel ball
+    // Main dagger: swept quillons and open ring pommel.
     if (isMain) {
+      wp.color(P.bronze);
+      tube(wp,[[0,-.079,-.105],[0,-.049,-.074],[0,0,-.065],[0,.045,-.071],[0,.075,-.094]],
+        [.008,.014,.022,.014,.008],{seg:5,c0:P.bronzeDark,c1:P.bronze});
+      tube(wp,[[0,0,.088],[0,0,.111]], [.022,.018],{seg:5});
+
       torusBand(wp, 0.036, 0.036, 0.009, { seg: 8, tubeSeg: 4, m: M.mul(dm, M.chain(M.translate(0, 0, 0.138), M.rotZ(90 * DEG))), c0: P.bronze, c1: P.bronzeDark });
     } else {
       wp.color(P.bronze).sphere(0.022, 0.022, 0.024, 0, 0, 0.115, 6, 4);
@@ -2807,8 +2825,8 @@ function assassin(team) {
     }
     wp.at(null);
   };
-  // Right hand: long poisoned cyan-steel reverse-grip main dagger (blade 0.42, width 0.09)
-  buildDagger(g.weaponR, s.shoulderX, 0.42, 0.09, true);
+  // Right hand: broad poisoned cyan-steel blade, with the original reverse-grip reach.
+  buildDagger(g.weaponR, s.shoulderX, 0.42, 0.12, true);
   // Left hand: short plain-steel offhand dagger (blade 0.28, width 0.06)
   buildDagger(g.weaponL, -s.shoulderX, 0.28, 0.06, false);
 
@@ -3053,25 +3071,29 @@ export function siegeCart(team) {
 // ---- jungle monsters ---------------------------------------------------------
 // Body proportions and silhouettes are authored for the battlefield camera.
 const QUADRUPEDS = {
-  mossback:    { width:.50, length:.73, depth:.36, hip:.39, neck:.13, paw:.16, fur:'#54402f', dark:'#382f29', mantle:'#769049', light:'#ded3ab' },
-  frost_golem: { width:.47, length:.88, depth:.40, hip:1.02, neck:.73, paw:.11, fur:'#36508e', dark:'#333c68', mantle:'#829fcb', light:'#a9f1ff' },
-  ember_golem: { width:.76, length:1.0, depth:.55, hip:.65, neck:.24, paw:.24, fur:'#7a3a2a', dark:'#482b2d', mantle:'#53383a', light:'#ffb34e' },
-  abyss_drake: { width:.65, length:1.30, depth:.49, hip:.71, neck:.84, paw:.19, fur:'#456780', dark:'#2b405a', mantle:'#4c989c', light:'#c0e9db' }
+  mossback:    { width:.50, length:.73, depth:.36, hip:.39, neck:.13, paw:.16, torso:[1.18,.82,1.08], knee:[1,.48], fur:'#54402f', dark:'#382f29', mantle:'#769049', light:'#ded3ab' },
+  frost_golem: { width:.47, length:.88, depth:.40, hip:1.02, neck:.73, paw:.11, torso:[.79,.86,.94], knee:[.62,.64], fur:'#36508e', dark:'#333c68', mantle:'#829fcb', light:'#a9f1ff' },
+  ember_golem: { width:.76, length:1.0, depth:.55, hip:.65, neck:.24, paw:.24, torso:[1.09,1.03,.90], knee:[1.12,.55], fur:'#7a3a2a', dark:'#482b2d', mantle:'#53383a', light:'#ffb34e' },
+  abyss_drake: { width:.65, length:1.30, depth:.49, hip:.71, neck:.84, paw:.19, torso:[.90,.85,1.04], knee:[.86,.40], fur:'#456780', dark:'#2b405a', mantle:'#4c989c', light:'#c0e9db' }
 };
 function quadruped(variant) {
-  const {width:w,length:l,depth:d,hip,neck,paw,fur,dark,mantle,light} = QUADRUPEDS[variant];
+  const {width:w,length:l,depth:d,hip,neck,paw,torso,knee,fur,dark,mantle,light} = QUADRUPEDS[variant];
   const body = new Geo(), head = new Geo(), groups = {body,head}, pivots = {body:[0,0,0]};
-  const drake=variant==='abyss_drake';
+  const drake=variant==='abyss_drake', bear=variant==='ember_golem', stag=variant==='frost_golem';
+  const bodyW=w*torso[0], bodyD=d*torso[1], bodyL=l*torso[2];
   const shoulder=hip+d*.47, hy=shoulder+neck*(drake?1.65:1), hz=l*(drake?1.37:1.13);
-  body.color(fur).sphere(w,d,l,0,shoulder,0,12,7)
-    .color(mantle).sphere(w*.92,d*.72,l*.86,0,shoulder+d*.46,-l*.1,10,6);
+  body.color(fur).sphere(bodyW,bodyD,bodyL,0,shoulder,0,12,7)
+    .color(mantle).sphere(bodyW*.94,bodyD*.77,bodyL*.88,0,shoulder+bodyD*.45,-bodyL*.1,10,6);
   if (drake) {
     tube(body.color(fur),[[0,shoulder,l*.45],[0,shoulder+.25,l*.88],[0,hy-.49,hz-.02],
       [0,hy-.21,hz-.13],[0,hy,hz]],[.51,.39,.29,.24,.22],{seg:9});
-  } else tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*.83],[0,hy,hz]], [w*.78,w*.56,w*.41]);
+  } else {
+    const neckRadii=stag?[w*.57,w*.36,w*.30]:[w*.78,w*.56,w*.41];
+    tube(body.color(fur), [[0,shoulder,l*.45],[0,shoulder+neck*.48,l*(stag?.73:.83)],[0,hy,hz]],neckRadii);
+  }
   pivots.head = [0,hy,hz-.1];
   head.color(fur).sphere(w*.67,d*.71,w*.78,0,hy,hz,10,6)
-    .color(dark).sphere(w*(drake?.38:variant==='frost_golem'?.32:.47),d*.31,w*(drake?.78:.59),0,hy-d*.18,hz+w*.55,8,5);
+    .color(dark).sphere(w*(drake?.38:stag?.32:.47),d*.31,w*(drake?.78:.59),0,hy-d*.18,hz+w*.55,8,5);
   fieldFacet(head,dark,fur,[0,hy-d*.087,hz+w*(drake?1.26:1.08)],
     [w*.22,0,0],[0,d*.155,0],[0,d*.025,w*.115]);
   for (const side of [-1,1]) {
@@ -3087,22 +3109,24 @@ function quadruped(variant) {
       const x=side*w*.65, z=l*(front?.56:-.56);
       const name=(front?'legF':'legB')+(side<0?'L':'R'), leg=groups[name]=new Geo();
       pivots[name]=[x,hip,z];
-      tube(leg.color(fur), [[x,hip+.05,z],[x,hip*.54,z+(front?-.09:.13)],[x,.10,z]], [paw*1.24,paw*.83,paw*.65],{seg:6,caps:false});
+      const [kneeWidth,kneeY]=knee;
+      const bend=stag?(front?-.104:.21):(front?-.09:.13);
+      tube(leg.color(fur), [[x,hip+.05,z],[x,hip*kneeY,z+bend],[x,.10,z]],
+        [paw*(stag?.96:1.24),paw*kneeWidth,paw*.65],{seg:6,caps:false});
       leg.color(dark).cyl(paw,paw*.85,.12,7,x,0,z+.035);
-      if (variant==='ember_golem') for(const toe of [-1,0,1])
+      if (bear) for(const toe of [-1,0,1])
         leg.color(light).sphere(.032,.032,.082,x+toe*.085,.041,z+paw*.90,5,3);
     }
     // Swept cheek fur and overlapping rows following the mantle ellipse.
-    const bear=variant==='ember_golem', stag=variant==='frost_golem';
     const rows=drake?7:bear?5:4;
     for(let row=0;row<rows;row++) {
-      const f=row/(rows-1), z=l*(.48-1.15*f);
+      const f=row/(rows-1), z=bodyL*(.48-1.15*f);
       for(let band=0;band<2;band++) {
-        const u=.39+.29*band, h=Math.sqrt(Math.max(.04,1-u*u-(z/l)**2));
+        const u=.39+.29*band, h=Math.sqrt(Math.max(.04,1-u*u-(z/bodyL)**2));
         const tip=drake?'#84daca':bear?(row%2?'#ce5735':'#a74631'):stag?light:'#abc763';
         fieldFacet(body,band?fur:mantle,tip,
-          [side*w*u,shoulder+d*(h+.11),z],[w*.23,-side*d*.15,0],[0,0,-l*.19],
-          [side*w*.16,d*(bear?.45:.26),-l*(drake?.21:.13)]);
+          [side*bodyW*u,shoulder+bodyD*(h+.11),z],[bodyW*.23,-side*bodyD*.15,0],[0,0,-bodyL*.19],
+          [side*bodyW*.16,bodyD*(bear?.45:.26),-bodyL*(drake?.21:.13)]);
       }
     }
     for(let k=0;k<3;k++)
@@ -3124,10 +3148,11 @@ function quadruped(variant) {
       tube(head.color(light),[[side*.12,hy+.19,hz-.09],[side*.29,hy+.11,hz+.07],
         [side*.26,hy+.04,hz+.27],[side*.19,hy-.03,hz+.47]],[.06,.078,.075,.025],{seg:6});
       for (let i=0;i<3;i++) {
-        body.color(i%2?'#8da155':'#627e46').sphere(.245,.14,.25,side*.22,shoulder+d*.93,-.40+i*.28,6,3);
+        const shellX=side*(.28+.033*i);
+        body.color(i%2?'#8da155':'#627e46').sphere(.29,.14,.28,shellX,shoulder+d*.86,-.40+i*.28,6,3);
         const z=-.40+i*.28;
         for(let k=0;k<3;k++)
-          fieldFacet(body,'#527137','#c3d66b',[side*.21,shoulder+d*1.23,z],
+          fieldFacet(body,'#527137','#c3d66b',[shellX,shoulder+d*1.19,z],
             [.068,0,0],[0,0,-.085],[side*(.13-.08*k),.12+.055*k,(k-1)*.17]);
       }
     } else if (variant==='abyss_drake') {
@@ -3136,22 +3161,25 @@ function quadruped(variant) {
       head.color(mantle).tri([side*.28,hy+.1,hz],[side*.76,hy+.34,hz-.48],[side*.31,hy-.15,hz-.19]);
       const key=side<0?'wingL':'wingR', wing=groups[key]=new Geo();
       const root=pivots[key]=[side*.35,shoulder+.26,.2];
-      let tip=[side*1.83,shoulder+.73,.13];
-      for (const [x,z] of [[1.50,-.52],[1.13,-.78],[.62,-.85]]) {
-        const edge=[side*x,shoulder+.22,z];
-        wing.color(mantle).tri(root,tip,edge);
+      let tip=[side*1.99,shoulder+.73,.13];
+      for (const [x,y,z] of [[1.63,.30,-.55],[1.21,.13,-.94],[.62,.18,-1.02]]) {
+        const edge=[side*x,shoulder+y,z];
+        const scallop=[lerp(tip[0],edge[0],.57)-side*.13,lerp(tip[1],edge[1],.52)+.05,
+          lerp(tip[2],edge[2],.57)+.13];
+        const near=hex(dark), far=hex(mantle);
+        geoDoubleQuad(wing,root,tip,scallop,edge,near,far);
         tube(wing.color(light),[root,tip],[.042,.013],{seg:4,caps:false});
-        tube(wing.color(dark),[tip,edge],[.047,.019],{seg:5});
+        tube(wing.color(dark),[tip,scallop,edge],[.047,.018,.020],{seg:4,caps:false});
         tip=edge;
       }
     }
   }
-  if (variant==='ember_golem') {
+  if (bear) {
     for (const side of [-1,1]) {
-      body.color(mantle).sphere(.38,.46,.48,side*.48,shoulder+.11,.46,8,5);
+      body.color(mantle).sphere(.47,.51,.52,side*.55,shoulder+.10,.46,8,5);
       for(let k=0;k<6;k++) {
         const angle=k*.54;
-        fieldFacet(body,dark,k%2?'#f86c32':light,[side*.69,shoulder+.10+.31*Math.sin(angle),.46+.34*Math.cos(angle)],
+        fieldFacet(body,dark,k%2?'#f86c32':light,[side*.69,shoulder+.10+.36*Math.sin(angle),.46+.37*Math.cos(angle)],
           [0,0,-side*.15],[0,.16,0],[side*.25,.12,-.13]);
       }
       for (let i=0;i<3;i++) body.color(dark).crystal(.12,.33,5,side*(.19+.06*i),shoulder+d*.90,.4-.20*i);
@@ -3173,7 +3201,7 @@ function quadruped(variant) {
   } else {
     body.color(dark).sphere(.15,.14,.22,0,shoulder,-l,7,4);
   }
-  return {groups,pivots,variant,height:Math.max(hy+(variant==='frost_golem'?.78:d), shoulder+d*.85+(variant==='ember_golem'?.54:0))};
+  return {groups,pivots,variant,height:Math.max(hy+(stag?.78:d), shoulder+d*.85+(bear?.54:0))};
 }
 
 function moth() {
@@ -3188,7 +3216,8 @@ function moth() {
     for(const hind of [false,true]) {
       const key=(hind?'hind':'wing')+(side<0?'L':'R'), wing=groups[key]=new Geo();
       const z=hind?-.18:.13, span=hind?.73:.92, base=pivots[key]=[side*.11,y,z];
-      const tip=[side*span,y+.26,z+(hind?-.50:.40)], corner=[side*span*.81,y+.14,z+(hind?.015:-.27)];
+      const tip=[side*span,y+.26,z+(hind?-.50:.47)];
+      const corner=[side*span*(hind?.81:.59),y+.17,z+(hind?.015:-.43)];
       if (hind) {
         tube(wing.color('#9981ab'),[tip,[side*.79,y+.17,-.97],[side*.69,y+.11,-1.20]],
           [.09,.065,.008],{seg:5});
@@ -3242,9 +3271,10 @@ function colossus() {
       fieldFacet(arm,'#423b58',edge,[side*.63+.155*(k-1),.57,.293],
         [.092,0,0],[0,.185,0],[0,.025,.095]);
     }
-    arm.color(edge).crystal(.31,.36,5,side*.62,1.06,0)
-      .color(stone).box(.52,.40,.51,side*.63,.39,.04);
-    fieldFacet(arm,edge,gold,[side*.89,.59,.05],[0,0,-side*.175],[0,.16,0],[side*.095,0,0]);
+    arm.color(edge).crystal(.35,.36,5,side*.66,1.06,0);
+    lathe(arm.color(stone),[[.19,.20,.38],[.32,.30,.48],[.31,.29,.70],[.19,.21,.79]],
+      {x:side*.68,z:.045,seg:6,smooth:false,c0:stone,c1:edge});
+    fieldFacet(arm,edge,gold,[side*.95,.59,.05],[0,0,-side*.175],[0,.16,0],[side*.095,0,0]);
   }
   return {groups:g,pivots:PIVOTS,height:2.28,variant:'star_colossus'};
 }
@@ -3355,32 +3385,121 @@ export function fieldPartMatrix(name, pivot, pose, out) {
 
 
 // ---- structures --------------------------------------------------------------
-export function tower(team, tier) {
-  const base = new Geo(), gem = new Geo(), tc = TEAM[team], stone = '#b9b4a6', stone2 = '#8f8a7d', k = 1 + (tier - 1) * .08;
-  base.color(stone2).cyl(1.75, 1.5, .45, 8, 0, 0, 0, { smooth: false, phase: TAU / 16 }).color(stone).cyl(1.25, 1.0, .9, 8, 0, .45, 0, { smooth: false, phase: TAU / 16 });
-  base.color('#a8a294').cyl(.95, .8, 2.5 * k, 8, 0, 1.35, 0, { smooth: false, phase: TAU / 16 });
-  base.color(tc).cyl(.99, .97, .22, 8, 0, 1.75, 0, { smooth: false, phase: TAU / 16, caps: false }).cyl(.86, .85, .22, 8, 0, 3.0 * k, 0, { smooth: false, phase: TAU / 16, caps: false });
-  const top = 1.35 + 2.5 * k;
-  base.color(stone).cyl(.82, 1.2, .35, 8, 0, top, 0, { smooth: false, phase: TAU / 16 }).color(stone2).cyl(1.2, 1.2, .2, 8, 0, top + .35, 0, { smooth: false, phase: TAU / 16 });
-  for (let i = 0; i < 8; i++) { const a = i * TAU / 8 + TAU / 16; base.color(i % 2 ? stone : '#cfc9ba').box(.42, .4, .3, Math.cos(a) * 1.05, top + .55, Math.sin(a) * 1.05); }
-  for (let i = 0; i < 8; i++) { const a = i * TAU / 8; base.color(i % 2 ? '#77736a' : '#d0cabb').at(M.chain(M.translate(Math.cos(a) * .98, 1.55 * k, Math.sin(a) * .98), M.rotY(-a))).box(.16, 1.7 * k, .12).at(null); }
-  base.color('#e2b64e').cyl(.5, .3, .25, 6, 0, top + .55, 0);
-  gem.color(hex(tc, .85)).crystal(.42 + tier * .05, 1.3 + tier * .15, 6, 0, 0, 0, .4);
-  const ruin = new Geo();
-  ruin.color('#77736a').cyl(1.75, 1.5, .45, 8, 0, 0, 0, { smooth: false, phase: TAU / 16 }).color('#8b867a').cyl(1.2, .9, .7, 7, 0, .45, 0, { smooth: false }).color('#6c685f').box(.7, .45, .6, 1.2, 0, .9).box(.5, .35, .7, -1.3, 0, -.6).box(.6, .3, .5, .2, 0, -1.5);
-  return { base, gem, ruin, gemY: top + 1.2 };
+const STRUCTURE_STONE = '#b9b4a6', STRUCTURE_SHADE = '#716e68', STRUCTURE_BRASS = '#bc914d';
+const OCTAGON = {seg:8,phase:TAU/16,smooth:false};
+
+// Local +Z points out from the center of each building.
+function radialMount(angle, radius=0, y=0) {
+  return M.chain(M.translate(Math.sin(angle)*radius,y,Math.cos(angle)*radius),M.rotY(angle));
 }
+
+export function tower(team, tier) {
+  const base=new Geo(), gem=new Geo(), ruin=new Geo(), tc=TEAM[team];
+  const top=1.35+2.5*(1+(tier-1)*.08);
+  const trim='#e4bd77', stone=STRUCTURE_STONE, dark=STRUCTURE_SHADE;
+  lathe(base.color(dark).mat(MAT.rock),[[1.75,0],[1.75,.16],[1.46,.30],[1.46,.42],
+    [1.23,.46],[1.19,.61],[.96,1.35],[.78,top]],{...OCTAGON,c0:dark,c1:stone});
+  const bands={smooth:false,phase:OCTAGON.phase,caps:false};
+  base.color(STRUCTURE_BRASS).mat(MAT.metal)
+    .cyl(1.48,1.48,.083,8,0,.30,0,bands)
+    .cyl(.932,.925,.10,8,0,1.96,0,bands);
+  lathe(base.color(stone).mat(MAT.rock),[[.77,top-.22],[1.04,top+.07],[1.20,top+.15],
+    [1.20,top+.31],[.96,top+.39]],OCTAGON);
+  base.color(STRUCTURE_BRASS).mat(MAT.metal).cyl(1.21,1.205,.078,8,0,top+.18,0,bands)
+    .cyl(.44,.34,.18,8,0,top+.39,0,{smooth:false});
+  for (let i=0;i<4;i++) {
+    const angle=(i+.5)*TAU/4, coronet=tier===1?.64:tier===2?.81:.96;
+    base.at(radialMount(angle)).color(dark).mat(MAT.rock);
+    tube(base,[[0,top+.23,.86],[0,top+.49,1.08],[0,top+coronet,1.05]],
+      [.19,.16,.039],{seg:5,caps:false,c0:dark,c1:stone});
+    base.color(trim).mat(MAT.metal).box(.29,.075,.18,0,top+.43,1.08);
+    base.color(tc,.46).mat(MAT.crystal);
+    // Narrow vertical inlay follows the taper of the tower shaft.
+    fieldFacet(base,tc,'#eee2ca',[0,2.61,.79],[.12,0,0],[0,.68,-.055],[0,.03,.073]);
+  }
+  if (tier>1) {
+    // Higher tiers add cross-braces above the lower drum.
+    for (const angle of [0,TAU/2]) {
+      base.mat(MAT.rock);
+      const height=tier===3?1.23:.88;
+      extrude(base.color(dark),[[-.17,0],[.17,0],[.20,height*.66],[0,height],[-.20,height*.66]],
+        .18,{m:radialMount(angle,.81,top-1.18),sideColor:dark,capColor:stone});
+    }
+  }
+  base.at(null);
+
+  gem.color(tc,.74).mat(MAT.crystal).crystal(.42+tier*.05,1.3+tier*.15,6,0,0,0,.40);
+  gem.color('#f7e9c5',.33).crystal(.17,.49,4,0,1.05+tier*.15,0,.3);
+  for(let i=0;i<tier;i++) {
+    const m=M.chain(M.translate(0,.34+i*.22,0),M.rotX(.26),M.rotZ((i-1)*.18));
+    torusBand(gem.mat(MAT.metal),.635+i*.09,.635+i*.09,.032,
+      {seg:10,tubeSeg:3,m,c0:STRUCTURE_BRASS,c1:trim});
+  }
+
+  ruin.mat(MAT.rock);
+  lathe(ruin.color(dark),[[1.75,0],[1.75,.16],[1.46,.30],[1.43,.42],[1.10,.49],[.93,1.08]],
+    {...OCTAGON,c0:'#55534e',c1:'#928c7d'});
+  for (let i=0;i<4;i++) {
+    const a=.35+i*TAU/4;
+    ruin.at(radialMount(a,i%2?1.13:.87,.16)).color(i%2?dark:'#928c7d');
+    bevel(ruin,.46,.35+.09*i,.50,.08,0,0,0);
+    ruin.color(tc,.12).mat(MAT.crystal).crystal(.11,.29+i*.065,4,.14,.37,0).mat(MAT.rock);
+  }
+  ruin.at(null);
+  return {base,gem,ruin,gemY:top+1.2};
+}
+
 export function core(team) {
-  const base = new Geo(), gem = new Geo(), tc = TEAM[team], gold = '#e2b64e';
-  base.color('#8f8a7d').cyl(3.5, 3.3, .35, 24).color(gold).cyl(3.32, 3.2, .18, 24, 0, .35, 0).color('#b9b4a6').cyl(2.9, 2.7, .3, 24, 0, .5, 0).color(gold).cyl(1.75, 1.5, .4, 12, 0, .8, 0);
-  base.color(hex(tc, .5)).ring(2.0, 2.3, 32, 0, .82, 0).color(hex('#ffe9a8', .5)).star(2.6, 8, .08, 0, .815, 0, 0, 3);
-  for (let i = 0; i < 4; i++) { const a = i * TAU / 4 + TAU / 8; base.color('#a8a294').cyl(.34, .26, 1.3, 6, Math.cos(a) * 2.75, .5, Math.sin(a) * 2.75, { smooth: false }).color(hex(tc, .8)).crystal(.24, .8, 5, Math.cos(a) * 2.75, 1.9, Math.sin(a) * 2.75, .4); }
-  gem.color(hex(tc, .78)).crystal(1.35, 5.2, 7, 0, 0, 0, .36).color(hex('#ffffff', .95)).crystal(.55, 3.6, 5, 0, .8, 0, .4);
-  for (let i = 0; i < 3; i++) { const a = i * TAU / 3 + .6; gem.color(hex(tc, .7)).at(M.chain(M.translate(Math.cos(a) * 1.1, .1, Math.sin(a) * 1.1), M.rotZ(Math.cos(a) * -.35), M.rotX(Math.sin(a) * .35))).crystal(.5, 2.2, 5, 0, 0, 0, .3).at(null); }
-  const ruin = new Geo();
-  ruin.color('#77736a').cyl(3.5, 3.3, .35, 24).color('#8b867a').cyl(2.9, 2.7, .3, 24, 0, .35, 0);
-  for (let i = 0; i < 6; i++) { const a = i * 1.1; ruin.color(hex(tc, .15)).at(M.chain(M.translate(Math.cos(a) * 1.4, .6, Math.sin(a) * 1.4), M.rotZ(1.2 + i), M.rotX(i))).crystal(.4, 1.1, 5).at(null); }
-  return { base, gem, ruin, gemY: 1.25 };
+  const base=new Geo(), gem=new Geo(), ruin=new Geo(), tc=TEAM[team];
+  const stone=STRUCTURE_STONE, dark=STRUCTURE_SHADE, gold=STRUCTURE_BRASS, trim='#e4bd77';
+  const rim={seg:16,phase:TAU/32,smooth:false};
+  lathe(base.mat(MAT.rock),[[3.5,0],[3.48,.16],[3.28,.29],[3.16,.39],[3.15,.52],
+    [2.89,.62],[2.75,.78],[1.68,.79],[1.36,.95],[1.36,1.09],[.95,1.18]],
+    {...rim,c0:dark,c1:stone});
+  base.color(gold).mat(MAT.metal).cyl(3.18,3.17,.10,16,0,.41,0,
+    {caps:false,smooth:false,phase:rim.phase}).cyl(1.41,1.41,.10,12,0,.97,0,{caps:false});
+  base.color(tc,.47).mat(MAT.crystal).ring(1.91,2.08,24,0,.799,0);
+  for (let i=0;i<8;i++) {
+    const a=i*TAU/8;
+    base.color(tc,.48).line(Math.cos(a)*2.15,Math.sin(a)*2.15,Math.cos(a)*2.70,Math.sin(a)*2.70,.085,.804);
+  }
+  for (let i=0;i<4;i++) {
+    const a=(i+.5)*TAU/4;
+    base.at(radialMount(a,2.60)).color(dark).mat(MAT.rock);
+    tube(base,[[0,.58,0],[0,1.26,.15],[0,1.91,.10],[0,2.50,-.26]],
+      [.37,.33,.26,.12],{seg:6,scaleX:.84,c0:dark,c1:stone});
+    base.color(gold).mat(MAT.metal).box(.47,.11,.48,0,1.21,.14)
+      .box(.29,.09,.32,0,2.15,-.05);
+    base.color(tc,.74).mat(MAT.crystal).crystal(.21,.74,5,0,2.40,-.24,.30);
+    base.at(null);
+  }
+
+  // Faceted shoulders step in towards the tip. The bright lower facet stays exposed at each angle.
+  lathe(gem.color(tc,.63).mat(MAT.crystal),[[0,0],[1.30,1.87],[1.17,2.80],
+    [.56,4.62],[0,5.2]],{seg:6,caps:false,smooth:false,c0:hex(tc,.63),c1:hex('#e4f1ff',.75)});
+  for (let i=0;i<3;i++) {
+    const m=M.chain(radialMount(.6+i*TAU/3,1.03,.16),M.rotX(.39));
+    gem.at(m).color(tc,.66).crystal(.43,2.20,5,0,0,0,.30);
+  }
+  gem.at(null);
+  torusBand(gem.mat(MAT.metal),1.73,1.73,.058,{seg:14,tubeSeg:4,
+    m:M.chain(M.translate(0,1.86,0),M.rotX(.24)),c0:gold,c1:trim});
+  for(let i=0;i<4;i++) {
+    const a=i*TAU/4+.35;
+    gem.at(radialMount(a,1.69,1.55+.16*(i%2))).color(tc,.8).mat(MAT.crystal)
+      .crystal(.125,.51,4,0,0,0,.45);
+  }
+  gem.at(null);
+
+  lathe(ruin.color(dark).mat(MAT.rock),[[3.5,0],[3.48,.16],[3.28,.29],[3.16,.39],[2.81,.51],[1.27,.69]],
+    {...rim,c0:'#514c48',c1:'#948d7e'});
+  for (let i=0;i<6;i++) {
+    const a=i*TAU/6+.19;
+    ruin.at(M.chain(radialMount(a,1.30+(i%2)*.64,.55),M.rotX(.96+.22*(i%3))))
+      .color(tc,.17).mat(MAT.crystal).crystal(.25+.045*(i%3),.71+.18*(i%3),5);
+  }
+  ruin.at(null);
+  return {base,gem,ruin,gemY:1.25};
 }
 
 // ---- scenery (appended to static batches by the renderer) ----------------------
