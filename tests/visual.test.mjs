@@ -234,7 +234,7 @@ test('selection layout: 960x540, portrait and short-landscape cards and difficul
         assert.ok(m.enter.top >= m.diffRow.bottom - 1, 'start button stacks below difficulty row');
       }
       for (const b of m.diffs) {
-        assert.ok(b.w > b.h && b.h <= 42 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line (${b.w}x${b.h} at ${view.width}x${view.height})`);
+        assert.ok(b.w > b.h && b.h >= 44 && b.h <= 48 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line with >=44px hit target (${b.w}x${b.h} at ${view.width}x${view.height})`);
       }
       if (view.width === 960 && view.height === 540) {
         await page.click('[data-detail-skill="2"]');
