@@ -389,3 +389,83 @@ const abilityScores = {
 export function heroRadarValues(hero) {
   return [...abilityScores[hero.id], hero.difficulty];
 }
+
+// Style the existing slots so the same frame wraps either WebGL or SVG art.
+const portraitPresentation = `
+  #roster .card-portrait {
+    background: radial-gradient(ellipse at 50% 34%, color-mix(in srgb, var(--hero) 32%, #252d40), #090f1e 78%);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--hero) 58%, #8a9bbc);
+  }
+  #roster .hero-card[aria-selected="true"] .card-portrait {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--hero) 48%, #ffe3a7), 0 0 8px color-mix(in srgb, var(--hero) 45%, transparent);
+  }
+  #roster .card-portrait::after {
+    pointer-events: none;
+    box-shadow: inset 0 0 0 2px #0a132491, inset 0 -12px 16px #03081980;
+    background: linear-gradient(90deg, #ffe3a4, transparent 72%) left top / 34% 1px no-repeat,
+                linear-gradient(270deg, #ffe3a4, transparent 72%) right bottom / 34% 1px no-repeat;
+  }
+
+  :is(.team-heading.blue + .score-table, .result-table .blue) .score-avatar,
+  #player-portrait, .team-strip .ts-mate, .killfeed .feed-face:is(.ally,.me),
+  #kill-banner.ally #kb-killer, #kill-banner.enemy #kb-victim {
+    --portrait-team: #79c5ff;
+    --portrait-depth: #1a3e68;
+    --portrait-edge: solid;
+  }
+  :is(.team-heading.red + .score-table, .result-table .red) .score-avatar,
+  .killfeed .feed-face.enemy, #kill-banner.enemy #kb-killer, #kill-banner.ally #kb-victim {
+    --portrait-team: #ffa39a;
+    --portrait-depth: #6b2d42;
+    --portrait-edge: dashed;
+  }
+  :is(.team-heading + .score-table, .result-table) .score-avatar,
+  #player-portrait, .team-strip .ts-mate, .killfeed .feed-face:is(.ally,.me,.enemy),
+  #kill-banner .kb-face {
+    background: radial-gradient(ellipse at 50% 35%, var(--portrait-depth, #3e3650), #0b1221 84%);
+    outline: 1px var(--portrait-edge, solid) var(--portrait-team, #d4ad71);
+    outline-offset: -1px;
+    box-shadow: 0 0 0 1px #080f20, 0 1px 4px #030611aa;
+  }
+  .killfeed .feed-face.me {
+    box-shadow: 0 0 0 1px #b7f36b, 0 1px 4px #030611aa;
+  }
+
+  #hero-detail .radar polygon:nth-of-type(-n+3) {
+    stroke: #567299;
+    stroke-width: .75;
+    stroke-linejoin: round;
+  }
+  #hero-detail .radar polygon:nth-of-type(3) {
+    fill: #172841;
+    stroke: #8497b5;
+  }
+  #hero-detail .radar line {
+    stroke: #7890b1;
+    stroke-opacity: .65;
+    stroke-width: .7;
+  }
+  #hero-detail .radar polygon:nth-of-type(4) {
+    fill: #ddb868;
+    fill-opacity: .38;
+    stroke: #ffe0a0;
+    stroke-width: 1.65;
+    stroke-linejoin: round;
+    filter: drop-shadow(0 0 2px #ffd57e70);
+  }
+  #hero-detail .radar text {
+    fill: #e3eaf6;
+    font-size: 11px;
+    font-weight: 600;
+    paint-order: stroke;
+    stroke: #0d192e;
+    stroke-width: 2px;
+  }
+  #hero-detail .radar text:last-of-type { fill: #f4d490; }
+`;
+
+if (typeof document !== 'undefined') {
+  const style = document.createElement('style');
+  style.textContent = portraitPresentation;
+  document.head.append(style);
+}
