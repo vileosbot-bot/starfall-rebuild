@@ -977,3 +977,28 @@ DONE
 - 交付 `dist/vfx.js`、`tests/vfx-detail2.test.mjs`、`tests/render-xray-decal.test.mjs`、`tests/skill-vfx-fanwang.test.mjs`、`tests/skill-vfx-jingke-liguang.test.mjs`、`HANDOVER.md`、`REPORT.md`。仅本地 shell，未操作 Git、未提交、未推送。
 
 DONE
+
+## r160 特效细节第三批（2026-12-13）
+
+请求 `starfall-polish-r160-vfx-detail3-20261213`，基线 `polish-r154-vfx-detail2`。已接手并续用 r154 的特效入口和分档粒子池。接手时未见本轮半成品。
+
+- 已核对原版 `orig-ref/index.html` 的金币飘字 @926584、金币辉光 `uD` @854851、塔毁 `pD` @855842、水晶 `mD` @856737、环境草丛切换 `HP.update` @840224。原版草丛切换段只见叶片，涟漪将用本地程序化图形补充。模拟现有金币原因和建筑死亡效果足够接线。
+
+- 运行时改动已落盘，首次 `npm run check` 通过。金币事件增加按击杀、助攻强度分层的飘字辅效，建筑死亡按真实死亡位置播放，草丛进入与离开复用现有叶片事件，并从 Canvas 模拟草丛状态接入回退路径。
+
+### 续跑实现与原版依据
+
+以下出处已用本地只读文件 `/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html` 复核。偏移按 UTF-8 解码后的零起点字符计数。
+
+- 击杀和助攻沿用 `orig-ref/index.html` 金币飘字 @926584 的金额及金币图标，以及 `uD` @854851 的辉光、错时粒子和跟随行为。本地按既有金币奖励原因分层。WebGL 中击杀金额更大、更亮、停留更久，助攻金额更小。两端都为击杀叠加短闪和较多错时光点，为助攻叠加少量柔光。存活时光点跟随获奖英雄，死后获得助攻时在奖励坐标发光。Canvas 沿用既有金额文字样式。
+- 塔毁参考 `pD` @855842 的闪光、碎片、尘与裂纹。水晶参考 `mD` @856737 的收束和 0.5 秒后分层爆炸。本地从既有建筑死亡效果读取坐标，塔毁发出余烬、抛落碎片和尘，水晶先收束光点再发出更大的阵营色爆点、光迹、冲击圈及裂纹。胜负确定后由渲染时间推进，模拟时间停住时仍能播完。
+- 草丛参考 `HP.update` 的切换段 @840224。原版这段在草丛 ID 改变时扬叶，本地补入程序化进出涟漪。进入圈更亮、扩张更远、留存更久。直接跨到另一片草丛时，在前后两个位置各播一圈。WebGL 复用可见角色的叶片事件，Canvas 使用模拟草丛状态。隐藏、死亡或消失会清理追踪状态。
+- 画质分档参考 `Qu` @878123。沿用 r154 本地上限，高 440、中 320、低 200。特效混发、画质下调及延迟粒子均受同一粒子池约束。新增表现使用本地程序化图形。
+
+### 验证与交付
+
+- Node v24.22.1 下 `npm run check` 通过。以 `node --test --test-isolation=none` 逐文件执行，vfx-detail3 8/8、env-fx 26/26、render-ring-float 12/12、vfx-detail 8/8、vfx-detail2 13/13、render-xray-decal 10/10、dash-vfx 9/9、status-vfx 5/5，合计 91 项通过，0 失败。
+- 专项覆盖真实击杀和助攻、普通金币样式、死后助攻、塔毁去重、水晶分阶段爆炸和退场、换局清理、草丛双端接线与可见性，以及混发时的三档粒子上限。
+- 与本地 r154 目录对照，改动只涉及 `dist/vfx.js`、`tests/vfx-detail3.test.mjs`、`tests/env-fx.test.mjs`、`tests/render-ring-float.test.mjs`、`tests/vfx-detail.test.mjs`、`HANDOVER.md` 和 `REPORT.md`。仅使用本地 shell。未操作 Git，未运行全量、visual 或 character 全套，未做浏览器实绘验收。
+
+DONE
