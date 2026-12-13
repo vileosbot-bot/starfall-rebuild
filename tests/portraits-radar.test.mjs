@@ -1,28 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HEROES } from '../dist/sim.js';
-import { RADAR_AXES, heroRadarValues, portraitSVG } from '../dist/portraits.js';
+import { PORTRAIT_CAST, RADAR_AXES, heroRadarValues, portraitSVG, portraitURL } from '../dist/portraits.js';
 import { radarVertices, heroRadarSVG, observeHeroRadar } from '../dist/render.js';
 
 const scores = {
-  tank: [5,2,2,4], fighter: [4,4,3,3], mage: [2,5,2,4],
-  marksman: [2,5,3,2], assassin: [2,5,5,3],
+  tank: [9.6,4.6,9.4,5.4,9], fighter: [7.2,7.6,4.4,7.4,7], mage: [4.2,9,8,2.6,6.2],
+  marksman: [3.8,9.6,5,6.8,6.6], assassin: [5.4,9.2,3.4,9.6,3.6],
 };
 
-test('all five portraits retain their hero ratings and use difficulty stars on axis five', () => {
-  assert.deepEqual(RADAR_AXES.map(a => a.label), ['生存','输出','机动','控制','难度']);
-  assert.deepEqual(RADAR_AXES.map(a => a.max), [5,5,5,5,3]);
+test('all five heroes use the original ratings and axis order', () => {
+  assert.deepEqual(RADAR_AXES.map(a => a.label), ['生存','输出','控制','机动','上手']);
+  assert.deepEqual(RADAR_AXES.map(a => a.max), [10,10,10,10,10]);
   assert.deepEqual(new Set(HEROES.map(h => h.id)), new Set(Object.keys(scores)));
   for (const hero of HEROES) {
     const values = heroRadarValues(hero);
-    assert.deepEqual(values, [...scores[hero.id], hero.difficulty]);
+    assert.deepEqual(values, scores[hero.id]);
+    assert.deepEqual(heroRadarValues({ id: hero.id }), values);
     values.forEach((v,i) => assert.ok(Number.isFinite(v) && v > 0 && v <= RADAR_AXES[i].max));
     assert.ok(portraitSVG(hero.id).includes(`aria-label="${hero.name}"`));
   }
 });
 
-test('vertices start north, turn clockwise by 72 degrees and scale per axis', () => {
-  const outer = radarVertices([5,5,5,5,3]);
+test('vertices start north, turn clockwise by 72 degrees and use the ten-point scale', () => {
+  const outer = radarVertices([10,10,10,10,10]);
   assert.equal(outer.length, 5);
   const near = (a,b) => assert.ok(Math.abs(a-b) < 1e-8, `${a} differs from ${b}`);
   near(outer[0].x,60);
@@ -33,8 +34,8 @@ test('vertices start north, turn clockwise by 72 degrees and scale per axis', ()
     near(Math.hypot(p.x-q.x,p.y-q.y),84*Math.sin(Math.PI/5));
     assert.ok((p.x-60)*(q.y-60) > (q.x-60)*(p.y-60));
   }
-  radarVertices([0,1,2,5,2],30).forEach(({x,y},i) =>
-    near(Math.hypot(x-60,y-60), [0,6,12,30,20][i]));
+  radarVertices([0,2,4,10,6],30).forEach(({x,y},i) =>
+    near(Math.hypot(x-60,y-60), [0,6,12,30,18][i]));
 });
 
 test('each chart has three pentagonal rings, a score polygon and five labeled spokes', () => {
@@ -45,7 +46,7 @@ test('each chart has three pentagonal rings, a score polygon and five labeled sp
     for (const [,points] of polygons) assert.equal(points.split(' ').length,5);
     assert.equal(svg.match(/<line /g).length,5);
     assert.deepEqual([...svg.matchAll(/<text [^>]*>([^<]+)</g)].map(m => m[1]), RADAR_AXES.map(a => a.label));
-    assert.ok(svg.includes(`难度 ${hero.difficulty}/3`));
+    assert.ok(svg.includes(`上手 ${scores[hero.id][4]}/10`));
     assert.ok(!/NaN|undefined/.test(svg));
   }
 });
@@ -73,5 +74,28 @@ test('detail refresh follows hero selection and skill rerenders without observin
     chart = {};
     refresh();
     assert.equal(chart.outerHTML,heroRadarSVG(HEROES.find(h => h.id === 'assassin')));
+  }
+});
+
+test('both SVG portrait variants layer a dark edge, a hero rim and an inner highlight', () => {
+  const rimIds = new Set();
+  for (const { id } of HEROES) {
+    const dataURL = portraitURL(id);
+    assert.equal(portraitURL(id), dataURL);
+    const full = decodeURIComponent(dataURL.slice(dataURL.indexOf(',') + 1));
+    for (const svg of [full, portraitSVG(id, { idPrefix: 'stage' })]) {
+      const rim = svg.match(/<linearGradient id="([^"]+-rim)"[^>]*>(.*?)<\/linearGradient>/);
+      assert.ok(rim);
+      assert.ok(!rimIds.has(rim[1]));
+      rimIds.add(rim[1]);
+      assert.ok(rim[2].includes(PORTRAIT_CAST[id].accent));
+      const frame = svg.match(/<g data-part="portrait-frame"[^>]*>(.*?)<\/g>/s);
+      assert.ok(frame);
+      assert.ok(frame.index > svg.lastIndexOf('-fade)'));
+      const layers = [...frame[1].matchAll(/<rect x="(\d+)"[^>]+ stroke="([^"]+)"/g)];
+      assert.deepEqual(layers.map(match => match.slice(1)), [
+        ['3', '#080e1b'], ['6', `url(#${rim[1]})`], ['11', PORTRAIT_CAST[id].light],
+      ]);
+    }
   }
 });

@@ -1,5 +1,5 @@
 // Position constraints for the procedural hero rigs. Reference parameters are
-// documented with character offsets from orig-ref/index.html in REPORT §一.
+// documented with character offsets from orig-ref/index.html in REPORT.md.
 import { M, clamp } from './glkit.js';
 
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
@@ -176,12 +176,14 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
 const chest = (y,z,r) => ['torso',0,y,z,r];
 const hips = (y,z,r) => ['hips',0,y,z,r];
 // Bind points lie on the authored mesh seams. Paired panels share the centerline.
+// Use the original profiles as a reference, tuned for these shorter chains.
+// Drag is the fraction of velocity retained per 60 Hz step before the rest blend.
 export const CAPES = {
   tank: clothRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
-  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.89,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
-  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.89,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
-  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.90,5,80,3.4,[chest(1.15,0,.24)]),
-  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.89,8,70,2.4,[chest(1.17,0,.22),hips(.77,0,.26)]),
+  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.90,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
+  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.902,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
+  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.905,5,80,3.4,[chest(1.15,0,.24)]),
+  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.895,8,70,2.0,[chest(1.17,0,.22),hips(.77,0,.26)]),
 };
 
 export const plumeRig = clothRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);

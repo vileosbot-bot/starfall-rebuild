@@ -314,7 +314,13 @@ export function portraitSVG(heroId, {idPrefix='',full=false}={}) {
     <linearGradient id="${g}-skin" x1="0" y1="0" x2="1" y2=".7"><stop stop-color="${h.skin}"/><stop offset=".55" stop-color="${h.skin}"/><stop offset="1" stop-color="#a8765c"/></linearGradient>
     <linearGradient id="${g}-scarf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ece8de"/><stop offset=".55" stop-color="#8b8792"/><stop offset="1" stop-color="#1a1626"/></linearGradient>
     <linearGradient id="${g}-fade" x1="0" y1="0" x2="0" y2="1"><stop offset=".68" stop-color="#080e1b" stop-opacity="0"/><stop offset="1" stop-color="#080e1b" stop-opacity=".85"/></linearGradient>
-  </defs>${bg}<ellipse cx="164" cy="413" rx="119" ry="18" fill="#030711" opacity=".5"/>${BODIES[id](g)}<rect width="320" height="420" fill="url(#${g}-fade)"/></svg>`;
+    <linearGradient id="${g}-rim" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${h.light}"/><stop offset=".48" stop-color="${h.accent}"/><stop offset="1" stop-color="${h.dark}"/></linearGradient>
+  </defs>${bg}<ellipse cx="164" cy="413" rx="119" ry="18" fill="#030711" opacity=".5"/>${BODIES[id](g)}<rect width="320" height="420" fill="url(#${g}-fade)"/>
+  <g data-part="portrait-frame" fill="none" aria-hidden="true">
+    <rect x="3" y="3" width="314" height="414" rx="10" stroke="#080e1b" stroke-width="6"/>
+    <rect x="6" y="6" width="308" height="408" rx="7" stroke="url(#${g}-rim)" stroke-width="2" stroke-opacity=".8"/>
+    <rect x="11" y="11" width="298" height="398" rx="4" stroke="${h.light}" stroke-opacity=".32"/>
+  </g></svg>`;
 }
 const urls=new Map();
 export function portraitURL(heroId) {
@@ -375,17 +381,18 @@ export function iconSVG(name, {size=32,color='currentColor'}={}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[key]}</svg>`;
 }
 
-// Keep the selection panel's four scores (app.js renderSelected) and native star scale.
+// Selection ratings from orig-ref/index.html, fH / Ad / hH.
 export const RADAR_AXES = [
-  { label: '生存', max: 5 }, { label: '输出', max: 5 },
-  { label: '机动', max: 5 }, { label: '控制', max: 5 },
-  { label: '难度', max: 3 },
+  { label: '生存', max: 10 }, { label: '输出', max: 10 },
+  { label: '控制', max: 10 }, { label: '机动', max: 10 },
+  { label: '上手', max: 10 },
 ];
 const abilityScores = {
-  tank: [5, 2, 2, 4], fighter: [4, 4, 3, 3], mage: [2, 5, 2, 4],
-  marksman: [2, 5, 3, 2], assassin: [2, 5, 5, 3],
+  tank: [9.6, 4.6, 9.4, 5.4, 9], fighter: [7.2, 7.6, 4.4, 7.4, 7],
+  mage: [4.2, 9, 8, 2.6, 6.2], marksman: [3.8, 9.6, 5, 6.8, 6.6],
+  assassin: [5.4, 9.2, 3.4, 9.6, 3.6],
 };
 
 export function heroRadarValues(hero) {
-  return [...abilityScores[hero.id], hero.difficulty];
+  return [...abilityScores[hero.id]];
 }

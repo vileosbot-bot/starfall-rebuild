@@ -154,6 +154,31 @@ test('cape movement and recovery across frame rates', () => {
   }
 });
 
+test('hero cloth profiles produce distinct wind excursions and velocity retention', t => {
+  const order = ['tank', 'marksman', 'mage', 'fighter', 'assassin'];
+  const frame = M.ident();
+  const excursion = {};
+  for (const id of order) {
+    const rig = CAPES[id];
+    const spheres = clothSpheres(rig, { hips:frame, torso:frame }, 1);
+    const still = {}, windy = {};
+    excursion[id] = 0;
+    for (let i=0; i<240; i++) {
+      solveCloth(still, rig, frame, dt, dt*i, .3, 0, 0, spheres);
+      solveCloth(windy, rig, frame, dt, dt*i, .3, 0, 1, spheres);
+      if (i>=60) excursion[id] = Math.max(excursion[id], distance(still.p.at(-1),windy.p.at(-1)));
+    }
+  }
+  t.diagnostic(JSON.stringify(excursion));
+  const retention = id => CAPES[id].drag * Math.exp(-CAPES[id].stiffness/60);
+  for (let i=1; i<order.length; i++) {
+    const previous = order[i-1], current = order[i];
+    assert.ok(retention(previous) < retention(current), current+' velocity retention');
+    assert.ok(excursion[current] - excursion[previous] > .005, current+' wind excursion');
+  }
+  assert.equal(excursion.tank, 0);
+});
+
 test('settled capes stay still through frame pacing changes with body contact enabled', () => {
   const frame = M.ident();
   for (const [id,rig] of Object.entries(CAPES)) {
