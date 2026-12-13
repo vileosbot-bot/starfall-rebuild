@@ -889,3 +889,39 @@ DONE
 - 落盘文件为 `dist/display.js`、`tests/display.test.mjs`、`HANDOVER.md`、`REPORT.md`。本地验证仅使用简报指定的检查与单文件测试，未操作 Git。
 
 DONE
+
+## r135 显示分档细节 · starfall-polish-r135-display-detail-20261213
+
+状态：DONE。以 r115 的显示档位解析和测试为基线。
+
+- 接续检查保留已有 r135 进度节。r115 的档位、解析接口、5 条测试及战场接线记录已核对，下一步定位原版和消费端。
+
+### 原版核对与实现决定
+
+本地只读原版为 `tracks/codex-astra/capture/orig-ref/index.html`（以下为零基 UTF-8 字节偏移）。
+
+- `xb` 712154／712449／712750 给出三档 DPR 上限、目标 MSAA、地面/水面/大气细节、阴影图、后期、Bloom、调色、点光、薄霾、单位纹样和场景预算。草叶比例见 `PF` 1060633，环境微粒比例消费见 1097724，`Zz` 960101 与切档调用 1121898 限制静景及其投影。
+- `RI.resize` 717659 先从原生 DPR 与上限取较小值，乘渲染比例后再应用 0.5 下限。`RI.setQuality` 717414 附近将比例复位为 1。`RI.render` 722799 附近按至少 0.5 秒的帧数除以实际时长更新显示 FPS。`RI.trackPerformance` 722988 独立使用至少 1.5 秒窗口，连续三个窗口低于 26 FPS 时乘 0.85，比例最低为 0.6。原版构造器 715454 附近默认在 webdriver 下关闭动态调整。
+- `Qu` 894242 管理战斗粒子容量和生成比例，`bb` 746589 管理 FX 贴花填充；切档消费者位于 895100 附近。单位描边切档见 1367101 附近的 `setQuality`，低档的单位描边关闭。
+- 升档为 r135 新增规则。采用至少 50 FPS 的四个连续自适应窗口，逐级回到前一分辨率比例；达到 26 FPS 且低于 50 FPS 时清空累计，两个方向均需要重新积累。依照原版降档序列建立固定比例梯级，使升档精确回到前一档，画质选项仍由用户控制。
+
+### 实现进度
+
+- `resolveDisplayTier()` 加入可选 `resolutionScale`，有限值约束在 0.6–1，其他值使用 1。r115 的 DPR 上限、0.5 下限、采样覆写、地面细节及返回结构继续有效。
+- `resolveDisplayEffects()` 返回档位特效与预算的独立副本。`DisplayPerformance` 接受连续渲染帧的原始间隔（秒），独立发布 HUD FPS 与调整渲染比例。采样返回布尔值用于通知重算 DPR；中断时清除半窗口及滞回计数，手动切档时新建实例复位到全比例。可关闭自适应并保留 FPS 采样。
+- `tests/display.test.mjs` 保留 r115 的五条用例，追加 DPR 缩放、完整低档配置、FPS 窗口、双向时序、上下界、阈值边界、窗口中断与关闭自适应的定点覆盖。
+- 首轮 `npm run check` 已通过。Node 24 默认单文件运行只显示文件失败，用 `--test-isolation=none` 定位为滞回测试自身在两段之间多累计了一个快窗口（12/13 通过）。已修正测试时序，待默认命令复测。
+
+### 战场接线缺口
+
+- `dist/app.js` 的 `resize()`（1291）目前以 1／1.35／1.75 计算战场 DPR。接入时在 `frame()`（1297）从连续、实际绘制的活跃战场帧取未截断的时间差，并将 `DisplayPerformance.resolutionScale` 交给 `resolveDisplayTier()`。只在梯级变化时触发分辨率调整，主画布 DPR 与覆盖层 DPR 分别传给 `Renderer3D.resize()`，让 HUD 继续用原生 DPR。现有 HUD 的全局 1 秒计数可在战场改读控制器 FPS。新局与手动切档重建控制器，隐藏页、暂停、冻结或跳过绘制时清空采样并重置计时起点。接入时可通过 `adaptiveResolution: false` 沿用原版 webdriver 策略。
+- `makeRenderer()`（213）仍按画质和查询参数传 `antialias` 布尔值。目标 MSAA、HDR 能力判断和地面第 2 级 shader 分支延续 r115 记录的缺口。清单中的后期、Bloom、调色、阴影图、点光池、薄霾、植被和环境微粒、水面和大气、静景等级、单位纹样及描边需要各自的渲染、材质和资源切档消费者。`Renderer3D.draw()` 目前用自有 `environmentQuality()`、地面 `uDetail` 和草簇开关，单位脚下接触斑由独立的地面贴花路径绘制。
+- `dist/vfx.js` 的 `_cap()`（587）和 `update()`（706）仍用本仓粒子上限 200／320／440 及低档 0.55 生成比例。接入前需按渲染批次核对原版 `Qu` 的容量单位与本仓粒子上限的对应关系，并给 FX 贴花增加填充比例消费者。战场当前仍使用各旧入口。
+
+### 本地验证与交付
+
+- `npm run check` 通过。该脚本未列出 `dist/display.js`，下列单文件测试直接导入并执行该模块。
+- `node --test tests/display.test.mjs` 通过。相同文件用 `node --test --test-isolation=none tests/display.test.mjs` 查看逐条结果，13/13 通过，0 失败、0 跳过。
+- 交付 `dist/display.js`、`tests/display.test.mjs`、`HANDOVER.md`、`REPORT.md`。验证范围为本地语法检查和显示单文件测试。
+
+DONE
