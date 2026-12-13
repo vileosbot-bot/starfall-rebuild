@@ -215,6 +215,8 @@ test('the presentation stylesheet is installed for the HUD and honors reduced mo
   assert.match(style.textContent, /#killfeed \.feed-assists::after \{[^}]*content: "\+" \/ "助攻"/);
   assert.match(style.textContent, /polygon:last-of-type \{[^}]*stroke: #8ed6ff/);
   assert.match(style.textContent, /\[data-radar-foe\] \{[^}]*stroke: #ff9e94;[^}]*stroke-dasharray:/);
+  assert.match(style.textContent, /#modal\.result-modal \.result-mvp \.score-avatar \{[^}]*border-color: #ffdd86/);
+  assert.match(style.textContent, /\[data-radar-foe-score\] \{ fill: #ff9e94;/);
   const reducedMotion = style.textContent.split('@media (prefers-reduced-motion: reduce)')[1];
   assert.match(reducedMotion, /\{ transition: none; \}/);
   assert.match(reducedMotion, /#kb-killer > img \{ animation: none; \}/);
@@ -235,10 +237,21 @@ test('comparison uses the same five axes and persists through hero and skill ref
     setAttribute: (key, value) => attributes.set(key,value),
     remove() { this.chart = null; },
   };
+  let selectedHero;
   function makeChart(id) {
-    const label = heroRadarSVG(HEROES.find(hero => hero.id === id)).match(/aria-label="([^"]+)"/)[1];
+    selectedHero = id;
+    const svg = heroRadarSVG(HEROES.find(hero => hero.id === id));
+    const [x,y,width,height] = svg.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
+    const axisLabels = Array.from(svg.matchAll(/<text x="([^"]+)" y="([^"]+)"/g), ([,x,y]) => ({
+      children: [],
+      attributes: { x,y },
+      getAttribute(name) { return this.attributes[name]; },
+      setAttribute(name,value) { this.attributes[name] = String(value); },
+      append(label) { this.children.push(label); },
+    }));
+    const label = svg.match(/aria-label="([^"]+)"/)[1];
     const chart = {
-      label,
+      label, axisLabels, viewBox: { baseVal: { x,y,width,height } },
       getAttribute: () => chart.label,
       setAttribute: (key, value) => { assert.equal(key,'aria-label'); chart.label = value; },
       parentElement: {
@@ -246,6 +259,7 @@ test('comparison uses the same five axes and persists through hero and skill ref
         append: node => assert.equal(node,controls),
       },
       querySelectorAll: selector => {
+        if (selector === 'text') return axisLabels;
         assert.equal(selector,'line');
         return radarVertices([10,10,10,10,10]).map(({x,y}) => ({
           getAttribute: key => (key === 'x2' ? x : y).toFixed(1),
@@ -265,10 +279,18 @@ test('comparison uses the same five axes and persists through hero and skill ref
   } };
   const observer = observeRadarComparison({
     getElementById: () => detail,
+    querySelector: () => ({ dataset: { hero:selectedHero } }),
     createElement: () => controls,
     createElementNS: (ns, tag) => {
-      assert.deepEqual([ns,tag],['http://www.w3.org/2000/svg','polygon']);
-      return foe;
+      assert.equal(ns,'http://www.w3.org/2000/svg');
+      if (tag === 'polygon') return foe;
+      assert.equal(tag,'tspan');
+      return {
+        attributes: {},
+        setAttribute(key,value) { this.attributes[key] = value; },
+        querySelector() { return this.enemy; },
+        append(enemy) { this.enemy = enemy; enemy.remove = () => { this.enemy = undefined; }; },
+      };
     },
   });
   assert.deepEqual(calls,[[detail,{childList:true,subtree:true}]]);
@@ -278,6 +300,22 @@ test('comparison uses the same five axes and persists through hero and skill ref
   chart = makeChart('tank');
   observer.refresh();
   const ownLabel = chart.label;
+  const ownNumbers = () => chart.axisLabels.map(axis => Number(axis.children[0].textContent));
+  const enemyNumbers = () => chart.axisLabels.map(axis => axis.children[0].enemy?.textContent);
+  assert.deepEqual(ownNumbers(),scores.tank);
+  const box = chart.viewBox.baseVal;
+  for (const axis of chart.axisLabels) {
+    assert.equal(axis.children.length,1);
+    const [score] = axis.children;
+    const y = Number(axis.getAttribute('y'));
+    assert.equal(score.attributes.x,axis.getAttribute('x'));
+    assert.ok(y-6 > box.y);
+    assert.ok(y+Number(score.attributes.dy)+6 < box.y+box.height);
+  }
+  observer.refresh();
+  assert.equal(chart.viewBox.baseVal.height,138);
+  assert.ok(chart.axisLabels.every(axis => axis.children.length === 1));
+  assert.ok(enemyNumbers().every(value => value === undefined));
   assert.equal(foe.chart,null);
   select.value = 'mage';
   onChange();
@@ -291,6 +329,12 @@ test('comparison uses the same five axes and persists through hero and skill ref
     assert.ok(Math.hypot(x-expected[i].x,y-expected[i].y)<.13);
   }
   assert.ok(chart.label.startsWith(`我方 ${ownLabel}。敌方 王昭君`));
+  assert.deepEqual(enemyNumbers(),scores.mage.map(score => ` / ${score}`));
+  select.value = 'assassin';
+  onChange();
+  assert.deepEqual(enemyNumbers(),scores.assassin.map(score => ` / ${score}`));
+  select.value = 'mage';
+  onChange();
   observer.refresh();
   assert.equal(chart.label.match(/敌方/g).length,1);
 
@@ -299,12 +343,16 @@ test('comparison uses the same five axes and persists through hero and skill ref
     observer.refresh();
     assert.equal(foe.chart,chart);
     assert.ok(chart.label.includes('敌方 王昭君'));
+    assert.deepEqual(ownNumbers(),scores[id]);
+    assert.deepEqual(enemyNumbers(),scores.mage.map(score => ` / ${score}`));
     assert.deepEqual(attributes.get('points').split(' '),vertices);
   }
   select.value = '';
   onChange();
   assert.equal(foe.chart,null);
   assert.equal(chart.label,makeChart('mage').label);
+  assert.ok(enemyNumbers().every(value => value === undefined));
+  assert.deepEqual(ownNumbers(),scores.mage);
 });
 
 test('only hero-kill rows supply a killer portrait and assisted kills supply an assist group', () => {

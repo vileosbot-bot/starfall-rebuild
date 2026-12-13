@@ -439,6 +439,31 @@ const portraitPresentation = `
   font-weight: 800;
 }
 
+#modal.result-modal .result-mvp .score-avatar {
+  border-color: #ffdd86;
+  box-shadow: 0 0 0 1px #f7c15d80, 0 0 9px #f7c15d80;
+}
+.result-mvp-label {
+  display: inline-block;
+  margin-inline-start: .35em;
+  padding-inline: .25em;
+  border-radius: .2em;
+  background: #ffdd86;
+  color: #372200;
+  font-size: .75em;
+  font-weight: 800;
+}
+@media (max-width: 560px) {
+  .result-table .result-mvp th { white-space: normal; }
+}
+
+#hero-detail .radar [data-radar-scores] {
+  font-size: 11px;
+  font-weight: 700;
+  fill: #ffe098;
+}
+#hero-detail .radar:has(> [data-radar-foe]) [data-radar-scores] { fill: #8ed6ff; }
+#hero-detail .radar [data-radar-foe-score] { fill: #ff9e94; }
 #hero-detail .ability.radar-comparison { flex-wrap: wrap; }
 #hero-detail .radar-compare {
   display: flex;
@@ -507,6 +532,55 @@ export function observePortraitStatus(root) {
   return observer;
 }
 
+// The result table exposes K/D/A and rounded damage totals. Apply the
+// corresponding KH terms to the winner's rows, keeping their order for ties.
+function resultMvpRow(rows) {
+  const entries = Array.from(rows, row => {
+    const [kills, deaths, assists] = row.cells[2].textContent.split('/').map(Number);
+    return {
+      row, kills, deaths, assists,
+      damage: Array.from(row.querySelectorAll('.result-meter'), cell =>
+        Number(cell.textContent.replace(/[,\s]/g, ''))),
+    };
+  });
+  const kills = Math.max(1, entries.reduce((sum, hero) => sum + hero.kills, 0));
+  const totals = [0, 1, 2].map(i =>
+    Math.max(1, entries.reduce((sum, hero) => sum + hero.damage[i], 0)));
+  let best, bestScore = -Infinity;
+  for (const hero of entries) {
+    const kda = (hero.kills + .6*hero.assists) / Math.max(1,hero.deaths);
+    const participation = Math.min(1, (hero.kills + hero.assists) / kills);
+    const contribution = [6, 3, 2.5].reduce((sum, weight, i) =>
+      sum + weight*hero.damage[i]/totals[i], 0);
+    const rating = Math.min(16, 4 + Math.min(4,.8*kda) + 2.5*participation + contribution);
+    if (rating > bestScore) {
+      best = hero.row;
+      bestScore = rating;
+    }
+  }
+  return best;
+}
+
+export function observeResultMvp(root) {
+  const modal = root.getElementById('modal');
+  if (!modal) return;
+  function refresh() {
+    if (!modal.classList.contains('result-modal') || modal.querySelector('.result-mvp')) return;
+    const winner = modal.querySelector('.result-badge.win')?.closest('tbody');
+    const row = winner && resultMvpRow(winner.rows);
+    if (!row) return;
+    row.classList.add('result-mvp');
+    const badge = root.createElement('span');
+    badge.className = 'result-mvp-label';
+    badge.textContent = 'MVP';
+    row.cells[0].append(badge);
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(modal, { childList: true });
+  refresh();
+  return observer;
+}
+
 export function observeRadarMotion(root) {
   const selection = root.getElementById('selection');
   const detail = root.getElementById('hero-detail');
@@ -540,15 +614,34 @@ export function observeRadarComparison(root) {
   const options = Object.entries(CAST).map(([id, hero]) => `<option value="${id}">${hero.name}</option>`).join('');
   controls.innerHTML = `<span>我方</span><label>敌方 <select><option value="">仅显示我方</option>${options}</select></label>`;
   const select = controls.querySelector('select');
-  const foe = root.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const foe = root.createElementNS(svgNS, 'polygon');
   foe.setAttribute('data-radar-foe', '');
-  let activeChart, activeOpponent, ownLabel;
+  let activeChart, activeOpponent, ownLabel, scoreLabels;
 
   function refresh() {
     const chart = detail.querySelector('.ability > svg.radar[role="img"]');
     if (!chart || (chart === activeChart && select.value === activeOpponent)) return;
     if (chart !== activeChart) {
       ownLabel = chart.getAttribute('aria-label');
+      const hero = root.querySelector('#roster [data-hero][aria-selected="true"]')?.dataset.hero;
+      const ownScores = abilityScores[hero];
+      if (ownScores) {
+        // Reserve room above the grid and below the two lower labels.
+        const box = chart.viewBox.baseVal;
+        box.y -= 4;
+        box.height += 12;
+      }
+      scoreLabels = ownScores ? Array.from(chart.querySelectorAll('text'), (axis, i) => {
+        if (i === 0) axis.setAttribute('y', Number(axis.getAttribute('y'))-4);
+        const label = root.createElementNS(svgNS, 'tspan');
+        label.setAttribute('data-radar-scores', '');
+        label.setAttribute('x', axis.getAttribute('x'));
+        label.setAttribute('dy', '11');
+        label.textContent = String(ownScores[i]);
+        axis.append(label);
+        return label;
+      }) : [];
       const ability = chart.parentElement;
       ability.classList.add('radar-comparison');
       ability.append(controls);
@@ -556,6 +649,19 @@ export function observeRadarComparison(root) {
     activeChart = chart;
     activeOpponent = select.value;
     const scores = abilityScores[activeOpponent];
+    scoreLabels.forEach((label, i) => {
+      let enemy = label.querySelector('[data-radar-foe-score]');
+      if (scores) {
+        if (!enemy) {
+          enemy = root.createElementNS(svgNS, 'tspan');
+          enemy.setAttribute('data-radar-foe-score', '');
+          label.append(enemy);
+        }
+        enemy.textContent = ` / ${scores[i]}`;
+      } else {
+        enemy?.remove();
+      }
+    });
     if (!scores) {
       foe.remove();
       chart.setAttribute('aria-label', ownLabel);
@@ -587,6 +693,7 @@ if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') 
   style.textContent = portraitPresentation;
   document.head.append(style);
   observePortraitStatus(document);
+  observeResultMvp(document);
   observeRadarMotion(document);
   observeRadarComparison(document);
 }

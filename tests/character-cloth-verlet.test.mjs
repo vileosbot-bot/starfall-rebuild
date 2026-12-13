@@ -3,25 +3,28 @@ import assert from 'node:assert/strict';
 import { M } from '../dist/glkit.js';
 import { CAPES, clothRig, clothSpheres, solveCloth, plumeRig, tasselRig } from '../dist/cloth3d.js';
 import { HERO_BUILDERS } from '../dist/models3d.js';
-import { Renderer3D, computeHitPoseAmp } from '../dist/render3d.js';
+import { MAP } from '../dist/sim.js';
+import { Renderer3D, computeHitPoseAmp, groundY } from '../dist/render3d.js';
 
 const delta = (a,b) => a.slice(0,3).map((v,k) => v-b[k]);
 const length = v => Math.hypot(...v);
 const distance = (a,b) => length(delta(a,b));
 const dt = 1/60;
 
-function verify(state, rig, spheres, label) {
+function verify(state, rig, spheres, label, floor = -Infinity) {
   const {p, rest, matrices} = state;
   for (let i=1;i<p.length;i++) {
     const segment = delta(p[i],p[i-1]), bind = delta(rest[i],rest[i-1]);
     assert.ok(Math.abs(length(segment)-length(bind)) < 1e-6, label+' segment length');
+    assert.ok(p[i][1] >= Math.min(floor,p[i-1][1]+length(bind))-1e-6, label+' floor');
+    const groundContact = p[i][1] <= floor+1e-6;
     const cosine = segment.reduce((sum,v,k) => sum+v*bind[k],0)/(length(segment)*length(bind));
-    assert.ok(cosine >= rig.cone-1e-6, label+' cone');
+    assert.ok(groundContact || cosine >= rig.cone-1e-6, label+' cone');
     if (i>1) {
       const parent = matrices[i-2];
       const prevAxis = delta(M.project(parent,...rig.points[i]), M.project(parent,...rig.points[i-1]));
       const localCos = segment.reduce((sum,v,k) => sum+v*prevAxis[k],0)/(length(segment)*length(prevAxis));
-      assert.ok(localCos >= rig.cone-1e-5, label+' joint cone '+localCos+' < '+rig.cone);
+      assert.ok(groundContact || localCos >= rig.cone-1e-5, label+' joint cone '+localCos+' < '+rig.cone);
     }
     for (const s of spheres) {
       const clearance = distance(p[i],s)-s[3];
@@ -66,16 +69,18 @@ for (const [id,build] of Object.entries(HERO_BUILDERS)) test(id+' posed cloth th
       x += move*dt*6;
       if (action==='turn') yaw += Math.PI*dt;
       const t = stage + i*dt;
-      const root = M.chain(M.translate(x,0,0),M.rotY(yaw),M.scale(scale));
+      const progress = i/(frames-1);
+      const lift = id === 'tank' && action === 'ult' ? 4*4.2*progress*(1-progress) : 0;
+      const root = M.chain(M.translate(x,lift,0),M.rotY(yaw),M.scale(scale));
       blendState.blendT = Math.min(1,blendState.blendT + dt/blendState.blendDur);
       r._drawHero16(model,root,{cloth,blendState,clothDt:dt,t,move,atk:-1,walk:t*8,stride:t*8,
-        skill:stage>=3?action:null,skillProg:i/(frames-1),spinAge:i*dt});
+        skill:stage>=3?action:null,skillProg:progress,spinAge:i*dt});
       for (const [j,rig] of rigs.entries()) {
         const tag = [id,action,i,j].join('/');
         const tip = delta(cloth[j].p.at(-1),cloth[j].p[0]);
         if (action === 'idle' && lastTip[j]) assert.ok(distance(tip,lastTip[j]) < .035*scale,tag+' idle tip jumped');
         lastTip[j] = tip;
-        verify(cloth[j],rig,clothSpheres(rig,r._jointMats,scale),tag);
+        verify(cloth[j],rig,clothSpheres(rig,r._jointMats,scale),tag,0);
         // Measure against the original body, independent of the solver padding.
         for (const [n,s] of cloth[j].spheres.entries()) {
           for (let k=1;k<cloth[j].p.length;k++) {
@@ -267,7 +272,8 @@ test('rapid skeletal recoil and collapse increase main-cloth lag and settle afte
     r._jointMats = Object.fromEntries(model.joints.map(j => [j,M.ident()]));
     for (const key of ['_rotBuf','_localBuf','_offBuf','_heroRootBuf']) r[key] = M.ident();
     r._draw = () => {};
-    const root = M.scale(scale);
+    // Hold the fall above the floor to measure the tilt response in isolation.
+    const root = M.chain(M.translate(0,3,0),M.scale(scale));
     const peaks = {};
     for (const action of ['hit','dead']) {
       const cloth = {}, fixedCarry = {};
@@ -295,4 +301,81 @@ test('rapid skeletal recoil and collapse increase main-cloth lag and settle afte
     }
     t.diagnostic(id+' '+JSON.stringify(peaks));
   }
+});
+
+
+test('ground and body contact share the length constraint on flat ground and on a spawn dais', () => {
+  const rig = { ...clothRig([[0,.35,0],[0,-.65,0]],5,.9,8,85,0), ground:true };
+  const {x:blueX,y:blueY} = MAP.fountains.blue;
+  for (const { x, y } of [{x:0,y:0}, MAP.fountains.blue, {x:blueX+5.85,y:blueY}]) {
+    const floor = groundY(Math.fround(x),Math.fround(y));
+    const frame = M.translate(x,floor,y);
+    const sphere = [x,floor+.12,y-.89,.25], state = {};
+    for (let i=0;i<90;i++) {
+      solveCloth(state,rig,frame,dt,i*dt,0,0,0,[sphere]);
+      verify(state,rig,[sphere],`floor ${floor}/${i}`,floor);
+      if (i === 0 || i === 89) {
+        assert.ok(Math.abs(state.p[1][1]-floor) < 1e-6, `floor ${floor}/${i}: ${state.p[1][1]}`);
+        assert.equal(state.prev[1][1],state.p[1][1]);
+      }
+      if (i === 0) assert.ok(Math.abs(distance(state.p[1],sphere)-sphere[3]) < 1e-6);
+    }
+    const lowSphere = [x,floor,y-.89,.25], lifted = {};
+    solveCloth(lifted,rig,frame,dt,0,0,0,0,[lowSphere]);
+    verify(lifted,rig,[lowSphere],`lifted over the sphere at ${floor}`,floor);
+    assert.ok(lifted.p[1][1] > floor+.1);
+    // A same-frame teleport above the floor resets and releases the contact.
+    solveCloth(state,rig,M.translate(x,floor+3,y),0,2,0,0,0,[]);
+    assert.ok(state.p[1][1] > floor+2);
+  }
+});
+
+test('a pinned downward link can turn back up to the floor without corrupting its matrix', () => {
+  const rig = { ...clothRig([[0,0,0],[0,-1,0]],5,.9,8,45,0), ground:true };
+  const state = {};
+  solveCloth(state,rig,M.translate(0,-1,0),0,0,0,0,0,[]);
+  assert.deepEqual(state.p, [[0,-1,0],[0,0,0]]);
+  assert.deepEqual(M.project(state.matrices[0],...rig.points[1]).slice(0,3),state.p[1]);
+});
+
+test('rendered capes and accessories meet the floor during the five hero death poses', () => {
+  let capeContacts = 0, accessoryContacts = 0;
+  for (const [id,build] of Object.entries(HERO_BUILDERS)) {
+    const model = build(), renderer = Object.create(Renderer3D.prototype);
+    model.meshes = model.groups;
+    model.extraMeshes = model.extras;
+    renderer._jointMats = Object.fromEntries(model.joints.map(joint => [joint,M.ident()]));
+    for (const key of ['_rotBuf','_localBuf','_offBuf','_heroRootBuf']) renderer[key] = M.ident();
+    renderer._draw = () => {};
+    const rigs = [CAPES[id], ...model.cloth.rigs];
+    if (id === 'fighter') rigs.push(plumeRig,tasselRig);
+    const cloth = {}, blendState = { blendT:1, blendDur:.12 };
+    for (let i=-12; i<=156; i++) {
+      const dead = Math.max(0,i*dt);
+      const fadeProgress = Math.min(1,Math.max(0,(dead-1.8)/.8));
+      const sink = .45*fadeProgress**2*(3-2*fadeProgress);
+      const root = M.chain(M.translate(0,-sink,0),M.scale(model.worldScale));
+      blendState.blendT = Math.min(1,blendState.blendT + dt/blendState.blendDur);
+      renderer._drawHero16(model,root,{cloth,blendState,clothDt:dt,t:3+i*dt,move:0,atk:-1,dead});
+      for (const [chain,rig] of rigs.entries()) {
+        const state = cloth[chain];
+        // A buried pinned joint has one link length to reach the floor.
+        // The folded pose can require relaxing a cone to make room.
+        for (let j=1; j<state.p.length; j++) {
+          const p = state.p[j], parent = state.p[j-1];
+          const link = distance(state.rest[j],state.rest[j-1]);
+          const tag = `${id}/death/${i}/${chain}/${j}`;
+          assert.ok(p[1] >= Math.min(0,parent[1]+link)-1e-6,tag+' floor');
+          assert.ok(Math.abs(distance(parent,p)-link) < 1e-6,tag+' length '+(distance(parent,p)-link)+' p '+p+' parent '+parent);
+          assert.ok(distance(M.project(state.matrices[j-1],...rig.points[j]),p)<1e-5,tag+' rendered tip');
+        }
+        if (state.p.slice(1).some(([,y]) => Math.abs(y) < 1e-6)) {
+          if (chain === 0) capeContacts++;
+          else accessoryContacts++;
+        }
+      }
+    }
+  }
+  assert.ok(capeContacts > 0);
+  assert.ok(accessoryContacts > 0);
 });

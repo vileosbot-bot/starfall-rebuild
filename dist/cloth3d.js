@@ -1,6 +1,20 @@
 // Position constraints for the procedural hero rigs. Reference parameters are
 // documented with character offsets from orig-ref/index.html in REPORT.md.
 import { M, clamp } from './glkit.js';
+import { MAP } from './sim.js';
+
+const fountains = Object.values(MAP.fountains);
+
+// Match render3d.groundY at the mount. A single local plane keeps the link
+// constraint independent of root lift, death sink and the current pose.
+function clothFloor(x, z) {
+  let height = 0;
+  for (const fountain of fountains) {
+    const t = clamp((Math.hypot(x-fountain.x,z-fountain.y)-5.6)/.5,0,1);
+    height = Math.max(height,.28*(1-t*t*(3-2*t)));
+  }
+  return height;
+}
 
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
 const dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -12,7 +26,10 @@ const at = (p, d, l) => [p[0]+d[0]*l,p[1]+d[1]*l,p[2]+d[2]*l];
 function withinCap(dir, x, y, z, limit) {
   const cosine = dir[0]*x + dir[1]*y + dir[2]*z;
   if (cosine >= limit - 1e-10) return false;
-  let tx = dir[0]-cosine*x, ty = dir[1]-cosine*y, tz = dir[2]-cosine*z;
+  // Double cross product keeps the tangent perpendicular when the two
+  // directions are nearly parallel and subtraction would lose precision.
+  const cx = y*dir[2]-z*dir[1], cy = z*dir[0]-x*dir[2], cz = x*dir[1]-y*dir[0];
+  let tx = cy*z-cz*y, ty = cz*x-cx*z, tz = cx*y-cy*x;
   let length = Math.sqrt(tx*tx+ty*ty+tz*tz);
   if (length < 1e-8) {
     if (Math.abs(x) < .8) { tx = 0; ty = z; tz = -y; }
@@ -30,7 +47,7 @@ function withinCap(dir, x, y, z, limit) {
 // two boundary planes with the unit sphere. Only needed for sustained contact.
 function finishContact(dir, caps) {
   const valid = v => caps.every(c => dot(v,c) >= c[3]-1e-7);
-  if (valid(dir)) return;
+  if (valid(dir)) return true;
   let best = null, score = -Infinity;
   const consider = v => {
     const alignment = dot(v,dir);
@@ -53,7 +70,9 @@ function finishContact(dir, caps) {
       consider(at(center,normal,-k));
     }
   }
-  if (best) for (let k=0;k<3;k++) dir[k] = best[k];
+  if (!best) return false;
+  for (let k=0;k<3;k++) dir[k] = best[k];
+  return true;
 }
 
 export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres = []) {
@@ -134,6 +153,7 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
   for (let k=0;k<3;k++) state.p[0][k] = rest[0][k];
   state.matrices ??= [];
   const dir = state.dir ??= [0,0,0];
+  const floor = rig.ground ? clothFloor(frame[12],frame[14]) : -Infinity;
   for (let i=1; i<rest.length; i++) {
     const root = state.p[i-1], p = state.p[i], prev = state.prev[i];
     const bx = rest[i][0]-rest[i-1][0], by = rest[i][1]-rest[i-1][1], bz = rest[i][2]-rest[i-1][2];
@@ -144,9 +164,11 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
     const parent = i > 1 ? state.matrices[i-2] : frame;
     const b0 = rig.points[i-1], b1 = rig.points[i];
     const dx = (b1[0]-b0[0])/length, dy = (b1[1]-b0[1])/length, dz = (b1[2]-b0[2])/length;
-    const px = parent[0]*dx + parent[4]*dy + parent[8]*dz;
-    const py = parent[1]*dx + parent[5]*dy + parent[9]*dz;
-    const pz = parent[2]*dx + parent[6]*dy + parent[10]*dz;
+    const parentX = parent[0]*dx + parent[4]*dy + parent[8]*dz;
+    const parentY = parent[1]*dx + parent[5]*dy + parent[9]*dz;
+    const parentZ = parent[2]*dx + parent[6]*dy + parent[10]*dz;
+    const parentLength = Math.sqrt(parentX*parentX+parentY*parentY+parentZ*parentZ);
+    const px = parentX/parentLength, py = parentY/parentLength, pz = parentZ/parentLength;
     for (let k=0;k<3;k++) {
       const offset = p[k]-root[k];
       const target = parent[k]*dx+parent[k+4]*dy+parent[k+8]*dz;
@@ -171,6 +193,8 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
       const limit = (radius2-d2-length*length)/(2*d*length);
       if (withinCap(dir,x/d,y/d,z/d,Math.min(1,limit))) projected = true;
     }
+    const floorLimit = Math.min(1,(floor-root[1])/length);
+    if (floorLimit > -1 && withinCap(dir,0,1,0,floorLimit)) projected = true;
     const violatesCone = () => dir[0]*ax+dir[1]*ay+dir[2]*az < rig.cone-1e-7
       || dir[0]*px+dir[1]*py+dir[2]*pz < rig.cone-1e-7;
     if (projected && (violatesCone() || spheres.some(s => {
@@ -184,19 +208,44 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
         const bound = (sphere[3]**2-d*d-length*length)/(2*d*length);
         if (bound > -1) caps.push([...away.map(v=>v/d),Math.min(1,bound)]);
       }
-      finishContact(dir,caps);
+      if (floorLimit > -1) caps.push([0,1,0,floorLimit]);
+      if (!finishContact(dir,caps) && floorLimit > -1) {
+        // A collapsed pose can pin the chain too low for its authored cones.
+        // Keep floor contact and try to clear the body before relaxing both.
+        finishContact(dir,caps.slice(2));
+      }
     }
     for (let k=0;k<3;k++) p[k] = root[k]+dir[k]*length;
-    // Shortest-arc rotation of each bind basis vector via Rodrigues' formula.
-    const x = ay*dir[2]-az*dir[1], y = az*dir[0]-ax*dir[2], z = ax*dir[1]-ay*dir[0];
-    const inv = 1/(1+ax*dir[0]+ay*dir[1]+az*dir[2]);
+    // Inelastic floor contact removes vertical velocity, including any
+    // upward displacement introduced by the contact correction itself.
+    if (floorLimit > -1 && dir[1] <= floorLimit+1e-7) prev[1] = p[1];
+    // Floor contact can reverse an authored tangent. Normalize the rotation
+    // axis near a half-turn to avoid dividing by 1 + cos(angle).
+    const alignment = ax*dir[0]+ay*dir[1]+az*dir[2];
+    const halfTurn = alignment < -1+1e-8;
+    let x = ay*dir[2]-az*dir[1], y = az*dir[0]-ax*dir[2], z = ax*dir[1]-ay*dir[0];
+    const sine = halfTurn ? Math.hypot(x,y,z) : 0;
+    if (halfTurn) {
+      const axis = sine > 1e-12 ? [x,y,z]
+        : Math.abs(ax) < .8 ? [0,az,-ay] : [-az,0,ax];
+      const axisLength = norm(axis);
+      [x,y,z] = axis.map(v => v/axisLength);
+    }
+    const inv = halfTurn ? 0 : 1/(1+alignment);
     const m = state.matrices[i-1] ??= M.ident();
     for (let j=0;j<12;j+=4) {
       const vx=frame[j], vy=frame[j+1], vz=frame[j+2];
       const cx=y*vz-z*vy, cy=z*vx-x*vz, cz=x*vy-y*vx;
-      m[j]=vx+cx+(y*cz-z*cy)*inv;
-      m[j+1]=vy+cy+(z*cx-x*cz)*inv;
-      m[j+2]=vz+cz+(x*cy-y*cx)*inv;
+      if (halfTurn) {
+        const along = (1-alignment)*(x*vx+y*vy+z*vz);
+        m[j]=alignment*vx+sine*cx+along*x;
+        m[j+1]=alignment*vy+sine*cy+along*y;
+        m[j+2]=alignment*vz+sine*cz+along*z;
+      } else {
+        m[j]=vx+cx+(y*cz-z*cy)*inv;
+        m[j+1]=vy+cy+(z*cx-x*cz)*inv;
+        m[j+2]=vz+cz+(x*cy-y*cx)*inv;
+      }
     }
     const pivot = rig.points[i-1];
     for (let k=0;k<3;k++) m[12+k] = root[k]-m[k]*pivot[0]-m[4+k]*pivot[1]-m[8+k]*pivot[2];
@@ -210,7 +259,8 @@ const hips = (y,z,r) => ['hips',0,y,z,r];
 // Bind points lie on the authored mesh seams. Paired panels share the centerline.
 // Use the original profiles as a reference, tuned for these shorter chains.
 // Drag is the fraction of velocity retained per 60 Hz step before the rest blend.
-const capeRig = (...args) => ({ ...clothRig(...args), travelSway: true });
+const groundedRig = (...args) => ({ ...clothRig(...args), ground: true });
+const capeRig = (...args) => ({ ...groundedRig(...args), travelSway: true });
 export const CAPES = {
   tank: capeRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
   fighter: capeRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.90,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
@@ -219,8 +269,8 @@ export const CAPES = {
   marksman: capeRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.895,8,70,2.0,[chest(1.17,0,.22),hips(.77,0,.26)]),
 };
 
-export const plumeRig = clothRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);
-export const tasselRig = clothRig([[0,0,0],[0,-.15,0],[0,-.31,0]],2.5,.9,14,150,1.2);
+export const plumeRig = groundedRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);
+export const tasselRig = groundedRig([[0,0,0],[0,-.15,0],[0,-.31,0]],2.5,.9,14,150,1.2);
 
 // Leave a small gap between free particles and the posed body in bind units.
 const clothClearance = .005;
@@ -280,5 +330,5 @@ export function clothWeights(groups, stride, primary) {
 export function attachment(parent, points, stiffness, drag, gravity, angle, wind, spheres) {
   // Local guard volumes for accessories whose reference chain has no collider.
   spheres ??= parent === 'hips' ? [hips(.76,0,.19)] : [['head',0,1.74,-.025,.175]];
-  return { ...clothRig(points, stiffness, drag, gravity, angle, wind, spheres), parent };
+  return { ...groundedRig(points, stiffness, drag, gravity, angle, wind, spheres), parent };
 }
