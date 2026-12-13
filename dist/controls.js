@@ -78,7 +78,7 @@ export function pointerPan(pointerY, height, { reach = false, maxOffset = 1 } = 
 // Inject minimap.js's miniToMap to avoid controls -> minimap -> sim -> controls.
 // Call on minimap pointerdown before claiming the pointer for camera peek.
 export function minimapMoveCommand(event, rect, miniToMap) {
-  if (event.button !== 2 || event.pointerType === 'touch') return null;
+  if (event.button !== 2 || event.pointerType !== 'mouse') return null;
   const { left, top, width, height } = rect;
   if (![left, top, width, height, event.clientX, event.clientY].every(Number.isFinite) ||
       width <= 0 || height <= 0) return null;
