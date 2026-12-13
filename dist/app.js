@@ -1,5 +1,5 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
-import { canFullscreen, enterLandscape } from './display.js';
+import { canFullscreen, enterLandscape, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap, createMinimapPeek } from './minimap.js';
@@ -210,9 +210,18 @@ $$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficult
 $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
 
 // WebGL2 first; the original Canvas2D renderer remains the fallback (or ?renderer=2d).
+function displayTier(){
+  return resolveDisplayTier(settings.quality,devicePixelRatio,{msaaSamples:query.get('aa')==='0'?0:undefined});
+}
+let displayOptions;
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
-    try{const r=new Renderer3D(canvas,overlayCanvas,{antialias:settings.quality!=='low'&&query.get('aa')!=='0'});r.setCameraShake?.(settings.cameraShake);overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;}
+    try{
+      const {groundDetail,msaaSamples}=displayTier();
+      const r=new Renderer3D(canvas,overlayCanvas,{antialias:msaaSamples>0,groundDetail,msaaSamples});
+      r.setCameraShake?.(settings.cameraShake);
+      overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
+    }
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
   }
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new Renderer(canvas);r.setCameraShake?.(settings.cameraShake);return r;
@@ -383,17 +392,20 @@ joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystic
 const minimap=$('#minimap');
 function minimapPoint(e){
   const rect=minimap.getBoundingClientRect();
-  return miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);
+  if(!(rect.width>0&&rect.height>0))return null;
+  return miniToMap((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,1);
 }
 minimap.addEventListener('contextmenu',e=>e.preventDefault());
 minimap.addEventListener('pointerdown',e=>{
-  if(!world||!peek||peek.pointerId!==null)return;
+  if(!world||e.button===1)return;
   e.preventDefault();
-  if(e.button===2){
+  if(e.pointerType==='mouse'&&e.button===2){
     const cmd=minimapMoveCommand(e,minimap.getBoundingClientRect(),miniToMap);
     if(cmd&&!modalType&&!battleState().inputBlocked&&command(cmd,{quiet:true}).ok)showMoveRipple(cmd);
     return;
   }
+  if(!peek||peek.pointerId!==null)return;
+  if(e.pointerType==='mouse'&&e.button!==0)return;
   if(!peek.begin(e.pointerId,minimapPoint(e)))return;
   try{minimap.setPointerCapture(e.pointerId);}catch{}
 });
@@ -1289,7 +1301,16 @@ function drawStars(t){
   for(const m of meteors){const phase=(t*m.speed+m.phase)%1;const x=(.95-phase)*w,y=(.03+phase*.7)*h;const len=w*m.len;const g=ctx.createLinearGradient(x,y,x+len,y-len*.57);g.addColorStop(0,'#deeee6b0');g.addColorStop(.15,'#b9e2df50');g.addColorStop(1,'#9fbcbe00');ctx.strokeStyle=g;ctx.lineWidth=1.3;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+len,y-len*.57);ctx.stroke();ctx.fillStyle='#e1f2ed';ctx.beginPath();ctx.arc(x,y,1.4,0,Math.PI*2);ctx.fill();}
   for(let i=0;i<18;i++){const x=(i*113.77+t*6)%w,y=(i*i*19.31-t*12+h*4)%h;ctx.strokeStyle=`rgba(225,192,116,${.08+(i%4)*.035})`;ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(x+2,y-9,x+7,y-17);ctx.stroke();}
 }
-function resize(){setupStars();if(renderer&&screen==='battle'){const box=battle.getBoundingClientRect();const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));renderer.resize(box.width,box.height,Math.min(devicePixelRatio||1,settings.quality==='low'?1:settings.quality==='medium'?1.35:1.75),nativeDpr);}}
+function resize(){
+  setupStars();
+  if(!renderer||screen!=='battle')return;
+  const box=battle.getBoundingClientRect();
+  const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));
+  const {dpr,groundDetail,msaaSamples}=displayTier();
+  displayOptions={quality:settings.quality,groundDetail,msaaSamples};
+  renderer.resize(box.width,box.height,dpr,nativeDpr);
+  renderer.setPostOptions?.({quality:settings.quality,fps});
+}
 window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);resize();
 function fpsClass(value){
   return value>=50?'':value>=30?'is-mid':'is-low';
@@ -1298,6 +1319,7 @@ function fpsClass(value){
 function frame(now){
   const dt=Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
   frameCount++;fpsTime+=dt;if(fpsTime>=1){fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
+    if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
     const counter=$('#fps');
     counter.textContent=`${fps} FPS`;
     counter.className=('fps '+fpsClass(fps)).trim();
@@ -1338,7 +1360,7 @@ function frame(now){
       const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
-      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,fps,dt:drawTime,alpha,showRanges:aimSlot!==null});
       renderTime=0;
     }
     if(moveRipples.size)updateMoveRipples();
@@ -1357,6 +1379,6 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){frozen=!!value;},
   /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,fps,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,fps,dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
   hud:()=>updateHUD()
 };
