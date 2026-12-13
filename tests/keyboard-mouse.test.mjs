@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { bindKeyboardMouse, nearestAimTarget, pickEntityAt } from '../dist/controls.js';
+import { bindPress, createJoystick } from '../dist/touch.js';
+import { isAimCancelDrag } from '../dist/hud.js';
 import { HEROES, World } from '../dist/sim.js';
 
 const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
@@ -15,6 +17,7 @@ function section(start, end) {
 const handlers = [
   section('function aimAt(', 'const moveRipples'),
   section('function issueAt(', '// Every control below owns'),
+  section('const skillPresses=', "bindPress($('#flash')"),
   section("window.addEventListener('keydown',e=>{", 'const starCanvas')
 ].join('\n');
 
@@ -26,16 +29,29 @@ class InputEvent {
 
 function element(parent, id = '') {
   const listeners = [];
-  const captured = new Set();
+  const captured = new Set(), classes = new Set();
   return {
-    id, hidden: true, focus() {},
-    closest(selector) { return selector.split(',').some(s => s.trim() === '#' + id) ? this : null; },
-    matches() { return false; },
+    id, hidden: true, dataset: {}, style: {}, children: [], focus() {},
+    classList: {
+      add: name => classes.add(name), remove: name => classes.delete(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name)
+    },
+    closest(selector) {
+      return selector.split(',').some(s => s.trim() === '#' + id || this.matches(s.trim())) ? this : null;
+    },
+    matches(selector) { return selector.startsWith('.sk-skill') && this.dataset.skill !== undefined; },
+    appendChild(child) { this.children.push(child); child.parentNode = this; },
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this), 1);
+      this.parentNode = null;
+    },
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 1280, height: 720 }),
     setPointerCapture: pointerId => captured.add(pointerId),
     hasPointerCapture: pointerId => captured.has(pointerId),
     releasePointerCapture: pointerId => captured.delete(pointerId),
-    addEventListener(type, fn, capture = false) { listeners.push({ type, fn, capture }); },
+    addEventListener(type, fn, capture = false) { listeners.push({ type, fn, capture: capture === true || !!capture?.capture }); },
     dispatchEvent(event) {
       event.target = this;
       const run = (target, capture) => {
@@ -56,14 +72,27 @@ function element(parent, id = '') {
 function setup(heroId = 'mage') {
   const window = element(), document = element(), canvas = element(window, 'battlefield');
   const overlay = element(window, 'overlay'), joystick = element(window, 'joystick');
-  document.hidden = false;
-  document.getElementById = id => ({ battlefield: canvas, overlay, joystick })[id];
-  const timers = new Map();
+  const toast = element(window, 'toast'), disc = element(window, 'aim-cancel');
+  const attack = element(window, 'attack-button');
+  const skills = ['0', '1', '2'].map(slot => {
+    const button = element(window);
+    button.dataset.skill = slot;
+    return button;
+  });
+  Object.assign(document, { hidden: false, defaultView: window, createElement: () => element() });
+  document.getElementById = id => ({ battlefield: canvas, overlay, joystick, toast, 'aim-cancel': disc })[id];
+  for (const el of [canvas, joystick, ...skills]) el.ownerDocument = document;
+  joystick.getBoundingClientRect = () => ({ left: 20, top: 540, width: 100, height: 100 });
+  disc.getBoundingClientRect = () => state.aimDragging
+    ? { left: 800, top: 480, width: 42, height: 42 } : { width: 0, height: 0 };
+  const timers = new Map(), notices = new Map();
   let nextTimer = 0;
   Object.assign(window, {
     document, KeyboardEvent: InputEvent, PointerEvent: InputEvent,
     setInterval(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
-    clearInterval(id) { timers.delete(id); }
+    clearInterval(id) { timers.delete(id); },
+    setTimeout(fn, ms) { const id = ++nextTimer; notices.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { notices.delete(id); }
   });
   const world = new World({ heroId, seed: 1122, noBots: true }), calls = [];
   const renderer = {
@@ -76,7 +105,8 @@ function setup(heroId = 'mage') {
   const state = {
     window, document, world, canvas, renderer, pickEntityAt, nearestAimTarget, screen: 'battle',
     lastFrame: 0, accumulator: 0, performance: { now: () => 0 },
-    audio: { syncAreaSounds() {} }, joystick: null, joystickVector: { x: 0, y: 0 },
+    audio: { syncAreaSounds() {}, unlock() {} }, joystick: null, joystickVector: { x: 0, y: 0 },
+    bindPress, isAimCancelDrag, $$: () => skills, $: () => attack, syncAimCancel() {}, aimDragging: false,
     aimSlot: null, aimCancel: false, flashAim: false, autoAttackHeld: false,
     modalType: null, heldScoreboard: false, pointer: { x: 0, y: 0 }, pointerSeen: false,
     pressed: new Set(), lastPointerType: 'mouse',
@@ -105,7 +135,13 @@ function setup(heroId = 'mage') {
       clientX: 860, clientY: 380, timeStamp, ...options
     }));
   }
-  return { state, world, window, document, overlay, canvas, joystick, renderer, calls, timers, key, mouse };
+  function touch(target, type, pointerId, clientX, clientY) {
+    const event = new InputEvent(type, { bubbles: true, pointerId, pointerType: 'touch', button: 0, clientX, clientY });
+    target.dispatchEvent(event);
+    return event;
+  }
+  return { state, world, window, document, overlay, canvas, joystick, renderer, calls, timers, key, mouse,
+    toast, notices, skills, attack, touch };
 }
 
 test('physical skill keys aim and cast once on release, including self skills', () => {
@@ -138,7 +174,7 @@ test('a physical key release does not clear another key that reports the same ch
 });
 
 test('right click or Escape cancels aim, and pressing a second skill replaces the first', () => {
-  const { state, world, calls, key, mouse } = setup();
+  const { state, world, calls, key, mouse, toast } = setup();
   world.player.skillLevels[1] = 1;
   key('keydown', 'KeyQ', 'q');
   mouse('pointerdown', 0);
@@ -153,6 +189,7 @@ test('right click or Escape cancels aim, and pressing a second skill replaces th
   key('keydown', 'KeyE', 'e');
   key('keyup', 'KeyQ', 'q');
   assert.equal(state.aimSlot, 1);
+  assert.match(toast.children[0].textContent, /E 已替换 Q/);
   key('keyup', 'KeyE', 'e');
   assert.deepEqual(calls.map(o => o.slot), [1]);
 });
@@ -303,3 +340,118 @@ for (const event of ['blur', 'visibilitychange']) {
     assert.equal(state.modalType, null);
   });
 }
+
+test('a dragged skill owns the aim across devices and the conflict notice clears', () => {
+  const { state, world, skills, mouse, touch, key, calls, toast, notices } = setup();
+  world.player.skillLevels[1] = 1;
+  const [q, e] = skills;
+  touch(q, 'pointerdown', 2, 900, 600);
+  touch(q, 'pointermove', 2, 936, 600);
+  assert.equal(state.aimSlot, 0);
+  const aim = { ...state.pointer };
+
+  key('keydown', 'KeyE', 'e');
+  key('keydown', 'KeyE', 'e', { repeat: true });
+  key('keyup', 'KeyE', 'e');
+  touch(e, 'pointerdown', 3, 950, 600);
+  touch(e, 'pointerup', 3, 950, 600);
+  mouse('pointermove', 50);
+  mouse('pointerdown', 60, { button: 0, buttons: 1 });
+  assert.equal(state.aimSlot, 0);
+  assert.deepEqual({ ...state.pointer }, aim);
+  assert.equal(toast.children.length, 1);
+  assert.match(toast.children[0].textContent, /按键冲突.*E/);
+  assert.deepEqual(calls, []);
+
+  touch(q, 'pointerup', 2, 901, 600);
+  assert.deepEqual(calls, [{ type: 'cast', slot: 0, ...aim }]);
+  const [{ fn, ms }] = notices.values();
+  assert.equal(ms, 2200);
+  fn();
+  assert.equal(toast.children.length, 0);
+});
+
+test('keyboard aim refuses a skill touch and lets a separate touch acquire the stick', () => {
+  const { state, skills, canvas, joystick, key, touch, mouse, calls, toast } = setup();
+  state.joystick = createJoystick(joystick, element(), { onVector: v => { state.joystickVector = v; } });
+  key('keydown', 'KeyQ', 'q');
+  assert.ok(touch(skills[1], 'pointerdown', 2, 950, 620).stopped);
+  touch(skills[1], 'pointerup', 2, 950, 620);
+  assert.ok(touch(canvas, 'pointerdown', 3, 250, 520).stopped);
+  touch(joystick, 'pointermove', 3, 284, 520);
+  assert.deepEqual(state.joystick.vector, { x: 1, y: 0 });
+  assert.ok(touch(canvas, 'pointerdown', 4, 900, 520).stopped);
+  assert.equal(state.aimSlot, 0);
+  assert.match(toast.children[0].textContent, /按键冲突/);
+  assert.deepEqual(calls, []);
+  mouse('pointermove', 100);
+  key('keyup', 'KeyQ', 'q');
+  assert.deepEqual(calls.map(o => [o.type, o.slot]), [['cast', 0]]);
+  assert.equal(state.joystick.pointerId, 3);
+  touch(joystick, 'pointerup', 3, 284, 520);
+  assert.deepEqual(state.joystick.vector, { x: 0, y: 0 });
+});
+
+for (const cancel of ['Escape', 'right click', 'blur', 'pointercancel', 'lostpointercapture', 'shop']) {
+  test(cancel + ' cancels a dragged skill without a cast on later release', () => {
+    const { state, skills, window, key, mouse, touch, calls } = setup();
+    const [q] = skills;
+    touch(q, 'pointerdown', 2, 910, 620);
+    touch(q, 'pointermove', 2, 945, 620);
+    assert.equal(state.aimSlot, 0);
+    if (cancel === 'Escape') key('keydown', 'Escape', 'Escape');
+    else if (cancel === 'right click') mouse('pointerdown', 100);
+    else if (cancel === 'blur') window.dispatchEvent(new InputEvent('blur'));
+    else if (cancel === 'shop') element(window, 'shop-bag').dispatchEvent(new InputEvent('click', { bubbles: true }));
+    else touch(q, cancel, 2, 945, 620);
+    touch(q, 'pointerup', 2, 945, 620);
+    assert.equal(state.aimSlot, null);
+    assert.equal(state.modalType, null);
+    assert.equal(q.hasPointerCapture(2), false);
+    assert.deepEqual(calls, []);
+    key('keydown', 'KeyQ', 'q');
+    key('keyup', 'KeyQ', 'q');
+    assert.equal(calls.length, 1);
+  });
+}
+
+test('a third finger cancels a dragged skill without recentering the held stick', () => {
+  const { state, skills, canvas, joystick, touch, calls } = setup();
+  state.joystick = createJoystick(joystick, element(), { onVector: v => { state.joystickVector = v; } });
+  touch(canvas, 'pointerdown', 1, 250, 520);
+  touch(joystick, 'pointermove', 1, 284, 520);
+  touch(skills[0], 'pointerdown', 2, 910, 620);
+  touch(skills[0], 'pointermove', 2, 945, 620);
+  // Slightly outside the visible cancel circle, inside the r122 touch hit area.
+  touch(canvas, 'pointerdown', 3, 845, 501);
+  touch(skills[0], 'pointerup', 2, 945, 620);
+  assert.equal(state.aimSlot, null);
+  assert.deepEqual(calls, []);
+  assert.equal(state.joystick.pointerId, 1);
+  assert.deepEqual(state.joystick.vector, { x: 1, y: 0 });
+  touch(joystick, 'pointercancel', 1, 284, 520);
+  assert.deepEqual(state.joystick.vector, { x: 0, y: 0 });
+});
+
+test('a skill press cannot release into a replacement match', () => {
+  const { state, skills, window, touch, calls } = setup();
+  touch(skills[0], 'pointerdown', 2, 910, 620);
+  touch(skills[0], 'pointermove', 2, 945, 620);
+  window.__starfall.world = new World({ heroId: 'tank', seed: 1123, noBots: true });
+  touch(skills[0], 'pointerup', 2, 945, 620);
+  assert.equal(state.aimSlot, null);
+  assert.deepEqual(calls, []);
+});
+
+test('starting a skill cancels the prior HUD attack hold so it cannot clear the aim', () => {
+  const { state, skills, attack, touch, calls } = setup();
+  touch(attack, 'pointerdown', 1, 950, 620);
+  assert.equal(state.autoAttackHeld, true);
+  touch(skills[0], 'pointerdown', 2, 910, 620);
+  touch(skills[0], 'pointermove', 2, 945, 620);
+  assert.equal(attack.hasPointerCapture(1), false);
+  assert.equal(state.autoAttackHeld, false);
+  assert.equal(state.aimSlot, 0);
+  touch(skills[0], 'pointerup', 2, 945, 620);
+  assert.deepEqual(calls.map(order => order.type), ['attack', 'cast']);
+});

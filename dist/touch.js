@@ -5,7 +5,15 @@ export let skillTap = null;
 let stickDirection = { x: 0, y: 0 };
 let activeSkill = null;
 
-function inStickZone(field, e) {
+export function hasSkillPress(doc) {
+  return !!activeSkill && activeSkill.doc === doc;
+}
+
+export function cancelSkillPress(doc, event) {
+  if (hasSkillPress(doc)) activeSkill.cancel(event);
+}
+
+export function inStickZone(field, e) {
   const { left, top, width, height } = field.getBoundingClientRect();
   if (!(width > 0 && height > 0)) return false;
   const x = (e.clientX - left) / width, y = (e.clientY - top) / height;
@@ -31,13 +39,13 @@ export function createJoystick(root, knob, { onVector = () => {}, deadzone = .14
     const max = Math.min(b.width, b.height) * travel, len = Math.hypot(dx, dy);
     if (!(max > 0 && len > 0)) return set(0, 0);
     const k = len > max ? max / len : 1, n = Math.min(1, len / max);
-    if (n <= deadzone) return set(0, 0, dx * k, dy * k);
+    if (n <= deadzone) return set(0, 0);
     const t = (n - deadzone) / (1 - deadzone);
     const strength = t * (.65 + .35 * t);
     set(dx / len * strength, dy / len * strength, dx * k, dy * k);
   };
   const release = e => {
-    if (e && e.pointerId !== state.pointerId) return; // another finger lifting must not reset the stick
+    if (state.pointerId === null || (e && e.pointerId !== state.pointerId)) return; // another finger lifting must not reset the stick
     const id = state.pointerId; state.pointerId = null; origin = null;
     if (id !== null) { try { root.releasePointerCapture(id); } catch {} }
     set(0, 0);
@@ -58,12 +66,13 @@ export function createJoystick(root, knob, { onVector = () => {}, deadzone = .14
   field?.addEventListener('pointerdown', e => {
     if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
     // Only bare battlefield touches reach this listener. HUD buttons keep their own hit targets.
-    const hitCancel = activeSkill && onCancelDisc(field, e);
+    const aiming = hasSkillPress(field.ownerDocument);
+    const hitCancel = aiming && onCancelDisc(field, e);
     const canStart = inStickZone(field, e);
-    if (!hitCancel && !canStart && !activeSkill) return;
+    if (!hitCancel && !canStart && !aiming) return;
     e.preventDefault();
     e.stopImmediatePropagation(); // The canvas must not issue a move or cast for this touch.
-    if (hitCancel) activeSkill(e);
+    if (hitCancel) cancelSkillPress(field.ownerDocument, e);
     else if (canStart) start(e, true);
   }, { capture: true });
   root.addEventListener('pointermove', e => { if (e.pointerId === state.pointerId) { e.preventDefault(); update(e); } });
@@ -89,7 +98,7 @@ function onCancelDisc(el, e) {
  * or `cancel()`. Keyboard activation (Enter/Space) arrives as a click with detail 0 -> `key`.
  */
 export function bindPress(el, { down, up, drag, cancel, key, threshold } = {}) {
-  let id = null, sx = 0, sy = 0, dragged = false, pressDirection;
+  let id = null, sx = 0, sy = 0, dragged = false, pressDirection, world;
   const skill = el.dataset.skill !== undefined;
   let aimX, aimY, slop;
   const updateDrag = e => {
@@ -104,6 +113,10 @@ export function bindPress(el, { down, up, drag, cancel, key, threshold } = {}) {
   };
   const finish = (e, cancelled) => {
     if (id === null) return;
+    const game = el.ownerDocument?.defaultView?.__starfall;
+    if (skill && game && (game.world !== world || game.screen !== 'battle' ||
+        !world?.player.alive || world.paused || world.winner ||
+        el.ownerDocument.getElementById('overlay')?.hidden === false)) cancelled = true;
     if (skill && !cancelled) {
       // A fast swipe can finish without a final pointermove. Recompute the
       // world target from the current player position before dispatching up.
@@ -132,8 +145,10 @@ export function bindPress(el, { down, up, drag, cancel, key, threshold } = {}) {
     slop = threshold ?? (skill && e.pointerType !== 'mouse' ? 12 : 14);
     try { el.setPointerCapture(id); } catch {}
     if (skill) {
-      activeSkill = event => finish(event, true);
-      const { x, y } = globalThis.window?.__starfall?.input || stickDirection;
+      activeSkill = { doc: el.ownerDocument, cancel: event => finish(event, true) };
+      const game = el.ownerDocument?.defaultView?.__starfall;
+      world = game?.world;
+      const { x, y } = game?.input || globalThis.window?.__starfall?.input || stickDirection;
       pressDirection = { x, y };
     }
     down?.(e);
