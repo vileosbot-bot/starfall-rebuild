@@ -1583,16 +1583,28 @@ export function environmentQuality(quality) {
   return ENV_QUALITY[quality] ?? ENV_QUALITY.high;
 }
 
-// GAP-186/189: tier-switchable real-time directional shadows (low falls back to blob)
-// and lightweight quarter-res bloom post-processing (high on, medium/low off).
+// GAP-186/189 & r130: tier-switchable real-time directional shadows (low falls back to blob),
+// lightweight quarter-res bloom (high on, medium/low off), and map atmosphere
+// (river flow/reflection, jungle fog & lighting hierarchy, grass-wall wind sway, base glow).
 export const SHADOW_HALF_EXTENT = 26;
+export const ATMOSPHERE_TIERS = Object.freeze({
+  high:   Object.freeze({ atmosphere: true,  riverAnim: 1.0,  jungleFog: 1.0,  jungleLight: 1.0,  grassWind: 1.0, windScale: 1.0,  baseGlow: 1.0 }),
+  medium: Object.freeze({ atmosphere: true,  riverAnim: 0.65, jungleFog: 0.55, jungleLight: 0.70, grassWind: 0.6, windScale: 0.75, baseGlow: 0.65 }),
+  low:    Object.freeze({ atmosphere: false, riverAnim: 0,    jungleFog: 0,    jungleLight: 0,    grassWind: 0,   windScale: 0,    baseGlow: 0 }),
+});
 export const RENDER_TIERS = Object.freeze({
-  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25 }),
-  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25 }),
-  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25 }),
+  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high }),
+  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium }),
+  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low }),
 });
 const TIER_RANK = { low: 0, medium: 1, high: 2 };
 const RANK_TIER = ['low', 'medium', 'high'];
+
+function resolveAtmoChannel(override, current, highDefault) {
+  if (typeof override === 'boolean') return override ? (current > 0 ? current : highDefault) : 0;
+  if (typeof override === 'number' && Number.isFinite(override)) return clamp(override, 0, 1);
+  return current;
+}
 
 /** Maps numeric FPS to tier using the same 50 / 30 thresholds as app.js fpsClass(). */
 export function fpsToTier(fps) {
@@ -1632,8 +1644,13 @@ export function stepFpsTierState(state, sampleTier, dt) {
   return state.tier;
 }
 
-/** Resolve effective shadow + bloom profile from quality setting, FPS tier, and optional overrides. */
-export function resolveRenderProfile({ quality = 'high', fpsTier = null, fps = null, shadows = undefined, bloom = undefined } = {}) {
+/** Resolve effective shadow + bloom + atmosphere profile from quality setting, FPS tier, and optional overrides. */
+export function resolveRenderProfile({
+  quality = 'high', fpsTier = null, fps = null,
+  shadows = undefined, bloom = undefined,
+  atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
+  jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+} = {}) {
   const qualityTier = (quality in RENDER_TIERS) ? quality : 'high';
   const fpsGrade = (fpsTier && (fpsTier in RENDER_TIERS)) ? fpsTier : fpsToTier(fps);
   const effectiveRank = fpsGrade ? Math.min(TIER_RANK[qualityTier], TIER_RANK[fpsGrade]) : TIER_RANK[qualityTier];
@@ -1662,7 +1679,110 @@ export function resolveRenderProfile({ quality = 'high', fpsTier = null, fps = n
       base.bloomIntensity = 0;
     }
   }
+  if (typeof atmosphere === 'boolean') {
+    const src = atmosphere ? ATMOSPHERE_TIERS.high : ATMOSPHERE_TIERS.low;
+    base.riverAnim = atmosphere ? (base.riverAnim || src.riverAnim) : 0;
+    base.jungleFog = atmosphere ? (base.jungleFog || src.jungleFog) : 0;
+    base.jungleLight = atmosphere ? (base.jungleLight || src.jungleLight) : 0;
+    base.grassWind = atmosphere ? (base.grassWind || src.grassWind) : 0;
+    base.windScale = atmosphere ? (base.windScale || src.windScale) : 0;
+    base.baseGlow = atmosphere ? (base.baseGlow || src.baseGlow) : 0;
+  }
+  base.riverAnim = resolveAtmoChannel(riverAnim, base.riverAnim, ATMOSPHERE_TIERS.high.riverAnim);
+  base.jungleFog = resolveAtmoChannel(jungleFog, base.jungleFog, ATMOSPHERE_TIERS.high.jungleFog);
+  base.jungleLight = resolveAtmoChannel(jungleLight, base.jungleLight, ATMOSPHERE_TIERS.high.jungleLight);
+  base.grassWind = resolveAtmoChannel(grassWind, base.grassWind, ATMOSPHERE_TIERS.high.grassWind);
+  base.baseGlow = resolveAtmoChannel(baseGlow, base.baseGlow, ATMOSPHERE_TIERS.high.baseGlow);
+  if (typeof grassWind === 'boolean' || typeof grassWind === 'number') {
+    base.windScale = base.grassWind > 0 ? Math.max(base.windScale, base.grassWind) : 0;
+  }
+  base.atmosphere = base.riverAnim > 0 || base.jungleFog > 0 || base.jungleLight > 0 || base.grassWind > 0 || base.baseGlow > 0;
   return base;
+}
+
+/** Deterministic low-cost drifting ground mist quads around jungle camps (zero static triangles, r130). */
+export function evaluateJungleMistPlan(time, camps = MAP.camps, strength = 1) {
+  const s = clamp(Number(strength) || 0, 0, 1);
+  if (!(s > 0.001) || !Array.isArray(camps)) return [];
+  const t = Number.isFinite(time) ? time : 0;
+  const puffs = [];
+  const layers = s >= 0.85 ? 2 : 1;
+  for (let i = 0; i < camps.length; i++) {
+    const c = camps[i];
+    if (!c || c.side === 'neutral') continue;
+    const blue = c.side === 'blue';
+    const col = blue ? [0.42, 0.78, 0.82] : [0.70, 0.74, 0.64];
+    for (let k = 0; k < layers; k++) {
+      const phase = i * 1.73 + k * 2.91;
+      const orbit = (c.radius || 3) * (0.72 + k * 0.38);
+      const ang = phase + t * (0.14 + k * 0.05) * (k % 2 ? -1 : 1);
+      const x = c.x + Math.cos(ang) * orbit;
+      const z = c.y + Math.sin(ang) * orbit;
+      const r = (c.radius || 3) * (1.08 + k * 0.36) * (0.94 + 0.06 * Math.sin(t * 0.7 + phase));
+      const alpha = (k === 0 ? 0.095 : 0.070) * (0.85 + 0.15 * Math.sin(t * 0.55 + phase)) * s;
+      puffs.push({ x, y: 0.055 + k * 0.015, z, r, alpha, color: col, rot: ang * 0.35 });
+    }
+  }
+  return puffs;
+}
+
+/** Deterministic base crystal & fountain sanctuary aura plan (zero static triangles, r130). */
+export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength = 1, coreAlive = true) {
+  const s = clamp(Number(strength) || 0, 0, 1);
+  if (!(s > 0.001)) return { ground: [], glow: [] };
+  const t = Number.isFinite(time) ? time : 0;
+  const isBlue = team === 'blue';
+  const mainCol = isBlue ? [0.16, 0.58, 1.00] : [1.00, 0.26, 0.20];
+  const rimCol  = isBlue ? [0.36, 0.78, 1.00] : [1.00, 0.56, 0.34];
+  const goldCol = [1.00, 0.86, 0.48];
+  const ground = [], glow = [];
+  const highDetail = s >= 0.85;
+  if (fountainPos && Number.isFinite(fountainPos.x) && Number.isFinite(fountainPos.y)) {
+    const pulse = 0.88 + 0.12 * Math.sin(t * 2.3 + (isBlue ? 0 : 1.5));
+    const y = DAIS_H + 0.045;
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 1.32 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.15 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.96 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.24 * pulse * s] });
+    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.24, color: [...goldCol, 0.20 * pulse * s] });
+    if (highDetail) {
+      for (let i = 0; i < 6; i++) {
+        const u = ((t * 0.28 + i / 6) % 1 + 1) % 1;
+        const a = t * 0.45 + i * TAU / 6;
+        const rad = DAIS_R * (0.58 + 0.36 * (1 - u * 0.25));
+        const fade = Math.sin(u * Math.PI);
+        glow.push({
+          kind: 'bill', sprite: i % 2 ? 'GLINT' : 'SPARK',
+          x: fountainPos.x + Math.cos(a) * rad,
+          y: DAIS_H + 0.35 + u * 2.4,
+          z: fountainPos.y + Math.sin(a) * rad,
+          r: (0.28 + 0.16 * (1 - u)) * (i % 2 ? 1.15 : 0.9),
+          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.52 * fade * s],
+        });
+      }
+    }
+  }
+  if (coreAlive && corePos && Number.isFinite(corePos.x) && Number.isFinite(corePos.y)) {
+    const pulse = 0.86 + 0.14 * Math.sin(t * 2.0 + (isBlue ? 0.6 : 2.1));
+    const waveU = ((t * 0.38) % 1 + 1) % 1;
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: corePos.x, y: 0.06, z: corePos.y, r: 7.4 * (0.96 + 0.04 * pulse), color: [...mainCol, 0.22 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: corePos.x, y: 0.075, z: corePos.y, r: 3.6 + waveU * 3.4, color: [...rimCol, 0.28 * (1 - waveU) * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.1, z: corePos.y, r: 6.4 * (0.95 + 0.05 * pulse), color: [...mainCol, 0.22 * pulse * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.6, z: corePos.y, r: 3.0 * pulse, color: [...rimCol, 0.26 * pulse * s] });
+    if (highDetail) {
+      for (let i = 0; i < 5; i++) {
+        const a = t * 0.65 + i * TAU / 5;
+        const bob = Math.sin(t * 2.1 + i * 1.4) * 0.45;
+        glow.push({
+          kind: 'bill', sprite: i % 2 ? 'SPARK' : 'GLINT',
+          x: corePos.x + Math.cos(a) * 2.55,
+          y: 2.8 + (i % 3) * 0.85 + bob,
+          z: corePos.y + Math.sin(a) * 2.55,
+          r: 0.42 + 0.10 * Math.sin(t * 3.2 + i),
+          color: [...(i % 2 ? rimCol : goldCol), 0.62 * s],
+        });
+      }
+    }
+  }
+  return { ground, glow };
 }
 
 // Bake just the new tree into the same channel used by addGrassTuft.
@@ -1681,8 +1801,8 @@ function applyTreeWind(geo, start, y, size) {
   }
 }
 
-const MESH_UNIFORMS = ['uWind', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf'];
-const SHADOW_UNIFORMS = ['uWind', 'uCloth[0]', 'uClothActive', 'uLightVP', 'uM', 'uTime'];
+const MESH_UNIFORMS = ['uWind', 'uGrassWind', 'uAtmo', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf'];
+const SHADOW_UNIFORMS = ['uWind', 'uGrassWind', 'uCloth[0]', 'uClothActive', 'uLightVP', 'uM', 'uTime'];
 const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
@@ -1698,6 +1818,7 @@ class GLBase {
     this.lightVP = M.ident();
     this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
     this._shadowPass = false;
+    this._atmoVec = new Float32Array(4);
     this.outlineEnabled = true;
     this.outlinePx = OUTLINE_DEFAULTS.px;
     this.projY = 1 / Math.tan(CAMERA_FOV / 2);
@@ -1737,6 +1858,8 @@ class GLBase {
     gl.uniform1f(P.u.uTime, this.clock); gl.uniform2f(P.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform4f(P.u.uTint, 1, 1, 1, 1); gl.uniform3f(P.u.uAdd, 0, 0, 0);
     gl.uniform3f(P.u.uTeamCol, 0.25, 0.56, 1.0); gl.uniform1f(P.u.uTeamMix, 0.0); gl.uniform1f(P.u.uFlash, 0.0);
+    gl.uniform1f(P.u.uGrassWind, 0.0);
+    gl.uniform4fv(P.u.uAtmo, this._atmoVec);
     this._bindShadowUniforms(P.u);
   }
   _meshMaterial(tint, add, flash, teamCol, teamMix) {
@@ -2344,10 +2467,17 @@ export class Renderer3D extends GLBase {
     this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
     this._shadowTarget = null; this._postTarget = null; this._postVao = null;
-    this._postOverrides = { shadows: undefined, bloom: undefined, autoFpsTier: true };
+    this._postOverrides = {
+      shadows: undefined, bloom: undefined, autoFpsTier: true,
+      atmosphere: undefined, riverAnim: undefined, jungleFog: undefined,
+      jungleLight: undefined, grassWind: undefined, baseGlow: undefined,
+    };
     this._fpsState = createFpsTierState();
     this._renderProfile = resolveRenderProfile({ quality: 'high' });
-    this.stats = { drawCalls: 0, frameMs: 0, shadow: false, shadowSize: 0, blobFallback: true, bloom: false, renderTier: 'high' };
+    this.stats = {
+      drawCalls: 0, frameMs: 0, shadow: false, shadowSize: 0, blobFallback: true, bloom: false, renderTier: 'high',
+      atmosphere: true, riverAnim: 1, jungleFog: 1, jungleLight: 1, grassWind: 1, baseGlow: 1,
+    };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => {
@@ -2370,7 +2500,7 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf']);
+    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
     this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
@@ -2384,11 +2514,20 @@ export class Renderer3D extends GLBase {
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
-  setPostOptions({ shadows = undefined, bloom = undefined, autoFpsTier = undefined } = {}) {
-    if (arguments.length && arguments[0] && 'shadows' in arguments[0]) this._postOverrides.shadows = shadows;
-    if (arguments.length && arguments[0] && 'bloom' in arguments[0]) this._postOverrides.bloom = bloom;
+  setPostOptions({
+    shadows = undefined, bloom = undefined, autoFpsTier = undefined,
+    atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
+    jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+  } = {}) {
+    const arg = arguments.length ? arguments[0] : null;
+    if (arg) {
+      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow']) {
+        if (k in arg) this._postOverrides[k] = arg[k];
+      }
+    }
     if (autoFpsTier !== undefined) this._postOverrides.autoFpsTier = !!autoFpsTier;
   }
+  setAtmosphereOptions(opts = {}) { this.setPostOptions(opts); }
   get renderProfile() { return this._renderProfile; }
   _ensureShadowTarget(size) {
     if (!(size > 0)) return null;
@@ -2414,7 +2553,16 @@ export class Renderer3D extends GLBase {
     }
     const shadows = options.shadows !== undefined ? options.shadows : this._postOverrides.shadows;
     const bloom = options.bloom !== undefined ? options.bloom : this._postOverrides.bloom;
-    this._renderProfile = resolveRenderProfile({ quality, fpsTier, fps, shadows, bloom });
+    const atmosphere = options.atmosphere !== undefined ? options.atmosphere : this._postOverrides.atmosphere;
+    const riverAnim = options.riverAnim !== undefined ? options.riverAnim : this._postOverrides.riverAnim;
+    const jungleFog = options.jungleFog !== undefined ? options.jungleFog : this._postOverrides.jungleFog;
+    const jungleLight = options.jungleLight !== undefined ? options.jungleLight : this._postOverrides.jungleLight;
+    const grassWind = options.grassWind !== undefined ? options.grassWind : this._postOverrides.grassWind;
+    const baseGlow = options.baseGlow !== undefined ? options.baseGlow : this._postOverrides.baseGlow;
+    this._renderProfile = resolveRenderProfile({
+      quality, fpsTier, fps, shadows, bloom,
+      atmosphere, riverAnim, jungleFog, jungleLight, grassWind, baseGlow,
+    });
     return this._renderProfile;
   }
   _renderShadowPass(world, units, p, T, quality, env, profile) {
@@ -2435,7 +2583,8 @@ export class Renderer3D extends GLBase {
     gl.useProgram(S.p);
     gl.uniformMatrix4fv(S.u.uLightVP, false, this.lightVP);
     gl.uniform1f(S.u.uTime, T);
-    gl.uniform1f(S.u.uWind, env.wind);
+    gl.uniform1f(S.u.uWind, env.wind * profile.windScale);
+    gl.uniform1f(S.u.uGrassWind, 0);
     gl.uniform1i(S.u.uClothActive, 0);
     this._shadowPass = true;
     let calls = 0;
@@ -2543,6 +2692,8 @@ export class Renderer3D extends GLBase {
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
         // ground program (same uniforms/textures as draw())
         const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, this.clock); gl.uniform2f(G.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye, this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, 1);
+        this._atmoVec.fill(0);
+        gl.uniform4fv(G.u.uAtmo, this._atmoVec);
         this._bindShadowUniforms(G.u);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
@@ -3024,8 +3175,13 @@ export class Renderer3D extends GLBase {
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
 
     // ground
+    this._atmoVec[0] = profile.riverAnim;
+    this._atmoVec[1] = profile.jungleFog;
+    this._atmoVec[2] = profile.baseGlow;
+    this._atmoVec[3] = profile.jungleLight;
     const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
     gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
+    gl.uniform4fv(G.u.uAtmo, this._atmoVec);
     this._bindShadowUniforms(G.u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
@@ -3039,10 +3195,14 @@ export class Renderer3D extends GLBase {
     // static scenery
     this._useMesh(0); const I = IDENT; calls += 2;
     gl.uniform1f(this.meshP.u.uWind, env.wind);
+    if (profile.windScale !== 1) gl.uniform1f(this.meshP.u.uWind, env.wind * profile.windScale);
+    gl.uniform1f(this.meshP.u.uGrassWind, 0);
     for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    gl.uniform1f(this.meshP.u.uGrassWind, profile.grassWind);
     if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
 
     gl.uniform1f(this.meshP.u.uWind, 0);
+    gl.uniform1f(this.meshP.u.uGrassWind, 0);
     // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
@@ -3078,6 +3238,7 @@ export class Renderer3D extends GLBase {
       else if (showRanges) this._flat(fg, pPos.x, pPos.y, (p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
+    this._drawMapAtmosphereFx(fg, fa, world, T, profile, near);
     this._effects(world, dt, fg, fa, p, team, this.fx.xray);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
@@ -3114,6 +3275,41 @@ export class Renderer3D extends GLBase {
     this.stats.shadow = shadowActive; this.stats.shadowSize = shadowActive ? profile.shadowSize : 0;
     this.stats.blobFallback = useBlobFallback; this.stats.bloom = !!postTarget;
     this.stats.renderTier = profile.effectiveTier;
+    this.stats.atmosphere = profile.atmosphere;
+    this.stats.riverAnim = profile.riverAnim;
+    this.stats.jungleFog = profile.jungleFog;
+    this.stats.jungleLight = profile.jungleLight;
+    this.stats.grassWind = profile.grassWind;
+    this.stats.baseGlow = profile.baseGlow;
+  }
+  _drawMapAtmosphereFx(fg, fa, world, T, profile, near) {
+    if (profile.jungleFog > 0.001) {
+      const puffs = evaluateJungleMistPlan(T, MAP.camps, profile.jungleFog);
+      for (const m of puffs) {
+        if (!near(m.x - m.r, m.x + m.r, m.z - m.r, m.z + m.r)) continue;
+        this._flat(fg, m.x, m.z, m.r, DUST, [m.color[0], m.color[1], m.color[2], m.alpha], m.rot, m.y);
+      }
+    }
+    if (profile.baseGlow > 0.001) {
+      const spriteMap = { BLOB, RING, SPARK, GLINT };
+      const entities = world.entities || [];
+      for (const t of ['blue', 'red']) {
+        const coreEnt = entities.find(e => e.type === 'core' && e.team === t);
+        const corePos = coreEnt ? { x: coreEnt.x, y: coreEnt.y } : MAP.cores[t];
+        const fntPos = MAP.fountains[t];
+        if (!near(Math.min(corePos.x, fntPos.x) - 10, Math.max(corePos.x, fntPos.x) + 10,
+                  Math.min(corePos.y, fntPos.y) - 10, Math.max(corePos.y, fntPos.y) + 10)) continue;
+        const plan = evaluateBaseAuraPlan(T, t, corePos, fntPos, profile.baseGlow, coreEnt ? !!coreEnt.alive : true);
+        for (const q of plan.ground) {
+          this._flat(fg, q.x, q.z, q.r, spriteMap[q.sprite] ?? BLOB, q.color, 0, q.y);
+        }
+        for (const q of plan.glow) {
+          const sp = spriteMap[q.sprite] ?? BLOB;
+          if (q.kind === 'flat') this._flat(fa, q.x, q.z, q.r, sp, q.color, 0, q.y);
+          else this._bill(fa, q.x, q.y, q.z, q.r, sp, q.color);
+        }
+      }
+    }
   }
   _ingestHeroSkills(world) {
     if (!this._seenFx) this._seenFx = new WeakSet();

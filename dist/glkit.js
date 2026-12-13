@@ -526,7 +526,7 @@ mat4 posedMatrix() {
   float f = fract(aCloth);
   return (1.0-f)*uCloth[i] + f*uCloth[i+1];
 }`;
-// GAP-374. World-space phase keeps adjacent chunks coherent. Each wave stores
+// GAP-374 / r130. World-space phase keeps adjacent chunks coherent. Each wave stores
 // angular frequency, X/Z phase gradients and displacement in world units.
 const gust = [1.8, .5, .4, .08], flutter = [6.7, 2.3, -1.7, .018], crossWind = [1.1, -.35, .62, .035];
 export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
@@ -534,15 +534,41 @@ export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
   const weight = wind * Math.max(0, windByHeight);
   return [(wave(gust) + wave(flutter)) * weight, wave(crossWind) * weight];
 }
+/** Low-cost quadratic grass-wall sway with rolling gust wave and arc-length vertical droop (r130). */
+export function grassWallWindOffset(x, z, time, grassWind = 1, bend = 1) {
+  const w = Math.max(0, Number(grassWind) || 0);
+  const b = clamp(Number(bend) || 0, 0, 1.2);
+  if (!(w > 0) || !(b > 0)) return [0, 0, 0];
+  const flex = b * b;
+  const wave = 0.55 + 0.45 * Math.sin(time * 1.35 + x * 0.24 + z * 0.19);
+  const sway = Math.sin(time * 2.9 + x * 0.85 + z * 0.55) * 0.14
+             + Math.sin(time * 5.6 - x * 1.3 + z * 1.1) * 0.045;
+  const cross = Math.cos(time * 2.1 + x * 0.42 - z * 0.68) * 0.055;
+  const dx = (0.78 * (0.09 * wave + sway) - 0.62 * cross) * w * flex;
+  const dz = (0.62 * (0.09 * wave + sway) + 0.78 * cross) * w * flex;
+  const dy = -Math.min((dx * dx + dz * dz) * 0.55, b * 0.18);
+  return [dx, dy, dz];
+}
 const waveGLSL = ([speed, dx, dz, amplitude]) =>
   `${amplitude} * sin(t * ${speed} + dot(p, vec2(${dx}, ${dz})))`;
 const windGLSL = `
 uniform float uWind;
+uniform float uGrassWind;
 vec2 windOffset(vec2 p, float t) {
   float gust = ${waveGLSL(gust)};
   float flutter = ${waveGLSL(flutter)};
   float lateral = ${waveGLSL(crossWind)};
   return vec2(gust + flutter, lateral);
+}
+vec3 grassWallWind(vec2 p, float t, float bend, out float wave) {
+  float flex = bend * bend;
+  wave = 0.55 + 0.45 * sin(t * 1.35 + dot(p, vec2(0.24, 0.19)));
+  float sway = sin(t * 2.9 + dot(p, vec2(0.85, 0.55))) * 0.14
+             + sin(t * 5.6 + dot(p, vec2(-1.3, 1.1))) * 0.045;
+  float cross = cos(t * 2.1 + dot(p, vec2(0.42, -0.68))) * 0.055;
+  vec2 disp = (vec2(0.78, 0.62) * (0.09 * wave + sway) + vec2(-0.62, 0.78) * cross) * (uGrassWind * flex);
+  float dip = -min(dot(disp, disp) * 0.55, bend * 0.18);
+  return vec3(disp.x, dip, disp.y);
 }`;
 export const MESH_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
@@ -552,7 +578,14 @@ ${windGLSL}
 void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
   if (uWind > 0.0 && aCol.a > 2.0)
     w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
-  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+  float gTip = 0.0;
+  if (uGrassWind > 0.0 && aCol.a > 2.0) {
+    float bend = clamp(aCol.a - 2.0, 0.0, 1.2), wave = 0.0;
+    vec3 gDisp = grassWallWind(w.xz, uTime, bend, wave);
+    w.xyz += gDisp;
+    gTip = uGrassWind * bend * bend * (wave - 0.35) * 0.14;
+  }
+  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb * (1.0 + gTip), aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
 // Depth-only shadow caster pass (GAP-186): shares cloth skinning and wind bend with MESH_VS.
 export const SHADOW_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol;
@@ -564,6 +597,10 @@ void main(){
   vec4 w = posed * vec4(aPos, 1.0);
   if (uWind > 0.0 && aCol.a > 2.0)
     w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
+  if (uGrassWind > 0.0 && aCol.a > 2.0) {
+    float bend = clamp(aCol.a - 2.0, 0.0, 1.2), wave = 0.0;
+    w.xyz += grassWallWind(w.xz, uTime, bend, wave);
+  }
   gl_Position = uLightVP * w;
 }`;
 export const SHADOW_FS = `#version 300 es
@@ -608,6 +645,49 @@ vec3 finishColor(vec3 color, float dist) {
   return mix(mapped, vec3(.56,.64,.73), smoothstep(23.,65.,dist)*.07)
        * (1.0 - .035 * smoothstep(.48,1.8,dot(screen,screen)));
 }`;
+// r130: map atmosphere helpers shared across mesh and terrain shaders.
+// uAtmo = (riverAnim, jungleFog, baseGlow, jungleLight); zeroed on low tier / HeroStage.
+const meshAtmoGLSL = `
+uniform highp vec4 uAtmo;
+uniform highp float uTime;
+float meshJungleZone(vec2 p) {
+  float inMap = 1.0 - smoothstep(49.0, 56.0, max(abs(p.x), abs(p.y)));
+  float offOuter = (1.0 - smoothstep(43.5, 47.5, abs(p.x))) * (1.0 - smoothstep(43.5, 47.5, abs(p.y)));
+  float offMid = smoothstep(5.4, 9.2, abs(p.x + p.y) * 0.7071);
+  float offRiv = smoothstep(4.5, 8.0, abs(p.x - p.y) * 0.7071);
+  float offBlue = smoothstep(13.0, 19.0, length(p - vec2(-49.0, 49.0)));
+  float offRed  = smoothstep(13.0, 19.0, length(p - vec2(49.0, -49.0)));
+  return inMap * offOuter * offMid * offRiv * offBlue * offRed;
+}
+vec3 applyMeshAtmosphere(vec3 color, vec3 wPos, vec3 n) {
+  if (uAtmo.y <= 0.001 && uAtmo.z <= 0.001 && uAtmo.w <= 0.001) return color;
+  float jZone = meshJungleZone(wPos.xz);
+  if (uAtmo.w > 0.001 && jZone > 0.001) {
+    float lowH = 1.0 - smoothstep(0.0, 3.2, max(wPos.y, 0.0));
+    float dap = 0.5 + 0.5 * sin(wPos.x * 0.34 + wPos.z * 0.27 + uTime * 0.35);
+    vec3 canopyTint = mix(vec3(0.84, 0.93, 0.98), vec3(1.04, 1.02, 0.94), dap * (1.0 - lowH * 0.65));
+    color *= mix(vec3(1.0), canopyTint, jZone * 0.42 * clamp(uAtmo.w, 0.0, 1.0));
+  }
+  if (uAtmo.y > 0.001 && jZone > 0.001) {
+    float mistH = exp(-max(wPos.y, 0.0) * 0.92);
+    float drift = 0.55 + 0.45 * sin(wPos.x * 0.19 - wPos.z * 0.15 + uTime * 0.45);
+    float sideTint = smoothstep(-22.0, 22.0, wPos.x - wPos.z);
+    vec3 fogCol = mix(vec3(0.52, 0.78, 0.80), vec3(0.72, 0.76, 0.68), sideTint);
+    float fogK = jZone * mistH * (0.14 + 0.12 * drift) * clamp(uAtmo.y, 0.0, 1.0);
+    color = mix(color, fogCol, clamp(fogK, 0.0, 0.26));
+  }
+  if (uAtmo.z > 0.001) {
+    float dB = length(wPos.xz - vec2(-49.5, 49.5));
+    float dR = length(wPos.xz - vec2(49.5, -49.5));
+    float pulse = 0.88 + 0.12 * sin(uTime * 2.2);
+    float upBounce = 0.45 + 0.55 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+    float hFade = exp(-max(wPos.y, 0.0) * 0.38);
+    vec3 bBounce = vec3(0.18, 0.60, 1.00) * exp(-dB * dB / 95.0) * 0.20;
+    vec3 rBounce = vec3(1.00, 0.30, 0.22) * exp(-dR * dR / 95.0) * 0.20;
+    color += (bBounce + rBounce) * upBounce * hFade * pulse * clamp(uAtmo.z, 0.0, 1.0);
+  }
+  return color;
+}`;
 export const MESH_FS = `#version 300 es
 precision mediump float;
 in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL;
@@ -615,6 +695,7 @@ uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye;
 uniform vec3 uTeamCol; uniform float uTeamMix; uniform float uFlash;
 out vec4 o;
 ${shadowSample}
+${meshAtmoGLSL}
 ${finishColor}
 void main(){
   vec3 albedo = mix(vC.rgb, uTeamCol, clamp(vMat.y * uTeamMix, 0.0, 1.0)) * uTint.rgb;
@@ -656,6 +737,7 @@ void main(){
   float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rimPow);
   shaded += rim * (.25 + .75 * lit) * rimStr * vec3(1.0, .94, .82);
   vec3 c = mix(shaded, albedo * 1.25, clamp(vC.a, 0.0, 1.0));
+  c = applyMeshAtmosphere(c, vW, n);
   c = c * (1.0 + uFlash * 0.85) + vec3(uFlash * 0.10) + uAdd;
   o = vec4(finishColor(c, distance(uEye, vW)), uTint.a);
 }`;
@@ -752,6 +834,87 @@ export function campTerrain({ x, y, radius, side }) {
   return { stones, trail };
 }
 
+// r130: terrain map atmosphere (river flow/specular reflection, jungle fog & lighting layers, base plaza glow).
+// Kept in a helper template so GROUND_FS preserves its core uniform declaration block.
+const groundAtmoGLSL = `
+uniform vec4 uAtmo;
+vec3 evalRiverAtmo(vec2 p, vec3 w, vec3 eye, float t, float depth, float shore, float flow1, float flow2, float n1, float n3) {
+  if (uAtmo.x <= 0.001) return w;
+  float along = dot(p, vec2(0.7071, 0.7071));
+  float across = dot(p, vec2(0.7071, -0.7071));
+  vec2 warp = vec2(sin(along * 0.16 - t * 0.75) * 0.045, cos(across * 0.28 + t * 0.55) * 0.03);
+  vec2 rA = texture(uNoise, vec2(across * 0.24, along * 0.085 - t * 0.095) + warp).rg - 0.5;
+  vec2 rB = texture(uNoise, vec2(across * 0.44 + 0.23, along * 0.165 - t * 0.145 - 0.37) - warp * 0.6).rg - 0.5;
+  vec3 wN = normalize(vec3((rA.x + rB.x * 0.65) * 0.42, 1.0, (rA.y + rB.y * 0.65) * 0.42));
+  vec3 V = normalize(eye - vec3(p.x, 0.0, p.y));
+  vec3 L = normalize(vec3(-0.42, 0.80, 0.43));
+  vec3 H = normalize(V + L);
+  float ndh = max(dot(wN, H), 0.0);
+  float fres = pow(1.0 - clamp(dot(wN, V), 0.0, 1.0), 2.8);
+  float flowMask = smoothstep(0.30, 0.80, flow1 * 0.55 + flow2 * 0.45);
+  float specBroad = pow(ndh, 22.0) * (0.16 + 0.28 * flowMask);
+  float glintNoise = texture(uNoise, vec2(across * 0.68, along * 0.22 - t * 0.17)).b;
+  float specGlint = pow(ndh, 88.0) * (0.65 + 1.15 * smoothstep(0.52, 0.88, glintNoise));
+  float streak = smoothstep(0.58, 0.86, sin(along * 1.55 - t * 2.6 + n1 * 5.0 + rA.x * 3.8) * 0.5 + 0.5) * (0.35 + 0.65 * depth);
+  vec3 skyRefl = mix(vec3(0.32, 0.68, 0.86), vec3(0.76, 0.91, 0.98), fres);
+  vec3 animW = mix(w, skyRefl, fres * (0.24 + 0.22 * depth));
+  animW += vec3(0.08, 0.17, 0.21) * streak * (0.45 + 0.55 * flow2);
+  animW += vec3(1.00, 0.96, 0.86) * (specBroad * 0.28 + specGlint * 0.95) * (0.40 + 0.60 * depth);
+  float shallowGlow = (1.0 - smoothstep(0.15, 1.85, shore)) * (0.5 + 0.5 * sin(along * 2.2 - t * 1.9 + n3 * 4.0));
+  animW += vec3(0.04, 0.12, 0.11) * shallowGlow;
+  return mix(w, animW, clamp(uAtmo.x, 0.0, 1.0));
+}
+vec3 evalJungleAtmo(vec2 p, vec3 col, vec4 a, vec4 b, float t) {
+  if (uAtmo.y <= 0.001 && uAtmo.w <= 0.001) return col;
+  float offLane = 1.0 - smoothstep(0.12, 0.52, a.r);
+  float offPlaza = 1.0 - smoothstep(0.10, 0.48, b.g);
+  float offRiver = 1.0 - smoothstep(0.14, 0.55, a.g);
+  float jungle = b.b * offLane * offPlaza * offRiver;
+  float riverEdge = b.b * smoothstep(0.05, 0.45, a.g) * (1.0 - smoothstep(0.55, 0.95, a.g)) * offPlaza;
+  float canopy = clamp((0.97 - b.a) * 2.8 + a.b * 0.36, 0.0, 1.0);
+  float clearing = smoothstep(0.42, 0.72, b.r);
+  if (uAtmo.w > 0.001) {
+    float dapA = texture(uNoise, p / 26.0 + vec2(t * 0.0035, -t * 0.0022)).r;
+    float dapB = texture(uNoise, p / 11.5 - vec2(t * 0.0025, t * 0.0030)).g;
+    float dapple = smoothstep(0.54, 0.84, dapA * 0.62 + dapB * 0.38) * (1.0 - canopy * 0.68);
+    float lStr = clamp(uAtmo.w, 0.0, 1.0);
+    col *= mix(vec3(1.0), vec3(0.70, 0.84, 0.94), canopy * jungle * 0.78 * lStr);
+    col += vec3(0.095, 0.088, 0.038) * dapple * jungle * lStr;
+    col *= 1.0 + vec3(0.04, 0.028, 0.006) * ((1.0 - jungle) + clearing * jungle * 0.65) * b.b * lStr;
+  }
+  if (uAtmo.y > 0.001) {
+    float m1 = texture(uNoise, p / 34.0 + vec2(t * 0.007, -t * 0.0045)).r;
+    float m2 = texture(uNoise, p / 16.5 + vec2(-t * 0.0055, t * 0.0065) + vec2(0.31, 0.67)).g;
+    float mistPatch = smoothstep(0.30, 0.78, m1 * 0.58 + m2 * 0.42);
+    float sideTint = smoothstep(-22.0, 22.0, p.x - p.y);
+    vec3 fogCol = mix(vec3(0.44, 0.76, 0.80), vec3(0.68, 0.74, 0.64), sideTint);
+    float corrMist = (0.07 + 0.14 * mistPatch + 0.11 * canopy) * (1.0 - clearing * 0.48);
+    float fogAmt = (jungle * corrMist + riverEdge * 0.09 * mistPatch) * clamp(uAtmo.y, 0.0, 1.0);
+    col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.28));
+  }
+  return col;
+}
+vec3 evalBaseGlow(vec2 p, vec3 col, float plazaMask, float t) {
+  if (uAtmo.z <= 0.001) return col;
+  float dBlueCore = length(p - vec2(-47.0, 47.0));
+  float dBlueFnt  = length(p - vec2(-54.0, 54.0));
+  float dRedCore  = length(p - vec2(47.0, -47.0));
+  float dRedFnt   = length(p - vec2(54.0, -54.0));
+  if (min(min(dBlueCore, dBlueFnt), min(dRedCore, dRedFnt)) > 20.0) return col;
+  float pulseC = 0.86 + 0.14 * sin(t * 2.1);
+  float pulseF = 0.88 + 0.12 * sin(t * 2.7 + 1.1);
+  float waveB = 0.5 + 0.5 * sin(dBlueCore * 1.45 - t * 2.4);
+  float waveR = 0.5 + 0.5 * sin(dRedCore * 1.45 - t * 2.4);
+  float blueCoreG = exp(-dBlueCore * dBlueCore / 54.0) * (0.76 + 0.24 * waveB) * pulseC;
+  float blueFntG  = exp(-dBlueFnt * dBlueFnt / 34.0) * pulseF;
+  float redCoreG  = exp(-dRedCore * dRedCore / 54.0) * (0.76 + 0.24 * waveR) * pulseC;
+  float redFntG   = exp(-dRedFnt * dRedFnt / 34.0) * pulseF;
+  float plazaW = 0.48 + 0.52 * clamp(plazaMask, 0.0, 1.0);
+  vec3 blueLight = vec3(0.12, 0.52, 1.00) * blueCoreG * 0.28 + vec3(0.18, 0.64, 1.00) * blueFntG * 0.18 + vec3(1.00, 0.84, 0.44) * exp(-dBlueFnt * dBlueFnt / 14.0) * 0.08 * pulseF;
+  vec3 redLight  = vec3(1.00, 0.22, 0.18) * redCoreG * 0.28  + vec3(1.00, 0.38, 0.22) * redFntG * 0.18  + vec3(1.00, 0.80, 0.42) * exp(-dRedFnt * dRedFnt / 14.0) * 0.08 * pulseF;
+  return col + (blueLight + redLight) * plazaW * clamp(uAtmo.z, 0.0, 1.0);
+}`;
+
 // Mask A: R lane stone, G river, B tall-grass floor. Mask B: R tracks / camp dirt / stones, G base plaza, B map interior.
 // Detail comes from two small tiling textures baked once on the CPU (noise + flagstones), so the
 // per-pixel cost is a handful of texture fetches: cheap on low-end phones and software GL alike.
@@ -762,6 +925,7 @@ uniform vec3 uEye;
 uniform float uCloudShadow;
 ${cloudUV}
 ${shadowSample}
+${groundAtmoGLSL}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -840,6 +1004,7 @@ void main(){
     float caustic = 1.-smoothstep(.04,.20,abs(wave+crossWave*.72));
     w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
     w += vec3(.14,.19,.18)*sky + vec3(.08,.12,.09)*caustic*(1.-depth);
+    w = evalRiverAtmo(vW, w, uEye, uTime, depth, shore, flow1, flow2, n1, n3);
     col = mix(col,w,water);
     float lap = .125+.125*sin(uTime*1.795+n2*5.+dot(vW,vec2(.23,.17)));
     float edgeW = .16+.30*n3+lap*.8;
@@ -855,6 +1020,8 @@ void main(){
   if (shOcc > 0.0) col *= 1.0 - shOcc * vec3(1.08, 1.00, 0.86);
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
+  col = evalJungleAtmo(vW, col, a, b, uTime);
+  col = evalBaseGlow(vW, col, b.g, uTime);
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);
   o = vec4(finishColor(col*b.a,distance(uEye,vec3(vW.x,0.,vW.y))), 1.0);
 }`;
