@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Geo, mesh, VERTEX_STRIDE } from '../dist/glkit.js';
+import { Geo, mesh, VERTEX_STRIDE, addJungleWall, rng } from '../dist/glkit.js';
 import '../dist/blender-assets.js';
 import { Renderer3D } from '../dist/render3d.js';
 import { MAP } from '../dist/sim.js';
@@ -275,6 +275,11 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
     };
     const renderer = { gl, bound: Number(MAP.bound) };
     const trees = Renderer3D.prototype._buildScenery.call(renderer);
+    // r169: the first scenery cell must begin with the replacement wall,
+    // both with the Blender catalog and on the procedural fallback path.
+    const firstWall = new Geo();
+    assert.ok(addJungleWall(firstWall, MAP.walls[0].map(p => [p.x, p.y]), 1.15, rng(20261122)));
+    assert.deepEqual(uploads[0].subarray(0, firstWall.data().length), firstWall.data());
     const grass = uploads.slice(renderer.chunks.length, -1);
     return { trees, grass, triangles: renderer.triangles };
   }
