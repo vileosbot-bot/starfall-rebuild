@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
-import { campTerrain, Geo, VERTEX_STRIDE, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -1587,15 +1587,21 @@ export function environmentQuality(quality) {
 // lightweight quarter-res bloom (high on, medium/low off), and map atmosphere
 // (river flow/reflection, jungle fog & lighting hierarchy, grass-wall wind sway, base glow).
 export const SHADOW_HALF_EXTENT = 26;
+export const MAP_TRIANGLE_BUDGET = 90000;
 export const ATMOSPHERE_TIERS = Object.freeze({
   high:   Object.freeze({ atmosphere: true,  riverAnim: 1.0,  jungleFog: 1.0,  jungleLight: 1.0,  grassWind: 1.0, windScale: 1.0,  baseGlow: 1.0 }),
   medium: Object.freeze({ atmosphere: true,  riverAnim: 0.65, jungleFog: 0.55, jungleLight: 0.70, grassWind: 0.6, windScale: 0.75, baseGlow: 0.65 }),
   low:    Object.freeze({ atmosphere: false, riverAnim: 0,    jungleFog: 0,    jungleLight: 0,    grassWind: 0,   windScale: 0,    baseGlow: 0 }),
 });
+export const MAP_DETAIL_TIERS = Object.freeze({
+  high:   Object.freeze({ mapDetail: true,  riverDetail: 1.0,  grassLayer: 1.0,  jungleDecal: 1.0,  baseDecor: 1.0 }),
+  medium: Object.freeze({ mapDetail: true,  riverDetail: 0.75, grassLayer: 0.70, jungleDecal: 0.80, baseDecor: 0.80 }),
+  low:    Object.freeze({ mapDetail: false, riverDetail: 0,    grassLayer: 0,    jungleDecal: 0,    baseDecor: 0 }),
+});
 export const RENDER_TIERS = Object.freeze({
-  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high }),
-  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium }),
-  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low }),
+  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high, ...MAP_DETAIL_TIERS.high }),
+  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium, ...MAP_DETAIL_TIERS.medium }),
+  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low, ...MAP_DETAIL_TIERS.low }),
 });
 const TIER_RANK = { low: 0, medium: 1, high: 2 };
 const RANK_TIER = ['low', 'medium', 'high'];
@@ -1644,12 +1650,14 @@ export function stepFpsTierState(state, sampleTier, dt) {
   return state.tier;
 }
 
-/** Resolve effective shadow + bloom + atmosphere profile from quality setting, FPS tier, and optional overrides. */
+/** Resolve effective shadow + bloom + atmosphere + map-detail profile from quality setting, FPS tier, and optional overrides. */
 export function resolveRenderProfile({
   quality = 'high', fpsTier = null, fps = null,
   shadows = undefined, bloom = undefined,
   atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
   jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+  mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
+  jungleDecal = undefined, baseDecor = undefined,
 } = {}) {
   const qualityTier = (quality in RENDER_TIERS) ? quality : 'high';
   const fpsGrade = (fpsTier && (fpsTier in RENDER_TIERS)) ? fpsTier : fpsToTier(fps);
@@ -1697,6 +1705,18 @@ export function resolveRenderProfile({
     base.windScale = base.grassWind > 0 ? Math.max(base.windScale, base.grassWind) : 0;
   }
   base.atmosphere = base.riverAnim > 0 || base.jungleFog > 0 || base.jungleLight > 0 || base.grassWind > 0 || base.baseGlow > 0;
+  if (typeof mapDetail === 'boolean') {
+    const dsrc = mapDetail ? MAP_DETAIL_TIERS.high : MAP_DETAIL_TIERS.low;
+    base.riverDetail = mapDetail ? (base.riverDetail || dsrc.riverDetail) : 0;
+    base.grassLayer = mapDetail ? (base.grassLayer || dsrc.grassLayer) : 0;
+    base.jungleDecal = mapDetail ? (base.jungleDecal || dsrc.jungleDecal) : 0;
+    base.baseDecor = mapDetail ? (base.baseDecor || dsrc.baseDecor) : 0;
+  }
+  base.riverDetail = resolveAtmoChannel(riverDetail, base.riverDetail, MAP_DETAIL_TIERS.high.riverDetail);
+  base.grassLayer = resolveAtmoChannel(grassLayer, base.grassLayer, MAP_DETAIL_TIERS.high.grassLayer);
+  base.jungleDecal = resolveAtmoChannel(jungleDecal, base.jungleDecal, MAP_DETAIL_TIERS.high.jungleDecal);
+  base.baseDecor = resolveAtmoChannel(baseDecor, base.baseDecor, MAP_DETAIL_TIERS.high.baseDecor);
+  base.mapDetail = base.riverDetail > 0 || base.grassLayer > 0 || base.jungleDecal > 0 || base.baseDecor > 0;
   return base;
 }
 
@@ -1783,6 +1803,556 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
     }
   }
   return { ground, glow };
+}
+
+// ---- r147 procedural map details (low-poly, budget-guarded, low-tier toggleable) ----
+// Original references not present in sandbox; constructed procedurally per r147 brief & MAP layout.
+function addOpenBox(g, w, h, d, x = 0, y = 0, z = 0) {
+  const x0 = x - w / 2, x1 = x + w / 2, y0 = y, y1 = y + h, z0 = z - d / 2, z1 = z + d / 2;
+  return g
+    .quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1])
+    .quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0])
+    .quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1])
+    .quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0])
+    .quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]);
+}
+function addFlatStone(g, x, z, rx, rz, yaw, y, col, sides = 5, r = null) {
+  const up = [0, 1, 0], c = Math.cos(yaw), s = Math.sin(yaw);
+  const pts = [];
+  for (let i = 0; i < sides; i++) {
+    const a = i / sides * TAU + (r ? (r() - 0.5) * 0.28 : 0);
+    const k = r ? 0.84 + r() * 0.30 : (i % 2 ? 0.90 : 1.04);
+    const lx = Math.cos(a) * rx * k, lz = Math.sin(a) * rz * k;
+    pts.push([x + c * lx + s * lz, y, z - s * lx + c * lz]);
+  }
+  g.color(col);
+  for (let i = 0; i < sides; i++) {
+    g.tri([x, y, z], pts[(i + 1) % sides], pts[i], up, up, up);
+  }
+}
+function addRiverBoulder(g, x, y, z, r, h, yaw, col, mossCol, sides = 5) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const base = [], top = [];
+  for (let i = 0; i < sides; i++) {
+    const a = i / sides * TAU;
+    const kr = 0.85 + ((i * 7) % 3) * 0.11;
+    const lx0 = Math.cos(a) * r * kr, lz0 = Math.sin(a) * r * kr;
+    const lx1 = lx0 * 0.64, lz1 = lz0 * 0.64;
+    base.push([x + c * lx0 + s * lz0, y, z - s * lx0 + c * lz0]);
+    top.push([x + c * lx1 + s * lz1, y + h * (0.88 + (i % 2) * 0.18), z - s * lx1 + c * lz1]);
+  }
+  const crown = [x, y + h * 1.08, z], up = [0, 1, 0];
+  g.resetStyle().mat(MAT.rock).color(col);
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    g.quad(base[i], base[j], top[j], top[i]);
+  }
+  g.color(mossCol);
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    g.tri(crown, top[j], top[i], up, up, up);
+  }
+  g.resetStyle();
+}
+function addReedClump(g, x, z, s, rand, withCattail = true) {
+  const up = [0, 1, 0], n = 4;
+  for (let i = 0; i < n; i++) {
+    const ang = rand() * TAU, ax = Math.cos(ang), az = Math.sin(ang);
+    const d = (0.06 + rand() * 0.24) * s;
+    const bx = x + ax * d, bz = z + az * d;
+    const h = (0.72 + rand() * 0.44) * s, w = 0.055 * s;
+    const p = (side, lift, bend) => [bx + az * w * side + ax * bend * h, lift * h, bz - ax * w * side + az * bend * h];
+    const root = hex('#1f4d2d', 2);
+    const mid = hex('#3d753b', 2 + clamp(0.55 * h, 0, 1.2));
+    const tip = hex('#79a949', 2 + clamp(h, 0, 1.2));
+    const a = p(-1, 0, 0), b = p(1, 0, 0), c = p(0.45, 0.58, 0.09), e = p(-0.45, 0.58, 0.09);
+    g.tri(a, b, c, up, up, up, root, root, mid).tri(a, c, e, up, up, up, root, mid, mid)
+      .tri(e, c, p(0, 1, 0.26), up, up, up, mid, mid, tip);
+  }
+  if (withCattail) {
+    const ang = rand() * TAU, bx = x + Math.cos(ang) * 0.14 * s, bz = z + Math.sin(ang) * 0.14 * s;
+    const h0 = 0.62 * s, h1 = 0.94 * s, rw = 0.055 * s;
+    const cLow = hex('#6b4125', 2 + clamp(h0, 0, 1.2)), cHigh = hex('#4f2d18', 2 + clamp(h1, 0, 1.2));
+    const pts0 = [[bx - rw, h0, bz], [bx + rw, h0, bz], [bx, h0, bz - rw], [bx, h0, bz + rw]];
+    const tip = [bx, h1, bz];
+    g.tri(pts0[0], pts0[1], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[1], pts0[3], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[3], pts0[2], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[2], pts0[0], tip, null, null, null, cLow, cLow, cHigh);
+  }
+}
+function addUnderstoryFern(g, x, z, s, rand) {
+  const up = [0, 1, 0], baseAng = rand() * TAU;
+  for (let i = 0; i < 4; i++) {
+    const ang = baseAng + i * TAU / 4 + (rand() - 0.5) * 0.35;
+    const ax = Math.cos(ang), az = Math.sin(ang);
+    const len = (0.62 + rand() * 0.28) * s, h = (0.36 + rand() * 0.22) * s, w = 0.17 * s;
+    const root = hex('#103016', 2);
+    const mid = hex('#1b4b1e', 2 + clamp(h * 0.7, 0, 1.2));
+    const tip = hex('#346d2d', 2 + clamp(h * 0.9, 0, 1.2));
+    const a = [x - az * w * 0.55, 0.02, z + ax * w * 0.55];
+    const b = [x + az * w * 0.55, 0.02, z - ax * w * 0.55];
+    const m1 = [x + ax * len * 0.55 + az * w, h, z + az * len * 0.55 - ax * w];
+    const m0 = [x + ax * len * 0.55 - az * w, h, z + az * len * 0.55 + ax * w];
+    const t = [x + ax * len, h * 0.72, z + az * len];
+    g.tri(a, b, m1, up, up, up, root, root, mid).tri(a, m1, m0, up, up, up, root, mid, mid)
+      .tri(m0, m1, t, up, up, up, mid, mid, tip);
+  }
+}
+function addFringeTuft(g, x, z, s, rand, flower = false) {
+  const up = [0, 1, 0], n = 3;
+  for (let i = 0; i < n; i++) {
+    const ang = rand() * TAU, ax = Math.cos(ang), az = Math.sin(ang);
+    const d = rand() * 0.28 * s, bx = x + ax * d, bz = z + az * d;
+    const h = (0.42 + rand() * 0.26) * s, w = 0.092 * s;
+    const p = (side, lift, bend) => [bx + az * w * side + ax * bend * h, lift * h, bz - ax * w * side + az * bend * h];
+    const root = hex('#1c4620', 2);
+    const tip = hex('#8ec652', 2 + clamp(h, 0, 1.2));
+    const a = p(-1, 0, 0), b = p(1, 0, 0), t = p(0, 1, 0.36);
+    g.tri(a, b, t, up, up, up, root, root, tip);
+  }
+  if (flower) {
+    const h = (0.48 + rand() * 0.22) * s, rw = 0.145 * s;
+    const pal = ['#f8ee9e', '#bfe4fb', '#f0a68a'];
+    const fc = hex(pal[Math.floor(rand() * pal.length)], 2 + clamp(h, 0, 1.2));
+    const c = [x, h, z];
+    for (let i = 0; i < 3; i++) {
+      const a0 = i * TAU / 3, a1 = (i + 1) * TAU / 3;
+      g.tri(c, [x + Math.cos(a1) * rw, h + 0.05, z + Math.sin(a1) * rw], [x + Math.cos(a0) * rw, h + 0.05, z + Math.sin(a0) * rw], up, up, up, fc, fc, fc);
+    }
+  }
+}
+function addSanctuaryPillar(g, x, z, yaw, team, { height = 2.0, banner = false, lantern = true, wide = false } = {}) {
+  const tc = TEAM[team], stone = '#c5c0b3', stoneDark = '#8d887c', gold = '#e3b84f';
+  const pw = wide ? 1.05 : 0.78, colR0 = wide ? 0.36 : 0.27, colR1 = wide ? 0.29 : 0.22;
+  g.resetStyle().at(M.trs(x, 0, z, yaw, 1));
+  g.mat(MAT.rock).color(stoneDark); addOpenBox(g, pw, 0.28, pw, 0, 0, 0);
+  g.color(stone); addOpenBox(g, pw * 0.78, 0.18, pw * 0.78, 0, 0.28, 0);
+  g.cyl(colR0, colR1, height, 4, 0, 0.46, 0, { caps: false, smooth: false, phase: Math.PI / 4 });
+  const topY = 0.46 + height;
+  g.mat(MAT.metal).color(gold).cyl(colR1 * 1.18, colR1 * 1.24, 0.14, 4, 0, topY - 0.16, 0, { caps: false, smooth: false, phase: Math.PI / 4 });
+  g.mat(MAT.rock).color(stoneDark); addOpenBox(g, pw * 0.80, 0.18, pw * 0.80, 0, topY, 0);
+  if (lantern) {
+    g.mat(MAT.crystal).color(hex(tc, 0.82)).crystal(wide ? 0.28 : 0.20, wide ? 0.72 : 0.54, 4, 0, topY + 0.16, 0, 0.38);
+  }
+  if (banner) {
+    const by1 = topY - 0.14, by0 = Math.max(0.55, topY - 1.32), bz = colR1 * 0.92 + 0.04, bw = wide ? 0.34 : 0.25;
+    g.mat(MAT.cloth).color(tc)
+      .quad([-bw, by0 + 0.24, bz], [bw, by0 + 0.24, bz], [bw, by1, bz], [-bw, by1, bz])
+      .tri([-bw, by0 + 0.24, bz], [0, by0, bz + 0.04], [bw, by0 + 0.24, bz]);
+    g.mat(MAT.metal).color(gold)
+      .quad([-bw * 1.06, by1 - 0.08, bz + 0.01], [bw * 1.06, by1 - 0.08, bz + 0.01], [bw * 1.06, by1 + 0.03, bz + 0.01], [-bw * 1.06, by1 + 0.03, bz + 0.01]);
+  }
+  g.at(null).resetStyle();
+}
+
+/** Pure procedural builder for r147 river bridge deck & shoreline details. */
+export function buildRiverBridgeAndShoreDetails({ addChunk, addGrassChunk, decal, bound = MAP.bound, compact = false }) {
+  const r = rng(14701);
+  const walls = MAP.walls || [], bushes = MAP.bushes || [], camps = MAP.camps || [];
+  const shoreHalf = (MAP.riverWidth || 10.6) * 0.86 / 2;
+  const bridgeMat = M.rotY(Math.PI / 4); // local +X = mid-lane (+u), local +Z = river (+v)
+  const bridgeGeo = addChunk(0, 0, 8.5);
+  // 1. Mid-lane stone bridge deck parapets, lantern corner piers & waterline cutwater piers at (0, 0)
+  bridgeGeo.resetStyle().at(bridgeMat);
+  for (const side of [-1, 1]) {
+    const vz = side * 4.18;
+    // Continuous low dressed-stone curb outside the 7.8-wide stone roadway
+    bridgeGeo.mat(MAT.rock).color('#bab4a3');
+    addOpenBox(bridgeGeo, 10.6, 0.26, 0.56, 0, 0, vz);
+    // Low arched central parapet rail segments + bronze top trim
+    if (!compact) {
+      for (const [ux, bw, bh] of [[-2.5, 2.35, 0.20], [0, 2.55, 0.30], [2.5, 2.35, 0.20]]) {
+        bridgeGeo.mat(MAT.rock).color('#cbc5b5');
+        addOpenBox(bridgeGeo, bw, bh, 0.34, ux, 0.26, vz);
+        bridgeGeo.mat(MAT.metal).color('#cca34e');
+        addOpenBox(bridgeGeo, bw * 0.94, 0.05, 0.38, ux, 0.26 + bh, vz);
+      }
+      // Central keystone post
+      bridgeGeo.mat(MAT.rock).color('#a7a192');
+      addOpenBox(bridgeGeo, 0.52, 0.72, 0.52, 0, 0, side * 4.24);
+      bridgeGeo.mat(MAT.metal).color('#e2b855');
+      addOpenBox(bridgeGeo, 0.58, 0.09, 0.58, 0, 0.72, side * 4.24);
+    }
+    // Corner carved lantern pillars at u = ±5.05
+    for (const ux of [-5.05, 5.05]) {
+      if (!compact) {
+        bridgeGeo.mat(MAT.rock).color('#928d80');
+        addOpenBox(bridgeGeo, 0.74, 0.28, 0.74, ux, 0, side * 4.24);
+      }
+      bridgeGeo.mat(MAT.rock).color('#c7c1b2');
+      addOpenBox(bridgeGeo, 0.50, 0.86, 0.50, ux, compact ? 0 : 0.28, side * 4.24);
+      if (!compact) {
+        bridgeGeo.mat(MAT.metal).color('#e2b855');
+        addOpenBox(bridgeGeo, 0.58, 0.10, 0.58, ux, 1.14, side * 4.24);
+      }
+      bridgeGeo.mat(MAT.crystal).color(hex('#ffe08c', 0.82)).crystal(0.17, 0.44, 4, ux, compact ? 0.86 : 1.24, side * 4.24, 0.4);
+    }
+    // Submerged cutwater buttress piers anchoring bridge into river water
+    if (!compact) {
+      for (const ux of [-2.85, 2.85]) {
+        bridgeGeo.mat(MAT.rock).color('#526a58');
+        addOpenBox(bridgeGeo, 0.82, 0.22, 0.62, ux, 0, side * 4.62);
+        bridgeGeo.color('#858277');
+        addOpenBox(bridgeGeo, 0.68, 0.32, 0.46, ux, 0.22, side * 4.56);
+      }
+    }
+  }
+  bridgeGeo.at(null).resetStyle();
+
+  // Bridge deck surface decals (curb border lines, transverse arch-rib joints, central sunburst inlay)
+  decal.resetStyle().at(bridgeMat);
+  decal.color(hex('#ded8c6', 0.64));
+  for (const side of [-1, 1]) decal.line(-5.0, side * 3.74, 5.0, side * 3.74, 0.26, 0.025);
+  decal.color(hex('#7e7869', 0.44));
+  for (const ux of (compact ? [-3.2, 0, 3.2] : [-4.2, -2.1, 0, 2.1, 4.2])) decal.line(ux, -3.62, ux, 3.62, 0.16, 0.024);
+  if (!compact) decal.color(hex('#d6b86a', 0.50)).ring(1.45, 1.68, 16, 0, 0.026, 0).star(1.42, 8, 0.08, 0, 0.027, 0, 0, 3);
+  decal.at(null).resetStyle();
+
+  // 2. NW & SE river-head stone culvert curbs (frame outer-lane river turns)
+  if (!compact) {
+    for (const end of [-1, 1]) {
+      const along = end * 45.2;
+      const gx = along * Math.SQRT1_2, gz = along * Math.SQRT1_2;
+      const cg = addChunk(gx, gz, 5.5);
+      cg.resetStyle().at(M.chain(M.translate(gx, 0, gz), M.rotY(Math.PI / 4)));
+      for (const side of [-1, 1]) {
+        const ax = side * (shoreHalf + 0.35);
+        cg.mat(MAT.rock).color('#9f9a8c');
+        addOpenBox(cg, 0.72, 0.42, 2.6, ax, 0, 0);
+        cg.mat(MAT.metal).color('#d6b055');
+        addOpenBox(cg, 0.54, 0.10, 0.54, ax, 0.42, -end * 1.1);
+      }
+      cg.at(null).resetStyle();
+    }
+  }
+  if (compact) return;
+
+  // 3. Shoreline cobble boulders, bank posts, reeds/cattails & wet-shore decals along both banks
+  const step = 3.5;
+  const rockCols = ['#85857b', '#767a72', '#959184'];
+  const mossCols = ['#5a6f4c', '#6a7c54', '#7d836b'];
+  const blocked = (x, z, pad = 0.5) => Math.abs(x) > bound - 1.2 || Math.abs(z) > bound - 1.2 ||
+    walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < pad) ||
+    camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 0.8);
+  const inBush = (x, z) => bushes.some(b => inside(x, z, b) || edgeDist(x, z, b) < 0.2);
+  for (const half of [-1, 1]) {
+    for (const side of [-1, 1]) {
+      for (let dist = 7.4; dist <= 40.0; dist += step) {
+        const along = half * (dist + (r() - 0.5) * 1.1);
+        // Existing Blender riverBank covers half=-1,side=1 and half=1,side=-1 at dist 9..21: keep boulders hugging waterline there
+        const hasBankPiece = ((half < 0 && side > 0) || (half > 0 && side < 0)) && dist >= 7.5 && dist <= 23.5;
+        const off = shoreHalf + (hasBankPiece ? -0.22 + r() * 0.22 : 0.02 + r() * 0.48);
+        const x = (along + side * off) * Math.SQRT1_2;
+        const z = (along - side * off) * Math.SQRT1_2;
+        if (blocked(x, z, 0.45)) continue;
+        const idx = Math.floor(r() * 3);
+        const cg = addChunk(x, z, 1.4);
+        const rad = (hasBankPiece ? 0.34 : 0.48) + r() * 0.24;
+        const bh = (hasBankPiece ? 0.14 : 0.22) + r() * 0.16;
+        addRiverBoulder(cg, x, 0, z, rad, bh, r() * TAU, rockCols[idx], mossCols[idx], 5);
+        if (!hasBankPiece && r() < 0.58) {
+          const sx = x + (r() - 0.5) * 0.9, sz = z + (r() - 0.5) * 0.9;
+          addRiverBoulder(cg, sx, 0, sz, rad * 0.64, bh * 0.68, r() * TAU, rockCols[(idx + 1) % 3], mossCols[(idx + 2) % 3], 5);
+        }
+        // Wet-shore silt/pebble transition decal right next to boulders
+        if (!hasBankPiece) {
+          addFlatStone(decal, x, z, rad * 1.45, rad * 1.15, r() * TAU, 0.020, hex('#7d7964', 0.52), 5, r);
+        }
+        // Riverbank reed/cattail clump tucked right along the shallow water edge
+        if (r() < 0.78) {
+          const rxOff = shoreHalf + (hasBankPiece ? -0.30 : -0.10) + r() * 0.36;
+          const ra = along + (r() - 0.5) * 1.4;
+          const rx = (ra + side * rxOff) * Math.SQRT1_2;
+          const rz = (ra - side * rxOff) * Math.SQRT1_2;
+          if (!blocked(rx, rz, 0.35) && !inBush(rx, rz)) {
+            const gg = addGrassChunk(rx, rz, 1.0);
+            addReedClump(gg, rx, rz, 0.95 + r() * 0.35, r, r() < 0.78);
+          }
+        }
+        // Occasional weathered wooden/stone bank bollard at key bends
+        if (!hasBankPiece && (Math.abs(dist - 10.9) < 2.0 || Math.abs(dist - 28.4) < 2.0)) {
+          const px = (along + side * (shoreHalf + 0.72)) * Math.SQRT1_2;
+          const pz = (along - side * (shoreHalf + 0.72)) * Math.SQRT1_2;
+          if (!blocked(px, pz, 0.50) && !inBush(px, pz)) {
+            const pg = addChunk(px, pz, 0.9);
+            pg.resetStyle().mat(MAT.rock).color('#786852');
+            addOpenBox(pg, 0.34, 0.62, 0.34, px, 0, pz);
+            pg.color('#b5ac98');
+            addOpenBox(pg, 0.40, 0.09, 0.40, px, 0.62, pz);
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 grass wall layering (understory fern core + stepped outer fringe + wildflower accents). */
+export function buildGrassLayerDetails({ addGrassChunk, compact = false }) {
+  const r = rng(14702);
+  const bushes = MAP.bushes || [];
+  const coreStep = compact ? 5.2 : 2.35;
+  const edgeStep = compact ? 5.5 : 1.75;
+  for (const b of bushes) {
+    if (!b || b.length < 3) continue;
+    const xs = b.map(p => p.x), zs = b.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    let cx = 0, cz = 0; for (const p of b) { cx += p.x; cz += p.y; } cx /= b.length; cz /= b.length;
+    // Layer 1: deep dark-emerald understory fern/shrub rosettes in the bush core
+    let corePlaced = 0;
+    for (let x = x0 + 0.5; x <= x1 - 0.5; x += coreStep) {
+      for (let z = z0 + 0.5; z <= z1 - 0.5; z += coreStep) {
+        const px = x + (r() - 0.5) * 0.85, pz = z + (r() - 0.5) * 0.85;
+        if (!inside(px, pz, b) || edgeDist(px, pz, b) < 0.42) continue;
+        const g = addGrassChunk(px, pz, 1.0);
+        addUnderstoryFern(g, px, pz, 0.88 + r() * 0.36, r);
+        corePlaced++;
+      }
+    }
+    if (!corePlaced && inside(cx, cz, b)) {
+      const g = addGrassChunk(cx, cz, 1.0);
+      addUnderstoryFern(g, cx, cz, 0.95, r);
+    }
+    if (compact) continue;
+    // Layer 2 & 3: stepped shorter outer fringe skirt + occasional pale wildflower buds along bush perimeter
+    for (let i = 0; i < b.length; i++) {
+      const a = b[i], q = b[(i + 1) % b.length];
+      const dx = q.x - a.x, dz = q.y - a.y, len = Math.hypot(dx, dz);
+      if (!(len > 0.5)) continue;
+      const count = Math.max(1, Math.floor(len / edgeStep));
+      for (let j = 0; j < count; j++) {
+        const u = (j + 0.3 + r() * 0.4) / count;
+        const ex = a.x + dx * u, ez = a.y + dz * u;
+        const ix = cx - ex, iz = cz - ez, il = Math.hypot(ix, iz) || 1;
+        const inset = 0.06 + r() * 0.24;
+        const px = ex + ix / il * inset, pz = ez + iz / il * inset;
+        if (!inside(px, pz, b)) continue;
+        const g = addGrassChunk(px, pz, 0.9);
+        addFringeTuft(g, px, pz, 0.92 + r() * 0.34, r, !compact && r() < 0.44);
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 jungle path decals (worn stepping flagstones, companion pebbles & camp threshold arcs). */
+export function buildJunglePathDecals({ decal, compact = false }) {
+  const r = rng(14703);
+  const walls = MAP.walls || [], bushes = MAP.bushes || [], camps = MAP.camps || [], lanes = Object.values(MAP.lanes || {});
+  const safePathPt = (x, z, wallPad = 0.42, campPad = 0.72) =>
+    !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < wallPad) &&
+    !bushes.some(b => inside(x, z, b)) &&
+    !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + campPad) &&
+    !lanes.some(l => polyDist(x, z, l) < 4.5);
+  const stoneCols = ['#b0a68e', '#9c947f', '#a69c84'];
+  const pebCols = ['#847c69', '#6f6b5c'];
+  const step = compact ? 4.4 : 2.15;
+
+  for (const camp of MAP.camps || []) {
+    const { trail } = campTerrain(camp);
+    if (!trail || trail.length < 2) continue;
+    // Trailhead 3-stone arc where trail meets the camp perimeter
+    const p0 = trail[0], p1 = trail[1];
+    const hdx = p1.x - p0.x, hdz = p1.y - p0.y, hl = Math.hypot(hdx, hdz) || 1;
+    const hux = hdx / hl, huz = hdz / hl, hnx = -huz, hnz = hux;
+    const mouthDist = camp.radius + 0.92;
+    const mx = camp.x + hux * mouthDist, mz = camp.y + huz * mouthDist;
+    const mYaw = Math.atan2(-huz, hux);
+    if (safePathPt(mx, mz, 0.35)) {
+      addFlatStone(decal, mx, mz, 0.56, 0.36, mYaw, 0.025, hex('#b6ac94', 0.78), 5, r);
+      if (!compact) {
+        for (const s of [-1, 1]) {
+          const sx = mx + hnx * s * 0.76 - hux * 0.18, sz = mz + hnz * s * 0.76 - huz * 0.18;
+          if (safePathPt(sx, sz, 0.30)) addFlatStone(decal, sx, sz, 0.34, 0.24, mYaw + s * 0.35, 0.025, hex('#9a927d', 0.70), 5, r);
+        }
+      }
+    }
+    if (compact) continue;
+    // Stepping flagstones and companion gravel chips along every trail segment
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1], b = trail[i];
+      const dx = b.x - a.x, dz = b.y - a.y, segLen = Math.hypot(dx, dz);
+      if (!(segLen > 0.4)) continue;
+      const ux = dx / segLen, uz = dz / segLen, nx = -uz, nz = ux;
+      const yaw = Math.atan2(-uz, ux);
+      const count = Math.max(1, Math.floor(segLen / step));
+      for (let j = 0; j < count; j++) {
+        const t = (j + 0.5) / count;
+        const lateral = (r() - 0.5) * 0.52;
+        const px = a.x + dx * t + nx * lateral, pz = a.y + dz * t + nz * lateral;
+        if (Math.hypot(px - camp.x, pz - camp.y) < camp.radius + 1.15) continue;
+        if (!safePathPt(px, pz)) continue;
+        const rx = 0.48 + r() * 0.20, rz = 0.34 + r() * 0.15;
+        const stoneYaw = yaw + (r() - 0.5) * 0.45;
+        const col = hex(stoneCols[Math.floor(r() * stoneCols.length)], 0.82 + r() * 0.10);
+        if (!compact) addFlatStone(decal, px, pz, rx * 1.24, rz * 1.24, stoneYaw, 0.022, hex('#4e4635', 0.42), 5, r);
+        addFlatStone(decal, px, pz, rx, rz, stoneYaw, 0.025, col, 5, r);
+        if (!compact) {
+          for (let k = 0; k < 2; k++) {
+            const side = k ? 1 : -1;
+            const qx = px + nx * side * (0.45 + r() * 0.42) + ux * (r() - 0.5) * 0.65;
+            const qz = pz + nz * side * (0.45 + r() * 0.42) + uz * (r() - 0.5) * 0.65;
+            if (!safePathPt(qx, qz, 0.32)) continue;
+            addFlatStone(decal, qx, qz, 0.15 + r() * 0.09, 0.12 + r() * 0.07, r() * TAU, 0.025, hex(pebCols[k], 0.62), 3, r);
+          }
+        }
+      }
+    }
+  }
+  // Subtle mossy stepping clusters at the 4 open river-to-jungle corridor entries
+  if (!compact) {
+    for (const [fx, fz] of [[-12.5, -5.5], [5.5, 12.5], [-5.5, -12.5], [12.5, 5.5]]) {
+      if (!safePathPt(fx, fz, 0.4)) continue;
+      for (let k = 0; k < 3; k++) {
+        const ang = k * TAU / 3 + 0.4, sx = fx + Math.cos(ang) * 0.72, sz = fz + Math.sin(ang) * 0.72;
+        if (safePathPt(sx, sz, 0.35)) addFlatStone(decal, sx, sz, 0.36, 0.25, ang, 0.024, hex('#a59e88', 0.68), 5, r);
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 base building decorative details (fountain columns, core obelisks, banners, gate pilasters & plaza inlays). */
+export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
+  for (const team of ['blue', 'red']) {
+    const s = team === 'blue' ? 1 : -1;
+    const tc = TEAM[team], gold = '#e4ba52', stoneTrim = '#ded8c6';
+    const corePos = MAP.cores[team], fntPos = MAP.fountains[team];
+    const baseChunk = addChunk(corePos.x, corePos.y, 16);
+    const fntChunk = addChunk(fntPos.x, fntPos.y, 10);
+
+    // 1. Fountain sanctuary flanking brazier columns & corner monument stele (strictly outside DAIS_R = 5.6)
+    const fntCols = compact
+      ? [{ x: -59.0 * s, z: 59.0 * s, wide: true, h: 2.80 }]
+      : [
+          { x: -58.8 * s, z: 48.0 * s, wide: false, h: 2.20 },
+          { x: -48.0 * s, z: 58.8 * s, wide: false, h: 2.20 },
+          { x: -59.0 * s, z: 59.0 * s, wide: true,  h: 2.85 },
+        ];
+    for (const p of fntCols) {
+      const yaw = Math.atan2(fntPos.x - p.x, fntPos.y - p.z);
+      addSanctuaryPillar(fntChunk, p.x, p.z, yaw, team, { height: p.h, banner: !compact || p.wide, lantern: true, wide: p.wide });
+    }
+    // Low carved stone courtyard wall plinths along perimeter sides (clear of fountain dais & top/bot lanes)
+    if (!compact) {
+      for (const [cx, cz, ry] of [[-59.2 * s, 44.2 * s, Math.PI / 2], [-44.2 * s, 59.2 * s, 0]]) {
+        fntChunk.resetStyle().at(M.trs(cx, 0, cz, ry, 1));
+        fntChunk.mat(MAT.rock).color('#9f9a8e'); addOpenBox(fntChunk, 4.4, 0.40, 0.58, 0, 0, 0);
+        fntChunk.mat(MAT.metal).color(gold); addOpenBox(fntChunk, 4.1, 0.07, 0.64, 0, 0.40, 0);
+        fntChunk.at(null).resetStyle();
+      }
+    }
+
+    // 2. Core crystal sanctuary obelisks with draped team banners (4 lane-clear cardinal positions)
+    const coreObelisks = compact
+      ? [[-47.0 * s, 41.3 * s]]
+      : [[-47.0 * s, 41.3 * s], [-41.3 * s, 47.0 * s], [-52.7 * s, 47.4 * s], [-47.4 * s, 52.7 * s]];
+    for (const [ox, oz] of coreObelisks) {
+      const yaw = Math.atan2(corePos.x - ox, corePos.y - oz);
+      addSanctuaryPillar(baseChunk, ox, oz, yaw, team, { height: 2.35, banner: true, lantern: true, wide: false });
+    }
+
+    // 3. Base lane-gate guardian lantern pilasters framing Top / Mid / Bot base thresholds
+    if (!compact) {
+      const gatePosts = [
+        [-46.8 * s, 36.2 * s], [-42.0 * s, 36.2 * s],
+        [-36.2 * s, 46.8 * s], [-36.2 * s, 42.0 * s],
+      ];
+      for (const [gx, gz] of gatePosts) {
+        const gc = addChunk(gx, gz, 2.5);
+        const yaw = Math.atan2(corePos.x - gx, corePos.y - gz);
+        addSanctuaryPillar(gc, gx, gz, yaw, team, { height: 1.78, banner: false, lantern: true, wide: false });
+      }
+    }
+
+    // 4. Base plaza ceremonial floor decals (core sanctuary rings, compass ticks, fountain->core processional runner)
+    const y = 0.022;
+    decal.resetStyle();
+    decal.color(hex(gold, 0.72)).ring(4.12, 4.38, compact ? 12 : 24, corePos.x, y, corePos.y);
+    if (!compact) decal.color(hex(tc, 0.56)).ring(5.26, 5.48, 24, corePos.x, y, corePos.y);
+    if (!compact) {
+      decal.color(hex(stoneTrim, 0.52));
+      for (let i = 0; i < 8; i++) {
+        const a = i * TAU / 8;
+        decal.line(
+          corePos.x + Math.cos(a) * 4.44, corePos.y + Math.sin(a) * 4.44,
+          corePos.x + Math.cos(a) * 5.20, corePos.y + Math.sin(a) * 5.20,
+          0.16, y + 0.001,
+        );
+      }
+    }
+    // Sanctuary threshold medallion bridging the fountain dais and core sanctuary ring
+    const mx = (fntPos.x + corePos.x) * 0.5, mz = (fntPos.y + corePos.y) * 0.5;
+    decal.color(hex(gold, 0.68)).ring(0.74, 0.96, 12, mx, y + 0.001, mz);
+    decal.color(hex(tc, 0.45)).ring(0, 0.72, 12, mx, y, mz);
+    decal.color(hex(stoneTrim, 0.62)).ring(0, 0.34, 4, mx, y + 0.002, mz);
+    // Double-bordered stone & team threshold inlays at top / mid / bot base exits
+    if (!compact) {
+      const thresholds = [
+        [-54.8 * s, 38.2 * s, -49.2 * s, 38.2 * s],
+        [-38.2 * s, 54.8 * s, -38.2 * s, 49.2 * s],
+        [-42.0 * s, 37.8 * s, -37.8 * s, 42.0 * s],
+      ];
+      for (const [ax, az, bx, bz] of thresholds) {
+        decal.color(hex('#6d695e', 0.55)).line(ax, az, bx, bz, 0.58, y);
+        decal.color(hex(gold, 0.58)).line(ax, az, bx, bz, 0.16, y + 0.001);
+        decal.color(hex(tc, 0.70)).ring(0, 0.36, 4, (ax + bx) * 0.5, y + 0.002, (az + bz) * 0.5);
+      }
+    }
+  }
+}
+
+/** Build all r147 procedural map details, automatically respecting the remaining triangle budget (<= 90000 total). */
+export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, compact = false } = {}) {
+  const buildPass = (useCompact) => {
+    const CH = 24;
+    const riverMap = new Map(), riverGrassMap = new Map(), baseMap = new Map(), grassMap = new Map();
+    const riverDecal = new Geo(), jungleDecal = new Geo(), baseDecal = new Geo();
+    const getChunk = (map, x, z, pad) => {
+      const key = `${Math.floor((x + EXTENT) / CH)},${Math.floor((z + EXTENT) / CH)}`;
+      let c = map.get(key);
+      if (!c) map.set(key, c = { geo: new Geo(), x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
+      c.x0 = Math.min(c.x0, x - pad); c.x1 = Math.max(c.x1, x + pad);
+      c.z0 = Math.min(c.z0, z - pad); c.z1 = Math.max(c.z1, z + pad);
+      return c.geo;
+    };
+    const addRiver = (x, z, pad = 1.5) => getChunk(riverMap, x, z, pad);
+    const addRiverGrass = (x, z, pad = 1.2) => getChunk(riverGrassMap, x, z, pad);
+    const addBase = (x, z, pad = 2.5) => getChunk(baseMap, x, z, pad);
+    const addGrass = (x, z, pad = 1.2) => getChunk(grassMap, x, z, pad);
+    buildRiverBridgeAndShoreDetails({ addChunk: addRiver, addGrassChunk: addRiverGrass, decal: riverDecal, bound, compact: useCompact });
+    buildGrassLayerDetails({ addGrassChunk: addGrass, compact: useCompact });
+    buildJunglePathDecals({ decal: jungleDecal, compact: useCompact });
+    buildBaseDecorDetails({ addChunk: addBase, decal: baseDecal, compact: useCompact });
+
+    const sumMap = m => [...m.values()].reduce((n, c) => n + c.geo.count / 3, 0);
+    const riverMeshTris = sumMap(riverMap);
+    const riverGrassTris = sumMap(riverGrassMap);
+    const grassLayerTris = sumMap(grassMap);
+    const baseMeshTris = sumMap(baseMap);
+    const riverDecalTris = riverDecal.count / 3;
+    const jungleDecalTris = jungleDecal.count / 3;
+    const baseDecalTris = baseDecal.count / 3;
+    const counts = {
+      river: riverMeshTris + riverGrassTris + riverDecalTris,
+      grass: grassLayerTris,
+      jungleDecal: jungleDecalTris,
+      base: baseMeshTris + baseDecalTris,
+      total: riverMeshTris + riverGrassTris + grassLayerTris + baseMeshTris + riverDecalTris + jungleDecalTris + baseDecalTris,
+    };
+    return { riverMap, riverGrassMap, baseMap, grassMap, riverDecal, jungleDecal, baseDecal, counts, compact: useCompact };
+  };
+  let res = buildPass(compact);
+  if (!compact && Number.isFinite(budget) && res.counts.total > budget) {
+    res = buildPass(true);
+  }
+  if (Number.isFinite(budget) && res.counts.total > budget) {
+    const empty = {
+      riverMap: new Map(), riverGrassMap: new Map(), baseMap: new Map(), grassMap: new Map(),
+      riverDecal: new Geo(), jungleDecal: new Geo(), baseDecal: new Geo(),
+      counts: { river: 0, grass: 0, jungleDecal: 0, base: 0, total: 0 }, compact: true,
+    };
+    return empty;
+  }
+  return res;
 }
 
 // Bake just the new tree into the same channel used by addGrassTuft.
@@ -2467,16 +3037,20 @@ export class Renderer3D extends GLBase {
     this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
     this._shadowTarget = null; this._postTarget = null; this._postVao = null;
+    this._detailVec = new Float32Array(4);
     this._postOverrides = {
       shadows: undefined, bloom: undefined, autoFpsTier: true,
       atmosphere: undefined, riverAnim: undefined, jungleFog: undefined,
       jungleLight: undefined, grassWind: undefined, baseGlow: undefined,
+      mapDetail: undefined, riverDetail: undefined, grassLayer: undefined,
+      jungleDecal: undefined, baseDecor: undefined,
     };
     this._fpsState = createFpsTierState();
     this._renderProfile = resolveRenderProfile({ quality: 'high' });
     this.stats = {
       drawCalls: 0, frameMs: 0, shadow: false, shadowSize: 0, blobFallback: true, bloom: false, renderTier: 'high',
       atmosphere: true, riverAnim: 1, jungleFog: 1, jungleLight: 1, grassWind: 1, baseGlow: 1,
+      mapDetail: true, riverDetail: 1, grassLayer: 1, jungleDecal: 1, baseDecor: 1, detailTriangles: 0, triangles: 0,
     };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -2500,7 +3074,7 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo']);
+    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
     this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
@@ -2509,25 +3083,50 @@ export class Renderer3D extends GLBase {
     this._postVao = gl.createVertexArray();
     this._shadowTarget = null; this._postTarget = null;
     const trees = this._buildScenery();
+    this._buildMapDetails();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
+  _buildMapDetails() {
+    this.baseTriangles = this.triangles || 0;
+    const budget = Math.max(0, MAP_TRIANGLE_BUDGET - this.baseTriangles);
+    const built = buildMapDetailGeometry({ bound: this.bound, budget });
+    const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
+    this.detailRiverChunks = bake(built.riverMap);
+    this.detailRiverGrassChunks = bake(built.riverGrassMap);
+    this.detailBaseChunks = bake(built.baseMap);
+    this.detailGrassChunks = bake(built.grassMap);
+    this.detailRiverDecals = built.riverDecal.count ? mesh(this.gl, built.riverDecal) : null;
+    this.detailJungleDecals = built.jungleDecal.count ? mesh(this.gl, built.jungleDecal) : null;
+    this.detailBaseDecals = built.baseDecal.count ? mesh(this.gl, built.baseDecal) : null;
+    this.detailCounts = built.counts;
+    this.detailTriangles = built.counts.total;
+    this.triangles = this.baseTriangles + this.detailTriangles;
+    if (this.stats) {
+      this.stats.detailTriangles = this.detailTriangles;
+      this.stats.triangles = this.triangles;
+    }
+    return built.counts;
+  }
   setPostOptions({
     shadows = undefined, bloom = undefined, autoFpsTier = undefined,
     atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
     jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+    mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
+    jungleDecal = undefined, baseDecor = undefined,
   } = {}) {
     const arg = arguments.length ? arguments[0] : null;
     if (arg) {
-      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow']) {
+      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow', 'mapDetail', 'riverDetail', 'grassLayer', 'jungleDecal', 'baseDecor']) {
         if (k in arg) this._postOverrides[k] = arg[k];
       }
     }
     if (autoFpsTier !== undefined) this._postOverrides.autoFpsTier = !!autoFpsTier;
   }
   setAtmosphereOptions(opts = {}) { this.setPostOptions(opts); }
+  setMapDetailOptions(opts = {}) { this.setPostOptions(opts); }
   get renderProfile() { return this._renderProfile; }
   _ensureShadowTarget(size) {
     if (!(size > 0)) return null;
@@ -2559,9 +3158,15 @@ export class Renderer3D extends GLBase {
     const jungleLight = options.jungleLight !== undefined ? options.jungleLight : this._postOverrides.jungleLight;
     const grassWind = options.grassWind !== undefined ? options.grassWind : this._postOverrides.grassWind;
     const baseGlow = options.baseGlow !== undefined ? options.baseGlow : this._postOverrides.baseGlow;
+    const mapDetail = options.mapDetail !== undefined ? options.mapDetail : this._postOverrides.mapDetail;
+    const riverDetail = options.riverDetail !== undefined ? options.riverDetail : this._postOverrides.riverDetail;
+    const grassLayer = options.grassLayer !== undefined ? options.grassLayer : this._postOverrides.grassLayer;
+    const jungleDecal = options.jungleDecal !== undefined ? options.jungleDecal : this._postOverrides.jungleDecal;
+    const baseDecor = options.baseDecor !== undefined ? options.baseDecor : this._postOverrides.baseDecor;
     this._renderProfile = resolveRenderProfile({
       quality, fpsTier, fps, shadows, bloom,
       atmosphere, riverAnim, jungleFog, jungleLight, grassWind, baseGlow,
+      mapDetail, riverDetail, grassLayer, jungleDecal, baseDecor,
     });
     return this._renderProfile;
   }
@@ -2591,6 +3196,12 @@ export class Renderer3D extends GLBase {
     try {
       for (const c of this.chunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
       gl.uniform1f(S.u.uWind, 0);
+      if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
+        for (const c of this.detailRiverChunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      }
+      if (profile.baseDecor > 0.001 && this.detailBaseChunks) {
+        for (const c of this.detailBaseChunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      }
       const castIds = new Set();
       for (const e of units) {
         castIds.add(e.id);
@@ -2694,6 +3305,8 @@ export class Renderer3D extends GLBase {
         const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, this.clock); gl.uniform2f(G.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye, this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, 1);
         this._atmoVec.fill(0);
         gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+        this._detailVec.fill(0);
+        gl.uniform4fv(G.u.uMapDetail, this._detailVec);
         this._bindShadowUniforms(G.u);
         gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0);
         gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
@@ -3179,9 +3792,14 @@ export class Renderer3D extends GLBase {
     this._atmoVec[1] = profile.jungleFog;
     this._atmoVec[2] = profile.baseGlow;
     this._atmoVec[3] = profile.jungleLight;
+    this._detailVec[0] = profile.riverDetail;
+    this._detailVec[1] = profile.grassLayer;
+    this._detailVec[2] = profile.jungleDecal;
+    this._detailVec[3] = profile.baseDecor;
     const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
     gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
     gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+    gl.uniform4fv(G.u.uMapDetail, this._detailVec);
     this._bindShadowUniforms(G.u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
@@ -3198,14 +3816,29 @@ export class Renderer3D extends GLBase {
     if (profile.windScale !== 1) gl.uniform1f(this.meshP.u.uWind, env.wind * profile.windScale);
     gl.uniform1f(this.meshP.u.uGrassWind, 0);
     for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
+      for (const c of this.detailRiverChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+    if (profile.baseDecor > 0.001 && this.detailBaseChunks) {
+      for (const c of this.detailBaseChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
     gl.uniform1f(this.meshP.u.uGrassWind, profile.grassWind);
     if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    if (profile.riverDetail > 0.001 && this.detailRiverGrassChunks) {
+      for (const c of this.detailRiverGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+    if (profile.grassLayer > 0.001 && this.detailGrassChunks) {
+      for (const c of this.detailGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
 
     gl.uniform1f(this.meshP.u.uWind, 0);
     gl.uniform1f(this.meshP.u.uGrassWind, 0);
     // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
+    if (profile.riverDetail > 0.001 && this.detailRiverDecals) { this._draw(this.detailRiverDecals, I); calls++; }
+    if (profile.jungleDecal > 0.001 && this.detailJungleDecals) { this._draw(this.detailJungleDecals, I); calls++; }
+    if (profile.baseDecor > 0.001 && this.detailBaseDecals) { this._draw(this.detailBaseDecals, I); calls++; }
     const fg = this.fx.ground, fa = this.fx.glow;
     for (const e of units) {
       const st = this.state.get(e.id), structure = e.type === 'tower' || e.type === 'core';
@@ -3281,6 +3914,13 @@ export class Renderer3D extends GLBase {
     this.stats.jungleLight = profile.jungleLight;
     this.stats.grassWind = profile.grassWind;
     this.stats.baseGlow = profile.baseGlow;
+    this.stats.mapDetail = profile.mapDetail;
+    this.stats.riverDetail = profile.riverDetail;
+    this.stats.grassLayer = profile.grassLayer;
+    this.stats.jungleDecal = profile.jungleDecal;
+    this.stats.baseDecor = profile.baseDecor;
+    this.stats.detailTriangles = this.detailTriangles || 0;
+    this.stats.triangles = this.triangles || 0;
   }
   _drawMapAtmosphereFx(fg, fa, world, T, profile, near) {
     if (profile.jungleFog > 0.001) {

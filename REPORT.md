@@ -965,3 +965,53 @@ DONE
 - `REPORT.md`
 
 DONE
+
+## r147 地图细节第二批（request-id: starfall-polish-r147-map-detail2-20261213）
+
+- **基线**：`polish-r130-map-atmosphere`
+- **目标**：在面数预算 `<= 90000` 不变的前提下，以程序化低面数几何与地形着色器通道补齐第二批地图细节：河道桥面与岸线细节、草墙层次与野区小径贴花、基地建筑装饰细节；低档可关，实机对比截图落盘 `docs/shots/`，定点测试覆盖开关与面数预算。
+- **原版依据**：原版源码与参考包不在本机沙盒内，本轮严格依据简报 `/home/aiwork/briefs/polish-r147-map-detail2-brief.md` 与仓库既有地图拓扑及台账描述（`dist/sim.js` `MAP` 河道/中路交点、22 处草丛多边形、14 处野怪营地、`dist/glkit.js` `campTerrain` 野区小径折线、`dist/render3d.js` `DAIS_R=5.6` / `RIVER` / `EXTENT=72` 与 r130 分档体系）实施，所有几何与着色器均为本地程序化原创，无原版美术资产入库。
+
+### 实现概要
+1. **河道桥面与岸线细节（`dist/render3d.js` `buildRiverBridgeAndShoreDetails` + `dist/glkit.js` `evalBridgeAndShoreDetail`）**
+   - 中路河道交汇处 `(0, 0)` 沿中路轴（`M.rotY(Math.PI/4)`）搭建程序化低面数石桥：两侧低矮阶梯石栏板与青铜压顶（外缘 `|v| = 4.18`，严格避让中路通行带）、四角雕石灯柱与发光晶石灯笼、中跨拱心柱、伸入河面的苔藓分水墩，以及桥面石缘线、横向拱肋缝与中央八芒星石纹镶嵌贴花；西北 `(-49,-49)` 与东南 `(49,49)` 河道尽头补齐石质涵洞护缘。
+   - 河道两岸（含既有 `riverBank` 之外的裸露岸段）沿水际线布设程序化五面体苔藓河石、木石系泊桩、浅水芦苇/香蒲丛（带 `aCol.a >= 2.0` 风摆通道，随 `uGrassWind` 轻摆）及湿岸砾石贴花；`GROUND_FS` `evalBridgeAndShoreDetail` 补充桥面铺石质感/栏缘 AO 与岸线湿石微粒（`uMapDetail.x <= 0.001` 早退）。
+2. **草墙层次与野区小径贴花（`dist/render3d.js` `buildGrassLayerDetails` / `buildJunglePathDecals` + `dist/glkit.js` `evalGrassAndPathDetail`）**
+   - 22 处草丛构建三层植物层次：深翠低矮蕨类/灌木底层（`addUnderstoryFern`）、外缘低矮渐降草裙（`addFringeTuft`）与点缀淡色野花芽点；全部顶点写入 `aCol.a = 2 + clamp(y, 0, 1.2)` 与 r130 草墙风摆联动。
+   - 沿 12 处非中立营地的 `campTerrain(camp).trail` 小径及 4 处河道野区入口，严格避开全部 `MAP.walls`、草丛、兵线及全部 `MAP.camps` 五芒星内部，铺设带暗土接触底衬的不规则五边形踏脚石、伴生碎砾与营地入口三石门槛弧；`GROUND_FS` `evalGrassAndPathDetail` 增强草丛内根部遮蔽、落叶边缘与小径碾压土粒层次（`uMapDetail.yz <= 0.001` 早退）。
+3. **基地建筑装饰细节（`dist/render3d.js` `buildBaseDecorDetails` + `dist/glkit.js` `evalBasePlazaDetail`）**
+   - 蓝方 `(-54,54)/(-47,47)` 与红方 `(54,-54)/(47,-47)` 基地严格中心对称且避让泉水高台（`DAIS_R=5.6`）与水晶底座（`R=3.5`）：泉水外围立 2 座阵营旗帜火盆柱、1 座角落高碑与 2 段贴墙石台基；水晶四周 4 个非兵线正交方位立带金环与垂挂阵营旌旗的仪式方尖碑；三路基地出口侧翼立 4 座石质守门灯柱；基地广场地面铺设水晶同心金/阵营装饰环、8 向刻度、泉水-水晶衔接徽章及三路出口双边石纹门槛。
+   - `GROUND_FS` `evalBasePlazaDetail` 叠加基地广场大理石微调与辐射石纹镶边（`uMapDetail.w <= 0.001` 早退）。
+4. **低档可关、分档开关与 90000 面数预算硬守卫**
+   - `dist/render3d.js` 导出 `MAP_TRIANGLE_BUDGET = 90000`、`MAP_DETAIL_TIERS`（`high=1.0`、`medium=0.70..0.80`、`low=0` 全关），合入 `RENDER_TIERS` 与 `resolveRenderProfile`，支持总开关 `mapDetail` 与四项单通道覆盖（`riverDetail`/`grassLayer`/`jungleDecal`/`baseDecor`），并新增 `Renderer3D.prototype.setMapDetailOptions`；`low` 档或只读 FPS 跌破 30 时全部细节几何、细节贴花、细节阴影投射与 `uMapDetail` 着色器通道均完全跳过。
+   - 保持 `_buildScenery()` 不变（`81732` 烘焙 / `89049` 无资产回退），新增 `_buildMapDetails()` 独立构筑并自动根据剩余预算切换完整/紧凑档：
+     - 正常烘焙态：`baseTriangles = 81732` + `detailTriangles = 5460`（河道 1448 / 草墙层次 1338 / 野区贴花 984 / 基地装饰 1690）= **`87192 <= 90000`**（留余 2808 面）；
+     - 无 BlenderAssets 回退态：自动切 `compact = true`，`89049 + 742` = **`89791 <= 90000`**。
+   - `dist/app.js` 接线缺口（遵循纪律未改 `dist/app.js`）：当前通过现有 `quality` 与只读 `#fps` 状态机联动自动开关，如需设置面板独立地图细节子开关，后续在 `app.js` 透传 `options.mapDetail` 或调用 `renderer.setMapDetailOptions(...)` 即可。
+
+### 截图对比（落盘 `docs/shots/`，1280×720，Mesa OpenGL ES 3.2 实机渲染，ON vs OFF）
+| 场景 | 开（high：地图细节第二批开启） | 关（mapDetail=false：地图细节关闭） | 像素差异统计（ON vs OFF） |
+|---|---|---|---|
+| 河道中路石桥 + 两岸河石/芦苇/香蒲 | `docs/shots/r147-river-on.png` | `docs/shots/r147-river-off.png` | `1280×720`, `mean=4.016`, `changed(>2)=18.38%`, `strong(>12)=9.63%`, `bad(>40)=3.08%`, `max=142` |
+| 野区小径踏脚石贴花 + 草墙三层层次 | `docs/shots/r147-jungle-on.png` | `docs/shots/r147-jungle-off.png` | `1280×720`, `mean=0.824`, `changed(>2)=5.01%`, `strong(>12)=2.24%`, `bad(>40)=0.43%`, `max=105` |
+| 蓝方基地泉水柱廊 + 水晶方尖碑/旌旗/广场镶嵌 | `docs/shots/r147-base-on.png` | `docs/shots/r147-base-off.png` | `1280×720`, `mean=3.409`, `changed(>2)=19.06%`, `strong(>12)=7.48%`, `bad(>40)=2.41%`, `max=126` |
+
+### 本地验证结果
+- `npm run check`：通过（全部 15 个 `dist/*.js` 语法检查退出码 0）。
+- Mesa OpenGL ES 3.2 实机验证（`OpenGL ES 3.2 Mesa 25.2.8-0ubuntu0.24.04.2` / `llvmpipe`）：全部 9 套着色器程序编译链接通过，`glGetError() === 0`，6 张对比图实机渲染落盘并完成肉眼复核（已修正首版泉水台基重叠与营地五芒星内踏脚石细节）。
+- 面数预算核验：`Renderer3D.triangles = 87192 <= 90000`（无资产回退 `89791 <= 90000`），`_buildScenery` 保持 `81732` 不变。
+- 单文件定点测试（Node v18.19.1）：
+  - `node --test tests/render-map-detail2.test.mjs tests/render-map-atmosphere.test.mjs tests/render-shadow-bloom.test.mjs tests/map-terrain.test.mjs tests/render3d.test.mjs tests/env-fx.test.mjs tests/blender-assets.test.mjs tests/render-attach-prewarm.test.mjs tests/render-pose.test.mjs tests/render-xray-decal.test.mjs tests/render-ring-float.test.mjs tests/hud-fps-shopbar.test.mjs tests/camera-align.test.mjs tests/fountain-env.test.mjs`：**126/126 通过**（0 失败，0 跳过；其中新增 `tests/render-map-detail2.test.mjs` 6/6 通过）。
+- 留待 CI 项：全量逻辑测试、`visual` 视觉回归基线核对与 `character-*` 全套按简报留交 CI；未修改 `dist/app.js`，未操作 Git。
+
+### 改动文件清单
+- `dist/glkit.js`
+- `dist/render3d.js`
+- `tests/render-map-detail2.test.mjs`
+- `docs/shots/r147-river-on.png`、`docs/shots/r147-river-off.png`
+- `docs/shots/r147-jungle-on.png`、`docs/shots/r147-jungle-off.png`
+- `docs/shots/r147-base-on.png`、`docs/shots/r147-base-off.png`
+- `HANDOVER.md`
+- `REPORT.md`
+
+DONE
