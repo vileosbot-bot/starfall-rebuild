@@ -96,7 +96,7 @@ test('decal wiring', () => {
   for (const line of ['xray: this._fxBuffer(2048)', 'this._decalXray = d.xray && xb ? xb : null;',
     'gl.depthFunc(gl.GREATER)', 'a * decalVis', 'decalVis = 1; this._decalXray = null;', 'c[3] * DECAL_XRAY_ALPHA'])
     assert.ok(render.includes(line), line);
-  for (const line of ['advanceDecal(d, step, follow)', 'holdDecal(', 'releaseDecal('])
+  for (const line of ['advanceDecal(d, d.warningStart == null ? step : 0, follow)', 'holdDecal(', 'releaseDecal('])
     assert.ok(vfx.includes(line), line);
 });
 

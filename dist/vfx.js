@@ -469,6 +469,11 @@ const controlIcons = {
   slow: { kind: 'streak', color: '#8cdcff', height: .73, rise: -1.25, radius: .8, interval: .26, size: .24 },
 };
 
+const RECALL_CHANNEL = 5;
+const RECALL_LIGHT = '#81d7ff';
+const LEVEL_LIGHT = '#ffc65e';
+const LEVEL_LIGHT_LIFE = .9;
+
 function effectVisible(unit, team) {
   return unit.team === team || unit.team === 'neutral' ||
     (unit.visibleTo?.[team] !== false && !(unit.invisibleTimer > 0));
@@ -478,6 +483,7 @@ export class VfxController {
   constructor() {
     this.world = null;
     this.seenFx = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles = []; // Legacy cast descriptors exposed by the 3D renderer.
     this.decals = [];
@@ -551,6 +557,7 @@ export class VfxController {
   reset(world) {
     this.world = world;
     this.seenFx = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles.length = 0;
     this.decals.length = 0;
@@ -599,7 +606,14 @@ export class VfxController {
     return quality === 'low' ? 200 : quality === 'medium' ? 320 : 440;
   }
 
+  _setParticleQuality(quality) {
+    this.particleCap = this._cap(quality);
+    const excess = this.particles.length - this.particleCap;
+    if (excess > 0) this.particles.splice(0, excess);
+  }
+
   emitEnvFx(events, quality = 'high') {
+    this._setParticleQuality(quality);
     for (const ev of events) {
       this._envSeq = (this._envSeq || 0) + 1;
       const r = makeRng(((ev.id * 131 + this._envSeq * 17) >>> 0) || 1337);
@@ -673,7 +687,8 @@ export class VfxController {
   }
 
   _addParticle(p, quality) {
-    const cap = this._cap(quality);
+    // Delayed callbacks may have captured a different tier at cast time.
+    const cap = this.particleCap ?? this._cap(quality);
     if (this.particles.length >= cap) {
       this.particles.splice(0, this.particles.length - cap + 1);
     }
@@ -766,6 +781,7 @@ export class VfxController {
     const seconds = Number(dt);
     const step = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     this.time += step;
+    this._setParticleQuality(quality);
     this._updateStatuses(world, step);
     const lowQ = quality === 'low';
     const scaleN = n => Math.max(1, Math.round(lowQ ? n * .55 : n));
@@ -797,8 +813,12 @@ export class VfxController {
 
     // 3. Advance render-side motions and consume stepwise dash results
     for (const [uid, m] of this.motions.entries()) {
+      const unit = world.entities?.find(e => e.id === uid);
+      if (m.kind !== 'dash' && !unit?.alive) {
+        this.motions.delete(uid);
+        continue;
+      }
       if (m.kind === 'dash') {
-        const unit = world.entities?.find(e => e.id === uid);
         const cast = m.castFx;
         // Simulation appends only first contacts, in order. Read each entry once.
         if (cast.hitPts) {
@@ -877,13 +897,7 @@ export class VfxController {
           }, quality);
         }
       }
-      if (m.kind !== 'dash' && m.age >= m.dur) {
-        if (!m.finished) {
-          m.finished = true;
-          m.onArrive?.();
-        }
-        this.motions.delete(uid);
-      }
+      if (m.kind !== 'dash' && m.age >= m.dur) this.motions.delete(uid);
     }
 
     // 4. Maintain Fan Kuai s2 3-orbiting-shield aura & detect shield break
@@ -1090,18 +1104,25 @@ export class VfxController {
     }
 
     // 6. Advance decals, shapes, ribbons, particles
+    this._updateRecallColumns(playerTeam);
+    this._emitLevelAuras(world, quality, playerTeam);
     this._updateShieldAuras(world, playerTeam);
     this.decals = this.decals.filter(d => {
+      if (d.warningOwner != null && !world.entities?.find(e => e.id === d.warningOwner)?.alive) return false;
+      if (d.warningStart != null) {
+        d.age = Math.max(0, world.time - d.warningStart);
+        if (d.age + 1e-8 >= d.life) return false;
+      }
       let follow = null;
       if (d.followId != null) {
         const u = world.entities?.find(e => e.id === d.followId);
-        if (u?.alive && (!d.pulseRadius || effectVisible(u, playerTeam))) {
+        if (u?.alive && (!(d.pulseRadius || d.visibleFollow) || effectVisible(u, playerTeam))) {
           const vp = this.visualPos(u);
           follow = { x: vp.x, y: vp.y };
         }
       }
-      if (d.pulseRadius && d.followId != null && !follow) return false;
-      const s = advanceDecal(d, step, follow);
+      if ((d.pulseRadius || d.visibleFollow) && d.followId != null && !follow) return false;
+      const s = advanceDecal(d, d.warningStart == null ? step : 0, follow);
       if (d.pulseRadius) {
         if (d.mode === 'hold') {
           s.age += step;
@@ -1120,15 +1141,22 @@ export class VfxController {
 
     const shapeHooks = [];
     this.shapes = this.shapes.filter(s => {
+      const u = s.followId == null ? null : world.entities?.find(e => e.id === s.followId);
+      if (s.visibleFollow && (!u?.alive || !effectVisible(u, playerTeam))) return false;
+      if (s.recall) {
+        if (this.statusFx.get(u.id)?.get('recall') !== s.recall) return false;
+        const progress = 1 - clamp(s.recall.value / RECALL_CHANNEL, 0, 1);
+        s.height = lerp(4.8, 8, progress);
+        s.radius0 = s.radius1 = lerp(.64, .26, progress);
+      }
       if (s.delay > 0) { s.delay -= step; return true; }
-      s.age += step;
+      if (!s.recall) s.age += step;
       if (s.followId != null) {
-        const u = world.entities?.find(e => e.id === s.followId);
         if (u) {
           const vp = this.visualPos(u);
           s.x = vp.x + (s.offX || 0);
           s.z = vp.y + (s.offZ || 0);
-          s.y = (s.baseY ?? 0) + vp.lift;
+          s.y = (s.baseY ?? 0) + vp.lift + (s.rise || 0) * s.age;
         }
       } else {
         s.x += (s.vx || 0) * step;
@@ -1274,8 +1302,55 @@ export class VfxController {
       return true;
     });
     this._emitControlIcons(world, quality, playerTeam);
-    const excess = this.particles.length - this._cap(quality);
-    if (excess > 0) this.particles.splice(0, excess);
+  }
+
+  _updateRecallColumns(playerTeam) {
+    for (const [id, statuses] of this.statusFx) {
+      const recall = statuses.get('recall');
+      if (!recall || !effectVisible(recall.unit, playerTeam) || this.shapes.some(s => s.recall === recall)) continue;
+      this._addShape({
+        kind: 'pillar', followId: id, visibleFollow: true, recall,
+        life: Infinity, color: RECALL_LIGHT, color2: '#367fca',
+      });
+    }
+  }
+
+  _emitLevelAuras(world, quality, playerTeam) {
+    const leveled = new Map();
+    let maxSeen = this.seenLevelEvent;
+    for (const ev of world.events || []) {
+      if (!(ev.id > this.seenLevelEvent)) continue;
+      maxSeen = Math.max(maxSeen, ev.id);
+      if (ev.type === 'level' && (world.time ?? 0) - (ev.time ?? 0) < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
+    }
+    this.seenLevelEvent = maxSeen;
+    for (const [id, ev] of leveled) {
+      const unit = world.entities?.find(e => e.id === id);
+      if (!unit?.alive || !effectVisible(unit, playerTeam)) continue;
+      const { x, y } = this.visualPos(unit);
+      const follow = { followId: id, visibleFollow: true };
+      const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
+      this._addDecal({ kind: 'ring', x, y, radius0: .55, radius: 2.2, life: LEVEL_LIGHT_LIFE, age, color: LEVEL_LIGHT, ...follow });
+      for (let i = 0; i < 2; i++) {
+        this._addShape({
+          kind: 'hoop', x, z: y, y: .45 + i * .55, baseY: .45 + i * .55, rise: 2.4,
+          scale0: 1.4, scale1: .75, life: LEVEL_LIGHT_LIFE, age,
+          color: i === 0 ? LEVEL_LIGHT : '#fff2b0', ...follow,
+        });
+      }
+      this._spawnLightColumn(x, y, LEVEL_LIGHT, '#fff2b0', 6.5, quality, follow, age);
+    }
+  }
+
+  _spawnLightColumn(x, y, color, hot, height, quality, follow = {}, age = 0) {
+    if (age < .55) this._addShape({
+      kind: 'pillar', x, y: 0, z: y, radius0: .58, radius1: .16, height, life: .55, age,
+      color: hot, color2: color, ...follow,
+    });
+    if (follow.followId == null) {
+      this._addDecal({ kind: 'ripple', x, y, radius0: .35, radius: 1.85, life: .48, color });
+      this._addParticle({ kind: 'flash', x, y: .7, z: y, life: .2, size0: .7, size1: 1.7, color: hot, color2: color }, quality);
+    }
   }
 
   _onEffect(fx, world, quality, playerTeam, scaleN) {
@@ -1285,12 +1360,26 @@ export class VfxController {
       return;
     }
     if (fx.kind === 'heal') {
+      // The legacy completion marker is emitted for both player and bot recalls.
+      if (fx.color === '#b6e8ff' && fx.radius === 2.2 && fx.maxLife === .6) {
+        this._spawnLightColumn(fx.x, fx.y, RECALL_LIGHT, '#e2fbff', 8, quality);
+      }
       this._spawnHealPulse(fx, world, playerTeam, quality, scaleN);
       return;
     }
     if (fx.kind === 'death') {
       this._spawnDeathDissolve(fx, world, playerTeam, quality, scaleN);
       return;
+    }
+
+    // Legacy flash uses an untagged beam. Skill projectiles and dashes have tags.
+    if (fx.kind === 'beam' && Number.isFinite(fx.toX) && Number.isFinite(fx.toY)) {
+      if (!fx.vfx && fx.radius === .7 && fx.maxLife === .3) {
+        this._spawnLightColumn(fx.x, fx.y, '#d18a40', '#ffda82', 3, quality);
+        this._spawnLightColumn(fx.toX, fx.toY, '#d18a40', '#fff6c8', 5, quality);
+      } else if (fx.vfx === 'assassin_ult_blink') {
+        this._spawnLightColumn(fx.toX, fx.toY, '#8d79cf', '#ccecff', 4.2, quality);
+      }
     }
 
     // Hero-specific cast dispatch (NEVER falls back to western magic circle!)
@@ -1304,7 +1393,7 @@ export class VfxController {
       if (fx.heroId === 'tank') {
         if (fx.slot === 0) this._spawnTankS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnTankS2(fx, quality, scaleN);
-        else if (fx.slot === 2) this._spawnTankUlt(fx, quality, playerTeam, scaleN);
+        else if (fx.slot === 2) this._spawnTankUlt(fx, world, quality, playerTeam, scaleN);
       } else if (fx.heroId === 'fighter') {
         if (fx.slot === 0) this._spawnFighterS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnFighterS2(fx, quality, scaleN);
@@ -1316,7 +1405,7 @@ export class VfxController {
       } else if (fx.heroId === 'assassin') {
         if (fx.slot === 0) this._spawnAssassinS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnAssassinS2Cast(fx, quality, scaleN);
-        else if (fx.slot === 2) this._spawnAssassinUltCast(fx, quality, scaleN);
+        else if (fx.slot === 2) this._spawnAssassinUltCast(fx, world, quality, playerTeam);
       } else if (fx.heroId === 'marksman') {
         if (fx.slot === 0) this._spawnMarksmanS1Cast(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnMarksmanS2Cast(fx, quality, scaleN);
@@ -1331,6 +1420,13 @@ export class VfxController {
       const charge = m?.kind === 'dash' && m.heroId === 'tank' ? m : null;
       if (charge) this.motions.delete(fx.unitId);
       this._spawnTankS1Impact(fx.x, fx.y, fx.facing ?? charge?.yaw ?? 0, fx.radius || 2.6, charge?.castFx.id ?? fx.id, quality, scaleN);
+    } else if (fx.kind === 'ring' && fx.zone === 'tank') {
+      this.motions.delete(fx.unitId);
+      const yaw = Math.atan2(fx.y - (fx.startY ?? fx.y), fx.x - (fx.startX ?? fx.x));
+      this._spawnTankUltLand(fx.x, fx.y, yaw, fx.radius, fx.maxLife, fx.id, quality, scaleN);
+    } else if (fx.vfx === 'assassin_ult_strike') {
+      this.motions.delete(fx.unitId);
+      this._spawnAssassinUltStrike(fx.startX ?? fx.x, fx.startY ?? fx.y, fx.x, fx.y, fx.facing ?? 0, fx.id, quality, scaleN);
     } else if (fx.vfx === 'tank_shield_break') {
       const st = this.shieldState.get(fx.unitId);
       if (st) st.shatteredAt = this.time;
@@ -1356,14 +1452,28 @@ export class VfxController {
     } else if (fx.vfx === 'marksman_ult_wave') {
       this._spawnMarksmanUltWave(fx, quality, scaleN);
     } else if (fx.kind === 'ring' && fx.telegraph && fx.delay > 0) {
-      // Generic delayed zone telegraph (e.g. Wang Zhaojun ult 0.5s pre-storm, or future delayed zones)
-      this._spawnTelegraph(fx.x, fx.y, fx.radius || 4.5, fx.delay, fx.team !== playerTeam);
+      if (fx.zone === 'mage' || fx.zone === 'arrows' || fx.zone === 'spin') {
+        this._spawnUltTelegraph(fx, world, playerTeam, fx.delay, fx.followId);
+      } else {
+        this._spawnTelegraph(fx.x, fx.y, fx.radius || 4.5, fx.delay, fx.team !== playerTeam);
+      }
     }
   }
 
   // ---- Common Base: Telegraph & 3-Tier Hit VFX ------------------------------
 
-  _spawnTelegraph(x, y, radius, dur, hostile) {
+  _spawnUltTelegraph(fx, world, playerTeam, duration, followId) {
+    const elapsed = Math.max(0, (fx.maxLife ?? 0) - (fx.life ?? 0));
+    if (elapsed >= duration) return;
+    const x = fx.targetX ?? fx.toX ?? fx.x, y = fx.targetY ?? fx.toY ?? fx.y;
+    this._spawnTelegraph(x, y, fx.radius || 4.5, duration, fx.team !== playerTeam, {
+      age: elapsed, warningStart: Number.isFinite(world.time) ? world.time - elapsed : undefined,
+      warningOwner: followId != null || fx.heroId === 'tank' ? fx.unitId : undefined,
+      followId, visibleFollow: followId != null,
+    });
+  }
+
+  _spawnTelegraph(x, y, radius, dur, hostile, properties = {}) {
     this.stats.telegraphsSpawned++;
     this._addDecal({
       kind: 'telegraph',
@@ -1372,6 +1482,7 @@ export class VfxController {
       life: dur,
       hostile,
       color: hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.common.teleAlly,
+      ...properties,
     });
   }
 
@@ -2033,19 +2144,17 @@ export class VfxController {
     }
   }
 
-  _spawnTankUlt(fx, quality, playerTeam, scaleN) {
+  _spawnTankUlt(fx, world, quality, playerTeam, scaleN) {
     this.stats.tankUltLeaps++;
     const P = VFX_PALETTES.tank;
     const r = makeRng((fx.id * 223 + 19) >>> 0);
     const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
     const ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
-    const radius = fx.radius || 4.5;
     const leapTime = fx.leapTime || .65;
-    const zoneDur = fx.zoneDur || 3;
     const yaw = Math.hypot(ex - sx, ey - sy) > .01 ? Math.atan2(ey - sy, ex - sx) : (fx.facing || 0);
 
     // 1. Landing telegraph warning circle appears immediately (before landing!)
-    this._spawnTelegraph(ex, ey, radius, leapTime, fx.team !== playerTeam);
+    this._spawnUltTelegraph(fx, world, playerTeam, leapTime);
 
     // 2. Takeoff burst at (sx, sy): flash + ring(2.5) + cracks(1.1s) + dust(11) + debris(6) + 2 rocks
     this._addParticle({ kind: 'flash', x: sx, y: .6, z: sy, life: .16, size0: 1.1, size1: 2.1, color: '#ffffff', color2: P.hot }, quality);
@@ -2064,14 +2173,11 @@ export class VfxController {
     this._addRibbon({ kind: 'energy', x0: sx, y0: .9, z0: sy, x1: sx, y1: .9, z1: sy, followId: fx.unitId, width: 1.3, life: leapTime + .12, color: P.hot, color2: P.deep });
     this._addRibbon({ kind: 'dust', x0: sx, y0: .4, z0: sy, x1: sx, y1: .4, z1: sy, followId: fx.unitId, width: .5, life: leapTime * .65, color: P.dust, color2: P.dustDark });
 
-    const spawnLand = () => this._spawnTankUltLand(ex, ey, yaw, radius, zoneDur, fx.id, quality, scaleN);
     if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'leap', heroId: 'tank', startX: sx, startY: sy, toX: ex, toY: ey,
-        yaw, peakY: 4.2, age: 0, dur: leapTime, rng: r, emitAcc: 0, onArrive: spawnLand,
+        yaw, peakY: 4.2, age: 0, dur: leapTime, rng: r, emitAcc: 0,
       });
-    } else {
-      this._after(leapTime, spawnLand);
     }
   }
 
@@ -2571,7 +2677,7 @@ export class VfxController {
     }
   }
 
-  _spawnAssassinUltCast(fx, quality, scaleN) {
+  _spawnAssassinUltCast(fx, world, quality, playerTeam) {
     this.stats.assassinUltCasts++;
     const P = VFX_PALETTES.assassin;
     const r = makeRng((fx.id * 677 + 29) >>> 0);
@@ -2617,15 +2723,13 @@ export class VfxController {
       }, quality);
     }
 
-    // 4. 0.35s vanish/afterimage transition -> triggers reveal backstab execution burst
-    const onStrike = () => this._spawnAssassinUltStrike(sx, sy, tx, ty, yaw, fx.id, quality, scaleN);
+    // The warning follows the marked unit. The strike event supplies its final position.
+    this._spawnUltTelegraph({ ...fx, radius: 1.35 }, world, playerTeam, vanish, fx.targetId);
     if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'vanish', heroId: 'assassin', startX: sx, startY: sy, toX: ex, toY: ey,
-        yaw, age: 0, dur: vanish, rng: r, onArrive: onStrike,
+        yaw, age: 0, dur: vanish, rng: r,
       });
-    } else {
-      this._after(vanish, onStrike);
     }
   }
 
@@ -3003,11 +3107,11 @@ export class VfxController {
       this.stats.marksmanUltVolleyArrows++;
       this.stats.lastArrowLandings.push({ x: tx, y: tz, wave: fx.wave ?? 0 });
       if (this.stats.lastArrowLandings.length > 120) this.stats.lastArrowLandings.shift();
-      this._spawnRainArrow(tx, tz, sxDir, szDir, stagger, i % 2 === 0, r, quality);
+      this._spawnRainArrow(tx, tz, sxDir, szDir, stagger, i % 2 === 0, r, quality, i % 4 === 0);
     }
   }
 
-  _spawnRainArrow(tx, tz, sxDir, szDir, delay, useGrass, r, quality) {
+  _spawnRainArrow(tx, tz, sxDir, szDir, delay, useGrass, r, quality, impact = false) {
     const P = VFX_PALETTES.marksman;
     const startY = 10.0;
     const slantDist = 3.2;
@@ -3024,6 +3128,10 @@ export class VfxController {
     });
 
     this._after(delay + fallTime, () => {
+      if (impact) {
+        this._addDecal({ kind: 'ring', x: tx, y: tz, radius0: .2, radius: .95, life: .25, color: P.glow });
+        this._addParticle({ kind: 'flash', x: tx, y: .32, z: tz, life: .14, size0: .52, size1: 1.18, color: P.hot, color2: P.glow }, quality);
+      }
       // Touchdown dust + alternating grass or white-cyan chips
       this._addParticle({
         kind: 'dust', x: tx, y: .16, z: tz,
