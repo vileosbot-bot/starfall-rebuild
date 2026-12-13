@@ -910,3 +910,33 @@ DONE
 - `tests/hud.test.mjs` 单文件 15/15 通过，含上述 2 个定点用例。五个单文件共 56/56。未运行全量、visual 或 character 套件。未提交、未推送。
 
 DONE
+
+## r164 小地图细节第二批（starfall-polish-r164-minimap-detail2-20261213）
+
+- 接手时对照本地 `polish-r133-minimap-detail` 工作树，`dist/`、`tests/` 及两份交接文档相同。沿用已落盘的 r114/r133 实现和测试。已找到本地 `tracks/codex-astra/capture/orig-ref/index.html`，用于只读核对。
+
+### 第一步 · 原版与调用链
+
+- 续跑时以本地 r133 工作树逐文件对照，`dist/` 和 `tests/` 尚无 r164 差异。已重读 r114 的 14/s 插值、45 单位突跳、按住与回跟实现。右键在 `dist/app.js` 调用 `dist/controls.js`，按 CSS 宽高分别归一化，再调用 `miniToMap`。
+- 只读核对本地 `tracks/codex-astra/capture/orig-ref/index.html`（UTF-8 字节偏移，从 0 开始）。小地图 `A` 的草丛填充在 1734200 附近，叠在河道和道路上。合成段 `mt`（1741037）读取本队视野、绘制当帧存活建筑，并在镜头框上画英雄和信号。模拟器草丛与团队视野段在 1900380 附近。`ct`（1739350）与 `rt`（1740224）使用地面位置绘制信号。原版坐标段 `st`（1741729）按带 3 单位边距的比例换算，再钳制到地图边界，供窥视和右键使用。
+- 原版 `G`（1737536）的塔为方形、水晶为带深边白心的菱形。原版只画活体。本地沿用 r133 塔三态，并为水晶增加对应的保护、可攻击和摧毁态。建筑直接读取 `World` 当前 `alive` 与 `protected`。单位绑定信号的 `targetId` 是本地扩展，沿用同一队伍视野，坐标信号保留原语义。
+
+### 第二步 · 实现
+
+- `miniToMap` 保留含边距的投影比例，点击结果分别限制到 ±`MAP.bound`。窥视控制器和右键派发继续走现有入口。模拟器在接到移动命令后仍沿用自己的 ±56.6 导航限制。
+- 草丛多边形绘在河道和道路上方。镜头框移到单位和信号下方。英雄、小兵和绑定了 `targetId` 的信号读取同一套队伍视野与隐身数据，窥视位置不参与可见性计算。没有目标 ID 的地面信号仍可标记草丛位置。
+- 水晶每次绘制读取当前保护和存活状态，依次画空心菱形加横杠、实心菱形加白心、淡菱形加叉号。塔维持 r133 的方形三态。
+
+### 第三步 · 定点覆盖
+
+- `tests/minimap-system.test.mjs` 加入真实 `World` 同局水晶三态、镜头窥视草丛前后的队伍视野、隐身和失效目标、地面信号兼容及 Canvas 叠放检查。
+- `tests/minimap-peek.test.mjs` 运行实际右键处理片段、控制转换和 `World.command`，检查非方形 CSS 矩形边角的命令与波纹。坐标往返断言同步检查画布边距与落点钳制。
+
+### 第四步 · 验证与接线
+
+- 语法检查通过。四个小地图及控制单文件均通过。草丛用例初跑时夹具包含营地的绘制调用，已只传入待断言的真实视野快照，复跑 13/13。
+- 对照 r133 工作树复核 `dist/` 和 `tests/`。仅 `dist/minimap.js` 与四个相关测试文件有差异。r114 与 r133 的窥视控制器均与本轮逐字节一致。
+- 页面继续经现有 HUD 约 10 Hz 调度绘制。原版在窥视或信号活动时约 30 Hz（`mG.update`，1742820 附近）；现有页面仍只有 `world.ping` 和 `world.alerts` 的转发入口，实际信号生产及独立刷新调度涉及本轮文件白名单外的输入或事件接线。水晶与塔状态在下一次现有重绘时更新。
+- Node v24.22.1 分别以 `node --test --test-isolation=none` 运行 `tests/minimap-system.test.mjs` 13/13、`tests/minimap-peek.test.mjs` 10/10、`tests/minimap-markers.test.mjs` 15/15、`tests/controls-align.test.mjs` 7/7、`tests/hud.test.mjs` 15/15。共 60/60，无失败或跳过。仅执行 `npm run check` 与相关单文件测试，未运行全量、visual 或 character 套件。全工作树文件对照确认仅白名单有差异。未操作 Git。
+
+DONE
