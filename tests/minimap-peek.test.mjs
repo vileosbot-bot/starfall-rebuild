@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { MAP, World } from '../dist/sim.js';
 import { Renderer } from '../dist/render.js';
 import { miniToMap, createMinimapPeek } from '../dist/minimap.js';
 import { minimapMoveCommand, pointerPan } from '../dist/controls.js';
@@ -175,6 +176,23 @@ test('right click moves quietly without capturing the map or stealing a peek', (
   let prevented = false;
   map.fire('contextmenu', 2, {preventDefault(){prevented=true;}});
   assert.ok(prevented);
+});
+
+test('right-clicking the padded edge clamps both the move command and ripple', () => {
+  const { state, map, renderer } = setup();
+  map.fire('pointerup');
+  const world = new World({ noBots: true });
+  const orders = [], ripples = [];
+  state.world = world;
+  state.command = order => { orders.push(order); return world.command(order); };
+  state.showMoveRipple = order => ripples.push(order);
+  map.getBoundingClientRect = () => ({ left: 10, top: 20, width: 200, height: 100 });
+  map.fire('pointerdown', 2, { button: 2, pointerType: 'mouse', clientX: 208, clientY: 21 });
+  assert.deepEqual(orders, [{ type: 'move', x: MAP.bound, y: -MAP.bound }]);
+  assert.deepEqual(ripples, orders);
+  assert.deepEqual(world.player.moveTarget, { x: 56.6, y: -56.6 });
+  assert.equal(state.peek.pointerId, null);
+  assert.equal(renderer.manualTime, 0);
 });
 
 test('mouse pan uses viewport-local CSS pixels and yields to reach and touch', () => {
