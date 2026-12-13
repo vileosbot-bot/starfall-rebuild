@@ -236,8 +236,9 @@
 .hc-xp{height:2.5px;background:rgba(4,7,13,.58);border-radius:2px;overflow:hidden}.hc-xp i{display:block;height:100%;background:#e7bd55}
 .hc-side{flex:none;display:flex;flex-direction:column;gap:3px;align-items:flex-end}
 .hc-side .inventory{display:grid;grid-template-columns:repeat(3,auto);gap:2px}
-.hc-side .inventory button{width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
+.hc-side .inventory button{display:grid;place-items:center;line-height:0;width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
 .hc-side .inventory button.filled{border-color:#c9a65a99;background:linear-gradient(150deg,rgba(52,61,88,.72),rgba(16,27,48,.76));box-shadow:inset 0 1px #ffe9a838,0 1px 3px rgba(0,0,0,.45)}
+.hc-side .inventory button svg{display:block;width:100%;height:100%}
 .hc-gold{display:flex;align-items:center;gap:4px;padding:1px 8px;border-radius:10px;border:1px solid rgba(226,182,78,.56);background:rgba(26,20,5,.6);color:#ffdb7a;font-weight:800;font-size:11.5px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .buffs{position:absolute;left:50%;bottom:calc(max(6px,env(safe-area-inset-bottom)) + 66px);transform:translateX(-50%);z-index:5;display:flex;gap:4px;pointer-events:none}
 .buff{position:relative;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(10,16,32,.72);border:1px solid rgba(140,220,160,.65);color:#d8f5df;pointer-events:auto;cursor:default}
