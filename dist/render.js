@@ -2,6 +2,7 @@ import { RADAR_AXES, heroRadarValues } from "./portraits.js";
 import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
 import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
+import { drawMinimap as drawSharedMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
 // Original, dependency-free 2.5D renderer. Ground coordinates match the simulation.
@@ -76,6 +77,28 @@ function bushObscuresPlayer(bush, player) {
   // Foreground blades can also cross the player's feet just outside the bush.
   return inside || (dy < 0 && Math.abs(dx) < bush.size * .9 + .2
     && dy * DEPTH - (player.lift || 0) * HEIGHT > -bush.size * .375 - .95);
+}
+function bushBlades(bush) {
+  const { x, y, size, pts, seed } = bush;
+  const xs = pts?.map(p => p.x) || [x - size, x + size];
+  const ys = pts?.map(p => p.y) || [y - size * .85, y + size * .85];
+  const left = Math.min(...xs), top = Math.min(...ys);
+  const width = Math.max(...xs) - left, depth = Math.max(...ys) - top;
+  const r = random(seed), blades = [];
+  for (let gy = top; gy < top + depth; gy += .44) {
+    for (let gx = left; gx < left + width; gx += .44) {
+      const px = gx + r() * .44, py = gy + r() * .44;
+      if (!(pts ? insidePolygon(px, py, pts) : ((px - x) / size) ** 2 + ((py - y) / (size * .85)) ** 2 < 1)) continue;
+      const edge = pts ? Math.min(...pts.map((p, i) => segmentDistance(px, py, p, pts[(i + 1) % pts.length])))
+        : size * (1 - Math.hypot((px - x) / size, (py - y) / (size * .85)));
+      blades.push({
+        x: px - x, y: py - y, height: .35 + r() * .48 + clamp(edge, 0, 1) * .32,
+        lean: (r() - .5) * .48, phase: r() * TAU,
+        color: edge < .25 ? '#3f6b34' : ['#4f7c3e', '#668c43', '#789c50', '#9ab466'][Math.floor(r() * 4)],
+      });
+    }
+  }
+  return blades.sort((a, b) => a.y - b.y);
 }
 function lanePaths() {
   const paths = MAP.lanes || {};
@@ -220,29 +243,67 @@ export class Renderer {
       const pts = trail.map(p => [p.x,p.y]);
       line(c,pts,'#9b935955',2.8); line(c,pts,'#b69b6b88',1.6);
     }
-    // Soft organic river banks, then clear cyan water and a light caustic texture.
-    const river = (MAP.river?.path || MAP.river || [[-57,-57],[0,0],[57,57]]);
-    const riverPoints = (Array.isArray(river) ? river : [[-57,-57],[0,0],[57,57]]).map(p => { const q = point(p); return [q.x,q.y]; });
-    line(c, riverPoints, '#7f9872', Number(MAP.riverWidth || 10.6) + 4);
-    line(c, riverPoints, '#b3b687', Number(MAP.riverWidth || 10.6) + 2);
-    line(c, riverPoints, '#6fb7b8', Number(MAP.riverWidth || 10.6) + .8);
-    line(c, riverPoints, '#3b9ba6', Number(MAP.riverWidth || 10.6));
-    const width = Number(MAP.riverWidth || 10.6);
-    const water = c.createLinearGradient(-width*.35355,width*.35355,width*.35355,-width*.35355);
-    for (const [stop, tint] of [[0,'#8dcec0'],[.13,'#429fa5'],[.38,'#277f93'],[.55,'#216f87'],[.82,'#39969e'],[1,'#85c9ba']]) water.addColorStop(stop,tint);
-    line(c, riverPoints, water, width);
+    const riverPath = MAP.river?.path || MAP.river;
+    const river = (Array.isArray(riverPath) && riverPath.length > 1
+      ? riverPath : [[-57, -57], [0, 0], [57, 57]]).map(point);
+    const riverWidth = Number(MAP.riverWidth || 10.6), halfRiver = riverWidth / 2;
+    const riverPoints = river.map(p => [p.x, p.y]);
+    for (const [extraWidth, color] of [
+      [3.6, '#748c69'], [1.9, '#a5a27a'], [0, '#80c3b3'],
+      [-1.1, '#58b1b1'], [-2.7, '#3c9da9'], [-5.1, '#308b9f'], [-7.9, '#2a8096'],
+    ]) line(c, riverPoints, color, Math.max(.1, riverWidth + extraWidth));
+    // Cache water details along the map's centerline. Roads are baked over the
+    // static details, and animated marks are omitted at road crossings.
+    const foamRnd = random(4451), lilyRnd = random(9959);
+    this.riverMarks = [];
+    const riverSegments = river.slice(1).map((b, i) => {
+      const a = river[i], length = Math.hypot(b.x - a.x, b.y - a.y);
+      return { a, b, length, ux: (b.x - a.x) / length, uy: (b.y - a.y) / length };
+    });
+    const sampleRiver = ({ a, ux, uy }, along, across) => ({
+      x: a.x + ux * along - uy * across,
+      y: a.y + uy * along + ux * across,
+    });
+    let totalLength = 0;
+    for (const segment of riverSegments) totalLength += segment.length;
     for (let i = 0; i < 650; i++) {
-      const v = rnd() * 118 - 59, off = rnd() * 5.5 - 2.75, fl = .45 + rnd() * .9;
-      line(c, [[v + off, v - off], [v + off + fl, v - off + fl]], rnd() > .4 ? '#70c7c7' : '#44aab2', .025 + rnd() * .04);
+      let along = rnd() * totalLength, j = 0;
+      while (j < riverSegments.length - 1 && along >= riverSegments[j].length) along -= riverSegments[j++].length;
+      const segment = riverSegments[j];
+      const across = (rnd() < .5 ? -1 : 1) * (halfRiver - .45 - rnd() * 2.55);
+      const length = .35 + rnd() * 1.05, stroke = .025 + rnd() * .04;
+      const a = sampleRiver(segment, along, across);
+      const b = sampleRiver(segment, Math.min(segment.length, along + length), across);
+      line(c, [[a.x, a.y], [b.x, b.y]], i % 3 ? '#b9ece343' : '#d2f4db7a', stroke);
     }
-    // Foam dashes hug both banks (shore band), broken up so the edge never reads as a straight line.
-    const foamRnd = random(4451);
-    for (let i = 0; i < 420; i++) {
-      const v = foamRnd() * 104 - 52, side = i % 2 ? 1 : -1, off = side * (4.55 + foamRnd() * .75), fl = .35 + foamRnd() * .8;
-      const x = v + off * .7071, y = v - off * .7071;
-      ellipse(c,x+side*.45,y-side*.45,.12+fl*.16,.10,i%3?'#56785166':'#d6cb9899');
-      line(c, [[x, y], [x + fl * .7071, y + fl * .7071]], foamRnd() > .35 ? '#eefbf2' : '#cfeee4', .05 + foamRnd() * .07);
+    for (const segment of riverSegments) {
+      const { length, ux, uy } = segment;
+      const angle = Math.atan2(uy, ux);
+      for (const side of [-1, 1]) {
+        for (let along = 1.2; along < length - 1; along += 1 + foamRnd() * 1.3) {
+          const foam = sampleRiver(segment, along, side * (halfRiver - .3 - foamRnd() * .35));
+          const size = .22 + foamRnd() * .56;
+          c.beginPath(); c.ellipse(foam.x, foam.y, size, .09, angle, 0, Math.PI);
+          c.strokeStyle = '#eefbf277'; c.lineWidth = .055; c.stroke();
+          if (distanceToLane(foam.x, foam.y) > 4.2 && foamRnd() > .58) {
+            this.riverMarks.push({ ...foam, ux, uy, angle, size, side, phase: foamRnd() * TAU });
+          }
+        }
+        for (let along = 3 + lilyRnd() * 5; along < length - 2; along += 3 + lilyRnd() * 6) {
+          const pad = sampleRiver(segment, along, side * halfRiver * (.58 + lilyRnd() * .17));
+          if (distanceToLane(pad.x, pad.y) <= 4.2) continue;
+          const radius = .18 + lilyRnd() * .22, turn = lilyRnd() * TAU;
+          c.beginPath(); c.moveTo(pad.x, pad.y); c.arc(pad.x, pad.y, radius, turn + .35, turn + TAU - .35); c.closePath();
+          c.fillStyle = '#548759'; c.strokeStyle = '#315e55'; c.lineWidth = .045; c.fill(); c.stroke();
+          this.riverMarks.push({ ...pad, angle, size: radius, phase: lilyRnd() * TAU });
+        }
+      }
     }
+    const distanceToRiver = (x, y) => {
+      let distance = Infinity;
+      for (const { a, b } of riverSegments) distance = Math.min(distance, segmentDistance(x, y, a, b));
+      return distance;
+    };
     // The roads follow the exact three lane paths from the simulation.
     const wear = random(8203);
     for (const path of paths) {
@@ -259,7 +320,7 @@ export class Renderer {
             const chip = .05 + wear()*.22;
             line(c,[[xx-.65,yy-.66],[xx-.65,yy+.68-chip],[xx-.65+chip,yy+.68]],'#eee4c699',.07);
             line(c,[[xx+.64,yy-.65],[xx+.69,yy+.68]],'#766f5b88',j%2?.06:.12);
-            if(Math.abs(x-y)*.7071<5.3) ellipse(c,xx,yy,.72,.71,'#286a7926');
+            if(distanceToRiver(x,y)<halfRiver) ellipse(c,xx,yy,.72,.71,'#286a7926');
             if(row){
               const verge = row*(3.28+wear()*.42);
               ellipse(c,xx,verge,.2+wear()*.46,.12+wear()*.16,'#71844999');
@@ -326,7 +387,9 @@ export class Renderer {
       if(Array.isArray(bush)&&bush.length&&typeof bush[0]==='object'){
         pts=bush.map(point);p={x:pts.reduce((n,v)=>n+v.x,0)/pts.length,y:pts.reduce((n,v)=>n+v.y,0)/pts.length};size=Math.max(...pts.map(v=>Math.hypot(v.x-p.x,v.y-p.y)))*.7;polygon(c,pts.map(v=>[v.x,v.y]),'#698a47','#3d5c33',.3);polygon(c,pts.map(v=>[p.x+(v.x-p.x)*.82,p.y+(v.y-p.y)*.82]),'#7a9a4f');
       }else{p=point(bush.center||bush);size=bush.radius||bush.r||2;ellipse(c,p.x,p.y,size,size*.85,'#698a47','#3d5c33',.3);ellipse(c,p.x,p.y,size*.82,size*.7,'#7a9a4f');}
-      this.decorations.push({kind:'bush',x:p.x,y:p.y,size,pts,seed:4000+i});
+      const patch = {kind:'bush',x:p.x,y:p.y,size,pts,seed:4000+i};
+      patch.blades = bushBlades(patch);
+      this.decorations.push(patch);
     }
     // Camps have recognizable circular earthen clearings.
     const soil = random(8202);
@@ -350,7 +413,6 @@ export class Renderer {
       c.restore();
     });
     this.decorations.sort((a,b)=>a.y-b.y);
-    this.miniTerrain = canvasOf(256,256); const mc=this.miniTerrain.getContext('2d');const margin=(E-this.bound)*r;mc.drawImage(this.terrain,margin,margin,this.bound*2*r,this.bound*2*r,0,0,256,256);
   }
 
   draw(world, options = {}) {
@@ -372,17 +434,7 @@ export class Renderer {
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
-    // Moving highlights are intentionally sparse; texture is cached.
-    ctx.globalAlpha=.16;ctx.strokeStyle='#d6fff0';ctx.lineWidth=.04;
-    for(let i=0;i<32;i++){
-      const v=(i*3+this.time*.48)%96-48, off=2.3*Math.sin(i*4.3);
-      if(Math.abs(v)<4.5)continue;
-      ctx.globalAlpha=.06+.16*Math.pow(Math.sin(this.time*1.2+i),4);
-      ctx.beginPath();ctx.ellipse(v+off,v-off,.65+.55*Math.sin(i*7),.14,Math.PI/4,0,Math.PI);ctx.stroke();
-    }
-    ctx.strokeStyle='#eefbf2';ctx.lineWidth=.06;
-    for(let i=0;i<18;i++){const v=i*7.3-62,side=i%2?1:-1,off=side*(4.7+.25*Math.sin(this.time*1.795+i*1.7));if(Math.abs(v)<4||Math.abs(v)>44)continue;ctx.globalAlpha=.10+.08*(.5+.5*Math.sin(this.time*1.795+i*1.7));ctx.beginPath();ctx.ellipse(v+off*.7071,v-off*.7071,.9,.22,Math.PI/4,0,Math.PI);ctx.stroke();}
-    ctx.globalAlpha=1;
+    this._drawRiverMotion(ctx);
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
       const f=point(fountain), pal=PALETTE[team]||PALETTE.blue;ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
     }
@@ -413,7 +465,7 @@ export class Renderer {
       const s=this.worldToScreen(vp.x,vp.y);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
       if(entry.isDecoration){
         if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;
-        const reveal=e.kind==='bush'&&playerPos&&bushObscuresPlayer(e,playerPos);
+        const reveal=e.kind==='bush'&&playerPos&&bushObscuresPlayer(e,playerPos) ? playerPos : null;
         this._decoration(ctx,e,quality,reveal);
       }
       else {if(vp.vanished)ctx.globalAlpha=vp.alpha||.22;else if(e.invisibleTimer>0)ctx.globalAlpha=.42;this._entity(ctx,e,e===p,dt,vp.lift||0);}
@@ -430,6 +482,29 @@ export class Renderer {
     if(this.frame%120===0){const ids=new Set((world.entities||[]).map(e=>e.id));for(const id of this.previous.keys())if(!ids.has(id))this.previous.delete(id);}
   }
 
+  _drawRiverMotion(c) {
+    c.save();
+    for (const mark of this.riverMarks) {
+      const { x, y, ux, uy, side, angle, size, phase } = mark;
+      c.beginPath();
+      if (side) {
+        const wave = Math.sin(this.time * TAU / 3.5 + phase);
+        const lap = side * wave * .125;
+        c.globalAlpha = .16 + wave * .09;
+        c.strokeStyle = '#eefbf2'; c.lineWidth = .06;
+        c.ellipse(x - uy * lap, y + ux * lap, size, .12, angle, 0, Math.PI);
+      } else {
+        const progress = (this.time * .43 + phase / TAU) % 1;
+        c.globalAlpha = .29 * (1 - progress);
+        c.strokeStyle = '#c7f6eb'; c.lineWidth = .045;
+        const radius = size + progress * .55;
+        c.ellipse(x, y, radius * 1.35, radius, angle, 0, TAU);
+      }
+      c.stroke();
+    }
+    c.restore();
+  }
+
   _decoration(c,d,quality,reveal){
     if(d.kind==='wall'){
       ellipse(c,.4,.55,Math.max(1,...d.pts.map(p=>Math.abs(p[0]))),1.3,'#263c3b30');
@@ -442,9 +517,19 @@ export class Renderer {
       ellipse(c,.3,.35,d.size*1.1,d.size*.5,'#21382d40');prism(c,ringPoints(d.size,6,d.seed),d.height*.55,'#b1b5a0','#8b9a8e','#65786b');return;
     }
     if(d.kind==='bush'){
-      const r=random(d.seed),size=d.size;ellipse(c,0,0,size,size*.55,'#426e473a');
-      if(reveal)c.globalAlpha*=.42;
-      for(let i=0;i<22;i++){const x=(r()-.5)*size*1.8,y=(r()-.5)*size*.75,edge=Math.min(1,Math.abs(x)/(size*.9)),h=(.3+r()*.65)*(1-.35*edge);polygon(c,[[x-.08,y],[x-.2,y-h*.75],[x+.02,y-h],[x+.12,y-h*.5],[x+.11,y]],edge>.72?'#3f6b34':['#668c43','#789c50','#9ab466','#4f7c3e'][i%4]);}
+      const blades = d.blades ??= bushBlades(d);
+      const wind = this.time * 1.8, alpha = c.globalAlpha;
+      for (const blade of blades) {
+        const { x, y: groundY, height, lean, phase, color } = blade;
+        const y = groundY * DEPTH;
+        const distance = reveal ? Math.hypot(d.x + x - reveal.x, d.y + groundY - reveal.y) : Infinity;
+        const press = clamp((3.4 - distance) / 1.9, 0, 1);
+        const h = height * (1 - .65 * press);
+        const tip = x + lean + Math.sin(wind + phase) * .11;
+        c.globalAlpha = alpha * (1 - .58 * press);
+        polygon(c, [[x-.13,y],[x-.07,y-h*.63],[tip,y-h],[tip+.04,y-h*.48],[x+.13,y]], color);
+      }
+      c.globalAlpha = alpha;
       return;
     }
     if(d.kind==='tree'){
@@ -1090,45 +1175,59 @@ export class Renderer {
     c.restore();
   }
 
-  _healthbar(c,e,isPlayer){
-    if(e.type==='minion'&&e.hp>=e.maxHp)return;
-    const s=this.worldToScreen(e.x,e.y),p=PALETTE[e.team]||PALETTE.neutral;
-    const hero=e.type==='hero',structure=e.type==='tower'||e.type==='core';
-    const raise=e.type==='core'?5.4:e.type==='tower'?4.25:hero?2.7:(this.previous.get(e.id)?.barHeight ?? 2.2);
-    const w=Math.round(hero?clamp(this.scale*1.75,48,78):structure?clamp(this.scale*2,60,92):clamp(this.scale*1.2,27,50)),h=hero?6:4,sx=Math.round(s.x),x=Math.round(sx-w/2),y=Math.round(s.y-this.scale*raise);
-    const hpWidth=Math.round(w*clamp(e.hp/e.maxHp,0,1));
-    c.fillStyle='#172b30df';c.fillRect(x,y,w,h);
-    c.fillStyle=isPlayer?'#b5dc6c':p.main;c.fillRect(x,y,hpWidth,h);
-    c.fillStyle='#ffffff25';c.fillRect(x,y,hpWidth,Math.max(1,Math.round(h/3)));
-    c.strokeStyle='#080f18';c.lineWidth=1;c.strokeRect(x-.5,y-.5,w+1,h+1);
-    if(hero){
-      const mp=clamp((e.mp||0)/(e.maxMp||1),0,1);c.fillStyle='#203449';c.fillRect(x,y+h+2,w,2);c.fillStyle='#76bce7';c.fillRect(x,y+h+2,Math.round(w*mp),2);
-      c.font=`600 ${Math.round(clamp(this.scale*.3,11,14))}px "Microsoft YaHei","PingFang SC",sans-serif`;c.textAlign='center';c.textBaseline='bottom';c.lineWidth=2.5;c.strokeStyle='#243b38';c.strokeText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);c.fillStyle=isPlayer?'#fff4bb':'#f0f4dc';c.fillText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);
-      const r=8;c.fillStyle='#182f36';c.fillRect(x-Math.round(r*1.8),y-2,Math.round(r*1.5),12);c.fillStyle='#e8dfa7';c.font='bold 10px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(String(e.level||1),x-Math.round(r*1.05),y+4);
+  _healthbar(c, e, isPlayer) {
+    if (e.type === 'minion' && e.hp >= e.maxHp) return;
+    const hero = e.type === 'hero', structure = e.type === 'tower' || e.type === 'core';
+    const pos = hero ? this.vfx.visualPos(e) : e;
+    const screen = this.worldToScreen(pos.x, pos.y), palette = PALETTE[e.team] || PALETTE.neutral;
+    const raise = e.type === 'core' ? 5.4 : e.type === 'tower' ? 4.25 : hero ? 2.7 : (this.previous.get(e.id)?.barHeight ?? 2.2);
+    const w = Math.round(hero ? clamp(this.scale * 1.75, 48, 78)
+      : structure ? clamp(this.scale * 2, 60, 92) : clamp(this.scale * 1.2, 27, 50));
+    const h = hero ? 6 : 4, sx = Math.round(screen.x), x = Math.round(sx - w / 2);
+    const y = Math.round(screen.y - this.scale * (raise + (pos.lift || 0) * HEIGHT));
+    const hpWidth = Math.round(w * clamp(e.hp / e.maxHp, 0, 1));
+
+    c.save();
+    c.fillStyle = '#26343e'; c.fillRect(x, y, w, h);
+    c.fillStyle = isPlayer ? '#b5dc6c' : palette.main; c.fillRect(x, y, hpWidth, h);
+    c.fillStyle = '#ffffff25'; c.fillRect(x, y, hpWidth, Math.max(1, Math.round(h / 3)));
+    c.strokeStyle = '#080f18'; c.lineWidth = 1; c.strokeRect(x - .5, y - .5, w + 1, h + 1);
+    c.textAlign = 'center';
+    c.lineJoin = 'round';
+    if (hero) {
+      const mp = clamp((e.mp || 0) / (e.maxMp || 1), 0, 1);
+      c.fillStyle = '#203449'; c.fillRect(x, y + h + 2, w, 2);
+      c.fillStyle = '#76bce7'; c.fillRect(x, y + h + 2, Math.round(w * mp), 2);
+      c.strokeRect(x - .5, y + h + 1.5, w + 1, 3);
+
+      const name = e.name || HEROES.find(h => h.id === e.heroId)?.name;
+      if (name) {
+        c.font = `${isPlayer ? 800 : 700} ${Math.round(clamp(this.scale * .3, 12, 15))}px "Microsoft YaHei","PingFang SC",sans-serif`;
+        c.textBaseline = 'bottom'; c.lineWidth = 3;
+        c.strokeText(name, sx, y - 5);
+        c.fillStyle = isPlayer ? '#fff4bb' : '#fffdf3'; c.fillText(name, sx, y - 5);
+      }
+      c.fillStyle = '#182f36'; c.fillRect(x - 14, y - 2, 12, 12);
+      c.fillStyle = '#fff4cf'; c.font = 'bold 10px sans-serif'; c.textBaseline = 'middle';
+      c.lineWidth = 2;
+      const level = String(e.level || 1);
+      c.strokeText(level, x - 8, y + 4);
+      c.fillText(level, x - 8, y + 4);
     }
-    if(structure&&e.protected){c.font='12px sans-serif';c.fillStyle='#e6f0dd';c.textAlign='center';c.fillText('◆',s.x,y-6);}
+    if (structure && e.protected) {
+      c.font = '12px sans-serif'; c.textBaseline = 'bottom'; c.lineWidth = 2.5;
+      c.strokeText('◆', sx, y - 5);
+      c.fillStyle = '#e6f0dd'; c.fillText('◆', sx, y - 5);
+    }
+    c.restore();
   }
 
-  drawMinimap(canvas,world){
-    const c=canvas.getContext('2d'),w=canvas.width,h=canvas.height,b=this.bound;const sx=x=>(x+b)/(b*2)*w,sy=y=>(y+b)/(b*2)*h;
-    c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,w,h);c.drawImage(this.miniTerrain,0,0,w,h);c.fillStyle='#071c2f50';c.fillRect(0,0,w,h);
-    for(const e of world.entities||[]){
-      if(e.alive===false||(e.team!==world.player?.team&&e.team!=='neutral'&&(e.visibleTo?.[world.player?.team||'blue']===false||e.invisibleTimer>0)))continue;const x=sx(e.x),y=sy(e.y),p=PALETTE[e.team]||PALETTE.neutral;
-      if(e.type==='hero'){
-        const is=e===world.player,r=is?5.1:3.8;c.beginPath();c.arc(x,y,r,0,TAU);c.fillStyle=is?'#fff1ae':p.main;c.fill();c.strokeStyle=is?'#fff8dd':'#14323e';c.lineWidth=is?1.5:1;c.stroke();
-        if(is){c.beginPath();c.moveTo(x,y-8);c.lineTo(x-2.5,y-4.8);c.lineTo(x+2.5,y-4.8);c.closePath();c.fill();}
-      }else if(e.type==='tower'){const r=2.4;polygon(c,[[x,y-r],[x+r,y],[x,y+r],[x-r,y]],p.main,'#0b2531',1);}
-      else if(e.type==='core'){polygon(c,[[x,y-4],[x+3.5,y],[x,y+4],[x-3.5,y]],p.light,p.dark,1);}
-      else if(e.type==='monster'){ellipse(c,x,y,1.5,1.5,p.main);}
-      else{c.fillStyle=p.main;c.fillRect(x-1,y-1,2,2);}
-    }
-    const halfX=this.width/this.scale/2,halfY=this.height/(this.scale*DEPTH)/2;
-    c.strokeStyle='#f4ebc7a0';c.lineWidth=1;c.strokeRect(sx(this.camera.x-halfX),sy(this.camera.y-halfY),halfX*2/(2*b)*w,halfY*2/(2*b)*h);
-    c.strokeStyle='#c3b789';c.lineWidth=2;c.strokeRect(1,1,w-2,h-2);
-  }
+  drawMinimap(canvas, world, markers) { drawSharedMinimap(canvas, world, this, markers); }
 }
 
-export function drawMinimap(canvas,world,renderer){if(renderer)renderer.drawMinimap(canvas,world);}
+export function drawMinimap(canvas, world, renderer, markers) {
+  renderer?.drawMinimap(canvas, world, markers);
+}
 
 export function drawHeroPortrait(canvas, heroId, team = 'blue') {
   const c = canvas.getContext('2d'), w = canvas.width, h = canvas.height;

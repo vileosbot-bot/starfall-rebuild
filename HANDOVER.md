@@ -1,7 +1,6 @@
-# r141 Canvas 2D 渲染精细化 · DONE
+# r155 Canvas 2D 渲染第二批 · DONE
 
-请求 `starfall-polish-r141-render-detail-20261213`，基线 `polish-r126-camera-gaps`。
-四项实现已落盘：草丛遮挡半透明、单位投影随高度缩放、选中圈与普攻范围圈分层、HP 轨道描边。
-沿用已保存的实现，补了冲刺中两圈随视觉中心移动的专项断言。原版四项依据及字符偏移见 REPORT 尾部。
-`npm run check` 通过。定点 19 项通过：render-detail 5、camera-gaps 5、minimap-peek 8、R27 双端场上单位投影 1。
-本轮交付为 `dist/render.js`、`tests/render-detail.test.mjs`、`HANDOVER.md`、`REPORT.md`。只用本地 shell，未操作 Git。浏览器视觉验收未运行。
+请求 `starfall-polish-r155-render-detail2-20261213`，基线 `polish-r141-render-detail`。
+草叶按地图轮廓布置，遮挡玩家时邻近草叶压低并减淡。河面沿地图河道缓存浅滩、岸沫和睡莲，动态水纹避开道路。
+单位血条使用不透明暗底，英雄蓝条、姓名、等级及建筑保护标记有深色轮廓。英雄头顶信息随冲刺及跃起模型移动。Canvas 小地图入口共用正式 HUD 的底图、标记、坐标换算与视野框。
+`npm run check` 与 52 项定点测试通过。原版只读出处、字符偏移和具体用例见 REPORT 末尾 r155 节。本轮仅用本地 shell，未操作 Git，未做浏览器视觉实测。

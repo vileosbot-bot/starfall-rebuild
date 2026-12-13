@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MAP } from '../dist/sim.js';
-import { Renderer } from '../dist/render.js';
+import { Renderer, drawMinimap as drawCanvasMinimap } from '../dist/render.js';
 import { campMarker, createMinimapPeek, drawMinimap, drawMinimapMarkers, mapToMini } from '../dist/minimap.js';
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
@@ -18,7 +18,7 @@ function context() {
     setLineDash(dash) { this.dash = dash; },
   };
   for (const name of ['setTransform','drawImage','beginPath','moveTo','lineTo','closePath','arc',
-    'fill','stroke','fillRect','strokeText','fillText']) {
+    'fill','stroke','fillRect','strokeRect','strokeText','fillText']) {
     c[name] = (...args) => calls.push({ name, args, alpha: c.globalAlpha, dash: c.dash, offset: c.lineDashOffset });
   }
   return c;
@@ -136,4 +136,58 @@ test('only owner may drag or release, stationary hold persists and follow cancel
   assert.equal(peek.pointerId, null);
   assert.equal(peek.move(2, point), false);
   assert.equal(renderer.manualTime, 0);
+});
+
+
+test('Canvas minimap entry points share terrain, markers, and the active camera footprint', t => {
+  const originalDocument = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => {} }) }) };
+  t.after(() => {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+  });
+  const renderer = Object.assign(Object.create(Renderer.prototype), {
+    bound: MAP.bound, camera: { x: 0, y: 0 }, manualTime: 0,
+    cameraShake: { offset: { x: 0, y: 0 } },
+    width: 844, height: 390, scale: 17, originX: 422, originY: 198.9,
+  });
+  renderer.panTo(54, -51);
+  const player = { type: 'hero', team: 'blue', x: -47, y: 45 };
+  const world = {
+    time: 120.05, player, ping: { x: 0, y: 0, t0: 120 },
+    alerts: [{ x: 4, y: 6, t0: 120 }],
+    entities: [
+      player, { type: 'tower', team: 'red', x: 40, y: -30, visibleTo: { blue: false } },
+      { type: 'minion', team: 'blue', x: 0, y: -10 },
+      { type: 'hero', team: 'red', x: 10, y: 10, invisibleTimer: 1 },
+    ],
+    camps: [{ variant: 'abyss_drake', x: 20, y: 20, respawnIn: 76 }],
+  };
+  for (const size of [140, 280]) {
+    const record = draw => {
+      const ctx = context();
+      draw({ width: size, height: size, getContext: () => ctx });
+      return ctx.calls;
+    };
+    const expected = record(canvas => drawMinimap(canvas, world, renderer));
+    assert.deepEqual(record(canvas => renderer.drawMinimap(canvas, world)), expected);
+    assert.deepEqual(record(canvas => drawCanvasMinimap(canvas, world, renderer)), expected);
+    assert.ok(expected.some(c => c.name === 'fillText' && c.args[0] === '1:16'));
+    assert.equal(expected.filter(c => c.name === 'arc').length, 5, 'two player rings and three ping rings');
+    const actualPlayer = expected.find(c => c.name === 'arc').args;
+    const miniPlayer = mapToMini(player.x, player.y, size);
+    near(actualPlayer[0], miniPlayer.x);
+    near(actualPlayer[1], miniPlayer.y);
+    const projected = expected.filter(call => call.name === 'moveTo' || call.name === 'lineTo').slice(-4);
+    const corners = renderer.viewCorners();
+    assert.ok(corners.some(c => c.x > MAP.bound + 3 || c.y < -MAP.bound - 3));
+    projected.forEach((call, i) => {
+      const p = mapToMini(corners[i].x, corners[i].y, size);
+      near(call.args[0], p.x);
+      near(call.args[1], p.y);
+    });
+    const suppressed = record(canvas => drawCanvasMinimap(canvas, world, renderer, null));
+    assert.deepEqual(suppressed, record(canvas => drawMinimap(canvas, world, renderer, null)));
+    assert.equal(suppressed.filter(c => c.name === 'arc').length, 2);
+  }
 });

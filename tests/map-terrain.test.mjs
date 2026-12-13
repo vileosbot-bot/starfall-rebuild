@@ -44,14 +44,9 @@ test('map terrain: ground shader keeps the existing uniform contract', () => {
   ]);
 });
 
-test('map terrain: 2D renderer has matching foam, bush, seam and seeded details', () => {
-  assert.match(render, /#eefbf2/);
-  assert.match(render, /random\(4451\)/);
+test('map terrain: 2D renderer retains baked flagstone seams and seeded ground scatter', () => {
   assert.match(render, /random\(77123\)/);
-  assert.match(render, /'#3d5c33',\.3/);
-  assert.match(render, /edge>\.72\?'#3f6b34'/);
   assert.match(render, /'#8f9276', \.07/);
-  assert.match(render, /this\.time\*1\.795/);
 });
 
 test('map terrain: ground shader has ordered literal smoothstep edges', () => {
