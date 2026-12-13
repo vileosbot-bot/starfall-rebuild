@@ -1657,6 +1657,7 @@ export class VfxController {
     const leveled = new Map();
     let maxSeen = this.seenEvent;
     for (const ev of world.events || []) {
+      if (!ev || typeof ev !== 'object' || !Number.isFinite(ev.id)) continue;
       if (!(ev.id > this.seenEvent)) continue;
       maxSeen = Math.max(maxSeen, ev.id);
       const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
