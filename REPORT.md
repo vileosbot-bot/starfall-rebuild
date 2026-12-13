@@ -923,3 +923,18 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r122 触屏操控精细化
+请求 `starfall-polish-r122-touch-20261213`，简报基线 `polish-batch-20261213-0002`。
+- 已以零基字节偏移核对 `orig-ref/index.html`。A$ 输入段 T/E @1652640/@1652905 以触点起摇，14% 径向阈值后输出单位方向。C @1653416 按战场比例判定起摇区，横屏 x<50%、y>30%，竖屏 x<56%、y>45%。O4 @1650760 给触屏拖拽 12 CSS px 门槛。rt @1654106 将取消圈半径放宽到 1.2 倍，st 的技能指针段通过共享瞄准所有权和各指针 ID 仲裁（pointerdown @1655149）。
+
+续接：已完整阅读简报和 HANDOVER，确认触屏源码已有半成品、测试尚未落盘。沿现有实现复核原版和本地事件接线。
+- 对照接线：本地瞄准共用 `aimSlot`，战场按下可直接发移动/施法。保留固定 HUD 与原有方向取消快捷手势，新增触点起摇与独立触点取消。原版 E 输出单位向量且可推移摇杆中心，本地按简报使用渐进曲线及固定 HUD，避免改 HUD 布局。
+- 已补齐半成品：14% 径向死区后平滑起步并在满行程达到单位长度；战场起摇后以接触点为输入原点，固定 HUD 显示方向。触屏技能共用一次按压所有权，拖过 12 CSS px 后锁定瞄准状态，回到阈值内保留最近有效方向，抬手重采最终位置。可拖入扩大后的取消圈，也可用第三指点圈取消，摇杆持续独立捕获。同步补入定点用例，开始实跑。
+- 初验：`npm run check` 通过，输入单测 8 项通过。浏览器用例启动时 Chromium 报 `sandbox_host_linux.cc:41 shutdown: Operation not permitted (1)`，沙箱外执行同一触屏单文件测试的审批请求返回 `approval request failed`。补入无浏览器依赖的横竖屏、触点起摇、指针归属与第三指取消事件用例。
+
+### DONE · r122 实现和本地定点验证
+
+- 交付 `dist/touch.js`、`tests/controls-align.test.mjs`、`tests/touch.test.mjs` 和交接记录。新增浏览器用例覆盖横竖屏热区、第三指取消、拖入扩大热区取消、继续移动及后续正常施放。
+- `npm run check` 通过，覆盖 15 个 dist JavaScript 文件。按单文件运行 `node --test --test-isolation=none`，共 15 项实过、0 项失败。controls-align 9 项、hud-stats-lock 5 项、touch 模拟层 1 项。事件级断言覆盖热区边界、触点起摇、死区与响应曲线、技能竞争与误触、快划抬手命中取消圈、第三指取消期间保持摇杆及捕获丢失清理。
+- 浏览器验收待复跑。touch 的 3 项浏览器用例和 sim 中按名称选跑的键盘与双指技能用例因 Chromium 启动失败跳过。沙箱拒绝 `shutdown` 系统调用，沙箱外复跑审批请求失败。本地未运行全量、visual、character。
