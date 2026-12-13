@@ -923,3 +923,26 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r124 合批 0002 返工（starfall-polish-r124-batchfix-20261213）
+
+基线按简报为 9382a1d，针对 CI 49020109983。
+- r124 续接 00:04:14 已通读简报和交接，沿用 AI 修复及离线路由方案，检查 spawn 进度。
+- AI 单文件复查通过，已留存各基线 SHA-256。沿用 tests/.r124/probe.mjs，排查 Chromium 建页停滞。
+- 复核 ai-dodge 5/5、dash-timing 12/12 和 npm run check 通过。默认 Chromium 本地 shutdown 被拒，沙箱外审批请求失败，继续在沙箱内离线验证。
+- 已核对旧图和 r89、r97 简报。旧图英雄脚点约 y=290，r89 预期 y=335。单进程离线浏览器已能建页，正排查帧回调。
+- 沙箱内单进程、软件合成已建立 WebGL2，首次截图超时，延长探针等待。控制台有 uniform3fv invalid size 警告，待核图。
+- 临时副本复核旧断言 4/5，仅 dodge 0.9 失败。r103 后施放时 t=1.25 距离 0.7071，推进两个 0.05 秒完整帧到 t=1.35 距离 3.7071，超过原安全线 3.43，早于首跳 t=1.40。保留组合技计时与原阈值。
+- 普通截图接口在简单页面也超时，切换本机 Chromium HeadlessExperimental.beginFrame 驱动帧并获取 PNG，保持 960×540 和原冻结场景。
+- 已看新旧实拍。旧图对当前 mean 40.817、bad 0.3843。出生台、金环、蓝水晶、英雄清晰，中央无遮挡无黑屏。构图变化符合 r89，半透明 HUD、小药丸和右下双弧符合 r101/r105。仅授权 spawn 写入。
+- UPDATE_VISUAL=1 仅写 spawn.png，与核图像素差为零。后续同场景断言暴露 r101 小地图金边 alpha 0.72，核 CSS 和实拍同步修正闪现边框及 r105 外弧位置。
+- 关闭 UPDATE_VISUAL 独立重跑 spawn 段（含 HUD 和小地图像素）通过，mean 0、bad 0。另四图 SHA-256 不变。npm run check、visual 语法及 ai-dodge、dash-timing、hud-skill-arc、hud-autobuy-ui 单文件均通过。
+
+### r124 结论与验收范围
+
+- 逻辑故障为旧测试假定施放即位移。沿用接手时的 tests/ai-dodge.test.mjs 修复，保持 0.899 和 0.9 的决策分界。未改 dist。
+- 两个视觉任务共用 tests/visual-baseline/spawn.png。r89 把横屏 FOV 从 40° 调到 32°，距离固定为 27.5，lead 为 -2.87。实测俯角 46°，主角占高 12.419%，脚点 (480,335.28)。地砖、金环与水晶随镜头整体放大移位。r97 接入的场景面数为 81732，与预期一致，冻结出生点无手动平移。主要差异来自构图，另有模型与 HUD 局部变化。石色 44.91%、金色 3.84%、蓝色 5.84%、暗像素 1.68%。
+- tests/visual.test.mjs 仅调整出生点 HUD 断言。保留金色 RGB，精确校验小地图和闪现边框 alpha 0.72、0.82。闪现、疗伤、回城实测圆心依次为 (800.2,449.8)、(821.8,413.8)、(854.9,387.9)，按外弧向右上排列检查。未放宽图差阈值。
+- 本机使用临时离线路由读取 dist，以原 startFrozen 参数运行出生点段，等待稳定后暂停重复绘制并用 Chromium 逐帧截图。截图时开场短公告已淡出。页面错误列表为空，调试时有 WebGL uniform3fv 警告，未确定与本次漂移有关。已清理本轮 tests/.r124 临时探针与缓存。未跑全量、character 或其他视觉场景，未操作 Git。标准浏览器环境留 CI 复核。
+
+DONE

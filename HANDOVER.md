@@ -84,3 +84,24 @@ DONE · 仅改测试与两份交接文档，未动运行时代码或 Git。未�
 - `REPORT.md` 已追加 r107 小节，记录方案与穿透冲刺缺少独立结束或取消事件的边界。`dist/sim.js` 未修改，未提交或推送。
 
 DONE
+
+## r124 合批 0002 返工 · starfall-polish-r124-batchfix-20261213
+- 已通读简报，按 9382a1d 基线定点复现 AI 闪避和 spawn，原版材料只读。
+- 续接上轮开工记录，已核对简报与现有断言，按单文件和 spawn 定点范围继续。
+- 已复现 4/5，r103 冲刺施放当帧尚未移动。保留施放时组合技计时断言，按首跳前完整模拟帧检验安全距离。
+- AI 单文件 5/5，dash-timing 12/12，npm run check 通过。本机禁止 HTTP 监听，改用临时离线 Playwright 路由读取 dist。
+- 本次续接已完整读完简报及交接，保留 AI 半成品，继续核验 spawn。
+
+- r124 续接 00:04:14 已通读简报和交接，沿用 AI 修复及离线路由方案，检查 spawn 进度。
+- AI 单文件复查通过，已留存各基线 SHA-256。沿用 tests/.r124/probe.mjs，排查 Chromium 建页停滞。
+- 复核 ai-dodge 5/5、dash-timing 12/12 和 npm run check 通过。默认 Chromium 本地 shutdown 被拒，沙箱外审批请求失败，继续在沙箱内离线验证。
+- 已核对旧图和 r89、r97 简报。旧图英雄脚点约 y=290，r89 预期 y=335。单进程离线浏览器已能建页，正排查帧回调。
+- 沙箱内单进程、软件合成已建立 WebGL2，首次截图超时，延长探针等待。控制台有 uniform3fv invalid size 警告，待核图。
+- 临时副本复核旧断言 4/5，仅 dodge 0.9 失败。r103 后施放时 t=1.25 距离 0.7071，推进两个 0.05 秒完整帧到 t=1.35 距离 3.7071，超过原安全线 3.43，早于首跳 t=1.40。保留组合技计时与原阈值。
+- 普通截图接口在简单页面也超时，切换本机 Chromium HeadlessExperimental.beginFrame 驱动帧并获取 PNG，保持 960×540 和原冻结场景。
+- 已看新旧实拍。旧图对当前 mean 40.817、bad 0.3843。出生台、金环、蓝水晶、英雄清晰，中央无遮挡无黑屏。构图变化符合 r89，半透明 HUD、小药丸和右下双弧符合 r101/r105。仅授权 spawn 写入。
+- UPDATE_VISUAL=1 仅写 spawn.png，与核图像素差为零。后续同场景断言暴露 r101 小地图金边 alpha 0.72，核 CSS 和实拍同步修正闪现边框及 r105 外弧位置。
+- 关闭 UPDATE_VISUAL 独立重跑 spawn 段（含 HUD 和小地图像素）通过，mean 0、bad 0。另四图 SHA-256 不变。npm run check、visual 语法及 ai-dodge、dash-timing、hud-skill-arc、hud-autobuy-ui 单文件均通过。
+- r124 DONE。交付 tests/ai-dodge.test.mjs、tests/visual.test.mjs、tests/visual-baseline/spawn.png 和两份记录。已清理本轮临时探针。无 dist 或 Git 操作。离线截图时短公告已淡出，调试中出现 WebGL uniform3fv 警告，标准环境待 CI 复核。
+
+DONE

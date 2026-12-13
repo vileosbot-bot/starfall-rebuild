@@ -92,7 +92,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.ok(mini.w / VIEW.width > .17 && mini.w / VIEW.width < .23, `minimap is about 1/5 of the width (${(mini.w / VIEW.width).toFixed(3)})`);
     const miniStyle = await page.evaluate(() => { const s = getComputedStyle(document.querySelector('#minimap')); return { radius: parseFloat(s.borderTopLeftRadius), border: s.borderTopColor, bw: parseFloat(s.borderTopWidth), transform: s.transform }; });
     assert.ok(miniStyle.radius >= 6 && miniStyle.bw <= 2 && miniStyle.transform === 'none', 'rounded, thin frame, not rotated into a diamond');
-    assert.equal(miniStyle.border, 'rgb(226, 182, 78)', 'gold frame');
+    assert.equal(miniStyle.border, 'rgba(226, 182, 78, 0.72)', 'gold frame');
     assert.ok(bag.y >= mini.y + mini.h && bag.x < mini.x + mini.w, 'money-bag shop button hangs below the minimap');
     assert.ok(Math.abs(score.cx - VIEW.width / 2) < 4 && score.y < 20, 'score bar top-centre'); assert.ok(objective.y > score.y + score.h - 2 && Math.abs(objective.cx - VIEW.width / 2) < 4);
     assert.ok(top.x > VIEW.width * .65 && top.y < 20, 'record/gold top-right');
@@ -101,8 +101,8 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.ok(cluster.x + cluster.w > VIEW.width - 30 && cluster.y + cluster.h > VIEW.height - 20, 'skill cluster bottom-right');
     const sk = {}; for (const [k, s] of Object.entries({ attack: '#attack-button', ult: '.sk-skill[data-skill="2"]', flash: '#flash', heal: '#heal', recall: '#recall', move: '.sk-skill[data-skill="1"]', burst: '.sk-skill[data-skill="0"]' })) sk[k] = await box(s + ' .sk-face');
     assert.ok(Object.values(sk).every(b => b.w <= sk.attack.w) && sk.attack.w > sk.ult.w && sk.ult.w > sk.flash.w, 'attack is the largest button, then the ultimate');
-    assert.ok(sk.flash.cx > sk.heal.cx && sk.flash.cy < sk.move.cy, 'flash is upper right');
-    assert.ok(Math.abs(sk.heal.cx - sk.recall.cx) < 2 && sk.heal.cy < sk.recall.cy, 'heal and recall share the left column');
+    assert.ok(sk.flash.cx < sk.heal.cx && sk.heal.cx < sk.recall.cx, 'outer arc runs left to right from flash through heal to recall');
+    assert.ok(sk.flash.cy > sk.heal.cy && sk.heal.cy > sk.recall.cy, 'outer arc rises from flash through heal to recall');
     assert.ok(sk.attack.cx > sk.burst.cx && sk.attack.cy > sk.move.cy && sk.attack.cy > sk.ult.cy, 'attack is bottom right, below dash and ultimate');
     assert.deepEqual(await page.evaluate(() => ['#flash', '#heal', '#recall', '.sk-skill[data-skill="1"]', '.sk-skill[data-skill="2"]', '.sk-skill[data-skill="0"]'].map(s => document.querySelector(s + ' small').textContent)), ['闪现', '疗伤', '回城', '位移', '大招', '爆发']);
     const hud = await page.evaluate(() => ({ time: document.querySelector('#match-time').textContent, wave: document.querySelector('#wave-time').textContent, objective: document.querySelector('#objective').textContent, gold: document.querySelector('#gold').textContent, stats: document.querySelector('.hc-stats').textContent, hp: document.querySelector('#health-text').textContent,
@@ -112,7 +112,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.match(hud.stats, /程咬金.*物攻 172.*护甲 104.*魔抗 55.*移速 6\.8/);
     assert.equal(hud.hp, '3450/3450');
     assert.deepEqual(hud.locked.sort(), [['0', false, 'none'], ['1', true, 'block'], ['2', true, 'block']], 'E and R show the padlock at level 1');
-    assert.equal(hud.border, 'rgb(226, 182, 78)'); assert.equal(hud.round, '50%');
+    assert.equal(hud.border, 'rgba(226, 182, 78, 0.82)'); assert.equal(hud.round, '50%');
 
     // ---- minimap pixels: navy frame ground, green jungle, blue river, sand lanes, team markers ----
     const mm = await page.evaluate(() => { const c = document.querySelector('#minimap'), g = c.getContext('2d'), S = c.width, at = (x, y) => [...g.getImageData(Math.round((x + 57.5) / 115 * S), Math.round((y + 57.5) / 115 * S), 1, 1).data.slice(0, 3)];
