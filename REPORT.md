@@ -925,3 +925,38 @@ DONE
 - 交付 `dist/display.js`、`tests/display.test.mjs`、`HANDOVER.md`、`REPORT.md`。验证范围为本地语法检查和显示单文件测试。
 
 DONE
+
+## r143 战场显示分档接线 · starfall-polish-r143-display-wiring-20261213
+
+### 原版核对
+
+已复核本地只读 `tracks/visual-refine-01/orig-ref/index.html`。零基 UTF-8 字节偏移 `xb` 712154／712449／712750 分别给出低／中／高的 DPR 上限 1／1.5／2、MSAA 0／2／4 与地面细节 0／1／2。`bI` 710585／711243 初始化渲染目标并在切档时使旧采样分配失效。`RI.setQuality` 717414、`RI.resize` 717659 和 `RI.render/trackPerformance` 722799／722988 给出手动切档复位、DPR 计算与采样顺序。地面材质在 1072567、1074297 按 `DETAIL` 逐级叠加细节，1094850 切换档位。本轮采用仓库现有程序化材质与 WebGL2 路径。
+
+### 断点接续
+
+已读交接与简报，确认 `dist/app.js` 与 `dist/render3d.js` 的战场接线已落盘，沿用现有实现。接续工作为审查实际渲染、预热及设置入口并补定点测试。
+
+本次续跑先核对设置、绘制与预热调用路径。定点测试将检查实际战场消费者，覆盖同一局内依次切换档位。
+
+已落盘 tests/display-wiring.test.mjs。一个用例模拟同时支持 2×、4× 的 WebGL，核对分配、复用、尺寸变化、降档释放和能力不足回退。另一个用例在本机 Chromium 打开对局设置，核对同局高→中→低→高的实际绘制及 WebGL 错误状态。
+
+设置回调已提取为 setDisplayQuality，行为仍由画质选择器的 change 事件触发。追加无浏览器依赖的定点用例，执行实际设置监听及 Renderer3D.resize、_drawGround，核对同局切档、动态比例复位、下一帧刷新标记和 ?aa=0 对应的 0× 覆写。首轮独立检查 npm run check、display、render3d 和 HUD FPS 单文件均通过。Chromium 用例首跑因本机沙盒拒绝浏览器启动而跳过，MSAA 资源用例通过。
+
+### DONE 汇总
+
+战场现由 r135 的 resolveDisplayTier 统一解析画质。设置切换立即调整同一个战场画布，暂停菜单打开时也在下一帧更新，保留当前对局和渲染器。新局及手动切档重置自适应 DPR 采样，HUD 覆盖层保留独立 DPR。交付文件为 dist/app.js、dist/render3d.js、tests/display-wiring.test.mjs、HANDOVER.md、REPORT.md。
+
+| 画质 | 战场 DPR 上限 | WebGL MSAA 请求 | 地面细节 |
+| --- | ---: | ---: | ---: |
+| 低 | 1 | 0× | 0，基础纹理 |
+| 中 | 1.5 | 2× | 1，石板与粗草纹 |
+| 高 | 2 | 4× | 2，叠加细草纹 |
+
+WebGL2 选用颜色和深度格式共同支持、且不超过档位请求的最高采样数。无兼容采样数时使用单采样，?aa=0 可显式关闭 MSAA。渲染器在尺寸或采样请求变化时更新目标，在 context 恢复时重建目标，绘制后解析到主画布。预热和战场实际绘制共用地面细节 uniform。Canvas2D 回退沿用自身的 DPR 下限 1，无 WebGL MSAA 和地面 shader。原版依据位于本节开头，已复核该文件的对应字节偏移。
+
+- npm run check 通过。
+- 单文件测试共 22 项通过、0 失败、1 跳过。display-wiring 2 通过、1 跳过，display 13/13，render3d 3/3，hud-fps-shopbar 4/4。
+- Chromium 在本地沙盒启动阶段触发 `sandbox_host_linux.cc` 的 `shutdown: Operation not permitted`，浏览器用例跳过。三档接线、MSAA 资源管理及地面 uniform 已由 Node 用例验证，真实 GPU 绘制和解析尚无本机结果。
+- 验证仅运行指定检查及相关单文件测试。未操作 Git。
+
+DONE
