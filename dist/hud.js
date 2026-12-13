@@ -846,6 +846,414 @@ function guideLesson(world, step, goals, touch) {
   }
 }
 
+export const RESULT_BAR_ANIM_MS = 620;
+export const RESULT_ROW_STAGGER_MS = 28;
+
+function compareRatio(blue, red) {
+  const b = Math.max(0, Number(blue) || 0);
+  const r = Math.max(0, Number(red) || 0);
+  const total = b + r;
+  const bluePct = total > 0 ? Math.round((100 * b) / total) : 50;
+  return {
+    blue: b,
+    red: r,
+    bluePct,
+    redPct: 100 - bluePct,
+    lead: b > r ? 'blue' : r > b ? 'red' : 'even',
+    diff: Math.abs(b - r)
+  };
+}
+
+function formatCompactGold(value) {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/** Deterministic match MVP / SVP & peak metric model for the settlement screen. */
+export function computeMatchMvp(world) {
+  const heroes = (world?.entities || []).filter(e => e && e.type === 'hero');
+  if (!heroes.length) {
+    return { mvp: null, svp: null, peaks: { heroDamage: 0, damageTaken: 0, structureDamage: 0 }, rows: [] };
+  }
+  const num = v => Math.max(0, Number(v) || 0);
+  const maxDmg = Math.max(0, ...heroes.map(h => num(h.heroDamage)));
+  const maxTaken = Math.max(0, ...heroes.map(h => num(h.damageTaken)));
+  const maxStruct = Math.max(0, ...heroes.map(h => num(h.structureDamage)));
+  const teamKills = { blue: 0, red: 0 };
+  for (const team of ['blue', 'red']) {
+    const sum = heroes.filter(h => h.team === team).reduce((s, h) => s + num(h.kills), 0);
+    teamKills[team] = Math.max(num(world?.score?.[team]), sum);
+  }
+
+  const rows = heroes.map((h, order) => {
+    const kills = num(h.kills), deaths = num(h.deaths), assists = num(h.assists);
+    const heroDamage = Math.round(num(h.heroDamage));
+    const damageTaken = Math.round(num(h.damageTaken));
+    const structureDamage = Math.round(num(h.structureDamage));
+    const activity = kills + assists + heroDamage + damageTaken + structureDamage;
+    const kp = teamKills[h.team] > 0 ? Math.min(100, Math.round((100 * (kills + assists)) / teamKills[h.team])) : 0;
+    const score = kills * 2.6 + assists * 1.6 - deaths * 1.2 +
+      (maxDmg > 0 ? (heroDamage / maxDmg) * 4.0 : 0) +
+      (maxTaken > 0 ? (damageTaken / maxTaken) * 2.0 : 0) +
+      (maxStruct > 0 ? (structureDamage / maxStruct) * 2.5 : 0);
+    let tag = '全场焦点';
+    if (maxDmg > 0 && heroDamage === maxDmg) tag = '输出最高';
+    else if (maxStruct > 0 && structureDamage === maxStruct) tag = '推塔先锋';
+    else if (maxTaken > 0 && damageTaken === maxTaken) tag = '承伤之盾';
+    else if (kp >= 65) tag = `参团 ${kp}%`;
+    return {
+      id: h.id,
+      heroId: h.heroId,
+      name: h.name,
+      team: h.team,
+      isPlayer: Boolean(h.isPlayer),
+      kills,
+      deaths,
+      assists,
+      kda: `${kills} / ${deaths} / ${assists}`,
+      heroDamage,
+      damageTaken,
+      structureDamage,
+      activity,
+      kp,
+      tag,
+      score,
+      order,
+      isMvp: false,
+      isSvp: false
+    };
+  });
+
+  const pickBest = team => {
+    const candidates = rows.filter(r => r.team === team && r.activity > 0);
+    if (!candidates.length) return null;
+    candidates.sort((a, b) =>
+      (b.score - a.score) ||
+      (b.kills - a.kills) ||
+      (b.assists - a.assists) ||
+      (a.deaths - b.deaths) ||
+      (b.heroDamage - a.heroDamage) ||
+      (Number(b.isPlayer) - Number(a.isPlayer)) ||
+      (a.order - b.order)
+    );
+    return candidates[0];
+  };
+
+  let mvp = null, svp = null;
+  if (world?.winner === 'blue' || world?.winner === 'red') {
+    mvp = pickBest(world.winner);
+    svp = pickBest(world.winner === 'blue' ? 'red' : 'blue');
+    if (mvp) mvp.isMvp = true;
+    if (svp) svp.isSvp = true;
+  }
+
+  return {
+    mvp,
+    svp,
+    peaks: { heroDamage: maxDmg, damageTaken: maxTaken, structureDamage: maxStruct },
+    rows
+  };
+}
+
+/** Team & per-hero comparison bar model for the live scoreboard. */
+export function scoreboardCompareModel(world) {
+  const entities = world?.entities || [];
+  const heroes = entities.filter(e => e && e.type === 'hero');
+  const blueHeroes = heroes.filter(h => h.team === 'blue');
+  const redHeroes = heroes.filter(h => h.team === 'red');
+  const goldOf = h => Math.max(0, Math.floor(Number(h.goldEarned || h.gold) || 0));
+  const blueGold = Math.round(blueHeroes.reduce((s, h) => s + Math.max(0, Number(h.goldEarned || h.gold) || 0), 0));
+  const redGold = Math.round(redHeroes.reduce((s, h) => s + Math.max(0, Number(h.goldEarned || h.gold) || 0), 0));
+  const blueKills = world?.score?.blue ?? blueHeroes.reduce((s, h) => s + Math.max(0, Number(h.kills) || 0), 0);
+  const redKills = world?.score?.red ?? redHeroes.reduce((s, h) => s + Math.max(0, Number(h.kills) || 0), 0);
+  const blueTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'red' && !e.alive).length;
+  const redTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'blue' && !e.alive).length;
+
+  const maxGold = Math.max(0, ...heroes.map(goldOf));
+  const teamMax = {
+    blue: Math.max(0, ...blueHeroes.map(goldOf)),
+    red: Math.max(0, ...redHeroes.map(goldOf))
+  };
+  const mapHero = h => {
+    const gold = goldOf(h);
+    return {
+      id: h.id,
+      heroId: h.heroId,
+      name: h.name,
+      team: h.team,
+      isPlayer: Boolean(h.isPlayer),
+      gold,
+      percent: maxGold > 0 ? Math.min(100, Math.round((100 * gold) / maxGold)) : 0,
+      isGoldLeader: maxGold > 0 && gold === maxGold,
+      isTeamLeader: teamMax[h.team] > 0 && gold === teamMax[h.team]
+    };
+  };
+
+  return {
+    kills: compareRatio(blueKills, redKills),
+    gold: compareRatio(blueGold, redGold),
+    towers: compareRatio(blueTowers, redTowers),
+    maxGold,
+    heroes: {
+      blue: blueHeroes.map(mapHero),
+      red: redHeroes.map(mapHero)
+    }
+  };
+}
+
+function makeCompareTrack(doc, bluePct, redPct) {
+  const track = doc.createElement('div');
+  track.className = 'r146-dual-bar';
+  track.setAttribute('aria-hidden', 'true');
+  const blueFill = doc.createElement('span');
+  blueFill.className = 'r146-dual-blue';
+  blueFill.style.setProperty('--pct', `${bluePct}%`);
+  const redFill = doc.createElement('span');
+  redFill.className = 'r146-dual-red';
+  redFill.style.setProperty('--pct', `${redPct}%`);
+  track.append(blueFill, redFill);
+  return track;
+}
+
+/** Decorate #modal.result-modal with banner hierarchy, MVP/SVP badges & bar animations. */
+export function decorateResultModal(modal, world, portraitURL) {
+  if (!modal || !world || !modal.classList.contains('result-modal')) return false;
+  const heroBanner = modal.querySelector('.result-hero');
+  if (!heroBanner || heroBanner.querySelector('.result-banner-ornament')) return false;
+  const doc = modal.ownerDocument || globalThis.document;
+  modal.dataset.r146Result = '1';
+
+  const won = world.winner === 'blue';
+  modal.classList.toggle('is-victory', won);
+  modal.classList.toggle('is-defeat', !won);
+
+  // 1. Victory/Defeat banner layering: ornate wings + crest halo + MVP callout strip
+  if (!heroBanner.querySelector('.result-banner-ornament')) {
+    const ornament = doc.createElement('div');
+    ornament.className = 'result-banner-ornament';
+    ornament.setAttribute('aria-hidden', 'true');
+    const leftWing = doc.createElement('span');
+    leftWing.className = 'result-wing left';
+    const rightWing = doc.createElement('span');
+    rightWing.className = 'result-wing right';
+    ornament.append(leftWing, rightWing);
+    heroBanner.prepend(ornament);
+  }
+
+  const mvpData = computeMatchMvp(world);
+  const compare = scoreboardCompareModel(world);
+  if (mvpData.mvp && !heroBanner.querySelector('.result-mvp-strip')) {
+    const strip = doc.createElement('div');
+    strip.className = `result-mvp-strip team-${mvpData.mvp.team}`;
+    const crest = doc.createElement('span');
+    crest.className = 'result-mvp-crest';
+    crest.textContent = 'MVP';
+    const avatar = doc.createElement('span');
+    avatar.className = 'result-mvp-avatar';
+    if (typeof portraitURL === 'function' && mvpData.mvp.heroId) {
+      const img = doc.createElement('img');
+      img.src = portraitURL(mvpData.mvp.heroId);
+      img.alt = '';
+      avatar.append(img);
+    }
+    const name = doc.createElement('strong');
+    name.className = 'result-mvp-name';
+    name.textContent = `${mvpData.mvp.name}${mvpData.mvp.isPlayer ? ' · 你' : ''}`;
+    const kda = doc.createElement('span');
+    kda.className = 'result-mvp-kda';
+    kda.textContent = mvpData.mvp.kda;
+    const tag = doc.createElement('em');
+    tag.className = 'result-mvp-tag';
+    tag.textContent = mvpData.mvp.tag;
+    strip.append(crest, avatar, name, kda, tag);
+    heroBanner.append(strip);
+  }
+
+  // 2. Summary stats dual-side comparison bars (kills & towers)
+  const statCells = [...modal.querySelectorAll('.result-stats > div')];
+  if (statCells.length >= 3) {
+    if (!statCells[0].querySelector('.r146-dual-bar')) {
+      statCells[0].append(makeCompareTrack(doc, compare.kills.bluePct, compare.kills.redPct));
+    }
+    if (!statCells[2].querySelector('.r146-dual-bar')) {
+      statCells[2].append(makeCompareTrack(doc, compare.towers.bluePct, compare.towers.redPct));
+    }
+  }
+
+  // 3. Table rows: stagger entrance, MVP/SVP row badges & animated peak-highlighted meters
+  const byTeam = {
+    blue: mvpData.rows.filter(r => r.team === 'blue'),
+    red: mvpData.rows.filter(r => r.team === 'red')
+  };
+  let globalRow = 0;
+  for (const team of ['blue', 'red']) {
+    const trs = [...modal.querySelectorAll(`.result-table tbody.${team} tr`)];
+    const teamRows = byTeam[team];
+    trs.forEach((tr, idx) => {
+      const info = teamRows[idx];
+      tr.classList.add('r146-row');
+      tr.style.setProperty('--row-i', String(globalRow));
+      if (info?.isMvp) {
+        tr.classList.add('is-mvp');
+        const headCell = tr.querySelector('th');
+        if (headCell && !headCell.querySelector('.result-mvp')) {
+          const badge = doc.createElement('span');
+          badge.className = 'result-mvp';
+          badge.setAttribute('aria-label', '全场 MVP');
+          badge.textContent = 'MVP';
+          headCell.append(badge);
+        }
+      } else if (info?.isSvp) {
+        tr.classList.add('is-svp');
+        const headCell = tr.querySelector('th');
+        if (headCell && !headCell.querySelector('.result-svp')) {
+          const badge = doc.createElement('span');
+          badge.className = 'result-svp';
+          badge.setAttribute('title', '败方最佳表现');
+          badge.setAttribute('aria-label', '败方 MVP');
+          badge.textContent = 'SVP';
+          headCell.append(badge);
+        }
+      }
+      const meters = [...tr.querySelectorAll('.result-meter')];
+      const values = info ? [info.heroDamage, info.damageTaken, info.structureDamage] : [0, 0, 0];
+      const peaks = [mvpData.peaks.heroDamage, mvpData.peaks.damageTaken, mvpData.peaks.structureDamage];
+      meters.forEach((td, mIdx) => {
+        const bar = td.querySelector('i');
+        if (bar) {
+          bar.style.setProperty('--bar-delay', `${120 + globalRow * RESULT_ROW_STAGGER_MS + mIdx * 55}ms`);
+        }
+        if (peaks[mIdx] > 0 && values[mIdx] >= peaks[mIdx]) {
+          td.classList.add('is-peak');
+        }
+      });
+      globalRow++;
+    });
+  }
+  return true;
+}
+
+/** Decorate #modal.scoreboard-modal with team comparison bars, per-row economy bars & hover metadata. */
+export function decorateScoreboardModal(modal, world, { animate = false } = {}) {
+  if (!modal || !world || !modal.classList.contains('scoreboard-modal')) return false;
+  const content = modal.querySelector('#board-content');
+  if (!content) return false;
+  const tables = [...content.querySelectorAll('.score-table')];
+  if (!tables.length) return false;
+  if (content.querySelector('.sb-compare')) return false;
+  const doc = modal.ownerDocument || globalThis.document;
+  content.classList.toggle('r146-animate', Boolean(animate));
+
+  const cmp = scoreboardCompareModel(world);
+
+  // 1. Insert opposing team comparison bar strip below .sb-head
+  if (!content.querySelector('.sb-compare')) {
+    const wrap = doc.createElement('div');
+    wrap.className = 'sb-compare';
+    wrap.setAttribute('aria-label', '双方关键指标对比');
+    const leadLabel = cmp.gold.lead === 'even'
+      ? '经济均势'
+      : `${cmp.gold.lead === 'blue' ? '蓝' : '红'} +${formatCompactGold(cmp.gold.diff)}`;
+    const specs = [
+      { key: 'kills', label: '击杀', data: cmp.kills, left: String(cmp.kills.blue), right: String(cmp.kills.red), note: '' },
+      { key: 'gold', label: '团队经济', data: cmp.gold, left: formatCompactGold(cmp.gold.blue), right: formatCompactGold(cmp.gold.red), note: leadLabel },
+      { key: 'towers', label: '推塔', data: cmp.towers, left: String(cmp.towers.blue), right: String(cmp.towers.red), note: '' }
+    ];
+    for (const s of specs) {
+      const item = doc.createElement('div');
+      item.className = `sb-compare-item is-${s.key}`;
+      const meta = doc.createElement('div');
+      meta.className = 'sb-compare-meta';
+      const blueVal = doc.createElement('b');
+      blueVal.className = 'is-blue';
+      blueVal.textContent = s.left;
+      const title = doc.createElement('span');
+      title.className = 'sb-compare-label';
+      title.textContent = s.note ? `${s.label} · ${s.note}` : s.label;
+      if (s.note) title.classList.add(`lead-${s.data.lead}`);
+      const redVal = doc.createElement('b');
+      redVal.className = 'is-red';
+      redVal.textContent = s.right;
+      meta.append(blueVal, title, redVal);
+      item.append(meta, makeCompareTrack(doc, s.data.bluePct, s.data.redPct));
+      wrap.append(item);
+    }
+    const head = content.querySelector('.sb-head');
+    if (head && typeof head.after === 'function') head.after(wrap);
+    else if (head && head.parentNode) head.parentNode.insertBefore(wrap, head.nextSibling);
+    else content.prepend(wrap);
+  }
+
+  // 2. Annotate team tables, row player marker & per-hero gold comparison bar
+  const teamOrder = ['blue', 'red'];
+  tables.forEach((table, tIdx) => {
+    const team = teamOrder[tIdx] || 'blue';
+    table.dataset.team = team;
+    const heroModels = cmp.heroes[team] || [];
+    const trs = [...table.querySelectorAll('tbody tr')];
+    trs.forEach((tr, rIdx) => {
+      const cells = [...tr.querySelectorAll('td')];
+      if (cells[0]?.classList.contains('you')) tr.classList.add('is-you');
+      const goldCell = cells[cells.length - 1];
+      const model = heroModels[rIdx];
+      if (goldCell && model && !goldCell.querySelector('.sb-gold-bar')) {
+        goldCell.classList.add('sb-gold-cell');
+        const bar = doc.createElement('span');
+        bar.className = `sb-gold-bar${model.isGoldLeader ? ' is-leader' : ''}`;
+        bar.setAttribute('aria-hidden', 'true');
+        const fill = doc.createElement('i');
+        fill.style.setProperty('--p', `${model.percent}%`);
+        bar.append(fill);
+        goldCell.append(bar);
+      }
+    });
+  });
+  return true;
+}
+
+function installSettleAndBoard(document, readGame, portraitURL) {
+  const overlay = document.querySelector('#overlay');
+  const dialog = document.querySelector('#modal');
+  if (!overlay || !dialog) return () => {};
+  let decorating = false;
+  let wasHidden = overlay.hidden;
+  let boardAnimated = false;
+
+  const sync = () => {
+    if (decorating) return;
+    if (overlay.hidden) {
+      wasHidden = true;
+      boardAnimated = false;
+      delete dialog.dataset.r146Result;
+      dialog.classList.remove('is-victory', 'is-defeat');
+      return;
+    }
+    const world = readGame()?.world;
+    if (!world) return;
+    decorating = true;
+    try {
+      if (dialog.classList.contains('result-modal')) {
+        decorateResultModal(dialog, world, portraitURL);
+      } else {
+        delete dialog.dataset.r146Result;
+        dialog.classList.remove('is-victory', 'is-defeat');
+        if (dialog.classList.contains('scoreboard-modal')) {
+          const shouldAnimate = wasHidden || !boardAnimated;
+          if (decorateScoreboardModal(dialog, world, { animate: shouldAnimate })) {
+            boardAnimated = true;
+          }
+        }
+      }
+      wasHidden = false;
+    } finally {
+      decorating = false;
+    }
+  };
+
+  new MutationObserver(sync).observe(dialog, { childList: true, subtree: true });
+  return sync;
+}
+
 // The app owns the match and the tutorial setting. Upgrade its existing HUD nodes
 // at the same boundaries it already publishes through the DOM.
 export function installMatchHud(document, readGame, portraitURL) {
@@ -980,6 +1388,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   }
 
   const renderFeedback = installCombatFeedback(document, readGame, portraitURL);
+  const renderSettleAndBoard = installSettleAndBoard(document, readGame, portraitURL);
   new MutationObserver(() => {
     renderGuide();
     renderFeedback();
@@ -991,6 +1400,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (battle.hidden && loading.hidden) panel.hidden = true;
     renderGuide();
     renderFeedback();
+    renderSettleAndBoard();
   });
   screenObserver.observe(battle, { attributes: true, attributeFilter: ['hidden'] });
   screenObserver.observe(modal, { attributes: true, attributeFilter: ['hidden'] });

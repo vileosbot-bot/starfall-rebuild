@@ -884,3 +884,29 @@ DONE
 - 改动文件清单：`dist/hud.js`、`dist/hud.css`、`tests/hud-health.test.mjs`、`tests/hud-feedback-r138.test.mjs`、`HANDOVER.md`、`REPORT.md`。
 
 DONE
+
+
+## r146 结算与战报界面（request-id: starfall-polish-r146-settle-ui-20261213）
+
+- 基线：`polish-r138-hud-feedback`。严格限于白名单文件（`dist/hud.js`、`dist/hud.css`、`tests/settle-ui-r146.test.mjs`、`docs/shots/r146-*.png`、`HANDOVER.md`、`REPORT.md`），未改 `dist/app.js`、`dist/style.css`、`dist/index.html`，未操作 Git。
+- 原版依据说明：本机沙盒不含 `orig-ref/index.html` 原版材料，本轮严格按简报 `polish-r146-settle-ui-brief.md` 与仓库既定台账（`REPORT.md` 中 r81 GAP-294 结算页、r99 GAP-368 战况表、r101 半透明 HUD 口径、r113 引导与加载、r138 反馈层边界）及 `dist/app.js` 既有 DOM 契约（`boardHTML` L1168–1186、`resultModel`/`resultBoardHTML` L1194–1226、`showResult` L1230–1237）实现；全部装饰、徽章、翼饰与进度条均为程序化 CSS/DOM 生成，未引入原版美术资源。
+- 关键基线缺陷排查：
+  - 核查 `dist/hud.css` 发现基线 L1014 `@media(orientation:portrait){` 缺少闭合 `}`，导致整个 `/* GAP-294 · 结算 */`（L1019–1071）被意外吞入竖屏媒体查询，横屏桌面结算页回退为 `dist/style.css` 不透明 820px 窄卡、摘要错位 4 列、`.result-meter i` 无高度、页脚按钮被裁出视口。本轮在 L1018 补齐闭合 `}`，全文件括号深度归零。
+- 核心实现：
+  1. **胜负横幅层次（`dist/hud.js` `decorateResultModal` + `dist/hud.css`）**：保留 `#modal .result-hero h2`（`胜利`/`失败`）与 `p`（`VICTORY`/`DEFEAT`）文案以兼容 `visual.test.mjs`，叠加径向氛围光晕、顶/底鎏金发丝线、入场斜向流光、对称星芒双翼（`.result-banner-ornament` / `.result-wing`）、圆形徽章光环（`.result-symbol`）与胜负差异化配色（胜利暖金星蓝、失败暗红暮银），并在横幅底部嵌入全场 MVP 焦点胶囊（`.result-mvp-strip`：金徽、头像、名称、KDA 与表现标签）。
+  2. **MVP 与数据条动画（`dist/hud.js` `computeMatchMvp` + `dist/hud.css`）**：依据击杀/助攻/阵亡与三列跨队归一化伤害（输出/承伤/推塔）确定性评选胜方 `MVP` 与败方 `SVP`（零活动对局安全返回 `null`，无 `NaN`，不引入 `评分` 文案），行内注入 `.result-mvp`/`.result-svp` 徽章；结算 10 行按 `--row-i` 28ms 错峰入场，30 根 `.result-meter i` 按列区分暖金/冰蓝/星紫渐变并按 `--bar-delay` 缩放增长（620ms），单列最大值标记 `.is-peak` 提亮；摘要卡击杀与推塔下增设蓝红双侧对比条（`.r146-dual-bar`）。
+  3. **战报行悬停与对比条（`dist/hud.js` `scoreboardCompareModel` / `decorateScoreboardModal` + `dist/hud.css`）**：实时战况表 `.sb-head` 下方插入三项蓝红对比条（`.sb-compare`：击杀、团队经济含领先差额、推塔）；每名英雄经济列追加跨队归一化经济条（`.sb-gold-bar`，全场经济第一 `.is-leader` 金色高亮）；为蓝方/红方/玩家行补齐细腻悬停高光、左侧色条与装备格联动提亮，并压缩桌面行高使 10 名英雄在 1280×720 一屏完整呈现；`installSettleAndBoard` 监听 `#overlay`/`#modal` 变更，兼容 `updateScoreboard` 每 0.25s 替换 `innerHTML` 时即时复原装饰且不重播入场动画。
+  4. **半透明口径一致与不回退（`dist/hud.css`）**：`.overlay:has(.result-modal,.scoreboard-modal)` 采用 `rgba(4,9,20,.58)` + `blur(6px)`，`.modal.result-modal` 采用 `rgba(14,25,46,.70)→rgba(7,13,28,.68)`，`.modal.scoreboard-modal` 由 `.88` 统一至 `rgba(12,24,44,.68)→rgba(7,14,30,.66)`，表头/阵营行/装备槽均维持 ≤0.72 半透明口径配文字阴影，完全不触碰 r101/r113/r138 既有规则；r146 降动效选择器合入尾部竖屏 `@media` 之前的 `@media(prefers-reduced-motion:reduce)` 块。
+- 实机截图对比落盘（本地 headless Firefox 162 + geckodriver 0.37.1，种子 1122，Canvas2D 模式）：
+  - 1280×720 胜利结算：`docs/shots/r146-result-victory-before.png`（宽 820px、不透明、无数据条、页脚不可见）→ `docs/shots/r146-result-victory-after.png`（宽 1080px、半透明玻璃底 alpha 0.68–0.72、10 行零滚动、`footVisible: true`、`meterH: 5px`、MVP/SVP 与双侧对比条完整）。
+  - 1280×720 失败结算：`docs/shots/r146-result-defeat-before.png` → `docs/shots/r146-result-defeat-after.png`（暮红主题横幅、红方 MVP / 蓝方 SVP 自动反转、10 行零滚动）。
+  - 1280×720 实时战报（悬停蓝方第 2 行）：`docs/shots/r146-scoreboard-before.png`（背景 alpha 0.88、红方底部 3 行被裁切、悬停无响应、无对比条）→ `docs/shots/r146-scoreboard-after.png`（背景 alpha 0.66–0.68、10 行一屏完整 `bodyOverflowY: false`、顶部 3 项蓝红对比条、10 根单行经济条、悬停行蓝光高亮 `rgba(78,158,255,.19)`）。
+  - 844×390 横屏紧凑结算：`docs/shots/r146-result-844x390-before.png` → `docs/shots/r146-result-844x390-after.png`（三列标签单行舒展、页脚常驻）。
+  - 390×844 竖屏战报：`docs/shots/r146-scoreboard-390x844-before.png` → `docs/shots/r146-scoreboard-390x844-after.png`（保留 GAP-368 职业图标与次行装备，新增三行对比条与经济小条）。
+- 本地验证（Node v18.19.1，仅跑 `npm run check` 与相关单文件测试，未跑全量 / visual / character 全套，未操作 Git）：
+  - `npm run check`：15 个 `dist/*.js` 语法检查通过，退出码 0。
+  - `node --test tests/settle-ui-r146.test.mjs`：6/6 通过，0 失败，0 跳过。
+  - 相关回归单文件全部通过：`tests/result.test.mjs`（5/5）、`tests/scoreboard-death-feed.test.mjs`（14/14）、`tests/hud-feedback-r138.test.mjs`（6/6）、`tests/hud-autobuy-ui.test.mjs`（4/4）、`tests/hud-system-r99.test.mjs`（4/4）、`tests/hud-fps-shopbar.test.mjs`（4/4）、`tests/hud-health.test.mjs`（15/15）、`tests/hud-skill-state.test.mjs`（6/6）、`tests/hud-stats-lock.test.mjs`（5/5）、`tests/hud-buff-card.test.mjs`（16/16）、`tests/hud-guide-toast.test.mjs`（26/26）、`tests/gameover-announce.test.mjs`（2/2）。
+- 改动文件清单：`dist/hud.js`、`dist/hud.css`、`tests/settle-ui-r146.test.mjs`、`docs/shots/r146-*.png`（10 张）、`HANDOVER.md`、`REPORT.md`。
+
+DONE
