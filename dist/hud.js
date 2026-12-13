@@ -490,3 +490,19 @@ export function hudState(world, enabled) {
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };
 }
+
+// r129: unified battle HUD translucency ceilings & skill cooldown readability sizing.
+// Local polish spec extending r101 (orig-ref/index.html not present in sandbox; aligns with r101/r105 ledger).
+export const HUD_TRANSLUCENCY_TIERS = Object.freeze({
+  ambientMaxAlpha: 0.60,
+  alertMaxAlpha: 0.68,
+  modalMaxAlpha: 0.78,
+});
+
+export function skillCooldownDisplay(cd, maxCd = 1, { summoner = false } = {}) {
+  const active = Number.isFinite(cd) && cd > 0.05;
+  if (!active) return { active: false, text: '', digits: 0, ratio: 0, fontScale: summoner ? 0.28 : 0.38 };
+  const text = cd >= 1 ? String(Math.ceil(cd)) : cd.toFixed(1);
+  const ratio = Number.isFinite(maxCd) && maxCd > 0 ? Math.min(1, Math.max(0, cd / maxCd)) : 1;
+  return { active: true, text, digits: text.length, ratio, fontScale: summoner ? 0.28 : 0.38 };
+}

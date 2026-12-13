@@ -963,6 +963,130 @@
   .skill-cluster .sk small{font-size:9px;padding:0 3px;line-height:1.15}
 }
 
+/* r129: HUD translucency audit, skill cooldown/mana readability & non-blocking banners */
+/* 1. Unified translucent surface tiers (close residual opaque overlays missed after r101/r105) */
+.skill-cluster .sk small{background:rgba(6,11,22,.50);text-shadow:0 1px 2px rgba(0,0,0,.94)}
+.sf-hud__sk-pips>i{background:rgba(45,58,78,.60);box-shadow:0 0 0 1px rgba(10,15,26,.68)}
+.sf-hud__sk-pips>i.is-lit{background:#ffe494;box-shadow:0 0 0 1px rgba(116,72,18,.82),0 0 4px rgba(255,190,65,.78)}
+.fps{padding:1px 6px;border-radius:999px;background:rgba(7,12,24,.38);text-shadow:0 1px 2px rgba(0,0,0,.92)}
+.channel .channel-bar{border-color:rgba(112,220,232,.72);background:rgba(7,22,44,.46)}
+.death-ring{background:radial-gradient(circle,rgba(8,13,31,.66) 58%,transparent 60%),conic-gradient(rgba(255,231,173,.92) calc(var(--p)*360deg),rgba(150,178,235,.22) 0)}
+.scoreboard-modal{background:rgba(11,25,44,.76);backdrop-filter:blur(8px)}
+
+/* 2. Skill cooldown numbers & low-mana readability (prevent 2-3 digit clipping on summoners & boost contrast) */
+.skill-cluster .sk .cooldown{
+  z-index:4;
+  font-size:calc(var(--sk) * var(--sk-d,1) * .38);
+  font-weight:900;line-height:1;letter-spacing:-.02em;
+  color:#fff9e8;
+  text-shadow:0 1px 2px #000,0 -1px 2px #000,1px 0 2px #000,-1px 0 2px #000,0 2px 6px rgba(0,0,0,.95);
+}
+.skill-cluster .sk-skill .cooldown{padding-bottom:14%}
+.skill-cluster :is(.sk-flash,.sk-heal,.sk-recall) .cooldown{
+  font-size:calc(var(--sk) * .28);
+  letter-spacing:-.03em;
+}
+.sk.on-cooldown .sk-face>svg,.sk.on-cooldown .skill-art{filter:brightness(.46) saturate(.42)}
+.sk.on-cooldown .sk-face:before{
+  background:radial-gradient(circle,rgba(4,8,18,.34) 0 54%,transparent 76%),conic-gradient(rgba(5,8,16,.66) var(--cd-pct,100%),transparent 0);
+}
+.sk.on-cooldown.is-ban .sk-face::after{opacity:.68}
+.sk.is-mana .sk-face{
+  border-color:rgba(110,204,255,.94);
+  background:radial-gradient(circle at 38% 28%,rgba(38,108,184,.54),rgba(12,32,68,.66));
+  box-shadow:inset 0 0 0 2px rgba(134,218,255,.46),inset 0 0 12px rgba(24,116,224,.44),0 3px 8px rgba(0,0,0,.34);
+}
+.sk.is-mana .skill-art{filter:saturate(.22) brightness(.64) sepia(.28) hue-rotate(175deg)}
+.skill-cluster .sk.sk-skill.is-mana::after{
+  right:2%;top:2%;z-index:5;
+  width:calc(var(--sk) * .22);
+  border-color:#e6fbff;
+  box-shadow:0 0 0 1.5px rgba(11,34,68,.88),0 0 6px rgba(90,200,255,.72);
+}
+.sk.is-mana.pressed .mana-tip.is-warn{
+  bottom:calc(100% + 8px);right:0;z-index:9;
+  padding:3px 9px;border-radius:999px;
+  background:rgba(10,24,48,.68);
+  border:1px solid rgba(124,210,255,.82);
+  color:#e6f7ff;font-size:11px;font-weight:700;line-height:1.25;
+  text-shadow:0 1px 2px rgba(0,0,0,.95);
+  box-shadow:0 3px 10px rgba(0,0,0,.34);
+  animation:mana-tip-show .18s step-end;
+}
+.skill-cluster .sk-q.is-mana.pressed .mana-tip.is-warn{bottom:50%;right:calc(100% + 8px);transform:translateY(50%)}
+.skill-cluster .sk-e.is-mana.pressed .mana-tip.is-warn{bottom:calc(100% + var(--sk) * 1.32);right:calc(var(--sk) * -.35)}
+
+/* 3. Non-blocking killfeed, banners & fallback announcement (preserve central viewport vision) */
+.killfeed{pointer-events:none}
+.killfeed .feed-row{
+  background:linear-gradient(90deg,rgba(var(--tone),0),rgba(var(--tone),.20) 26%,rgba(var(--tone),.09) 72%),linear-gradient(90deg,rgba(9,15,36,.06),rgba(9,15,36,.46) 16%,rgba(9,15,36,.54));
+  text-shadow:0 1px 2px rgba(0,0,0,.92);
+}
+.killfeed .feed-face{background:rgba(11,17,39,.54)}
+.kill-banner{
+  background:linear-gradient(90deg,transparent,rgba(176,34,28,.44) 16%,rgba(212,52,44,.54) 50%,rgba(176,34,28,.44) 84%,transparent);
+  border-top-color:rgba(255,215,106,.56);border-bottom-color:rgba(255,215,106,.56);
+}
+.kill-banner.ally{
+  background:linear-gradient(90deg,transparent,rgba(26,76,164,.44) 16%,rgba(40,108,210,.54) 50%,rgba(26,76,164,.44) 84%,transparent);
+}
+.kill-banner em{background:rgba(255,215,106,.82);color:#69100c}
+.kb-face{background:rgba(11,17,39,.54);border-color:rgba(255,215,106,.78)}
+.announce-banner:before{
+  background:linear-gradient(90deg,rgba(255,231,173,0),rgba(255,231,173,.78) 26%,rgba(255,245,218,.90) 50%,rgba(255,231,173,.78) 74%,rgba(255,231,173,0)) left top/100% 1.5px no-repeat,linear-gradient(90deg,rgba(255,231,173,0),rgba(255,231,173,.44) 30%,rgba(255,231,173,.44) 70%,rgba(255,231,173,0)) left bottom/100% 1px no-repeat,linear-gradient(90deg,rgba(var(--tone),0),rgba(var(--tone),.22) 20%,rgba(8,14,32,.52) 40%,rgba(8,14,32,.52) 60%,rgba(var(--tone),.22) 80%,rgba(var(--tone),0));
+}
+.ab-rays{opacity:.68}
+.announcement{
+  padding:4px 16px;border-radius:999px;
+  background:rgba(10,16,32,.50);border:1px solid rgba(226,182,78,.40);
+  font-size:clamp(14px,2.2vmin,19px);
+  text-shadow:0 1px 3px rgba(0,0,0,.92);
+}
+
+/* 4. Compact upper banner stack & de-overlapped bottom HUD stack */
+@media(orientation:landscape) and (min-height:531px){
+  .objective{top:calc(max(8px,env(safe-area-inset-top)) + 58px);padding:3px 14px 3px 5px;font-size:12.5px}
+  .tutorial-pill{top:calc(max(8px,env(safe-area-inset-top)) + 60px + 30px * var(--obj-scale,1))}
+  .kill-banner{top:calc(max(8px,env(safe-area-inset-top)) + 60px + 30px * var(--obj-scale,1));min-width:min(56vw,310px);gap:8px;padding:3px 14px;font-size:clamp(13px,2.1vmin,17px)}
+  .kb-face{width:clamp(26px,4.2vmin,34px)}
+  .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 62px + 30px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(8px,env(safe-area-inset-top)) + 106px + 30px * var(--obj-scale,1))}
+  .announce-banner{padding:4px 28px 5px}
+  .announce-banner.is-t2{--ab-fs:clamp(15px,2.3vmin,19px);padding:4px 26px 5px}
+  .announce-banner.is-t3{--ab-fs:clamp(16px,2.6vmin,22px);padding:4px 30px 5px}
+  .announce-banner.is-t4{--ab-fs:clamp(18px,3vmin,25px);padding:5px 34px 6px}
+  .announcement{top:calc(max(8px,env(safe-area-inset-top)) + 98px + 30px * var(--obj-scale,1))}
+  .buffs{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 82px)}
+  .buff{width:24px;height:24px}
+  .sf-hud__tips{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 112px)}
+  .toast{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 154px)}
+}
+@media(orientation:landscape) and (min-height:531px) and (max-width:900px){
+  .kill-banner{min-width:min(44vw,270px);gap:6px;padding:3px 11px;font-size:clamp(12px,1.9vmin,14px)}
+}
+@media(orientation:landscape) and (max-height:530px){
+  .objective{top:calc(max(6px,env(safe-area-inset-top)) + 48px);padding:2px 10px 2px 4px;font-size:11px}
+  .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 50px + 24px * var(--obj-scale,1))}
+  .kill-banner{min-width:min(44vw,230px);gap:6px;padding:2px 10px;font-size:clamp(11.5px,2vmin,14px)}
+  .kb-face{width:24px}
+  .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 50px + 24px * var(--obj-scale,1))}
+  #hud.has-kill-banner .announce-banner-wrap,#hud:has(#kill-banner:not([hidden])) .announce-banner-wrap{top:calc(max(6px,env(safe-area-inset-top)) + 84px + 24px * var(--obj-scale,1))}
+  .announce-banner{padding:2px 20px 3px}
+  .announce-banner.is-t2{--ab-fs:13px;padding:2px 18px 3px}
+  .announce-banner.is-t3{--ab-fs:14.5px;padding:2px 20px 3px}
+  .announce-banner.is-t4{--ab-fs:16px;padding:3px 22px 4px}
+  .ab-sub{font-size:10px;line-height:1.2;margin-top:1px}
+  .announcement{top:calc(max(6px,env(safe-area-inset-top)) + 80px + 24px * var(--obj-scale,1));font-size:13px;padding:3px 12px}
+  .buffs{bottom:calc(max(4px,env(safe-area-inset-bottom)) + 63px)}
+  .buff{width:22px;height:22px;border-radius:5px}
+  .buff-ico{font-size:11px}
+  .sf-hud__tips{bottom:calc(max(4px,env(safe-area-inset-bottom)) + 90px)}
+  .toast{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 130px)}
+}
+@media(orientation:portrait){
+  .announcement{top:22%}
+}
+
 /* Limit the lock to combat controls, including children that opt into pointer events. */
 #battle.is-locked #battlefield,
 #battle.is-locked :is(#mini-wrap,#skill-controls,#joystick,#gold-chip,#hero-card,#buffs),

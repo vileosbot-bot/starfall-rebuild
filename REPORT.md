@@ -923,3 +923,40 @@ request-id: starfall-polish-r106-camera-assert-20261213
 - `node --test tests/dash-vfx.test.mjs` 9 项通过。覆盖撞英雄和撞墙的真实落点、冲击去重、两种穿透技能的途中移入与命中去重、三种冲刺跑满、跨多个模拟帧读取、缓冲闪现及死亡取消。
 - `node --test tests/dash-timing.test.mjs` 12 项通过。按名称逐文件选跑樊哙、程咬金、荆轲技能 VFX 和五英雄技能一致性测试，各 1 项通过。
 - 共 25 项通过，0 失败。未运行全量、浏览器或 visual 测试。未提交或推送。
+
+## r129 HUD 细节打磨（2026-12-13）
+请求 `starfall-polish-r129-hud-polish-20261213`，基线 `polish-batch-20261213-0002`。
+
+### 原版依据与核对说明
+- 沙盒内不存在 `orig-ref/` 原版材料；本轮依据简报、卫勒 12-12 反馈及既有台账（r101 自动购买小药丸与半透明化 `REPORT.md` 段落、r105 GAP-161 极坐标技能弧 `orig-ref/index.html N2/R3/N4 @1596067` 记录、GAP-163 缺蓝水滴与 `.mana-tip`、GAP-287/290/291/368/372 契约）执行复核与打磨。
+
+### 改动文件清单（严格白名单）
+1. `dist/hud.js`（`L494–509`）：新增 `HUD_TRANSLUCENCY_TIERS`（环境常驻 ≤ `0.60`、瞬时提示/横幅 ≤ `0.68`、战况弹窗 ≤ `0.78`）与 `skillCooldownDisplay(cd, maxCd, { summoner })` 纯函数契约（主技能 `0.38`、召唤师小键 `0.28` 字号比例，保证 1–3 位数及小数倒计时无裁切）；保留既有 `skillManaState`、`autoBuyModel`、`SKILL_CLUSTER_LAYOUT` 等全部导出不变。
+2. `dist/hud.css`（`L966–1088`，单一 `/* r129:` 区块，位于 `/* r105:` 之后、`#battle.is-locked` 之前，避开尾部未闭合竖屏媒体查询且零回退 r101/r105）：
+   - **半透明全面复核与三层统一**：关闭 r101/r105 后残留的高不透明/实色元素——`.sk.is-mana.pressed .mana-tip.is-warn`（`#0b1c32f5` `0.96` → `rgba(10,24,48,.68)`）、`.death-ring` 内盘（`0.92` → `0.66`）、`.scoreboard-modal`（`0.88` → `0.76` + `blur(8px)`）、`.kb-face`（`0.78` → `0.54`）、`.kill-banner em`（实色 `#ffd76a` → `0.82`）、`.kill-banner`（`.56–.62` + 实色金边 → `.44–.54` + `.56` 半透明边）、`.announce-banner:before`（`.60` → `.52`，`.ab-rays` `opacity: .68`）、`.skill-cluster .sk small`（`.62` → `.50`）、`.sf-hud__sk-pips > i`（实色 → `0.60`）、`.fps`（增 `0.38` 轻胶囊与描边）、`.channel .channel-bar`（边框 `0.72` / 底 `0.46`）。
+   - **技能冷却数字与缺蓝提示可读性**：`.skill-cluster .sk .cooldown` 提至 `z-index: 4` 并按按键直径比例缩放到 `calc(var(--sk) * var(--sk-d,1) * .38)`，召唤师小键（`.sk-flash/.sk-heal/.sk-recall`，`--sk-d: .84`）单独收敛至 `calc(var(--sk) * .28)` 彻底消除 3 位数（如闪现 `108`）裁切出圆；主技能冷却增 `padding-bottom: 14%` 避开等级 pips，并增四向黑边 + 轻暗中心遮罩（`rgba(4,8,18,.34)`）保证高对比；缺蓝态 `.sk.is-mana` 强化冰蓝半透明底（`.54–.66`）与内环高亮、冷色图标滤镜、清晰水滴（`z-index: 5`），`.mana-tip` 改为半透明胶囊且按键位避让（E 键悬浮技能弧顶部上方、Q 键左侧），不再遮挡疗伤/回城冷却。
+   - **击杀播报/横幅/底部覆盖层防遮挡**：`.killfeed` 全局设 `pointer-events: none` 释放右上战场点击穿透；`.announcement` 从中央 `top: 27%–34%` 上移至上沿横幅带并配半透明胶囊；桌面与矮横屏同步收紧 `#objective` / `#kill-banner` / `#announce-banner` 高度与纵距；修复 `#buffs` 与 `#hero-card` / `#opening-tips` / `.toast` 重叠，四层留足 4–6px 净距。
+3. `tests/hud-polish-r129.test.mjs`（新增，4 项单测）：覆盖 r129 CSS 区块位置契约、全覆盖层半透明上限校验、`skillCooldownDisplay` 与 3 位召唤师冷却圆内适配几何、`.killfeed` 点击穿透与横幅/底部栈位置契约。
+4. `dist/index.html`：核对后无需结构改动，保持零侵入。
+
+### 实拍与 6 视口几何对比（本地无头 Firefox 162 WebDriver，种子 `1122`，英雄 `fighter`）
+- 截图落盘 `docs/shots/`（全部 8 张已逐张目视复核）：
+  - 桌面 HUD 状态对比：`docs/shots/r129-before-desktop-hud-1280x720.png` vs `docs/shots/r129-after-desktop-hud-1280x720.png`
+  - 桌面横幅/播报对比：`docs/shots/r129-before-desktop-banners-1280x720.png` vs `docs/shots/r129-after-desktop-banners-1280x720.png`
+  - 移动横屏 HUD 状态对比：`docs/shots/r129-before-mobile-hud-844x390.png` vs `docs/shots/r129-after-mobile-hud-844x390.png`
+  - 移动横屏横幅/播报对比：`docs/shots/r129-before-mobile-banners-844x390.png` vs `docs/shots/r129-after-mobile-banners-844x390.png`
+
+| 核验项 | 改前实测 | 改后实测 |
+|---|---|---|
+| 闪现 3 位冷却 `108`（1280×720 / 844×390） | `26.6px` / `22.0px`（在 `40.8px` / `33px` 圆内左右裁切） | `14.9px` / `12.3px`（完整居圆内、零裁切、`z-index: 4`） |
+| 缺蓝提示 `.mana-tip` | `rgba(11,28,50,0.96)`，压在 G/B 键上 | `rgba(10,24,48,0.68)`，悬浮技能弧上方零遮挡 |
+| 底部四层（`#hero-card`/`#buffs`/`#opening-tips`/`.toast`） | 桌面 `#buffs` 与卡重叠 11px、与 tips 重叠 6px；`844×390` `#buffs` 与 tips 完全重叠 26px | 桌面间隔 `5px / 6px / 4px`；`844×390` 间隔 `4px / 5px / 6px`，全部零重叠 |
+| `#kill-banner` + `#announce-banner` 叠放底边占比 | `1280×720`: `31.8%`；`960×540`: `43.9%`；`800×600`: `39.3%`；`844×390`: `46.3%`；`740×360`: `50.1%`；`667×375`: `51.8%`（直压英雄头顶） | `1280×720`: `26.9%`；`960×540`: `34.9%`；`800×600`: `33.8%`；`844×390`: `38.2%`；`740×360`: `41.4%`；`667×375`: `39.8%`（6 视口全部 `disjoint=true`，中央视野与英雄血条清晰无遮） |
+| `#killfeed` 点击穿透 | `pointer-events: auto` | `pointer-events: none` |
+
+### 本地验证结果（Node v18.19.1）
+- `npm run check`：通过（全部 15 个 `dist/*.js` 退出码 0）。
+- 相关 14 份单文件测试：`hud-polish-r129`、`hud-autobuy-ui`、`hud-skill-arc`、`hud-skill-state`、`hud-buff-card`、`hud-guide-toast`、`hud-fps-shopbar`、`hud-stats-lock`、`hud-system-r99`、`scoreboard-death-feed`、`tips-ripple-settings`、`shop-quick-progress`、`hud-health`、`touch`——共 **112 通过 / 0 失败 / 3 跳过**（3 项为本地无 Playwright 模块的浏览器用例，留 CI）。
+- 另注：`tests/hud.test.mjs` 中 3 项因本机系统 Node v18.19.1 缺少 `import.meta.dirname`（CI 为 Node 24）未通过，其余全部通过且已人工核对本轮未引入违禁文案「治疗」或改动设置契约。未运行全量/visual/character 测试，未操作 Git。
+
+DONE
