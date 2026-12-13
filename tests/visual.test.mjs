@@ -139,6 +139,9 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
 
     // ---- river scene with a cast: water, lily pads, tall grass and the purple magic circle --------
     await startFrozen(page, { heroId: 'mage', seed: 1122, seconds: 1, clock: 2 });
+    // The loading lineup closes on a wall-clock timer, independently of frozen simulation time.
+    // Capture the playable river scene only after that transient overlay has closed.
+    await page.waitForFunction(() => document.querySelector('#match-loading').hidden, null, { timeout: 30000 });
     const cast = await page.evaluate(() => { const s = window.__starfall, w = s.world, p = w.player; p.x = -6; p.y = -9; const r = w.command({ type: 'cast', slot: 0, x: 4, y: -9 }); s.advance(.3, 2); return { ok: r.ok, circles: s.renderer.circles.map(c => ({ purple: c.purple, life: c.life, r: c.r })), cd: document.querySelector('.sk-skill[data-skill="0"] .cooldown').textContent, cooling: document.querySelector('.sk-skill[data-skill="0"]').classList.contains('on-cooldown') }; });
     assert.equal(cast.ok, true); assert.equal(cast.circles.length, 1, 'one magic circle per cast');
     assert.deepEqual([cast.circles[0].purple, cast.circles[0].life], [true, 1], 'purple variant for the mage, lasting about one second'); assert.ok(cast.circles[0].r >= 3, 'large circle');
