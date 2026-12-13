@@ -209,3 +209,27 @@ test('GAP-047: step expires blessing and clamps HP; later spawns are unboosted',
   assert.equal(c._blessed, false);
   close(c.maxHp, c._baseMaxHp); close(c.ad, c._baseAd); close(c.hp, c.maxHp);
 });
+
+test('losing a chase immediately resumes the lane despite navigation cooldown', () => {
+  const { w } = scene();
+  const m = spawn(w, 'blue', 0), enemy = spawn(w, 'red', -6);
+  think(w, m);
+  assert.equal(m.moveTarget.x, -6);
+  enemy.alive = false;
+  w._tickMinion(m, .05);
+  assert.equal(m.targetId, null);
+  assert.ok(m.moveTarget.x > 0);
+});
+
+test('helping redirects a moving minion and expiry restores its push', () => {
+  const { w, hero, foe } = scene();
+  const m = spawn(w, 'blue', 0), enemy = spawn(w, 'red', 6);
+  place(foe, -5);
+  think(w, m);
+  w._damage(foe, hero, 10);
+  think(w, m);
+  assert.equal(m.moveTarget.x, foe.x);
+  w.time = 2.001;
+  think(w, m);
+  assert.equal(m.moveTarget.x, enemy.x);
+});

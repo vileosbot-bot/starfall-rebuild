@@ -3739,6 +3739,9 @@ export class World {
       this._event('announce', text, this.winner, { key });
       for (const e of this.entities) this._stop(e);
     } else if (target.type === 'monster') {
+      if (target.variant === 'abyss_drake') {
+        this.effects = this.effects.filter(fx => !(fx.cone && fx.unitId === target.id));
+      }
       const camp = this._camps.find(c => c.id === target.campId);
       if (camp) { camp.members = camp.members.filter(id => id !== target.id); if (!camp.members.length) camp.spawnAt = this.time + camp.respawn; }
       if (source?.type === 'hero') {
@@ -3915,6 +3918,7 @@ export class World {
   _processPending() {
     const remaining = [];
     for (const job of this._pending) {
+      if (job.kind === 'breath' && !this.getEntity(job.sourceId)?.alive) continue;
       if (job.at > this.time + 1e-8) { remaining.push(job); continue; }
       if (job.kind === 'spawn') { this._spawnMinion(job); continue; }
       const source = this.getEntity(job.sourceId); if (!source) continue;
@@ -4894,7 +4898,7 @@ export class World {
     for (const z of this._zones) if (zoneThreat(z) && avoid(z)) return true;
     for (const job of this._pending) {
       if (circleThreat(job) && avoid(job)) return true;
-      if (job.kind !== 'breath' || this.time < job.at-.9+profile.reaction || distance(h,job)>7.5+h.radius) continue;
+      if (job.kind !== 'breath' || this.time < job.started+profile.reaction || distance(h,job)>7.5+h.radius || !this.getEntity(job.sourceId)?.alive) continue;
       const delta = Math.atan2(h.y-job.y,h.x-job.x)-job.facing;
       const angle = Math.atan2(Math.sin(delta),Math.cos(delta));
       if (Math.abs(angle)>Math.PI/6 || !willing(job)) continue;
@@ -5299,8 +5303,10 @@ export class World {
   _tickMinion(e, dt) {
     e._think -= dt;
     let target = this.getEntity(e.targetId);
-    if (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target)) {
+    if (e.targetId != null && (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target))) {
       target = null; e.targetId = null;
+      this._stop(e);
+      e._think = 0;
     }
     if (e.stunTimer > 0) return;
     if (e._think <= 0) {
@@ -5317,7 +5323,8 @@ export class World {
         target = minion || targets.find(t => t.type === 'hero') ||
           targets.find(t => t.type === 'tower' || t.type === 'core') || null;
       }
-      e.targetId = target?.id || null;
+      if (e.targetId !== (target?.id ?? null)) this._stop(e);
+      e.targetId = target?.id ?? null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
       } else this._advanceLane(e, e.lane, 6);
@@ -5327,10 +5334,12 @@ export class World {
   }
   _tickStructure(e, dt) {
     e._think -= dt;
-    if (e._think <= 1e-8) {
+    let current = e.targetId == null ? null : this.getEntity(e.targetId);
+    // A lost lock must not fire using the basic attack's extra range tolerance.
+    const lost = e.targetId != null && (!this._validTarget(e, current) || distance(e, current) > e.range + current.radius);
+    if (lost || e._think <= 1e-8) {
       e._think = .1;
       const since = this.time - 2;
-      const current = this.getEntity(e.targetId);
       let best = null, bestRank = Infinity, bestDistance = Infinity;
       for (const candidate of this._near(e.x, e.y, e.range + this._gridMaxRadius)) {
         if (candidate.type !== 'hero' && candidate.type !== 'minion') continue;
@@ -5338,7 +5347,7 @@ export class World {
         const range = distance(e, candidate);
         if (range > e.range + candidate.radius) continue;
         let rank;
-        if (candidate.type === 'hero' && candidate._hitHeroAt >= since) rank = candidate === current ? 0 : 1;
+        if (candidate.type === 'hero' && candidate._hitHeroTeam === e.team && candidate._hitHeroAt >= since) rank = candidate === current ? 0 : 1;
         else if (candidate === current) rank = 2;
         else if (candidate.type === 'hero') rank = 5;
         else rank = candidate.variant === 'siege' || candidate.variant === 'super' ? 3 : 4;
@@ -5348,9 +5357,10 @@ export class World {
           bestDistance = range;
         }
       }
+      current = best;
       e.targetId = best?.id ?? null;
     }
-    const target = this.getEntity(e.targetId); if (target) this._basicAttack(e, target);
+    if (current) this._basicAttack(e, current);
     if (e.type === 'core' && this.time - e.lastHitTime > PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
   }
   // orig-ref/index.html DW @1886925, zW @1887000: each camp member keeps its own live target.
@@ -5372,13 +5382,22 @@ export class World {
     // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
     if (e._breathUntil > this.time + 1e-8) { e.facing = e._breathFacing; return; }
     let target = this.getEntity(e.targetId);
-    if (e.targetId != null && (!target?.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
+    if (e.targetId != null && (!target?.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) {
+      e.targetId = null; e._aggroAt = -100; e._returning = true;
+      this._stop(e); // Discard the chase path even during the navigation cooldown.
+    }
     if (e._returning) {
       // orig-ref/index.html zW @1887000: leaving combat resets the drake's first-breath timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .2 * dt); this._setGoal(e, e._home.x, e._home.y);
-      if (distance(e, e._home) < .7 && e.hp >= e.maxHp) { this._stop(e); e._returning = false; }
-      this._move(e, dt); return;
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .2 * dt);
+      if (distance(e, e._home) < .7) {
+        this._stop(e);
+        if (e.maxHp - e.hp < 1e-8) { e.hp = e.maxHp; e._returning = false; }
+      } else {
+        this._setGoal(e, e._home.x, e._home.y);
+        this._move(e, dt);
+      }
+      return;
     }
     // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
     if (!target || !target.alive) {
@@ -5394,8 +5413,10 @@ export class World {
       // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
       e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
       this._stop(e);
-      this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true });
-      for (let i = 0; i < 4; i++) this._pending.push({ kind: 'breath', at: this.time + .9 + i * .2, sourceId: e.id, x: e.x, y: e.y, facing, damage: e.ad * 3 / 4 });
+      const warning = this._effect('cast', e, { unitId: e.id, life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true });
+      // One telegraph and one dodge decision per hero for all four pulses.
+      const breath = { kind: 'breath', started: this.time, sourceId: e.id, x: e.x, y: e.y, facing, damage: e.ad * 3 / 4, dodges: new Map() };
+      for (let i = 0; i < 4; i++) this._pending.push({ ...breath, at: this.time + warning.life + i * .2 });
       return;
     }
     // orig-ref/index.html zW @1887000: ordinary attacks and chase run only outside breath.

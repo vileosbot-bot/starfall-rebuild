@@ -140,3 +140,84 @@ for (const variant of ['abyss_drake', 'star_colossus', 'glimwing']) {
     assert.equal(m._crippledUntil > w.time, !epic);
   });
 }
+
+test('return immediately replaces chase and heals 20% per second until full at home', () => {
+  for (const variant of ['glimwing', 'star_colossus']) {
+    const { w, a, b, pack: [m], home } = scene(variant);
+    w._damage(a, m, 1);
+    m.hp = m.maxHp * .8;
+    m.x = home.x + 4;
+    w._setGoal(m, home.x + 10, home.y);
+    a.alive = false;
+    w._tickMonster(m, .05);
+    assert.deepEqual(m.moveTarget, home);
+    assert.deepEqual([m.targetId, m._aggroAt, m._returning], [null, -100, true]);
+    assert.ok(Math.abs(m.hp - m.maxHp * .81) < 1e-8);
+    Object.assign(m, home);
+    for (let i = 0; i < 18; i++) w._tickMonster(m, .05);
+    assert.equal(m.moveTarget, null);
+    w._wakeCamp(m, b);
+    assert.equal(m.targetId, null);
+    w._tickMonster(m, .05);
+    assert.equal(m.hp, m.maxHp);
+    assert.equal(m._returning, false);
+    w._damage(b, m, 1);
+    assert.equal(m.targetId, b.id);
+  }
+});
+
+test('one fixed cone warns before four pulses and the next warning waits 12 seconds', () => {
+  const { w, a, b, pack: [d] } = scene('abyss_drake');
+  w._damage(a, d, 1);
+  w.time = 4;
+  w._tickMonster(d, 0);
+  const warnings = () => w.effects.filter(f => f.cone && f.unitId === d.id);
+  const [fx] = warnings();
+  assert.deepEqual([fx.kind, fx.life, fx.radius, fx.facing], ['cast', .9, 7.5, 0]);
+  const hp = a.hp, safe = b.hp;
+  let rolls = 0;
+  w.random = () => { rolls++; return .2; };
+  const profile = { reaction: .12, dodge: .5 };
+  w.time = 4.119;
+  w._dodgeArea(a, profile);
+  assert.equal(rolls, 0);
+  w.time = 4.12;
+  w._dodgeArea(a, profile);
+  assert.equal(rolls, 1);
+  w.time = 4.899;
+  w._processPending();
+  assert.equal(a.hp, hp);
+  w._dodgeArea(a, profile);
+  assert.equal(rolls, 1);
+  for (let i = 0; i < 4; i++) {
+    const before = a.hp;
+    w.time = 4.9 + i * .2;
+    w._processPending();
+    assert.ok(a.hp < before);
+    assert.equal(b.hp, safe);
+  }
+  w.time = 15.999;
+  w._tickMonster(d, 0);
+  assert.equal(warnings().length, 1);
+  w.time = 16;
+  w._tickMonster(d, 0);
+  assert.equal(warnings().length, 2);
+});
+
+test('killing the drake during warning or channel cancels remaining damage', () => {
+  for (const at of [4.8, 5.1]) {
+    const { w, a, pack: [d] } = scene('abyss_drake');
+    w._damage(a, d, 1);
+    w.time = 4;
+    w._tickMonster(d, 0);
+    w.time = at;
+    w._processPending();
+    w._damage(a, d, 1e6, 'true');
+    const hp = a.hp;
+    assert.ok(!w.effects.some(f => f.cone));
+    w.time = 5.5;
+    w._processPending();
+    assert.equal(a.hp, hp);
+    assert.ok(!w._pending.some(j => j.kind === 'breath'));
+  }
+});

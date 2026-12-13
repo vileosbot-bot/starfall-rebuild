@@ -799,3 +799,39 @@ test('kill events carry the assisting entity IDs, including empty lists on unass
     [victim.id, [ally.id, second.id]], [solo.id, []], [uncredited.id, []],
   ]);
 });
+
+test('tower drops a lost lock before firing between scans, preserving bolts already in flight', () => {
+  for (const reason of ['range', 'vanish', 'death']) {
+    const w = fixture(), t = tower(w, 'blue', 'mid', 1), h = enemy(w);
+    w._spawnMinion({ team: 'red', lane: 'mid', variant: 'siege', x: t.x + 3, y: t.y });
+    const siege = w.entities.at(-1);
+    colocate(w, siege, h, siege.x, siege.y, t.x + 4, t.y);
+    w._damage(h, w.player, 10, 'true');
+    w._tickStructure(t, .1);
+    assert.equal(t.targetId, h.id);
+    if (reason === 'range') h.x = t.x + t.range + h.radius + .05;
+    if (reason === 'vanish') h._untargetableUntil = 1;
+    if (reason === 'death') h.alive = false;
+    t.attackTimer = 0;
+    w._buildGrid();
+    w._tickStructure(t, .01);
+    assert.equal(t.targetId, siege.id);
+    assert.deepEqual(w._pending.filter(j => j.sourceId === t.id).map(j => j.targetId), [h.id, siege.id]);
+  }
+});
+
+test('tower only prioritizes hits against its own team', () => {
+  const w = fixture(), t = tower(w, 'blue', 'mid', 1), h = enemy(w);
+  w._spawnMinion({ team: 'red', lane: 'mid', variant: 'melee', x: t.x + 3, y: t.y });
+  const m = w.entities.at(-1);
+  colocate(w, m, h, m.x, m.y, t.x + 2, t.y);
+  h._hitHeroAt = w.time;
+  h._hitHeroTeam = 'red';
+  w._tickStructure(t, .1);
+  assert.equal(t.targetId, m.id);
+  w._damage(h, w.player, 10, 'true');
+  w._tickStructure(t, .05);
+  assert.equal(t.targetId, m.id);
+  w._tickStructure(t, .05);
+  assert.equal(t.targetId, h.id);
+});
