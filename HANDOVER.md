@@ -105,3 +105,9 @@ DONE
 - r124 DONE。交付 tests/ai-dodge.test.mjs、tests/visual.test.mjs、tests/visual-baseline/spawn.png 和两份记录。已清理本轮临时探针。无 dist 或 Git 操作。离线截图时短公告已淡出，调试中出现 WebGL uniform3fv 警告，标准环境待 CI 复核。
 
 DONE
+
+## r144 合批 0002 返工 2 · starfall-polish-r144-batchfix2-20261213
+- Sun Dec 13 01:12:30 UTC 2026 已完整读取简报与交接，保留 r124，开始离线核对 river。
+- 已留存五图 SHA-256，核对原 river 段与浏览器辅助函数，准备临时离线单段探针。
+- Chromium 启动报 shutdown EPERM，沙箱外审批请求失败，继续核查本地离线运行配置。
+- visual 语法、npm run check 通过。核对 r89 镜头与 r97 场景预算 81732 面。
