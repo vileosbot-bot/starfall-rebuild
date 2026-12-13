@@ -915,6 +915,76 @@ vec3 evalBaseGlow(vec2 p, vec3 col, float plazaMask, float t) {
   return col + (blueLight + redLight) * plazaW * clamp(uAtmo.z, 0.0, 1.0);
 }`;
 
+// r147: procedural terrain detail pass (bridge deck & river shoreline dressing, bush floor layering & jungle path grain, base plaza trim).
+// Kept in a helper template so GROUND_FS preserves its core uniform declaration block.
+const groundDetailGLSL = `
+uniform vec4 uMapDetail;
+vec3 evalBridgeAndShoreDetail(vec2 p, vec3 col, float stone, float bank, float shore, float n1, float n2, float n3, float gravel) {
+  if (uMapDetail.x <= 0.001) return col;
+  float k = clamp(uMapDetail.x, 0.0, 1.0);
+  if (stone > 0.20) {
+    float u = dot(p, vec2(0.7071, -0.7071));
+    float v = dot(p, vec2(0.7071,  0.7071));
+    float inSpan = 1.0 - smoothstep(4.95, 5.55, abs(u));
+    float inDeck = (1.0 - smoothstep(3.75, 4.35, abs(v))) * inSpan * smoothstep(0.20, 0.70, stone);
+    if (inDeck > 0.001) {
+      float rib = 1.0 - smoothstep(0.06, 0.22, abs(fract((u + 0.875) / 1.75) - 0.5) * 1.75);
+      float curbAo = smoothstep(3.15, 4.10, abs(v));
+      float runner = 1.0 - smoothstep(0.32, 0.68, abs(v));
+      vec3 deck = mix(col, vec3(0.74, 0.70, 0.61) * (0.92 + 0.14 * n3), 0.36);
+      deck *= 1.0 - rib * 0.15 - curbAo * 0.22;
+      deck = mix(deck, vec3(0.80, 0.74, 0.56), runner * 0.18);
+      col = mix(col, deck, inDeck * k);
+    }
+  }
+  if (bank > 0.01) {
+    float cob = texture(uNoise, p / 1.35 + vec2(0.17, 0.43)).a;
+    float damp = (1.0 - smoothstep(-0.35, 0.45, abs(shore))) * bank;
+    vec3 pebbleCol = mix(vec3(0.44, 0.43, 0.36), vec3(0.62, 0.58, 0.46), smoothstep(0.45, 0.85, cob));
+    col = mix(col, pebbleCol * (0.85 + 0.24 * n2), bank * smoothstep(0.54, 0.88, gravel * 0.55 + cob * 0.45) * 0.48 * k);
+    col *= 1.0 - damp * 0.18 * k;
+  }
+  return col;
+}
+vec3 evalGrassAndPathDetail(vec2 p, vec3 col, vec4 a, vec4 b, float bush, float bushEdge, float track, float leaf, float gravel, float n3) {
+  if (uMapDetail.y <= 0.001 && uMapDetail.z <= 0.001) return col;
+  if (uMapDetail.y > 0.001) {
+    float ky = clamp(uMapDetail.y, 0.0, 1.0);
+    float innerBush = smoothstep(0.55, 0.88, a.b);
+    float litter = smoothstep(0.52, 0.86, texture(uNoise, p / 1.25 + vec2(0.29, 0.61)).b);
+    col *= 1.0 - innerBush * 0.22 * ky;
+    col = mix(col, vec3(0.24, 0.45, 0.19) * (0.86 + 0.26 * n3), bushEdge * litter * 0.42 * ky);
+  }
+  if (uMapDetail.z > 0.001 && track > 0.01) {
+    float kz = clamp(uMapDetail.z, 0.0, 1.0);
+    float edgeBand = smoothstep(0.08, 0.35, track) * (1.0 - smoothstep(0.55, 0.92, track));
+    float finePeb = smoothstep(0.62, 0.90, gravel * 0.6 + leaf * 0.4);
+    col = mix(col, vec3(0.42, 0.35, 0.23) * (0.88 + 0.20 * n3), edgeBand * 0.34 * kz);
+    col = mix(col, vec3(0.60, 0.54, 0.41), track * finePeb * 0.32 * kz);
+  }
+  return col;
+}
+vec3 evalBasePlazaDetail(vec2 p, vec3 col, float plazaMask, float n2, float n3) {
+  if (uMapDetail.w <= 0.001 || plazaMask <= 0.10) return col;
+  float kw = clamp(uMapDetail.w, 0.0, 1.0) * smoothstep(0.10, 0.55, plazaMask);
+  float dBlue = length(p - vec2(-47.0, 47.0));
+  float dRed  = length(p - vec2(47.0, -47.0));
+  float isBlue = step(dBlue, dRed);
+  vec2 cPos = mix(vec2(47.0, -47.0), vec2(-47.0, 47.0), isBlue);
+  vec2 rel = p - cPos;
+  float dCore = length(rel);
+  if (dCore > 16.0) return col;
+  vec3 teamTrim = mix(vec3(0.64, 0.26, 0.22), vec3(0.24, 0.48, 0.78), isBlue);
+  float ringBand = (1.0 - smoothstep(0.10, 0.38, abs(dCore - 6.2))) + (1.0 - smoothstep(0.08, 0.30, abs(dCore - 4.35))) * 0.7;
+  float ang = atan(rel.y, rel.x);
+  float radial = 1.0 - smoothstep(0.03, 0.11, abs(fract(ang / 0.785398 + 0.5) - 0.5));
+  float inRing = smoothstep(3.6, 4.2, dCore) * (1.0 - smoothstep(6.2, 7.4, dCore));
+  vec3 marble = mix(col, col * vec3(1.06, 1.04, 0.99) + vec3(0.02), 0.45 * (0.85 + 0.15 * n3));
+  marble = mix(marble, vec3(0.76, 0.65, 0.38), clamp(ringBand, 0.0, 1.0) * 0.28);
+  marble = mix(marble, teamTrim, radial * inRing * 0.16 * (0.85 + 0.15 * n2));
+  return mix(col, marble, kw);
+}`;
+
 // Mask A: R lane stone, G river, B tall-grass floor. Mask B: R tracks / camp dirt / stones, G base plaza, B map interior.
 // Detail comes from two small tiling textures baked once on the CPU (noise + flagstones), so the
 // per-pixel cost is a handful of texture fetches: cheap on low-end phones and software GL alike.
@@ -926,6 +996,7 @@ uniform float uCloudShadow;
 ${cloudUV}
 ${shadowSample}
 ${groundAtmoGLSL}
+${groundDetailGLSL}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -953,6 +1024,7 @@ void main(){
   col *= 1.0 - dirt * smoothstep(0.75, 0.92, texture(uNoise, vW / 5.1).r) * 0.12;
   float rimRock = smoothstep(.72,.93,b.r+wob*.3);
   col = mix(col,vec3(.58,.54,.43)*(.76+.42*n3),rimRock);
+  col = evalGrassAndPathDetail(vW, col, a, b, bush, bushEdge, track, leaf, gravel, n3);
   // stone lanes and base plaza: irregular flagstones
   float lane = a.r + wob + (leaf-.5)*.13;
   float stone = max(smoothstep(.34,.66,lane), smoothstep(0.45, 0.55, b.g + wob * 0.5));
@@ -984,6 +1056,7 @@ void main(){
   float bank = smoothstep(-1.05,-.08,shore)*(1.-stone);
   col = mix(col,vec3(.54,.53,.34),bank*(.45+.35*gravel));
   col = mix(col, mix(col,vec3(.30,.24,.18),.42)*.75,bank);
+  col = evalBridgeAndShoreDetail(vW, col, stone, bank, shore, n1, n2, n3, gravel);
   float water = smoothstep(.08,.92,a.g+wob+(n1-.5)*.24)*(1.-stone);
   if (water > .001) {
     float depth = smoothstep(.05,4.1,shore+(n1-.5)*.65);
@@ -1021,6 +1094,7 @@ void main(){
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
   col = evalJungleAtmo(vW, col, a, b, uTime);
+  col = evalBasePlazaDetail(vW, col, b.g, n2, n3);
   col = evalBaseGlow(vW, col, b.g, uTime);
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);
   o = vec4(finishColor(col*b.a,distance(uEye,vec3(vW.x,0.,vW.y))), 1.0);
