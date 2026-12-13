@@ -1,38 +1,55 @@
 {
   "name": "grassWall",
+  "round": "r110",
+  "script": "scripts/blender/gen_map_r110.py",
+  "seed": 11003,
+  "category": "grass_instance",
+  "budgetTriangles": 500,
+  "replacementMode": "replace_wired",
   "objects": 1,
   "triangles": 16,
   "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -0.5331,
+      -0.0256,
+      -0.5509
+    ],
+    "max": [
+      0.4492,
+      1.2798,
+      0.6146
+    ]
+  },
   "dimensionsXYZ": [
-    1.0817,
-    1.397,
-    1.0294
+    0.9823,
+    1.3054,
+    1.1655
   ],
   "vertexColors": true,
   "missingExternalFiles": 0,
   "nanCount": 0,
   "instances": 854,
   "instanceTriangles": 13664,
-  "scenery": {
-    "baseline": 89775,
-    "added": 33760,
-    "total": 81732,
-    "budget": 90000,
-    "removed": 41803,
-    "net": -8043
-  },
-  "boundsXYZ": {
-    "min": [
-      -0.5208,
-      -0.0274,
-      -0.5932
-    ],
-    "max": [
-      0.5609,
-      1.3696,
-      0.4362
-    ]
-  },
   "replacedTriangles": 14139,
-  "exportBytes": 1280
+  "netInstanceDelta": -475,
+  "exportBytes": 1476,
+  "scenery": {
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 36640,
+    "replacedRemoved": 41803,
+    "netVsFallback": -3507,
+    "total": 85542,
+    "budget": 90000,
+    "headroom": 4458,
+    "totalWithBuildingNetDelta": 84474,
+    "headroomWithBuildingNetDelta": 5526
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 9760,
+    "net": -1068,
+    "pendingRender3dWire": true
+  }
 }

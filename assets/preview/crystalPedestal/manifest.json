@@ -1,0 +1,55 @@
+{
+  "name": "crystalPedestal",
+  "round": "r110",
+  "script": "scripts/blender/gen_map_r110.py",
+  "seed": 11006,
+  "category": "building",
+  "budgetTriangles": 5000,
+  "replacementMode": "replace_pending_wire",
+  "objects": 1,
+  "triangles": 800,
+  "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -3.58,
+      -0.04,
+      -3.58
+    ],
+    "max": [
+      3.58,
+      1.9,
+      3.58
+    ]
+  },
+  "dimensionsXYZ": [
+    7.16,
+    1.94,
+    7.16
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 2,
+  "instanceTriangles": 1600,
+  "replacedTriangles": 1600,
+  "netInstanceDelta": 0,
+  "exportBytes": 35712,
+  "scenery": {
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 36640,
+    "replacedRemoved": 41803,
+    "netVsFallback": -3507,
+    "total": 85542,
+    "budget": 90000,
+    "headroom": 4458,
+    "totalWithBuildingNetDelta": 84474,
+    "headroomWithBuildingNetDelta": 5526
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 9760,
+    "net": -1068,
+    "pendingRender3dWire": true
+  }
+}

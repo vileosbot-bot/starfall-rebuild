@@ -4,7 +4,8 @@ set -euo pipefail
 export LC_ALL=C
 shopt -s nullglob
 # The two visual jobs use complementary filters on the same top-level tests.
-visual_group='(visual regression:|selection layout:|title layout:|kill banner )'
+# Historical CI and per-test timing estimates are recorded in REPORT.md (r127).
+visual_group='(visual regression:|announce banner:)'
 filters=()
 case "$1" in
   visual-scenes) filters=("--test-name-pattern=^$visual_group") ;;
@@ -20,6 +21,7 @@ for file in tests/*.test.mjs; do
     tests/skill-vfx-chengyaojin.test.mjs) target=vfx-chengyaojin ;;
     tests/skill-vfx-fanwang.test.mjs) target=vfx-fanwang ;;
     tests/skill-vfx-jingke-liguang.test.mjs) target=vfx-jingke-liguang ;;
+    tests/skill-vfx-consistency-viewports.test.mjs) target=vfx-consistency-viewports ;;
     # Keep new skill suites in the full matrix until explicitly split.
     tests/skill-vfx-*.test.mjs) target=vfx-consistency ;;
     *)

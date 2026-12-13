@@ -8,6 +8,7 @@ import { Renderer3D, computeHitPoseAmp } from '../dist/render3d.js';
 const delta = (a,b) => a.slice(0,3).map((v,k) => v-b[k]);
 const length = v => Math.hypot(...v);
 const distance = (a,b) => length(delta(a,b));
+const dot = (a,b) => a.reduce((sum,v,k) => sum+v*b[k],0);
 const dt = 1/60;
 
 function verify(state, rig, spheres, label) {
@@ -26,6 +27,12 @@ function verify(state, rig, spheres, label) {
     for (const s of spheres) {
       const clearance = distance(p[i],s)-s[3];
       assert.ok(clearance >= -1e-5, label+' collision '+clearance);
+      const fromRoot = delta(s,p[i-1]);
+      if (length(fromRoot) >= s[3]-1e-5) {
+        const u = Math.max(0,Math.min(1,dot(fromRoot,segment)/dot(segment,segment)));
+        const gap = length(fromRoot.map((v,k) => v-u*segment[k]))-s[3];
+        assert.ok(gap >= -1e-5, label+' link '+i+' collision '+gap+' root '+(length(fromRoot)-s[3])+' sphere '+s);
+      }
     }
     const m = matrices[i-1];
     assert.ok(distance(M.project(m,...rig.points[i]),p[i]) < 1e-5, label+' rendered tip');
@@ -39,6 +46,14 @@ test('contact pushes the free node clear while preserving length and cone', () =
   solveCloth(state,rig,M.ident(),dt,0,0,0,0,[sphere]);
   verify(state,rig,[sphere],'forced contact');
   assert.ok(state.p[1][2] <= -.19);
+});
+
+test('contact deflects a link even if both endpoints would clear the body', () => {
+  const rig = clothRig([[0,0,0],[0,-1,0]],5,.9,8,70,0);
+  const sphere = [0,-.5,.05,.2], state = {};
+  solveCloth(state,rig,M.ident(),dt,0,0,0,0,[sphere]);
+  verify(state,rig,[sphere],'mid-link contact');
+  assert.ok(state.p[1][2] < -.25);
 });
 
 // Capture the actual draw's FK matrices, primary cape joints and accessory
@@ -152,6 +167,30 @@ test('cape movement and recovery across frame rates', () => {
     assert.ok(travel>.06 && travel<.18,id+' movement '+travel);
     assert.ok(residual<.016,id+' recovery '+residual);
   }
+});
+
+test('the hem eases into running and releases gradually when the hero stops', () => {
+  const frame = M.ident(), rig = CAPES.assassin;
+  const immediate = { ...rig, tipCarry: undefined };
+  const easedState = {}, immediateState = {};
+  const step = (move, frames) => {
+    for (let i=0;i<frames;i++) {
+      solveCloth(easedState,rig,frame,dt,0,0,move,0,[]);
+      solveCloth(immediateState,immediate,frame,dt,0,0,move,0,[]);
+    }
+  };
+  const hem = state => state.p.at(-1);
+  step(0,180);
+  const rest = [...hem(easedState)];
+  step(1,1);
+  assert.ok(distance(hem(easedState),rest) < distance(hem(immediateState),rest)*.6);
+  step(1,179);
+  const running = [...hem(easedState)];
+  assert.ok(distance(running,hem(immediateState)) < .001);
+  step(0,1);
+  assert.ok(distance(hem(easedState),running) < distance(hem(immediateState),running)*.6);
+  step(0,179);
+  assert.ok(distance(hem(easedState),rest) < .001);
 });
 
 test('settled capes stay still through frame pacing changes with body contact enabled', () => {

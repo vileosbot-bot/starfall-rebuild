@@ -1,22 +1,55 @@
 {
   "name": "riverBank",
+  "round": "r110",
+  "script": "scripts/blender/gen_map_r110.py",
+  "seed": 11002,
+  "category": "map_static",
+  "budgetTriangles": 2000,
+  "replacementMode": "upgrade_wired",
   "objects": 1,
-  "triangles": 76,
+  "triangles": 165,
   "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -3.0,
+      -0.05,
+      -1.2
+    ],
+    "max": [
+      3.0,
+      0.615,
+      1.16
+    ]
+  },
   "dimensionsXYZ": [
     6.0,
-    0.6606,
-    2.35
+    0.665,
+    2.36
   ],
   "vertexColors": true,
   "missingExternalFiles": 0,
   "nanCount": 0,
   "instances": 6,
-  "instanceTriangles": 456,
+  "instanceTriangles": 990,
+  "replacedTriangles": 456,
+  "netInstanceDelta": 534,
+  "exportBytes": 9300,
   "scenery": {
-    "baseline": 89049,
-    "added": 726,
-    "total": 89775,
-    "budget": 90000
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 36640,
+    "replacedRemoved": 41803,
+    "netVsFallback": -3507,
+    "total": 85542,
+    "budget": 90000,
+    "headroom": 4458,
+    "totalWithBuildingNetDelta": 84474,
+    "headroomWithBuildingNetDelta": 5526
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 9760,
+    "net": -1068,
+    "pendingRender3dWire": true
   }
 }

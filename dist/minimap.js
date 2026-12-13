@@ -1,19 +1,22 @@
 // Square minimap drawn with Canvas2D. Shared by the WebGL2 and the Canvas2D renderer.
 // Layout follows the original: near-black navy ground, green jungle, a diagonal blue river,
-// sand-coloured lanes, grey wall outlines, camp markers with epic timers, square towers,
-// round heroes (own team with a white rim), tiny minion squares and diamond crystals.
+// sand-coloured lanes, grey wall outlines, camp countdowns, square towers,
+// outlined heroes, tiny minion squares and diamond crystals.
 import { MAP } from './sim.js';
 
 const TAU = Math.PI * 2, BOUND = Number(MAP.bound || 57.5);
 const B = BOUND + 3; // Half-width including the clickable minimap margin.
 const COLORS = { blue: '#3f9bff', red: '#f0483e', neutral: '#e2b53e' };
+const HERO_RIMS = { blue: '#c4e8ff', red: '#ffaaa3' };
 const campSchedules = new Map(MAP.camps.map(c => [c.id, c]));
+const CAMP_COUNTDOWN_WINDOW = 10;
 let cache = null;
 
 export function mapToMini(x, y, size) { return { x: (x + B) / (2 * B) * size, y: (y + B) / (2 * B) * size }; }
 export function miniToMap(px, py, size) { return { x: Math.max(-B, Math.min(B, px / size * 2 * B - B)), y: Math.max(-B, Math.min(B, py / size * 2 * B - B)) }; }
 
 export const PEEK_RATE = 14;
+const PEEK_SNAP_DISTANCE = 45;
 
 // One controller per renderer. Pointer events only set a world-space target.
 // Step before renderer.draw, independently of the minimap refresh interval.
@@ -46,8 +49,13 @@ export function createMinimapPeek(renderer) {
     step(dt) {
       if (!target || !Number.isFinite(dt) || dt <= 0) return false;
       const { x, y } = renderer.camera;
-      const k = -Math.expm1(-PEEK_RATE * dt);
-      renderer.panTo(x + (target.x - x) * k, y + (target.y - y) * k);
+      const dx = target.x - x, dy = target.y - y;
+      if (dx * dx + dy * dy > PEEK_SNAP_DISTANCE ** 2) {
+        renderer.panTo(target.x, target.y);
+      } else {
+        const k = -Math.expm1(-PEEK_RATE * dt);
+        renderer.panTo(x + dx * k, y + dy * k);
+      }
       renderer.manualTime = Infinity; // panTo resets this to 3.5 seconds.
       return true;
     },
@@ -95,7 +103,8 @@ export function campMarker(camp, size, now) {
   const waiting = !alive && Number.isFinite(camp.respawnIn);
   const respawnProgress = waiting && Number.isFinite(total) && total > 0
     ? Math.max(0, Math.min(1, 1 - camp.respawnIn / total)) : null;
-  const timerText = epic && waiting && camp.respawnIn > 0 ? campTimerText(camp.respawnIn) : null;
+  const showTimer = waiting && camp.respawnIn > 0 && (epic || camp.respawnIn <= CAMP_COUNTDOWN_WINDOW);
+  const timerText = showTimer ? campTimerText(camp.respawnIn) : null;
   return { variant, shape, color, epic, alive, r, rings, respawnProgress, timerText };
 }
 
@@ -106,13 +115,17 @@ export function campTimerText(respawnIn) {
 
 export const PING_RGB = '255, 214, 130';
 export const PING_PERIOD = 1.2;
+const PING_DURATION = 2 * PING_PERIOD;
 export const ALERT_DURATION = 2.4;
 export const ALERT_HZ = 6;
 
 export function pingModel(ping, now, size) {
   if (!Number.isFinite(now) || !Number.isFinite(ping?.x) || !Number.isFinite(ping.y) || !Number.isFinite(ping.t0) || now < ping.t0) return null;
   const { x, y, fromX, fromY } = ping;
+  // Guides persist until cleared by their caller. Ordinary pings fade over two waves' periods.
+  if (!ping.persistent && now >= ping.t0 + PING_DURATION) return null;
   const age = now - ping.t0, d = markerScale(size);
+  const alpha = ping.persistent ? 1 : Math.max(0, 1 - age / PING_DURATION);
   const phase = ((age / PING_PERIOD) % 1 + 1) % 1;
   const rings = [0, 1].map(i => {
     const p = (phase + i * .5) % 1;
@@ -121,7 +134,7 @@ export function pingModel(ping, now, size) {
   const coreRadius = 5.6 * d, dash = [4 * d, 3.5 * d], dashOffset = -(age * 14 * d);
   const from = Number.isFinite(fromX) && Number.isFinite(fromY) ? { x: fromX, y: fromY } : null;
   const showLine = from !== null && Math.hypot(x - from.x, y - from.y) * size / (2 * B) > 12 * d;
-  return { x, y, age, phase, rings, coreRadius, dash, dashOffset, showLine, from };
+  return { x, y, age, alpha, phase, rings, coreRadius, dash, dashOffset, showLine, from };
 }
 
 export function alertModel(alert, now, size) {
@@ -162,6 +175,7 @@ export function drawMinimapMarkers(c, world, markers, size) {
   const m = pingModel(ping, now, size);
   if (m) {
     const x = X(m.x), y = X(m.y);
+    c.globalAlpha = baseAlpha * m.alpha;
     if (m.showLine) {
       c.save(); c.setLineDash(m.dash); c.lineDashOffset = m.dashOffset;
       c.beginPath(); c.moveTo(X(m.from.x), X(m.from.y)); c.lineTo(x, y);
@@ -204,16 +218,61 @@ function terrain(size) {
   cache = { size, canvas }; return canvas;
 }
 
+function drawTower(c, tower, x, y, d, color) {
+  const r = 3.3 * d, edge = Math.max(1, d), side = 2 * r;
+  const destroyed = tower.alive === false;
+  c.fillStyle = 'rgba(6, 10, 22, 0.9)';
+  c.fillRect(x - r - edge, y - r - edge, side + 2 * edge, side + 2 * edge);
+  if (destroyed || tower.protected) {
+    c.strokeStyle = color;
+    c.lineWidth = edge;
+    c.globalAlpha = destroyed ? .45 : 1;
+    c.strokeRect(x - r, y - r, side, side);
+    c.globalAlpha = 1;
+  } else {
+    c.fillStyle = color;
+    c.fillRect(x - r, y - r, side, side);
+  }
+  if (destroyed) {
+    const arm = r * .48;
+    c.beginPath();
+    c.moveTo(x - arm, y - arm); c.lineTo(x + arm, y + arm);
+    c.moveTo(x - arm, y + arm); c.lineTo(x + arm, y - arm);
+    c.strokeStyle = '#aeb8c9'; c.stroke();
+  } else {
+    const center = r * .38;
+    const halfHeight = tower.protected ? Math.max(.5, .5 * d) : center;
+    c.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    c.fillRect(x - center, y - halfHeight, 2 * center, 2 * halfHeight);
+  }
+}
+
+function drawHero(c, hero, player, team, x, y, d, color) {
+  const me = hero === player, ally = hero.team === team;
+  const r = (me ? 7.4 : ally ? 6.2 : 5.4) * d;
+  c.beginPath(); c.arc(x, y, r + 1.4 * d, 0, TAU);
+  c.fillStyle = 'rgba(6, 10, 22, 0.92)'; c.fill();
+  c.beginPath(); c.arc(x, y, r, 0, TAU);
+  c.fillStyle = color; c.fill();
+  c.strokeStyle = me ? '#ffffff' : (HERO_RIMS[hero.team] || color);
+  c.lineWidth = Math.max(1.2, (ally ? 1.7 : 1.4) * d); c.stroke();
+  if (me) {
+    c.beginPath(); c.arc(x, y, r + 3 * d, 0, TAU);
+    c.strokeStyle = 'rgba(120,255,140,.9)'; c.lineWidth = Math.max(1, 1.2 * d); c.stroke();
+  }
+}
+
 export function drawMinimap(canvas, world, renderer, markers) {
   if (!canvas || !world) return;
-  const size = canvas.width, c = canvas.getContext('2d'), k = size / (2 * B), X = v => (v + B) * k, team = world.player?.team || 'blue', u = size / 220;
+  const size = canvas.width, c = canvas.getContext('2d'), d = markerScale(size);
+  const k = size / (2 * B), X = v => (v + B) * k, team = world.player?.team || 'blue', u = size / 220;
   c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.drawImage(terrain(size), 0, 0);
-  // Variant shapes with live rings and countdowns below waiting epic camps.
+  // Live silhouettes and waiting rings. Only imminent ordinary spawns need a label.
   c.textAlign = 'center'; c.textBaseline = 'middle';
   for (const camp of world.camps || []) {
     const m = campMarker(camp, size, world.time);
     if (!m) continue;
-    const x = X(camp.x), y = X(camp.y), d = markerScale(size);
+    const x = X(camp.x), y = X(camp.y);
     markerPath(c, m.shape, x, y, m.r);
     if (m.alive) {
       c.fillStyle = m.color; c.fill();
@@ -226,29 +285,37 @@ export function drawMinimap(canvas, world, renderer, markers) {
       c.fillStyle = 'rgba(6, 10, 22, 0.6)'; c.fill();
       c.globalAlpha = .55; c.strokeStyle = m.color; c.lineWidth = Math.max(1, d); c.stroke(); c.globalAlpha = 1;
       if (m.respawnProgress != null) {
-        c.beginPath(); c.arc(x, y, m.r + (m.shape === 'dot' ? 2 : 1.8) * d, -Math.PI / 2, -Math.PI / 2 + TAU * m.respawnProgress);
-        c.strokeStyle = m.color; c.lineWidth = Math.max(1, 1.3 * d); c.stroke();
+        const r = m.r + (m.shape === 'dot' ? 2 : 1.8) * d, start = -Math.PI / 2;
+        c.beginPath(); c.arc(x, y, r, 0, TAU);
+        c.strokeStyle = 'rgba(6, 10, 22, 0.85)'; c.lineWidth = Math.max(1, 1.3 * d); c.stroke();
+        if (m.respawnProgress > 0) {
+          c.beginPath(); c.arc(x, y, r, start, start + TAU * m.respawnProgress);
+          c.strokeStyle = m.color; c.stroke();
+        }
       }
     }
     if (m.timerText) {
-      c.font = `700 ${Math.round(8.5 * d)}px system-ui,sans-serif`;
+      const dy = (m.epic ? 8 : 7) * d;
+      c.font = `700 ${Math.max(6, Math.round((m.epic ? 8.5 : 7) * d))}px system-ui,sans-serif`;
       c.lineWidth = Math.max(2, 2.4 * d); c.strokeStyle = 'rgba(6, 10, 22, 0.9)';
-      c.strokeText(m.timerText, x, y + m.r + 8 * d);
-      c.fillStyle = '#f4ecff'; c.fillText(m.timerText, x, y + m.r + 8 * d);
+      c.strokeText(m.timerText, x, y + m.r + dy);
+      c.fillStyle = m.epic ? '#f4ecff' : '#fff4c6';
+      c.fillText(m.timerText, x, y + m.r + dy);
     }
   }
-  const order = { minion: 0, monster: 0, tower: 1, core: 2, hero: 3 };
-  const list = (world.entities || []).filter(e => e.alive !== false && e.type !== 'monster' && (e.team === team || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0)) || e.type === 'tower' || e.type === 'core')).sort((a, b) => order[a.type] - order[b.type] || (a === world.player) - (b === world.player));
+  const order = { minion: 0, tower: 1, core: 2 };
+  const layer = e => e.type === 'hero' ? (e === world.player ? 5 : e.team === team ? 4 : 3) : order[e.type];
+  const list = (world.entities || []).filter(e => {
+    if (e.type === 'tower') return true;
+    if (e.alive === false || e.type === 'monster') return false;
+    return e.type === 'core' || e.team === team || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
+  }).sort((a, b) => layer(a) - layer(b));
   for (const e of list) {
     const x = X(e.x), y = X(e.y), col = COLORS[e.team] || COLORS.neutral;
     if (e.type === 'minion') { const m = minionMarker(e.team, size); c.fillStyle = m.color; c.fillRect(x - m.side / 2, y - m.side / 2, m.side, m.side); }
-    else if (e.type === 'tower') { const r = 3.4 * u; c.fillStyle = col; c.fillRect(x - r, y - r, r * 2, r * 2); c.strokeStyle = '#0a0f1c'; c.lineWidth = u; c.strokeRect(x - r, y - r, r * 2, r * 2); }
+    else if (e.type === 'tower') drawTower(c, e, x, y, d, col);
     else if (e.type === 'core') { const r = 6.5 * u; c.fillStyle = col; c.beginPath(); c.moveTo(x, y - r); c.lineTo(x + r * .8, y); c.lineTo(x, y + r); c.lineTo(x - r * .8, y); c.closePath(); c.fill(); c.strokeStyle = '#fff3c4'; c.lineWidth = 1.2 * u; c.stroke(); }
-    else if (e.type === 'hero') {
-      const me = e === world.player, r = (me ? 5.2 : 4.2) * u; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fillStyle = col; c.fill();
-      c.lineWidth = (me ? 2 : 1.3) * u; c.strokeStyle = e.team === team ? '#ffffff' : '#2a0c0a'; c.stroke();
-      if (me) { c.beginPath(); c.arc(x, y, r + 3 * u, 0, TAU); c.strokeStyle = 'rgba(120,255,140,.9)'; c.lineWidth = 1.2 * u; c.stroke(); }
-    }
+    else if (e.type === 'hero') drawHero(c, e, world.player, team, x, y, d, col);
   }
   // An explicit overlay (including null to hide it) takes precedence over world data.
   if (markers === undefined && (world.ping || world.alerts?.length)) markers = world;
@@ -260,6 +327,6 @@ export function drawMinimap(canvas, world, renderer, markers) {
     corners.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y)));
     c.closePath();
     c.fillStyle = 'rgba(255,255,255,.07)'; c.fill();
-    c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = Math.max(1, 1.1 * markerScale(size)); c.stroke();
+    c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = Math.max(1, 1.1 * d); c.stroke();
   }
 }

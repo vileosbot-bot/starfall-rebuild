@@ -299,14 +299,15 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
     audio.setVolumes({ master: .8, sfx: .9, music: .6 });
     assert.equal(await audio.unlock(), true);
 
-    // Spatial feedback delay chain wired off musicGain while preserving musicGain -> master at [0]
-    assert.equal(audio.musicGain.connections[0], audio.master, 'dry music routes directly to master');
+    // The feedback delay and dry music share the music-only output filter.
+    assert.equal(audio.musicGain.connections[0], audio.musicLowpass);
+    assert.deepEqual(audio.musicLowpass.connections, [audio.master]);
     assert.equal(created.delays.length, 1, 'creates feedback delay node');
     assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 66) * .75) < 1e-6, 'menu delayTime = dotted eighth at 66 BPM');
     assert.equal(audio.musicDelayLp.type, 'lowpass');
     assert.equal(audio.musicDelayLp.frequency.value, 2600);
     assert.ok(audio.musicGain.connections.includes(audio.musicDelay), 'musicGain feeds spatial delay');
-    assert.ok(audio.musicDelayWet.connections.includes(audio.master), 'delay wet send routes to master');
+    assert.deepEqual(audio.musicDelayWet.connections, [audio.musicLowpass]);
 
     // Start menu music so active music voices exist
     audio.update();

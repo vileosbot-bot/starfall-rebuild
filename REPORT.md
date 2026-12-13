@@ -974,3 +974,33 @@ DONE
 - 已清理上轮探针及本轮解包目录与临时文件。交付仅 river.png、HANDOVER.md、REPORT.md。保留 r124，不改 dist、测试和阈值，未操作 Git，未跑全量。
 
 DONE
+
+## r116 app 接线（starfall-polish-r116-app-wiring-20261213）
+
+已接手 polish-r115-display-tier，按简报限定在 app 层和定点测试。
+
+### 依据与接口核对
+
+沙盒未找到原版 `orig-ref/index.html`。按本报告 r115「原版核对」的 UTF-8 字节偏移引用该文件：`xb` 712154/712449/712750，`resize` 717659，`bI` 710585/711243，地面 DETAIL 1072567/1074297。输入以 r116 简报任务②（r114 余项）及 `dist/controls.js` 的 minimapMoveCommand 为准。FPS 以 r116 任务③、r109 同级工作区 REPORT「只读接线机制」及本地 app.js 的 fpsClass 为准，未推断原版偏移。
+
+### 显示与 FPS
+
+构造时传 groundDetail、msaaSamples 和兼容用的 antialias，?aa=0 显式请求 0。战场 resize 重新解析主画布 DPR，覆盖层继续用原参数，缓存本档绘制选项。进场、切档、缩放及每秒 FPS 更新时调用可选 setPostOptions({quality,fps})。实时与定步绘制均透传档位和 FPS，不回写设置，不改帧率计算。
+
+### 小地图
+
+鼠标右键在窥视所有权判断前发移动指令，保留弹窗、输入阻塞和成功反馈判断。中键忽略，触控笔含侧键进入窥视，按下及拖动分别用 CSS 宽、高归一化，空尺寸不产生目标。更新旧测试对持有期间右键的预期，验证所有权保持。minimap-peek 单文件 9/9 通过。
+
+### 验证
+
+`npm run check` 通过。`node --test tests/app-display.test.mjs` 3/3 通过，覆盖构造、切档、原生 DPR、覆盖层、禁用采样和可选 FPS 接口。
+
+另逐文件执行 node --test，tests/display.test.mjs 5/5、tests/hud-fps-shopbar.test.mjs 4/4、tests/controls-align.test.mjs 7/7。合计五个文件 28/28 通过。未运行全量、visual、character 套件，未操作 Git。
+
+### 渲染器缺口
+
+本基线 Renderer3D 构造只消费 antialias，WebGL 上下文创建后切档无法靠该布尔值切换实际采样。仍需渲染器实现多重采样目标及解析，绘制和预热消费 groundDetail，GROUND_FS 补第 2 级。当前基线没有 setPostOptions。另核对同级 r109 的 dist/render3d.js，setPostOptions 仅接收 shadows、bloom、autoFpsTier，其绘制路径可直接读取 quality 和 fps，因此同时传入 draw。该路径使用即时 FPS，合入 r109 后会绕过其 DOM 采样滞回。本轮未改 render3d.js、glkit.js，未验证 GPU 效果。
+
+### DONE
+
+r116 三项 app 接线及定点验证完成。落盘 dist/app.js、tests/app-display.test.mjs、tests/minimap-peek.test.mjs、HANDOVER.md 和 REPORT.md。

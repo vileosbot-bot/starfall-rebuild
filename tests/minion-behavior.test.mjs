@@ -209,3 +209,103 @@ test('GAP-047: step expires blessing and clamps HP; later spawns are unboosted',
   assert.equal(c._blessed, false);
   close(c.maxHp, c._baseMaxHp); close(c.ad, c._baseAd); close(c.hp, c.maxHp);
 });
+
+test('GAP-033: same-type candidates compare edge distance', () => {
+  const { w } = scene();
+  const m = spawn(w, 'blue', 0);
+  spawn(w, 'red', 5);
+  const siege = spawn(w, 'red', 5.2, 0, 'siege');
+  think(w, m);
+  assert.equal(m.targetId, siege.id);
+});
+
+test('GAP-033: a new minion cannot displace a held hero within 11', () => {
+  const { w, foe } = scene();
+  const m = spawn(w, 'blue', 0);
+  place(foe, 4);
+  think(w, m);
+  assert.equal(m.targetId, foe.id);
+  const a = spawn(w, 'red', 3);
+  place(m, 0); place(foe, 11);
+  think(w, m);
+  assert.equal(m.targetId, foe.id);
+  place(m, 0); place(foe, 11.1);
+  think(w, m);
+  assert.equal(m.targetId, a.id);
+});
+
+test('GAP-034: minion aggression holds through two seconds then forces fresh selection', () => {
+  const { w, hero } = scene();
+  w.time = 10;
+  const m = spawn(w, 'blue', 0), near = spawn(w, 'red', 4), attacker = spawn(w, 'red', 7);
+  think(w, m);
+  assert.equal(m.targetId, near.id);
+  w._damage(attacker, hero, 10);
+  assert.equal(attacker._hitHeroAt, 10);
+  assert.equal(hero._damagers.has(attacker.id), false);
+  for (const time of [10, 12, 12.25]) {
+    w.time = time;
+    place(m, 0);
+    think(w, m);
+    assert.equal(m.targetId, time <= 12 ? attacker.id : near.id);
+  }
+});
+
+test('GAP-034: helping keeps a valid attacker while another qualifies, then switches on loss', () => {
+  const { w, hero, foe } = scene();
+  const m = spawn(w, 'blue', 0), a = spawn(w, 'red', 7);
+  place(foe, 3);
+  w._damage(a, hero, 10);
+  think(w, m);
+  assert.equal(m.targetId, a.id);
+  w.time = 1;
+  w._damage(foe, hero, 10);
+  for (const time of [1, 2.25]) {
+    w.time = time;
+    place(m, 0);
+    think(w, m);
+    assert.equal(m.targetId, a.id);
+  }
+  place(m, 0); place(a, 12);
+  think(w, m);
+  assert.equal(m.targetId, foe.id);
+});
+
+test('GAP-047: killing the colossus grants 80s to living allied minions only', () => {
+  const w = world();
+  w.time = 300;
+  const hero = w.player;
+  const a = spawn(w, hero.team, 0), dead = spawn(w, hero.team, 2), enemy = spawn(w, 'red', 5);
+  a.hp -= 70;
+  dead.alive = false; dead.hp = 0;
+  w._spawnCamp(w._camps.find(c => c.variant === 'star_colossus'));
+  const boss = w.entities.at(-1);
+  w._buildGrid();
+  w._damage(hero, boss, 1e7, 'true', 'skill');
+  assert.equal(boss.alive, false);
+  assert.equal(w._blessing[hero.team], 380);
+  close(a.maxHp, a._baseMaxHp * 1.4); close(a.hp, a.maxHp - 70); close(a.ad, a._baseAd * 1.4);
+  for (const other of [dead, enemy]) {
+    close(other.maxHp, other._baseMaxHp); close(other.ad, other._baseAd);
+  }
+  assert.equal(dead.hp, 0);
+});
+
+test('GAP-033/034: hero outranks a closer tower until it attacks, then nearest edge wins', () => {
+  const { w, hero, foe } = scene();
+  const m = spawn(w, 'blue', 0);
+  const tower = w._buildings.find(t => t.type === 'tower' && t.team === 'red' && t.tier === 1);
+  w.entities.push(tower);
+  tower.visibleTo.blue = true;
+  place(tower, 5); place(foe, 8);
+  think(w, m);
+  assert.equal(m.targetId, foe.id);
+  place(m, 0);
+  const a = spawn(w, 'red', 4.5);
+  w._buildGrid();
+  w._damage(a, hero, 10);
+  w._damage(tower, hero, 10);
+  assert.ok(tower.x - tower.radius < a.x - a.radius);
+  think(w, m);
+  assert.equal(m.targetId, tower.id);
+});

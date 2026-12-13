@@ -56,6 +56,21 @@ function finishContact(dir, caps) {
   if (best) for (let k=0;k<3;k++) dir[k] = best[k];
 }
 
+// Until the link can reach the tangent point, contact is limited by its
+// endpoint. A pinned root inside a sphere can only drive its free end out.
+function bodyCap(root, length, sphere) {
+  const x = root[0]-sphere[0], y = root[1]-sphere[1], z = root[2]-sphere[2];
+  const d2 = x*x+y*y+z*z;
+  if (d2 < 1e-16 || d2 >= (length+sphere[3])**2) return null;
+  const d = Math.sqrt(d2);
+  const tangent2 = d2-sphere[3]*sphere[3];
+  // A root projected to the preceding tangent may round just inside the sphere.
+  const bound = tangent2 >= -1e-7*d2 && length*length >= tangent2
+    ? -Math.sqrt(Math.max(0,tangent2))/d
+    : (-tangent2-length*length)/(2*d*length);
+  return bound > -1 ? [x/d,y/d,z/d,Math.min(1,bound)] : null;
+}
+
 export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres = []) {
   return { points, stiffness, drag, gravity, angle, wind, spheres, cone: Math.cos(angle*Math.PI/180) };
 }
@@ -64,27 +79,31 @@ export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres 
 // centers. Output matrices map bind-space vertices directly to that space.
 export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, spheres, chainIndex = 0) {
   const rest = state.rest ??= rig.points.map(() => [0,0,0]);
+  const h = clamp(dt,0,1/24);
+  const scale = Math.hypot(frame[0],frame[1],frame[2]);
+  const mountCarry = rig.carry ?? .65;
+  const carryStep = ((rig.tipCarry ?? mountCarry)-mountCarry)/Math.max(1,rest.length-1);
   for (let i=0; i<rest.length; i++) {
     const [x,y,z] = rig.points[i];
+    const carryWeight = mountCarry + carryStep*i;
     for (let k=0; k<3; k++) {
       const posed = frame[k]*x + frame[4+k]*y + frame[8+k]*z + frame[12+k];
-      // Carry a fraction of mount motion in both samples, preserving velocity.
-      // A fast flip should carry the feather socket and leave its tip trailing.
+      // Carry both samples equally, preserving velocity. The cape's
+      // shoulders follow fast poses more closely than the free hem.
       if (i && state.p) {
-        const carry = (posed-rest[i][k]) * (rig.carry ?? .65);
+        const carry = (posed-rest[i][k]) * carryWeight;
         state.p[i][k] += carry;
         state.prev[i][k] += carry;
       }
       rest[i][k] = posed;
     }
   }
-  const scale = Math.hypot(frame[0],frame[1],frame[2]);
   if (!state.p || norm(sub(rest[0],state.p[0])) > 2*scale || dt > .15) {
     state.p = rest.map(p => [...p]);
     state.prev = rest.map(p => [...p]);
     state.h = 0;
+    state.move = move;
   }
-  const h = clamp(dt,0,1/24);
   // Match the authored 60 Hz Verlet step. The old rest blend attenuated
   // velocity too. Integrate that combined retention over fractional frames,
   // scaling spring and gravity together so equilibrium is independent of h.
@@ -97,6 +116,11 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
   const attraction = (1-free)*frames*impulse;
   const forceStep = free*h*impulse/60;
   const wind = rig.wind*windScale*(.55+.45*Math.sin(2.3*time+phase+1.7*chainIndex)+.25*Math.sin(7.1*time+2*phase+chainIndex));
+  if (rig.tipCarry !== undefined) {
+    const lag = move > state.move ? .045 : .075;
+    state.move += (move-state.move) * -Math.expm1(-h/lag);
+    move = state.move;
+  }
   const drift = move * 7;
   const acc = [.82*wind*scale-frame[8]*drift,-rig.gravity*scale-frame[9]*drift,-.57*wind*scale-frame[10]*drift];
   for (let k=0;k<3;k++) state.p[0][k] = rest[0][k];
@@ -126,33 +150,20 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
     if (size > 1e-8) { for (let k=0;k<3;k++) dir[k] /= size; }
     else { dir[0] = ax; dir[1] = ay; dir[2] = az; }
     withinCap(dir,ax,ay,az,rig.cone);
-    // One sweep. Most tips clear every body sphere. Only intersect the
-    // boundary planes when a later projection invalidates an earlier one.
+    // One sweep, followed by intersection only if constraints conflict.
     let projected = withinCap(dir,px,py,pz,rig.cone);
+    const contacts = state.contacts ??= [];
+    contacts.length = 0;
     for (const sphere of spheres) {
-      const x = root[0]-sphere[0], y = root[1]-sphere[1], z = root[2]-sphere[2];
-      const tx = x+dir[0]*length, ty = y+dir[1]*length, tz = z+dir[2]*length;
-      const radius2 = sphere[3]*sphere[3];
-      if (tx*tx+ty*ty+tz*tz >= radius2) continue;
-      const d2 = x*x+y*y+z*z, d = Math.sqrt(d2);
-      if (d < 1e-8) continue;
-      const limit = (radius2-d2-length*length)/(2*d*length);
-      if (withinCap(dir,x/d,y/d,z/d,Math.min(1,limit))) projected = true;
+      const cap = bodyCap(root,length,sphere);
+      if (!cap) continue;
+      contacts.push(cap);
+      if (withinCap(dir,...cap)) projected = true;
     }
     const violatesCone = () => dir[0]*ax+dir[1]*ay+dir[2]*az < rig.cone-1e-7
       || dir[0]*px+dir[1]*py+dir[2]*pz < rig.cone-1e-7;
-    if (projected && (violatesCone() || spheres.some(s => {
-      const x = root[0]+dir[0]*length-s[0], y = root[1]+dir[1]*length-s[1], z = root[2]+dir[2]*length-s[2];
-      return x*x+y*y+z*z < s[3]*s[3]-1e-9;
-    }))) {
-      const caps = [[ax,ay,az,rig.cone],[px,py,pz,rig.cone]];
-      for (const sphere of spheres) {
-        const away = sub(root,sphere), d = norm(away);
-        if (d < 1e-8) continue;
-        const bound = (sphere[3]**2-d*d-length*length)/(2*d*length);
-        if (bound > -1) caps.push([...away.map(v=>v/d),Math.min(1,bound)]);
-      }
-      finishContact(dir,caps);
+    if (projected && (violatesCone() || contacts.some(cap => dot(dir,cap) < cap[3]-1e-7))) {
+      finishContact(dir,[[ax,ay,az,rig.cone],[px,py,pz,rig.cone],...contacts]);
     }
     for (let k=0;k<3;k++) p[k] = root[k]+dir[k]*length;
     // Shortest-arc rotation of each bind basis vector via Rodrigues' formula.
@@ -175,13 +186,14 @@ export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, 
 
 const chest = (y,z,r) => ['torso',0,y,z,r];
 const hips = (y,z,r) => ['hips',0,y,z,r];
+const capeRig = (...args) => ({ ...clothRig(...args), carry: .8, tipCarry: .62 });
 // Bind points lie on the authored mesh seams. Paired panels share the centerline.
 export const CAPES = {
-  tank: clothRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
-  fighter: clothRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.89,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
-  mage: clothRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.89,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
-  assassin: clothRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.90,5,80,3.4,[chest(1.15,0,.24)]),
-  marksman: clothRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.89,8,70,2.4,[chest(1.17,0,.22),hips(.77,0,.26)]),
+  tank: capeRig([[0,.88,-.27],[0,.66,-.31],[0,.44,-.325],[0,.24,-.33]],8,.86,10,50,0,[hips(.76,0,.27)]),
+  fighter: capeRig([[0,1.39,-.18],[0,1.04,-.33],[0,.72,-.39],[0,.42,-.40]],3.2,.89,8,72,2.6,[chest(1.17,.02,.30),hips(.78,0,.30)]),
+  mage: capeRig([[0,1.31,-.14],[0,.96,-.22],[0,.61,-.28],[0,.27,-.32]],3.4,.845,8,68,2.4,[chest(1.18,.08,.30),hips(.64,.10,.36)]),
+  assassin: capeRig([[-.05,1.42,-.16],[-.12,1.10,-.64],[-.10,.56,-.86],[-.08,.28,-.90]],2.6,.90,5,80,3.4,[chest(1.15,0,.24)]),
+  marksman: capeRig([[-.13,1.36,-.19],[-.185,1.14,-.27],[-.215,.92,-.32],[-.235,.70,-.35]],4,.89,8,70,2.4,[chest(1.17,0,.22),hips(.77,0,.26)]),
 };
 
 export const plumeRig = clothRig([[0,0,0],[0,.15,-.06],[0,.13,-.21],[0,.02,-.34]],9,.86,6,50,1.6);
@@ -245,5 +257,6 @@ export function clothWeights(groups, stride, primary) {
 export function attachment(parent, points, stiffness, drag, gravity, angle, wind, spheres) {
   // Local guard volumes for accessories whose reference chain has no collider.
   spheres ??= parent === 'hips' ? [hips(.76,0,.19)] : [['head',0,1.74,-.025,.175]];
-  return { ...clothRig(points, stiffness, drag, gravity, angle, wind, spheres), parent };
+  const rig = parent === 'head' ? clothRig : capeRig;
+  return { ...rig(points, stiffness, drag, gravity, angle, wind, spheres), parent };
 }

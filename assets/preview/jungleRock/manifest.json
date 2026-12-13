@@ -1,38 +1,55 @@
 {
   "name": "jungleRock",
+  "round": "r110",
+  "script": "scripts/blender/gen_map_r110.py",
+  "seed": 11004,
+  "category": "map_static",
+  "budgetTriangles": 2000,
+  "replacementMode": "replace_wired",
   "objects": 1,
-  "triangles": 59,
+  "triangles": 74,
   "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -0.8396,
+      -0.08,
+      -0.5934
+    ],
+    "max": [
+      0.6795,
+      0.8585,
+      0.6312
+    ]
+  },
   "dimensionsXYZ": [
-    1.3702,
-    0.9255,
-    1.0148
+    1.5191,
+    0.9385,
+    1.2246
   ],
   "vertexColors": true,
   "missingExternalFiles": 0,
   "nanCount": 0,
   "instances": 64,
-  "instanceTriangles": 3776,
-  "scenery": {
-    "baseline": 89775,
-    "added": 33760,
-    "total": 81732,
-    "budget": 90000,
-    "removed": 41803,
-    "net": -8043
-  },
-  "boundsXYZ": {
-    "min": [
-      -0.7681,
-      -0.08,
-      -0.4688
-    ],
-    "max": [
-      0.6021,
-      0.8455,
-      0.546
-    ]
-  },
+  "instanceTriangles": 4736,
   "replacedTriangles": 4864,
-  "exportBytes": 3192
+  "netInstanceDelta": -128,
+  "exportBytes": 4296,
+  "scenery": {
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 36640,
+    "replacedRemoved": 41803,
+    "netVsFallback": -3507,
+    "total": 85542,
+    "budget": 90000,
+    "headroom": 4458,
+    "totalWithBuildingNetDelta": 84474,
+    "headroomWithBuildingNetDelta": 5526
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 9760,
+    "net": -1068,
+    "pendingRender3dWire": true
+  }
 }

@@ -82,6 +82,13 @@ export const M = {
     const f = 1 / Math.tan(fovy / 2), m = new Float32Array(16);
     m[0] = f / aspect; m[5] = f; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far); return m;
   },
+  ortho(l, r, b, t, n, f, m = new Float32Array(16)) {
+    m.fill(0);
+    const rl = 1 / (r - l), tb = 1 / (t - b), fn = 1 / (f - n);
+    m[0] = 2 * rl; m[5] = 2 * tb; m[10] = -2 * fn;
+    m[12] = -(r + l) * rl; m[13] = -(t + b) * tb; m[14] = -(f + n) * fn; m[15] = 1;
+    return m;
+  },
   lookAt(e, t, up = [0, 1, 0], m = new Float32Array(16)) {
     let zx = e[0] - t[0], zy = e[1] - t[1], zz = e[2] - t[2]; const zl = Math.hypot(zx, zy, zz); zx /= zl; zy /= zl; zz /= zl;
     let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx; const xl = Math.hypot(xx, xy, xz); xx /= xl; xy /= xl; xz /= xl;
@@ -367,6 +374,146 @@ export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
   return t;
 }
 
+// Directional sun vector matching MESH_FS (GAP-186 real-time shadow map).
+const _sunLen = Math.hypot(-0.42, 0.80, 0.43);
+export const SUN_DIR = Object.freeze([-0.42 / _sunLen, 0.80 / _sunLen, 0.43 / _sunLen]);
+
+const _shView = new Float32Array(16), _shProj = new Float32Array(16);
+/** Texel-snapped orthographic directional-light view-projection matrix centered on (cx, 0, cz). */
+export function computeShadowVP(cx, cz, halfExtent = 26, mapSize = 1024, lightDir = SUN_DIR, out = new Float32Array(16)) {
+  const dist = 50;
+  const eye = [cx + lightDir[0] * dist, lightDir[1] * dist, cz + lightDir[2] * dist];
+  M.lookAt(eye, [cx, 0, cz], [0, 1, 0], _shView);
+  const texel = (2 * halfExtent) / Math.max(1, mapSize);
+  const dx = _shView[12] - Math.round(_shView[12] / texel) * texel;
+  const dy = _shView[13] - Math.round(_shView[13] / texel) * texel;
+  M.ortho(-halfExtent + dx, halfExtent + dx, -halfExtent + dy, halfExtent + dy, 4, 98, _shProj);
+  return M.mul(_shProj, _shView, out);
+}
+
+export function createDummyShadowTex(gl) {
+  const t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, 1, 1, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, t, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  gl.clearDepth(1.0); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(fbo);
+  return t;
+}
+
+export function createShadowTarget(gl, size) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+  gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); return null; }
+  return { fbo, tex, size };
+}
+
+export function disposeShadowTarget(gl, target) {
+  if (!target) return;
+  if (target.fbo) gl.deleteFramebuffer(target.fbo);
+  if (target.tex) gl.deleteTexture(target.tex);
+}
+
+function makeColorFbo(gl, w, h, withDepth = false) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  let depth = null;
+  if (withDepth) {
+    depth = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+  }
+  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!ok) {
+    gl.deleteFramebuffer(fbo); gl.deleteTexture(tex);
+    if (depth) gl.deleteRenderbuffer(depth);
+    return null;
+  }
+  return { fbo, tex, depth, w, h };
+}
+
+export function createPostTarget(gl, width, height, { antialias = true, bloomScale = 0.25 } = {}) {
+  const w = Math.max(2, width | 0), h = Math.max(2, height | 0);
+  const bw = Math.max(2, Math.round(w * bloomScale)), bh = Math.max(2, Math.round(h * bloomScale));
+  let msaa = null;
+  const maxSamples = antialias ? (gl.getParameter(gl.MAX_SAMPLES) || 0) : 0;
+  const samples = Math.min(4, maxSamples);
+  if (samples >= 2) {
+    const fbo = gl.createFramebuffer();
+    const color = gl.createRenderbuffer();
+    const depth = gl.createRenderbuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+      msaa = { fbo, color, depth, samples };
+    } else {
+      gl.deleteFramebuffer(fbo); gl.deleteRenderbuffer(color); gl.deleteRenderbuffer(depth);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  const scene = makeColorFbo(gl, w, h, !msaa);
+  const bloomA = makeColorFbo(gl, bw, bh, false);
+  const bloomB = makeColorFbo(gl, bw, bh, false);
+  if (!scene || !bloomA || !bloomB) {
+    disposePostTarget(gl, { msaa, scene, bloomA, bloomB });
+    return null;
+  }
+  return { w, h, bw, bh, bloomScale, msaa, scene, bloomA, bloomB };
+}
+
+export function disposePostTarget(gl, target) {
+  if (!target) return;
+  if (target.msaa) {
+    gl.deleteFramebuffer(target.msaa.fbo);
+    gl.deleteRenderbuffer(target.msaa.color);
+    gl.deleteRenderbuffer(target.msaa.depth);
+  }
+  for (const k of ['scene', 'bloomA', 'bloomB']) {
+    const p = target[k]; if (!p) continue;
+    if (p.fbo) gl.deleteFramebuffer(p.fbo);
+    if (p.tex) gl.deleteTexture(p.tex);
+    if (p.depth) gl.deleteRenderbuffer(p.depth);
+  }
+}
+
 // ---- shaders ---------------------------------------------------------------
 // Zero is the rigid joint. Positive weights interpolate adjacent cloth links.
 const clothSkin = `
@@ -379,7 +526,7 @@ mat4 posedMatrix() {
   float f = fract(aCloth);
   return (1.0-f)*uCloth[i] + f*uCloth[i+1];
 }`;
-// GAP-374. World-space phase keeps adjacent chunks coherent. Each wave stores
+// GAP-374 / r130. World-space phase keeps adjacent chunks coherent. Each wave stores
 // angular frequency, X/Z phase gradients and displacement in world units.
 const gust = [1.8, .5, .4, .08], flutter = [6.7, 2.3, -1.7, .018], crossWind = [1.1, -.35, .62, .035];
 export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
@@ -387,23 +534,107 @@ export function windOffset(x, z, time, wind = 1, windByHeight = 1) {
   const weight = wind * Math.max(0, windByHeight);
   return [(wave(gust) + wave(flutter)) * weight, wave(crossWind) * weight];
 }
+/** Low-cost quadratic grass-wall sway with rolling gust wave and arc-length vertical droop (r130). */
+export function grassWallWindOffset(x, z, time, grassWind = 1, bend = 1) {
+  const w = Math.max(0, Number(grassWind) || 0);
+  const b = clamp(Number(bend) || 0, 0, 1.2);
+  if (!(w > 0) || !(b > 0)) return [0, 0, 0];
+  const flex = b * b;
+  const wave = 0.55 + 0.45 * Math.sin(time * 1.35 + x * 0.24 + z * 0.19);
+  const sway = Math.sin(time * 2.9 + x * 0.85 + z * 0.55) * 0.14
+             + Math.sin(time * 5.6 - x * 1.3 + z * 1.1) * 0.045;
+  const cross = Math.cos(time * 2.1 + x * 0.42 - z * 0.68) * 0.055;
+  const dx = (0.78 * (0.09 * wave + sway) - 0.62 * cross) * w * flex;
+  const dz = (0.62 * (0.09 * wave + sway) + 0.78 * cross) * w * flex;
+  const dy = -Math.min((dx * dx + dz * dz) * 0.55, b * 0.18);
+  return [dx, dy, dz];
+}
 const waveGLSL = ([speed, dx, dz, amplitude]) =>
   `${amplitude} * sin(t * ${speed} + dot(p, vec2(${dx}, ${dz})))`;
-export const MESH_VS = `#version 300 es
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
-uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
-${clothSkin}
+const windGLSL = `
 uniform float uWind;
+uniform float uGrassWind;
 vec2 windOffset(vec2 p, float t) {
   float gust = ${waveGLSL(gust)};
   float flutter = ${waveGLSL(flutter)};
   float lateral = ${waveGLSL(crossWind)};
   return vec2(gust + flutter, lateral);
 }
+vec3 grassWallWind(vec2 p, float t, float bend, out float wave) {
+  float flex = bend * bend;
+  wave = 0.55 + 0.45 * sin(t * 1.35 + dot(p, vec2(0.24, 0.19)));
+  float sway = sin(t * 2.9 + dot(p, vec2(0.85, 0.55))) * 0.14
+             + sin(t * 5.6 + dot(p, vec2(-1.3, 1.1))) * 0.045;
+  float cross = cos(t * 2.1 + dot(p, vec2(0.42, -0.68))) * 0.055;
+  vec2 disp = (vec2(0.78, 0.62) * (0.09 * wave + sway) + vec2(-0.62, 0.78) * cross) * (uGrassWind * flex);
+  float dip = -min(dot(disp, disp) * 0.55, bend * 0.18);
+  return vec3(disp.x, dip, disp.y);
+}`;
+export const MESH_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
+uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
+${clothSkin}
+${windGLSL}
 void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
   if (uWind > 0.0 && aCol.a > 2.0)
     w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
-  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb, aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+  float gTip = 0.0;
+  if (uGrassWind > 0.0 && aCol.a > 2.0) {
+    float bend = clamp(aCol.a - 2.0, 0.0, 1.2), wave = 0.0;
+    vec3 gDisp = grassWallWind(w.xz, uTime, bend, wave);
+    w.xyz += gDisp;
+    gTip = uGrassWind * bend * bend * (wave - 0.35) * 0.14;
+  }
+  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb * (1.0 + gTip), aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+// Depth-only shadow caster pass (GAP-186): shares cloth skinning and wind bend with MESH_VS.
+export const SHADOW_VS = `#version 300 es
+layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol;
+uniform float uTime; uniform mat4 uLightVP, uM;
+${clothSkin}
+${windGLSL}
+void main(){
+  mat4 posed = posedMatrix();
+  vec4 w = posed * vec4(aPos, 1.0);
+  if (uWind > 0.0 && aCol.a > 2.0)
+    w.xz += windOffset(w.xz, uTime) * (uWind * (aCol.a - 2.0));
+  if (uGrassWind > 0.0 && aCol.a > 2.0) {
+    float bend = clamp(aCol.a - 2.0, 0.0, 1.2), wave = 0.0;
+    w.xyz += grassWallWind(w.xz, uTime, bend, wave);
+  }
+  gl_Position = uLightVP * w;
+}`;
+export const SHADOW_FS = `#version 300 es
+precision mediump float;
+void main(){}`;
+// GAP-186: directional shadow map sampling with optional 5-tap hardware-PCF filter.
+const shadowSample = `
+uniform highp sampler2DShadow uShadowMap;
+uniform highp mat4 uLightVP;
+uniform highp float uShadowStrength;
+uniform highp vec2 uShadowTexel;
+uniform int uShadowPcf;
+float sampleShadowOcc(vec3 worldPos, float ndl) {
+  if (uShadowStrength <= 0.001) return 0.0;
+  highp vec4 lp = uLightVP * vec4(worldPos, 1.0);
+  highp vec3 sc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (sc.x <= 0.01 || sc.x >= 0.99 || sc.y <= 0.01 || sc.y >= 0.99 || sc.z <= 0.0 || sc.z >= 1.0) return 0.0;
+  highp float bias = max(0.0010, 0.0026 * (1.0 - clamp(ndl, 0.0, 1.0)));
+  highp float refZ = sc.z - bias;
+  float vis = 1.0;
+  if (uShadowPcf > 0) {
+    highp vec2 t = uShadowTexel;
+    vis = texture(uShadowMap, vec3(sc.xy, refZ)) * 0.36
+        + texture(uShadowMap, vec3(sc.xy + vec2( t.x,  t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2(-t.x,  t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2( t.x, -t.y), refZ)) * 0.16
+        + texture(uShadowMap, vec3(sc.xy + vec2(-t.x, -t.y), refZ)) * 0.16;
+  } else {
+    vis = texture(uShadowMap, vec3(sc.xy, refZ));
+  }
+  float edge = min(min(sc.x, 1.0 - sc.x), min(sc.y, 1.0 - sc.y));
+  float fade = smoothstep(0.01, 0.08, edge);
+  return (1.0 - vis) * uShadowStrength * fade;
+}`;
 // uMode 0: lit, vertex alpha = emissive. uMode 1: unlit decal, vertex alpha = opacity.
 const finishColor = `
 uniform vec2 uViewport;
@@ -414,12 +645,57 @@ vec3 finishColor(vec3 color, float dist) {
   return mix(mapped, vec3(.56,.64,.73), smoothstep(23.,65.,dist)*.07)
        * (1.0 - .035 * smoothstep(.48,1.8,dot(screen,screen)));
 }`;
+// r130: map atmosphere helpers shared across mesh and terrain shaders.
+// uAtmo = (riverAnim, jungleFog, baseGlow, jungleLight); zeroed on low tier / HeroStage.
+const meshAtmoGLSL = `
+uniform highp vec4 uAtmo;
+uniform highp float uTime;
+float meshJungleZone(vec2 p) {
+  float inMap = 1.0 - smoothstep(49.0, 56.0, max(abs(p.x), abs(p.y)));
+  float offOuter = (1.0 - smoothstep(43.5, 47.5, abs(p.x))) * (1.0 - smoothstep(43.5, 47.5, abs(p.y)));
+  float offMid = smoothstep(5.4, 9.2, abs(p.x + p.y) * 0.7071);
+  float offRiv = smoothstep(4.5, 8.0, abs(p.x - p.y) * 0.7071);
+  float offBlue = smoothstep(13.0, 19.0, length(p - vec2(-49.0, 49.0)));
+  float offRed  = smoothstep(13.0, 19.0, length(p - vec2(49.0, -49.0)));
+  return inMap * offOuter * offMid * offRiv * offBlue * offRed;
+}
+vec3 applyMeshAtmosphere(vec3 color, vec3 wPos, vec3 n) {
+  if (uAtmo.y <= 0.001 && uAtmo.z <= 0.001 && uAtmo.w <= 0.001) return color;
+  float jZone = meshJungleZone(wPos.xz);
+  if (uAtmo.w > 0.001 && jZone > 0.001) {
+    float lowH = 1.0 - smoothstep(0.0, 3.2, max(wPos.y, 0.0));
+    float dap = 0.5 + 0.5 * sin(wPos.x * 0.34 + wPos.z * 0.27 + uTime * 0.35);
+    vec3 canopyTint = mix(vec3(0.84, 0.93, 0.98), vec3(1.04, 1.02, 0.94), dap * (1.0 - lowH * 0.65));
+    color *= mix(vec3(1.0), canopyTint, jZone * 0.42 * clamp(uAtmo.w, 0.0, 1.0));
+  }
+  if (uAtmo.y > 0.001 && jZone > 0.001) {
+    float mistH = exp(-max(wPos.y, 0.0) * 0.92);
+    float drift = 0.55 + 0.45 * sin(wPos.x * 0.19 - wPos.z * 0.15 + uTime * 0.45);
+    float sideTint = smoothstep(-22.0, 22.0, wPos.x - wPos.z);
+    vec3 fogCol = mix(vec3(0.52, 0.78, 0.80), vec3(0.72, 0.76, 0.68), sideTint);
+    float fogK = jZone * mistH * (0.14 + 0.12 * drift) * clamp(uAtmo.y, 0.0, 1.0);
+    color = mix(color, fogCol, clamp(fogK, 0.0, 0.26));
+  }
+  if (uAtmo.z > 0.001) {
+    float dB = length(wPos.xz - vec2(-49.5, 49.5));
+    float dR = length(wPos.xz - vec2(49.5, -49.5));
+    float pulse = 0.88 + 0.12 * sin(uTime * 2.2);
+    float upBounce = 0.45 + 0.55 * clamp(-n.y * 0.5 + 0.5, 0.0, 1.0);
+    float hFade = exp(-max(wPos.y, 0.0) * 0.38);
+    vec3 bBounce = vec3(0.18, 0.60, 1.00) * exp(-dB * dB / 95.0) * 0.20;
+    vec3 rBounce = vec3(1.00, 0.30, 0.22) * exp(-dR * dR / 95.0) * 0.20;
+    color += (bBounce + rBounce) * upBounce * hFade * pulse * clamp(uAtmo.z, 0.0, 1.0);
+  }
+  return color;
+}`;
 export const MESH_FS = `#version 300 es
 precision mediump float;
 in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL;
 uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye;
 uniform vec3 uTeamCol; uniform float uTeamMix; uniform float uFlash;
 out vec4 o;
+${shadowSample}
+${meshAtmoGLSL}
 ${finishColor}
 void main(){
   vec3 albedo = mix(vC.rgb, uTeamCol, clamp(vMat.y * uTeamMix, 0.0, 1.0)) * uTint.rgb;
@@ -447,18 +723,21 @@ void main(){
   }
   float cel = smoothstep(-0.08, celSoft, d) * 0.72 + smoothstep(0.32, 0.78, d) * 0.28;
   float lit = mix(clamp(d * .5 + .5, 0., 1.), cel, celWeight);
-  vec3 light = .45 * shCol + lit * .68 * vec3(1.05, .96, .82);
+  float shOcc = sampleShadowOcc(vW + n * 0.04, max(d, 0.0));
+  float sunVis = 1.0 - shOcc;
+  vec3 light = .45 * shCol + lit * sunVis * .68 * vec3(1.05, .96, .82);
   vec3 shaded = albedo * light * grain * clamp(vMat.w, 0.4, 1.0);
   float ndh = max(dot(n, normalize(v + L)), 0.0);
   float legacySpec = max(-vC.a, 0.0);
   float specAmt = max(specStr, legacySpec);
   float specP = legacySpec > specStr ? 48.0 : specPow;
-  float spec = pow(ndh, specP) * specAmt * (0.25 + 0.75 * lit);
+  float spec = pow(ndh, specP) * specAmt * (0.25 + 0.75 * lit) * sunVis;
   vec3 specCol = mix(vec3(1.0, .96, .85), albedo * 1.25, specTint);
   shaded += spec * specCol;
   float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rimPow);
   shaded += rim * (.25 + .75 * lit) * rimStr * vec3(1.0, .94, .82);
   vec3 c = mix(shaded, albedo * 1.25, clamp(vC.a, 0.0, 1.0));
+  c = applyMeshAtmosphere(c, vW, n);
   c = c * (1.0 + uFlash * 0.85) + vec3(uFlash * 0.10) + uAdd;
   o = vec4(finishColor(c, distance(uEye, vW)), uTint.a);
 }`;
@@ -555,6 +834,157 @@ export function campTerrain({ x, y, radius, side }) {
   return { stones, trail };
 }
 
+// r130: terrain map atmosphere (river flow/specular reflection, jungle fog & lighting layers, base plaza glow).
+// Kept in a helper template so GROUND_FS preserves its core uniform declaration block.
+const groundAtmoGLSL = `
+uniform vec4 uAtmo;
+vec3 evalRiverAtmo(vec2 p, vec3 w, vec3 eye, float t, float depth, float shore, float flow1, float flow2, float n1, float n3) {
+  if (uAtmo.x <= 0.001) return w;
+  float along = dot(p, vec2(0.7071, 0.7071));
+  float across = dot(p, vec2(0.7071, -0.7071));
+  vec2 warp = vec2(sin(along * 0.16 - t * 0.75) * 0.045, cos(across * 0.28 + t * 0.55) * 0.03);
+  vec2 rA = texture(uNoise, vec2(across * 0.24, along * 0.085 - t * 0.095) + warp).rg - 0.5;
+  vec2 rB = texture(uNoise, vec2(across * 0.44 + 0.23, along * 0.165 - t * 0.145 - 0.37) - warp * 0.6).rg - 0.5;
+  vec3 wN = normalize(vec3((rA.x + rB.x * 0.65) * 0.42, 1.0, (rA.y + rB.y * 0.65) * 0.42));
+  vec3 V = normalize(eye - vec3(p.x, 0.0, p.y));
+  vec3 L = normalize(vec3(-0.42, 0.80, 0.43));
+  vec3 H = normalize(V + L);
+  float ndh = max(dot(wN, H), 0.0);
+  float fres = pow(1.0 - clamp(dot(wN, V), 0.0, 1.0), 2.8);
+  float flowMask = smoothstep(0.30, 0.80, flow1 * 0.55 + flow2 * 0.45);
+  float specBroad = pow(ndh, 22.0) * (0.16 + 0.28 * flowMask);
+  float glintNoise = texture(uNoise, vec2(across * 0.68, along * 0.22 - t * 0.17)).b;
+  float specGlint = pow(ndh, 88.0) * (0.65 + 1.15 * smoothstep(0.52, 0.88, glintNoise));
+  float streak = smoothstep(0.58, 0.86, sin(along * 1.55 - t * 2.6 + n1 * 5.0 + rA.x * 3.8) * 0.5 + 0.5) * (0.35 + 0.65 * depth);
+  vec3 skyRefl = mix(vec3(0.32, 0.68, 0.86), vec3(0.76, 0.91, 0.98), fres);
+  vec3 animW = mix(w, skyRefl, fres * (0.24 + 0.22 * depth));
+  animW += vec3(0.08, 0.17, 0.21) * streak * (0.45 + 0.55 * flow2);
+  animW += vec3(1.00, 0.96, 0.86) * (specBroad * 0.28 + specGlint * 0.95) * (0.40 + 0.60 * depth);
+  float shallowGlow = (1.0 - smoothstep(0.15, 1.85, shore)) * (0.5 + 0.5 * sin(along * 2.2 - t * 1.9 + n3 * 4.0));
+  animW += vec3(0.04, 0.12, 0.11) * shallowGlow;
+  return mix(w, animW, clamp(uAtmo.x, 0.0, 1.0));
+}
+vec3 evalJungleAtmo(vec2 p, vec3 col, vec4 a, vec4 b, float t) {
+  if (uAtmo.y <= 0.001 && uAtmo.w <= 0.001) return col;
+  float offLane = 1.0 - smoothstep(0.12, 0.52, a.r);
+  float offPlaza = 1.0 - smoothstep(0.10, 0.48, b.g);
+  float offRiver = 1.0 - smoothstep(0.14, 0.55, a.g);
+  float jungle = b.b * offLane * offPlaza * offRiver;
+  float riverEdge = b.b * smoothstep(0.05, 0.45, a.g) * (1.0 - smoothstep(0.55, 0.95, a.g)) * offPlaza;
+  float canopy = clamp((0.97 - b.a) * 2.8 + a.b * 0.36, 0.0, 1.0);
+  float clearing = smoothstep(0.42, 0.72, b.r);
+  if (uAtmo.w > 0.001) {
+    float dapA = texture(uNoise, p / 26.0 + vec2(t * 0.0035, -t * 0.0022)).r;
+    float dapB = texture(uNoise, p / 11.5 - vec2(t * 0.0025, t * 0.0030)).g;
+    float dapple = smoothstep(0.54, 0.84, dapA * 0.62 + dapB * 0.38) * (1.0 - canopy * 0.68);
+    float lStr = clamp(uAtmo.w, 0.0, 1.0);
+    col *= mix(vec3(1.0), vec3(0.70, 0.84, 0.94), canopy * jungle * 0.78 * lStr);
+    col += vec3(0.095, 0.088, 0.038) * dapple * jungle * lStr;
+    col *= 1.0 + vec3(0.04, 0.028, 0.006) * ((1.0 - jungle) + clearing * jungle * 0.65) * b.b * lStr;
+  }
+  if (uAtmo.y > 0.001) {
+    float m1 = texture(uNoise, p / 34.0 + vec2(t * 0.007, -t * 0.0045)).r;
+    float m2 = texture(uNoise, p / 16.5 + vec2(-t * 0.0055, t * 0.0065) + vec2(0.31, 0.67)).g;
+    float mistPatch = smoothstep(0.30, 0.78, m1 * 0.58 + m2 * 0.42);
+    float sideTint = smoothstep(-22.0, 22.0, p.x - p.y);
+    vec3 fogCol = mix(vec3(0.44, 0.76, 0.80), vec3(0.68, 0.74, 0.64), sideTint);
+    float corrMist = (0.07 + 0.14 * mistPatch + 0.11 * canopy) * (1.0 - clearing * 0.48);
+    float fogAmt = (jungle * corrMist + riverEdge * 0.09 * mistPatch) * clamp(uAtmo.y, 0.0, 1.0);
+    col = mix(col, fogCol, clamp(fogAmt, 0.0, 0.28));
+  }
+  return col;
+}
+vec3 evalBaseGlow(vec2 p, vec3 col, float plazaMask, float t) {
+  if (uAtmo.z <= 0.001) return col;
+  float dBlueCore = length(p - vec2(-47.0, 47.0));
+  float dBlueFnt  = length(p - vec2(-54.0, 54.0));
+  float dRedCore  = length(p - vec2(47.0, -47.0));
+  float dRedFnt   = length(p - vec2(54.0, -54.0));
+  if (min(min(dBlueCore, dBlueFnt), min(dRedCore, dRedFnt)) > 20.0) return col;
+  float pulseC = 0.86 + 0.14 * sin(t * 2.1);
+  float pulseF = 0.88 + 0.12 * sin(t * 2.7 + 1.1);
+  float waveB = 0.5 + 0.5 * sin(dBlueCore * 1.45 - t * 2.4);
+  float waveR = 0.5 + 0.5 * sin(dRedCore * 1.45 - t * 2.4);
+  float blueCoreG = exp(-dBlueCore * dBlueCore / 54.0) * (0.76 + 0.24 * waveB) * pulseC;
+  float blueFntG  = exp(-dBlueFnt * dBlueFnt / 34.0) * pulseF;
+  float redCoreG  = exp(-dRedCore * dRedCore / 54.0) * (0.76 + 0.24 * waveR) * pulseC;
+  float redFntG   = exp(-dRedFnt * dRedFnt / 34.0) * pulseF;
+  float plazaW = 0.48 + 0.52 * clamp(plazaMask, 0.0, 1.0);
+  vec3 blueLight = vec3(0.12, 0.52, 1.00) * blueCoreG * 0.28 + vec3(0.18, 0.64, 1.00) * blueFntG * 0.18 + vec3(1.00, 0.84, 0.44) * exp(-dBlueFnt * dBlueFnt / 14.0) * 0.08 * pulseF;
+  vec3 redLight  = vec3(1.00, 0.22, 0.18) * redCoreG * 0.28  + vec3(1.00, 0.38, 0.22) * redFntG * 0.18  + vec3(1.00, 0.80, 0.42) * exp(-dRedFnt * dRedFnt / 14.0) * 0.08 * pulseF;
+  return col + (blueLight + redLight) * plazaW * clamp(uAtmo.z, 0.0, 1.0);
+}`;
+
+// r147: procedural terrain detail pass (bridge deck & river shoreline dressing, bush floor layering & jungle path grain, base plaza trim).
+// Kept in a helper template so GROUND_FS preserves its core uniform declaration block.
+const groundDetailGLSL = `
+uniform vec4 uMapDetail;
+vec3 evalBridgeAndShoreDetail(vec2 p, vec3 col, float stone, float bank, float shore, float n1, float n2, float n3, float gravel) {
+  if (uMapDetail.x <= 0.001) return col;
+  float k = clamp(uMapDetail.x, 0.0, 1.0);
+  if (stone > 0.20) {
+    float u = dot(p, vec2(0.7071, -0.7071));
+    float v = dot(p, vec2(0.7071,  0.7071));
+    float inSpan = 1.0 - smoothstep(4.95, 5.55, abs(u));
+    float inDeck = (1.0 - smoothstep(3.75, 4.35, abs(v))) * inSpan * smoothstep(0.20, 0.70, stone);
+    if (inDeck > 0.001) {
+      float rib = 1.0 - smoothstep(0.06, 0.22, abs(fract((u + 0.875) / 1.75) - 0.5) * 1.75);
+      float curbAo = smoothstep(3.15, 4.10, abs(v));
+      float runner = 1.0 - smoothstep(0.32, 0.68, abs(v));
+      vec3 deck = mix(col, vec3(0.74, 0.70, 0.61) * (0.92 + 0.14 * n3), 0.36);
+      deck *= 1.0 - rib * 0.15 - curbAo * 0.22;
+      deck = mix(deck, vec3(0.80, 0.74, 0.56), runner * 0.18);
+      col = mix(col, deck, inDeck * k);
+    }
+  }
+  if (bank > 0.01) {
+    float cob = texture(uNoise, p / 1.35 + vec2(0.17, 0.43)).a;
+    float damp = (1.0 - smoothstep(-0.35, 0.45, abs(shore))) * bank;
+    vec3 pebbleCol = mix(vec3(0.44, 0.43, 0.36), vec3(0.62, 0.58, 0.46), smoothstep(0.45, 0.85, cob));
+    col = mix(col, pebbleCol * (0.85 + 0.24 * n2), bank * smoothstep(0.54, 0.88, gravel * 0.55 + cob * 0.45) * 0.48 * k);
+    col *= 1.0 - damp * 0.18 * k;
+  }
+  return col;
+}
+vec3 evalGrassAndPathDetail(vec2 p, vec3 col, vec4 a, vec4 b, float bush, float bushEdge, float track, float leaf, float gravel, float n3) {
+  if (uMapDetail.y <= 0.001 && uMapDetail.z <= 0.001) return col;
+  if (uMapDetail.y > 0.001) {
+    float ky = clamp(uMapDetail.y, 0.0, 1.0);
+    float innerBush = smoothstep(0.55, 0.88, a.b);
+    float litter = smoothstep(0.52, 0.86, texture(uNoise, p / 1.25 + vec2(0.29, 0.61)).b);
+    col *= 1.0 - innerBush * 0.22 * ky;
+    col = mix(col, vec3(0.24, 0.45, 0.19) * (0.86 + 0.26 * n3), bushEdge * litter * 0.42 * ky);
+  }
+  if (uMapDetail.z > 0.001 && track > 0.01) {
+    float kz = clamp(uMapDetail.z, 0.0, 1.0);
+    float edgeBand = smoothstep(0.08, 0.35, track) * (1.0 - smoothstep(0.55, 0.92, track));
+    float finePeb = smoothstep(0.62, 0.90, gravel * 0.6 + leaf * 0.4);
+    col = mix(col, vec3(0.42, 0.35, 0.23) * (0.88 + 0.20 * n3), edgeBand * 0.34 * kz);
+    col = mix(col, vec3(0.60, 0.54, 0.41), track * finePeb * 0.32 * kz);
+  }
+  return col;
+}
+vec3 evalBasePlazaDetail(vec2 p, vec3 col, float plazaMask, float n2, float n3) {
+  if (uMapDetail.w <= 0.001 || plazaMask <= 0.10) return col;
+  float kw = clamp(uMapDetail.w, 0.0, 1.0) * smoothstep(0.10, 0.55, plazaMask);
+  float dBlue = length(p - vec2(-47.0, 47.0));
+  float dRed  = length(p - vec2(47.0, -47.0));
+  float isBlue = step(dBlue, dRed);
+  vec2 cPos = mix(vec2(47.0, -47.0), vec2(-47.0, 47.0), isBlue);
+  vec2 rel = p - cPos;
+  float dCore = length(rel);
+  if (dCore > 16.0) return col;
+  vec3 teamTrim = mix(vec3(0.64, 0.26, 0.22), vec3(0.24, 0.48, 0.78), isBlue);
+  float ringBand = (1.0 - smoothstep(0.10, 0.38, abs(dCore - 6.2))) + (1.0 - smoothstep(0.08, 0.30, abs(dCore - 4.35))) * 0.7;
+  float ang = atan(rel.y, rel.x);
+  float radial = 1.0 - smoothstep(0.03, 0.11, abs(fract(ang / 0.785398 + 0.5) - 0.5));
+  float inRing = smoothstep(3.6, 4.2, dCore) * (1.0 - smoothstep(6.2, 7.4, dCore));
+  vec3 marble = mix(col, col * vec3(1.06, 1.04, 0.99) + vec3(0.02), 0.45 * (0.85 + 0.15 * n3));
+  marble = mix(marble, vec3(0.76, 0.65, 0.38), clamp(ringBand, 0.0, 1.0) * 0.28);
+  marble = mix(marble, teamTrim, radial * inRing * 0.16 * (0.85 + 0.15 * n2));
+  return mix(col, marble, kw);
+}`;
+
 // Mask A: R lane stone, G river, B tall-grass floor. Mask B: R tracks / camp dirt / stones, G base plaza, B map interior.
 // Detail comes from two small tiling textures baked once on the CPU (noise + flagstones), so the
 // per-pixel cost is a handful of texture fetches: cheap on low-end phones and software GL alike.
@@ -564,6 +994,9 @@ in vec2 vW; uniform sampler2D uMaskA, uMaskB, uNoise, uStone; uniform float uTim
 uniform vec3 uEye;
 uniform float uCloudShadow;
 ${cloudUV}
+${shadowSample}
+${groundAtmoGLSL}
+${groundDetailGLSL}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -591,6 +1024,7 @@ void main(){
   col *= 1.0 - dirt * smoothstep(0.75, 0.92, texture(uNoise, vW / 5.1).r) * 0.12;
   float rimRock = smoothstep(.72,.93,b.r+wob*.3);
   col = mix(col,vec3(.58,.54,.43)*(.76+.42*n3),rimRock);
+  col = evalGrassAndPathDetail(vW, col, a, b, bush, bushEdge, track, leaf, gravel, n3);
   // stone lanes and base plaza: irregular flagstones
   float lane = a.r + wob + (leaf-.5)*.13;
   float stone = max(smoothstep(.34,.66,lane), smoothstep(0.45, 0.55, b.g + wob * 0.5));
@@ -622,6 +1056,7 @@ void main(){
   float bank = smoothstep(-1.05,-.08,shore)*(1.-stone);
   col = mix(col,vec3(.54,.53,.34),bank*(.45+.35*gravel));
   col = mix(col, mix(col,vec3(.30,.24,.18),.42)*.75,bank);
+  col = evalBridgeAndShoreDetail(vW, col, stone, bank, shore, n1, n2, n3, gravel);
   float water = smoothstep(.08,.92,a.g+wob+(n1-.5)*.24)*(1.-stone);
   if (water > .001) {
     float depth = smoothstep(.05,4.1,shore+(n1-.5)*.65);
@@ -642,6 +1077,7 @@ void main(){
     float caustic = 1.-smoothstep(.04,.20,abs(wave+crossWave*.72));
     w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
     w += vec3(.14,.19,.18)*sky + vec3(.08,.12,.09)*caustic*(1.-depth);
+    w = evalRiverAtmo(vW, w, uEye, uTime, depth, shore, flow1, flow2, n1, n3);
     col = mix(col,w,water);
     float lap = .125+.125*sin(uTime*1.795+n2*5.+dot(vW,vec2(.23,.17)));
     float edgeW = .16+.30*n3+lap*.8;
@@ -653,8 +1089,13 @@ void main(){
     col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
   if (uCloudShadow > 0.) col *= 1. - uCloudShadow * smoothstep(.42, .86, texture(uNoise, cloudUV(vW)).r);
+  float shOcc = sampleShadowOcc(vec3(vW.x, 0.0, vW.y), 0.80);
+  if (shOcc > 0.0) col *= 1.0 - shOcc * vec3(1.08, 1.00, 0.86);
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
+  col = evalJungleAtmo(vW, col, a, b, uTime);
+  col = evalBasePlazaDetail(vW, col, b.g, n2, n3);
+  col = evalBaseGlow(vW, col, b.g, uTime);
   col = mix(vec3(0.12, 0.26, 0.14) * (0.8 + 0.4 * n2), col, b.b);
   o = vec4(finishColor(col*b.a,distance(uEye,vec3(vW.x,0.,vW.y))), 1.0);
 }`;
@@ -709,3 +1150,60 @@ export const FX_FS = `#version 300 es
 precision mediump float;
 in vec2 vUV; in vec4 vC; uniform sampler2D uTex; out vec4 o;
 void main(){ vec4 t = texture(uTex, vUV); o = vec4(t.rgb * vC.rgb, t.a * vC.a); }`;
+
+// Fullscreen triangle vertex shader and lightweight quarter-res bloom shaders (GAP-189).
+export const POST_VS = `#version 300 es
+out vec2 vUV;
+void main() {
+  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  vUV = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+export const BLOOM_EXTRACT_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uScene;
+uniform vec2 uTexel;
+uniform float uThreshold;
+out vec4 o;
+void main() {
+  vec2 h = uTexel * 0.5;
+  vec3 c = (texture(uScene, vUV + vec2(-h.x, -h.y)).rgb
+          + texture(uScene, vUV + vec2( h.x, -h.y)).rgb
+          + texture(uScene, vUV + vec2(-h.x,  h.y)).rgb
+          + texture(uScene, vUV + vec2( h.x,  h.y)).rgb) * 0.25;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float peak = max(c.r, max(c.g, c.b));
+  float br = mix(lum, peak, 0.55);
+  float knee = max(uThreshold * 0.18, 0.01);
+  float soft = clamp(br - uThreshold + knee, 0.0, 2.0 * knee);
+  soft = (soft * soft) / (4.0 * knee);
+  float contrib = max(br - uThreshold, soft) / max(br, 1e-4);
+  o = vec4(max(c * contrib, vec3(0.0)), 1.0);
+}`;
+export const BLOOM_BLUR_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uTex;
+uniform vec2 uStep;
+out vec4 o;
+void main() {
+  vec3 sum = texture(uTex, vUV).rgb * 0.227027;
+  sum += (texture(uTex, vUV + uStep * 1.384615).rgb + texture(uTex, vUV - uStep * 1.384615).rgb) * 0.316216;
+  sum += (texture(uTex, vUV + uStep * 3.230769).rgb + texture(uTex, vUV - uStep * 3.230769).rgb) * 0.070270;
+  o = vec4(sum, 1.0);
+}`;
+export const BLOOM_COMPOSITE_FS = `#version 300 es
+precision mediump float;
+in vec2 vUV;
+uniform sampler2D uScene;
+uniform sampler2D uBloom;
+uniform float uIntensity;
+out vec4 o;
+void main() {
+  vec3 scene = texture(uScene, vUV).rgb;
+  vec3 bloom = texture(uBloom, vUV).rgb * uIntensity;
+  vec3 col = scene + bloom * (1.0 - scene * 0.35);
+  col = col / (1.0 + max(col - 0.92, vec3(0.0)) * 0.45);
+  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;

@@ -115,8 +115,22 @@ export function scoreboardRowState(hero) {
   return { dead, respawnText, slots, itemCount: slots.filter(Boolean).length };
 }
 
-/** Banner text for a kill event from the player's point of view. */
+const worldFeedback = new WeakMap();
+
+/** The app still owns the sticky death banner. The installed HUD owns personal banners. */
 export function killBanner(world, e) {
+  const controller = worldFeedback.get(world);
+  if (controller) {
+    if (e.victimId !== world.player.id) {
+      controller.syncBanners(world);
+      return null;
+    }
+    controller.onPlayerDeath();
+  }
+  return killBannerModel(world, e);
+}
+
+function killBannerModel(world, e) {
   const p = world.player, killer = e.killerId != null ? world.getEntity(e.killerId) : null, victim = world.getEntity(e.victimId);
   if (!victim) return null;
   const mine = killer && killer.team === p.team, side = t => t === p.team ? '我方' : '敌方';
@@ -150,19 +164,22 @@ export function healthBarModel(player) {
   return {denom,hpPct,shieldPct,shieldLeftPct,tickPct,text,ratio,lowClass,lowHpOn};
 }
 
-// Local design values, not original parameters: original trail timing not extracted (U-02).
-// Hold for 0.35s, then catch up at maxHp * 0.5 per second.
-export const HEALTH_TRAIL_DELAY=.35;
-export const HEALTH_TRAIL_RATE=.5;
-export function stepHealthTrail(state,hp,maxHp,dt) {
-  const target=Math.max(0,hp||0);
-  if(state==null)return {value:target,hold:0};
-  if(target>=state.value)return {value:target,hold:0};
-  const wait=Math.max(0,HEALTH_TRAIL_DELAY-(state.hold||0));
-  const moveTime=Math.max(0,(dt||0)-wait);
-  const value=Math.max(target,state.value-Math.max(1,maxHp||1)*HEALTH_TRAIL_RATE*moveTime);
-  const hold=value<=target?0:Math.min(HEALTH_TRAIL_DELAY,(state.hold||0)+(dt||0));
-  return {value,hold};
+// Original overhead bars hold briefly after each hit (.32s), then ease toward current HP.
+export const HEALTH_TRAIL_DELAY = .32;
+export const HEALTH_TRAIL_RATE = .9;
+export function stepHealthTrail(state, hp, maxHp, dt) {
+  const target = Math.max(0, hp || 0);
+  if (!state || target >= state.value) return { value: target, hold: 0 };
+  const elapsed = Math.max(0, dt || 0);
+  const hit = state.hp !== undefined && target < state.hp - .5;
+  const hold = hit ? 0 : Math.max(0, state.hold || 0);
+  const sinceHit = hit ? 0 : elapsed;
+  const moveTime = Math.max(0, sinceHit - Math.max(0, HEALTH_TRAIL_DELAY - hold));
+  // Integrate the original constant + proportional catch-up rate over elapsed time.
+  const base = Math.max(1, maxHp || 1) * HEALTH_TRAIL_RATE / 4;
+  const gap = (state.value - target + base) * Math.exp(-4 * moveTime) - base;
+  if (gap <= 0) return { value: target, hold: 0 };
+  return { value: target + gap, hold: Math.min(HEALTH_TRAIL_DELAY, hold + sinceHit), hp: target };
 }
 
 function closestLanePoint(p, lane) {
@@ -486,7 +503,941 @@ export function statsTooltip(p) {
 
 export function hudState(world, enabled) {
   lastHudWorld = world && Array.isArray(world.events) ? world : null;
+  worldFeedback.get(world)?.syncBanners(world);
   const isOver = !!world?.winner;
   const inputBlocked = !enabled || !world?.player?.alive || !!world.paused || isOver;
   return { isOver, inputBlocked };
+}
+
+const DAMAGE_TYPES = new Set(['physical', 'magic', 'true']);
+export const DAMAGE_MERGE_SEC = .301;
+export const DAMAGE_DOT_MERGE_SEC = .75;
+export const DAMAGE_LIFE_NORMAL = .95;
+export const DAMAGE_LIFE_CRIT = 1.15;
+
+// Keep each total alive independently of the effects backing its individual hits.
+export function createDamageFloats() {
+  let match, lastId = 0, lastTime = 0, active = [];
+  return world => {
+    if (!world) return [];
+    const now = Number.isFinite(world.time) ? world.time : 0;
+    if (match !== world || now < lastTime) {
+      match = world;
+      lastId = 0;
+      active = [];
+    }
+    lastTime = now;
+    const passthrough = [];
+    for (const effect of world.effects || []) {
+      const { id, kind, amount, dtype, targetId, sourceId, critical, createdAt } = effect;
+      if (kind !== 'text') continue;
+      if (!DAMAGE_TYPES.has(dtype) || targetId == null || !Number.isFinite(amount) || !Number.isFinite(createdAt)) {
+        passthrough.push(effect);
+        continue;
+      }
+      if (id != null && id <= lastId) continue;
+      if (id != null) lastId = id;
+      const host = active.findLast(group => {
+        const age = createdAt - group.ageOrigin;
+        return group.effect.targetId === targetId && group.effect.sourceId === sourceId &&
+          group.effect.dtype === dtype && group.effect.critical === critical &&
+          age >= 0 &&
+          (age <= DAMAGE_MERGE_SEC || (age < DAMAGE_DOT_MERGE_SEC && Math.abs(group.lastAmount - amount) < 1));
+      });
+      if (host) {
+        host.effect.amount += amount;
+        host.effect.text = String(Math.round(host.effect.amount));
+        host.effect.x = effect.x;
+        host.effect.y = effect.y;
+        host.ageOrigin = Math.max(host.ageOrigin, createdAt - .04);
+        host.lastAmount = amount;
+        host.hits++;
+      } else {
+        const maxLife = critical ? DAMAGE_LIFE_CRIT : DAMAGE_LIFE_NORMAL;
+        active.push({
+          effect: { ...effect, amount, text: String(Math.round(amount)), maxLife },
+          ageOrigin: createdAt,
+          lastAmount: amount,
+          hits: 1
+        });
+      }
+    }
+    active = active.filter(group => now - group.ageOrigin < group.effect.maxLife);
+    return [...passthrough, ...active.map(({ effect, ageOrigin, hits }) => ({
+      ...effect,
+      hits,
+      life: Math.max(0, effect.maxLife - Math.max(0, now - ageOrigin))
+    }))];
+  };
+}
+
+const feedbackRenderers = new WeakSet();
+export function installDamageFloats(renderer) {
+  if (!renderer || feedbackRenderers.has(renderer)) return;
+  feedbackRenderers.add(renderer);
+  const damageFloats = createDamageFloats();
+  // Supply the same text effects to both existing canvas drawers. Only these
+  // passes receive the presentation data; the match and other VFX keep raw effects.
+  if (renderer._drawFloatingTexts) {
+    const draw = renderer._drawFloatingTexts;
+    renderer._drawFloatingTexts = function (context, world) {
+      return draw.call(this, context, { ...world, effects: damageFloats(world) });
+    };
+  } else if (renderer._overlay) {
+    const draw = renderer._overlay;
+    renderer._overlay = function (world, ...args) {
+      return draw.call(this, { ...world, effects: damageFloats(world) }, ...args);
+    };
+  }
+}
+
+export const PERSONAL_BANNER_MS = 1600;
+export const PERSONAL_BANNER_MAX_QUEUE = 6;
+export const HIT_FLASH_MS = 140;
+export const SKILL_READY_FLASH_MS = 460;
+
+export function killBannerEntry(world, event) {
+  if (!world?.player || event?.type !== 'kill') return null;
+  const player = world.player;
+  if (event.victimId === player.id) return null;
+  const ownKill = event.killerId === player.id;
+  const assist = !ownKill && Array.isArray(event.assists) && event.assists.includes(player.id);
+  const first = !!event.firstBlood;
+  if (!ownKill && !assist && !first) return null;
+  const model = killBannerModel(world, event);
+  if (!model) return null;
+  const kind = ownKill ? 'kill' : assist ? 'assist' : 'first';
+  return {
+    ...model,
+    kind,
+    assist,
+    eventId: event.id ?? null,
+    text: assist ? `助攻 · ${model.text}` : model.text
+  };
+}
+
+export function createKillBannerQueue({ durationMs = PERSONAL_BANNER_MS, maxPending = PERSONAL_BANNER_MAX_QUEUE } = {}) {
+  let match = null, lastEventId = -1, seen = new WeakSet(), active = null, shownAt = null, pending = [];
+
+  function reset(world = null) {
+    match = world;
+    lastEventId = -1;
+    seen = new WeakSet();
+    active = null;
+    shownAt = null;
+    pending = [];
+  }
+
+  function step(world, nowMs, { paused = false, clearedExternally = false } = {}) {
+    if (world !== match) reset(world);
+    if (!world || !world.player) return { active: null, changed: false, pendingCount: 0 };
+
+    for (const event of world.events || []) {
+      if (!event) continue;
+      if (event.id != null) {
+        if (event.id <= lastEventId) continue;
+        lastEventId = event.id;
+      } else {
+        if (seen.has(event)) continue;
+        seen.add(event);
+      }
+      const entry = killBannerEntry(world, event);
+      if (!entry) continue;
+      pending.push({ ...entry, remaining: durationMs });
+      if (pending.length > maxPending) pending.shift();
+    }
+
+    if (world.winner) {
+      const had = active !== null;
+      active = null;
+      shownAt = null;
+      pending = [];
+      return { active: null, changed: had, pendingCount: 0 };
+    }
+
+    let changed = false;
+    if (clearedExternally && active) {
+      active = null;
+      shownAt = null;
+    }
+
+    if (active && shownAt !== null) {
+      active.remaining -= Math.max(0, nowMs - shownAt);
+      if (active.remaining <= 0) {
+        active = null;
+        shownAt = null;
+        changed = true;
+      } else {
+        shownAt = nowMs;
+      }
+    }
+
+    if (paused || !world.player.alive) {
+      if (shownAt !== null) changed = true;
+      shownAt = null;
+      return { active: null, changed, pendingCount: pending.length + (active ? 1 : 0) };
+    }
+
+    if (shownAt === null) {
+      if (!active && pending.length) active = pending.shift();
+      if (active) {
+        shownAt = nowMs;
+        changed = true;
+      }
+    }
+
+    return { active, changed, pendingCount: pending.length };
+  }
+
+  return { reset, step };
+}
+
+function installCombatFeedback(document, readGame, portraitURL) {
+  const view = document.defaultView || globalThis;
+  const battle = document.querySelector('#battle');
+  const hud = document.querySelector('#hud'), banner = document.querySelector('#kill-banner');
+  const first = banner.querySelector('#kb-first'), text = banner.querySelector('#kb-text');
+  const killer = banner.querySelector('#kb-killer'), victim = banner.querySelector('#kb-victim');
+  const healthBar = document.querySelector('#health-bar');
+  const skills = [...hud.querySelectorAll('.sk-skill[data-skill], #flash, #heal, #recall')];
+  const cooling = new Map();
+  const skillFlashTimers = new Map();
+  const queue = createKillBannerQueue();
+  let match, previousHp, wasAlive, bannerTimer, hitFlashTimer;
+
+  banner.setAttribute('aria-live', 'polite');
+  function face(element, heroId) {
+    element.replaceChildren();
+    if (!heroId) return;
+    const img = document.createElement('img');
+    img.src = portraitURL(heroId);
+    img.alt = '';
+    element.append(img);
+  }
+
+  function hidePersonal() {
+    view.clearTimeout(bannerTimer);
+    bannerTimer = undefined;
+    if (!banner.classList.contains('is-personal')) return;
+    banner.hidden = true;
+    hud.classList.remove('has-kill-banner');
+  }
+
+  function clearSkillFlash(button) {
+    const timer = skillFlashTimers.get(button);
+    if (timer !== undefined) {
+      view.clearTimeout(timer);
+      skillFlashTimers.delete(button);
+    }
+    button.classList.remove('is-cooldown-ready');
+  }
+
+  function pulse(element, className) {
+    element.classList.remove(className);
+    void element.offsetWidth;
+    element.classList.add(className);
+  }
+
+  function pulseHitFlash() {
+    view.clearTimeout(hitFlashTimer);
+    pulse(healthBar, 'is-hit-flash');
+    hitFlashTimer = view.setTimeout(() => {
+      hitFlashTimer = undefined;
+      healthBar.classList.remove('is-hit-flash');
+    }, HIT_FLASH_MS);
+  }
+
+  function pulseSkillReady(button) {
+    clearSkillFlash(button);
+    pulse(button, 'is-cooldown-ready');
+    skillFlashTimers.set(button, view.setTimeout(() => {
+      skillFlashTimers.delete(button);
+      button.classList.remove('is-cooldown-ready');
+    }, SKILL_READY_FLASH_MS));
+  }
+
+  function syncBanners(world) {
+    const game = readGame();
+    if (!world || game?.screen !== 'battle' || game?.world !== world) return;
+    const now = view.performance.now();
+    const deathOwned = battle?.dataset?.deathBanner === '1';
+    const clearedExternally = banner.classList.contains('is-personal') && banner.hidden;
+    const { active, changed } = queue.step(world, now, { paused: deathOwned, clearedExternally });
+    if (!active) {
+      hidePersonal();
+      return;
+    }
+    if (changed || banner.hidden || !banner.classList.contains('is-personal')) {
+      banner.className = 'kill-banner';
+      void banner.offsetWidth;
+      banner.className = `kill-banner is-personal ${active.tone}${active.assist ? ' is-assist' : ''}${active.first ? ' first' : ''}`;
+      text.textContent = active.text;
+      first.hidden = !active.first;
+      face(killer, active.killerHeroId);
+      face(victim, active.victimHeroId);
+      banner.hidden = false;
+      hud.classList.add('has-kill-banner');
+    }
+    view.clearTimeout(bannerTimer);
+    bannerTimer = view.setTimeout(() => syncBanners(world), Math.max(16, Math.ceil(active.remaining) + 16));
+  }
+
+  const controller = {
+    syncBanners,
+    onPlayerDeath() {
+      hidePersonal();
+    }
+  };
+
+  return () => {
+    const game = readGame();
+    const world = game?.world;
+    if (world !== match || game?.screen !== 'battle') {
+      match = world;
+      previousHp = wasAlive = undefined;
+      cooling.clear();
+      queue.reset(world);
+      hidePersonal();
+      view.clearTimeout(hitFlashTimer);
+      hitFlashTimer = undefined;
+      healthBar.classList.remove('is-hit-flash');
+      for (const button of skills) clearSkillFlash(button);
+    }
+    if (!world || game.screen !== 'battle') return;
+    worldFeedback.set(world, controller);
+    installDamageFloats(game.renderer);
+    const { player } = world;
+    if (!world.winner && wasAlive && player.hp < previousHp - .5) pulseHitFlash();
+    if (!wasAlive && player.alive) {
+      view.clearTimeout(hitFlashTimer);
+      hitFlashTimer = undefined;
+      healthBar.classList.remove('is-hit-flash');
+    }
+    previousHp = player.hp;
+    for (const button of skills) {
+      const locked = button.classList.contains('locked');
+      const onCooldown = !locked && (button.classList.contains('on-cooldown') || button.classList.contains('channeling'));
+      if (!player.alive || world.winner || locked || onCooldown) clearSkillFlash(button);
+      // Recall has a channel but no cooldown. The other slots use app's cooldown edge.
+      if (button.id !== 'recall' && wasAlive && player.alive && !world.winner && !locked &&
+          cooling.get(button) && !onCooldown) pulseSkillReady(button);
+      cooling.set(button, onCooldown);
+    }
+    wasAlive = player.alive;
+    syncBanners(world);
+  };
+}
+
+const GUIDE_STEPS = ['移动', '普攻补兵', '放技能', '回城与出装', '推塔', '获胜'];
+
+function guideLesson(world, step, goals, touch) {
+  const { player } = world;
+  const late = world._teams[player.team].phase === 'late';
+  switch (step) {
+    case 0:
+      return {
+        text: touch ? '拖动左下角摇杆移动英雄。' : '按 W A S D 移动，或鼠标右键点地面。',
+        target: '#joystick',
+        done: dist(player, goals.origin) > 2
+      };
+    case 1: {
+      const jungle = player.lane === 'jungle';
+      const count = jungle ? goals.monsters : player.cs - goals.cs;
+      const total = jungle ? 1 : 2;
+      const attack = touch ? '轻点普攻键' : '按空格普攻';
+      return {
+        title: jungle ? '清理野怪' : GUIDE_STEPS[step],
+        text: jungle ? `${attack}，击杀野区营地的怪物。` : `${attack}，给残血小兵最后一击。`,
+        count: `${Math.min(count, total)}/${total}`,
+        target: '#attack-button',
+        done: count >= total
+      };
+    }
+    case 2:
+      return {
+        text: touch ? '轻点一技能释放，按住拖动可以瞄准。' : '按 Q 瞄准，再点击释放一技能。',
+        target: '.sk-q',
+        done: player._castAt[0] !== goals.castAt
+      };
+    case 3: {
+      const equipped = player.items.some(Boolean);
+      const recall = touch ? '点回城按钮' : '按 B 回城';
+      const buy = player.autoBuy ? '金币够了会自动购买，钱袋可打开商店。'
+        : touch ? '点小地图下的钱袋购买装备。' : '按 P 打开商店购买装备。';
+      return {
+        text: goals.recalled ? buy : `${recall}，站定 5 秒返回泉水。之后可购置装备。`,
+        count: `${Number(goals.recalled) + Number(equipped)}/2`,
+        target: goals.recalled ? '#shop-bag' : '#recall',
+        done: goals.recalled && equipped
+      };
+    }
+    case 4:
+      return {
+        text: late ? '等己方小兵进塔再打塔，塔下没兵就退出来。' : '跟随己方兵线推进，等小兵承受塔的攻击再打塔。',
+        done: world.entities.some(unit => unit.type === 'tower' && unit.team !== player.team && !unit.alive)
+      };
+    default:
+      return { text: '沿同一路拆掉一塔、二塔和高地塔，再摧毁敌方水晶即可获胜。' };
+  }
+}
+
+export const RESULT_BAR_ANIM_MS = 620;
+export const RESULT_ROW_STAGGER_MS = 28;
+
+function compareRatio(blue, red) {
+  const b = Math.max(0, Number(blue) || 0);
+  const r = Math.max(0, Number(red) || 0);
+  const total = b + r;
+  const bluePct = total > 0 ? Math.round((100 * b) / total) : 50;
+  return {
+    blue: b,
+    red: r,
+    bluePct,
+    redPct: 100 - bluePct,
+    lead: b > r ? 'blue' : r > b ? 'red' : 'even',
+    diff: Math.abs(b - r)
+  };
+}
+
+function formatCompactGold(value) {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+}
+
+/** Deterministic match MVP / SVP & peak metric model for the settlement screen. */
+export function computeMatchMvp(world) {
+  const heroes = (world?.entities || []).filter(e => e && e.type === 'hero');
+  if (!heroes.length) {
+    return { mvp: null, svp: null, peaks: { heroDamage: 0, damageTaken: 0, structureDamage: 0 }, rows: [] };
+  }
+  const num = v => Math.max(0, Number(v) || 0);
+  const maxDmg = Math.max(0, ...heroes.map(h => num(h.heroDamage)));
+  const maxTaken = Math.max(0, ...heroes.map(h => num(h.damageTaken)));
+  const maxStruct = Math.max(0, ...heroes.map(h => num(h.structureDamage)));
+  const teamKills = { blue: 0, red: 0 };
+  for (const team of ['blue', 'red']) {
+    const sum = heroes.filter(h => h.team === team).reduce((s, h) => s + num(h.kills), 0);
+    teamKills[team] = Math.max(num(world?.score?.[team]), sum);
+  }
+
+  const rows = heroes.map((h, order) => {
+    const kills = num(h.kills), deaths = num(h.deaths), assists = num(h.assists);
+    const heroDamage = Math.round(num(h.heroDamage));
+    const damageTaken = Math.round(num(h.damageTaken));
+    const structureDamage = Math.round(num(h.structureDamage));
+    const activity = kills + assists + heroDamage + damageTaken + structureDamage;
+    const kp = teamKills[h.team] > 0 ? Math.min(100, Math.round((100 * (kills + assists)) / teamKills[h.team])) : 0;
+    const score = kills * 2.6 + assists * 1.6 - deaths * 1.2 +
+      (maxDmg > 0 ? (heroDamage / maxDmg) * 4.0 : 0) +
+      (maxTaken > 0 ? (damageTaken / maxTaken) * 2.0 : 0) +
+      (maxStruct > 0 ? (structureDamage / maxStruct) * 2.5 : 0);
+    let tag = '全场焦点';
+    if (maxDmg > 0 && heroDamage === maxDmg) tag = '输出最高';
+    else if (maxStruct > 0 && structureDamage === maxStruct) tag = '推塔先锋';
+    else if (maxTaken > 0 && damageTaken === maxTaken) tag = '承伤之盾';
+    else if (kp >= 65) tag = `参团 ${kp}%`;
+    return {
+      id: h.id,
+      heroId: h.heroId,
+      name: h.name,
+      team: h.team,
+      isPlayer: Boolean(h.isPlayer),
+      kills,
+      deaths,
+      assists,
+      kda: `${kills} / ${deaths} / ${assists}`,
+      heroDamage,
+      damageTaken,
+      structureDamage,
+      activity,
+      kp,
+      tag,
+      score,
+      order,
+      isMvp: false,
+      isSvp: false
+    };
+  });
+
+  const pickBest = team => {
+    const candidates = rows.filter(r => r.team === team && r.activity > 0);
+    if (!candidates.length) return null;
+    candidates.sort((a, b) =>
+      (b.score - a.score) ||
+      (b.kills - a.kills) ||
+      (b.assists - a.assists) ||
+      (a.deaths - b.deaths) ||
+      (b.heroDamage - a.heroDamage) ||
+      (Number(b.isPlayer) - Number(a.isPlayer)) ||
+      (a.order - b.order)
+    );
+    return candidates[0];
+  };
+
+  let mvp = null, svp = null;
+  if (world?.winner === 'blue' || world?.winner === 'red') {
+    mvp = pickBest(world.winner);
+    svp = pickBest(world.winner === 'blue' ? 'red' : 'blue');
+    if (mvp) mvp.isMvp = true;
+    if (svp) svp.isSvp = true;
+  }
+
+  return {
+    mvp,
+    svp,
+    peaks: { heroDamage: maxDmg, damageTaken: maxTaken, structureDamage: maxStruct },
+    rows
+  };
+}
+
+/** Team & per-hero comparison bar model for the live scoreboard. */
+export function scoreboardCompareModel(world) {
+  const entities = world?.entities || [];
+  const heroes = entities.filter(e => e && e.type === 'hero');
+  const blueHeroes = heroes.filter(h => h.team === 'blue');
+  const redHeroes = heroes.filter(h => h.team === 'red');
+  const goldOf = h => Math.max(0, Math.floor(Number(h.goldEarned || h.gold) || 0));
+  const blueGold = Math.round(blueHeroes.reduce((s, h) => s + Math.max(0, Number(h.goldEarned || h.gold) || 0), 0));
+  const redGold = Math.round(redHeroes.reduce((s, h) => s + Math.max(0, Number(h.goldEarned || h.gold) || 0), 0));
+  const blueKills = world?.score?.blue ?? blueHeroes.reduce((s, h) => s + Math.max(0, Number(h.kills) || 0), 0);
+  const redKills = world?.score?.red ?? redHeroes.reduce((s, h) => s + Math.max(0, Number(h.kills) || 0), 0);
+  const blueTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'red' && !e.alive).length;
+  const redTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'blue' && !e.alive).length;
+
+  const maxGold = Math.max(0, ...heroes.map(goldOf));
+  const teamMax = {
+    blue: Math.max(0, ...blueHeroes.map(goldOf)),
+    red: Math.max(0, ...redHeroes.map(goldOf))
+  };
+  const mapHero = h => {
+    const gold = goldOf(h);
+    return {
+      id: h.id,
+      heroId: h.heroId,
+      name: h.name,
+      team: h.team,
+      isPlayer: Boolean(h.isPlayer),
+      gold,
+      percent: maxGold > 0 ? Math.min(100, Math.round((100 * gold) / maxGold)) : 0,
+      isGoldLeader: maxGold > 0 && gold === maxGold,
+      isTeamLeader: teamMax[h.team] > 0 && gold === teamMax[h.team]
+    };
+  };
+
+  return {
+    kills: compareRatio(blueKills, redKills),
+    gold: compareRatio(blueGold, redGold),
+    towers: compareRatio(blueTowers, redTowers),
+    maxGold,
+    heroes: {
+      blue: blueHeroes.map(mapHero),
+      red: redHeroes.map(mapHero)
+    }
+  };
+}
+
+function makeCompareTrack(doc, bluePct, redPct) {
+  const track = doc.createElement('div');
+  track.className = 'r146-dual-bar';
+  track.setAttribute('aria-hidden', 'true');
+  const blueFill = doc.createElement('span');
+  blueFill.className = 'r146-dual-blue';
+  blueFill.style.setProperty('--pct', `${bluePct}%`);
+  const redFill = doc.createElement('span');
+  redFill.className = 'r146-dual-red';
+  redFill.style.setProperty('--pct', `${redPct}%`);
+  track.append(blueFill, redFill);
+  return track;
+}
+
+/** Decorate #modal.result-modal with banner hierarchy, MVP/SVP badges & bar animations. */
+export function decorateResultModal(modal, world, portraitURL) {
+  if (!modal || !world || !modal.classList.contains('result-modal')) return false;
+  const heroBanner = modal.querySelector('.result-hero');
+  if (!heroBanner || heroBanner.querySelector('.result-banner-ornament')) return false;
+  const doc = modal.ownerDocument || globalThis.document;
+  modal.dataset.r146Result = '1';
+
+  const won = world.winner === 'blue';
+  modal.classList.toggle('is-victory', won);
+  modal.classList.toggle('is-defeat', !won);
+
+  // 1. Victory/Defeat banner layering: ornate wings + crest halo + MVP callout strip
+  if (!heroBanner.querySelector('.result-banner-ornament')) {
+    const ornament = doc.createElement('div');
+    ornament.className = 'result-banner-ornament';
+    ornament.setAttribute('aria-hidden', 'true');
+    const leftWing = doc.createElement('span');
+    leftWing.className = 'result-wing left';
+    const rightWing = doc.createElement('span');
+    rightWing.className = 'result-wing right';
+    ornament.append(leftWing, rightWing);
+    heroBanner.prepend(ornament);
+  }
+
+  const mvpData = computeMatchMvp(world);
+  const compare = scoreboardCompareModel(world);
+  if (mvpData.mvp && !heroBanner.querySelector('.result-mvp-strip')) {
+    const strip = doc.createElement('div');
+    strip.className = `result-mvp-strip team-${mvpData.mvp.team}`;
+    const crest = doc.createElement('span');
+    crest.className = 'result-mvp-crest';
+    crest.textContent = 'MVP';
+    const avatar = doc.createElement('span');
+    avatar.className = 'result-mvp-avatar';
+    if (typeof portraitURL === 'function' && mvpData.mvp.heroId) {
+      const img = doc.createElement('img');
+      img.src = portraitURL(mvpData.mvp.heroId);
+      img.alt = '';
+      avatar.append(img);
+    }
+    const name = doc.createElement('strong');
+    name.className = 'result-mvp-name';
+    name.textContent = `${mvpData.mvp.name}${mvpData.mvp.isPlayer ? ' · 你' : ''}`;
+    const kda = doc.createElement('span');
+    kda.className = 'result-mvp-kda';
+    kda.textContent = mvpData.mvp.kda;
+    const tag = doc.createElement('em');
+    tag.className = 'result-mvp-tag';
+    tag.textContent = mvpData.mvp.tag;
+    strip.append(crest, avatar, name, kda, tag);
+    heroBanner.append(strip);
+  }
+
+  // 2. Summary stats dual-side comparison bars (kills & towers)
+  const statCells = [...modal.querySelectorAll('.result-stats > div')];
+  if (statCells.length >= 3) {
+    if (!statCells[0].querySelector('.r146-dual-bar')) {
+      statCells[0].append(makeCompareTrack(doc, compare.kills.bluePct, compare.kills.redPct));
+    }
+    if (!statCells[2].querySelector('.r146-dual-bar')) {
+      statCells[2].append(makeCompareTrack(doc, compare.towers.bluePct, compare.towers.redPct));
+    }
+  }
+
+  // 3. Table rows: stagger entrance, MVP/SVP row badges & animated peak-highlighted meters
+  const byTeam = {
+    blue: mvpData.rows.filter(r => r.team === 'blue'),
+    red: mvpData.rows.filter(r => r.team === 'red')
+  };
+  let globalRow = 0;
+  for (const team of ['blue', 'red']) {
+    const trs = [...modal.querySelectorAll(`.result-table tbody.${team} tr`)];
+    const teamRows = byTeam[team];
+    trs.forEach((tr, idx) => {
+      const info = teamRows[idx];
+      tr.classList.add('r146-row');
+      tr.style.setProperty('--row-i', String(globalRow));
+      if (info?.isMvp) {
+        tr.classList.add('is-mvp');
+        const headCell = tr.querySelector('th');
+        if (headCell && !headCell.querySelector('.result-mvp')) {
+          const badge = doc.createElement('span');
+          badge.className = 'result-mvp';
+          badge.setAttribute('aria-label', '全场 MVP');
+          badge.textContent = 'MVP';
+          headCell.append(badge);
+        }
+      } else if (info?.isSvp) {
+        tr.classList.add('is-svp');
+        const headCell = tr.querySelector('th');
+        if (headCell && !headCell.querySelector('.result-svp')) {
+          const badge = doc.createElement('span');
+          badge.className = 'result-svp';
+          badge.setAttribute('title', '败方最佳表现');
+          badge.setAttribute('aria-label', '败方 MVP');
+          badge.textContent = 'SVP';
+          headCell.append(badge);
+        }
+      }
+      const meters = [...tr.querySelectorAll('.result-meter')];
+      const values = info ? [info.heroDamage, info.damageTaken, info.structureDamage] : [0, 0, 0];
+      const peaks = [mvpData.peaks.heroDamage, mvpData.peaks.damageTaken, mvpData.peaks.structureDamage];
+      meters.forEach((td, mIdx) => {
+        const bar = td.querySelector('i');
+        if (bar) {
+          bar.style.setProperty('--bar-delay', `${120 + globalRow * RESULT_ROW_STAGGER_MS + mIdx * 55}ms`);
+        }
+        if (peaks[mIdx] > 0 && values[mIdx] >= peaks[mIdx]) {
+          td.classList.add('is-peak');
+        }
+      });
+      globalRow++;
+    });
+  }
+  return true;
+}
+
+/** Decorate #modal.scoreboard-modal with team comparison bars, per-row economy bars & hover metadata. */
+export function decorateScoreboardModal(modal, world, { animate = false } = {}) {
+  if (!modal || !world || !modal.classList.contains('scoreboard-modal')) return false;
+  const content = modal.querySelector('#board-content');
+  if (!content) return false;
+  const tables = [...content.querySelectorAll('.score-table')];
+  if (!tables.length) return false;
+  if (content.querySelector('.sb-compare')) return false;
+  const doc = modal.ownerDocument || globalThis.document;
+  content.classList.toggle('r146-animate', Boolean(animate));
+
+  const cmp = scoreboardCompareModel(world);
+
+  // 1. Insert opposing team comparison bar strip below .sb-head
+  if (!content.querySelector('.sb-compare')) {
+    const wrap = doc.createElement('div');
+    wrap.className = 'sb-compare';
+    wrap.setAttribute('aria-label', '双方关键指标对比');
+    const leadLabel = cmp.gold.lead === 'even'
+      ? '经济均势'
+      : `${cmp.gold.lead === 'blue' ? '蓝' : '红'} +${formatCompactGold(cmp.gold.diff)}`;
+    const specs = [
+      { key: 'kills', label: '击杀', data: cmp.kills, left: String(cmp.kills.blue), right: String(cmp.kills.red), note: '' },
+      { key: 'gold', label: '团队经济', data: cmp.gold, left: formatCompactGold(cmp.gold.blue), right: formatCompactGold(cmp.gold.red), note: leadLabel },
+      { key: 'towers', label: '推塔', data: cmp.towers, left: String(cmp.towers.blue), right: String(cmp.towers.red), note: '' }
+    ];
+    for (const s of specs) {
+      const item = doc.createElement('div');
+      item.className = `sb-compare-item is-${s.key}`;
+      const meta = doc.createElement('div');
+      meta.className = 'sb-compare-meta';
+      const blueVal = doc.createElement('b');
+      blueVal.className = 'is-blue';
+      blueVal.textContent = s.left;
+      const title = doc.createElement('span');
+      title.className = 'sb-compare-label';
+      title.textContent = s.note ? `${s.label} · ${s.note}` : s.label;
+      if (s.note) title.classList.add(`lead-${s.data.lead}`);
+      const redVal = doc.createElement('b');
+      redVal.className = 'is-red';
+      redVal.textContent = s.right;
+      meta.append(blueVal, title, redVal);
+      item.append(meta, makeCompareTrack(doc, s.data.bluePct, s.data.redPct));
+      wrap.append(item);
+    }
+    const head = content.querySelector('.sb-head');
+    if (head && typeof head.after === 'function') head.after(wrap);
+    else if (head && head.parentNode) head.parentNode.insertBefore(wrap, head.nextSibling);
+    else content.prepend(wrap);
+  }
+
+  // 2. Annotate team tables, row player marker & per-hero gold comparison bar
+  const teamOrder = ['blue', 'red'];
+  tables.forEach((table, tIdx) => {
+    const team = teamOrder[tIdx] || 'blue';
+    table.dataset.team = team;
+    const heroModels = cmp.heroes[team] || [];
+    const trs = [...table.querySelectorAll('tbody tr')];
+    trs.forEach((tr, rIdx) => {
+      const cells = [...tr.querySelectorAll('td')];
+      if (cells[0]?.classList.contains('you')) tr.classList.add('is-you');
+      const goldCell = cells[cells.length - 1];
+      const model = heroModels[rIdx];
+      if (goldCell && model && !goldCell.querySelector('.sb-gold-bar')) {
+        goldCell.classList.add('sb-gold-cell');
+        const bar = doc.createElement('span');
+        bar.className = `sb-gold-bar${model.isGoldLeader ? ' is-leader' : ''}`;
+        bar.setAttribute('aria-hidden', 'true');
+        const fill = doc.createElement('i');
+        fill.style.setProperty('--p', `${model.percent}%`);
+        bar.append(fill);
+        goldCell.append(bar);
+      }
+    });
+  });
+  return true;
+}
+
+function installSettleAndBoard(document, readGame, portraitURL) {
+  const overlay = document.querySelector('#overlay');
+  const dialog = document.querySelector('#modal');
+  if (!overlay || !dialog) return () => {};
+  let decorating = false;
+  let wasHidden = overlay.hidden;
+  let boardAnimated = false;
+
+  const sync = () => {
+    if (decorating) return;
+    if (overlay.hidden) {
+      wasHidden = true;
+      boardAnimated = false;
+      delete dialog.dataset.r146Result;
+      dialog.classList.remove('is-victory', 'is-defeat');
+      return;
+    }
+    const world = readGame()?.world;
+    if (!world) return;
+    decorating = true;
+    try {
+      if (dialog.classList.contains('result-modal')) {
+        decorateResultModal(dialog, world, portraitURL);
+      } else {
+        delete dialog.dataset.r146Result;
+        dialog.classList.remove('is-victory', 'is-defeat');
+        if (dialog.classList.contains('scoreboard-modal')) {
+          const shouldAnimate = wasHidden || !boardAnimated;
+          if (decorateScoreboardModal(dialog, world, { animate: shouldAnimate })) {
+            boardAnimated = true;
+          }
+        }
+      }
+      wasHidden = false;
+    } finally {
+      decorating = false;
+    }
+  };
+
+  new MutationObserver(sync).observe(dialog, { childList: true, subtree: true });
+  return sync;
+}
+
+// The app owns the match and the tutorial setting. Upgrade its existing HUD nodes
+// at the same boundaries it already publishes through the DOM.
+export function installMatchHud(document, readGame, portraitURL) {
+  const find = selector => document.querySelector(selector);
+  const tutorial = find('#tutorial');
+  const title = find('#tutorial-title'), text = find('#tutorial-text'), steps = find('#tutorial-steps');
+  const count = find('#tutorial-count'), next = find('#tutorial-next');
+  const battle = find('#battle'), modal = find('#overlay');
+  const touch = document.defaultView.matchMedia('(pointer: coarse)');
+  let world, goals, step = 0, active = false, highlighted = null;
+  const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+
+  function resetGuide(match) {
+    const { x, y, cs, _castAt } = match.player;
+    step = 0;
+    goals = { origin: { x, y }, cs, castAt: _castAt[0], monsters: 0, recalled: false,
+      eventId: match.events.at(-1)?.id ?? 0 };
+  }
+
+  function renderGuide() {
+    const game = readGame();
+    if (!game) return;
+    if (world !== game.world) {
+      world = game.world;
+      active = !!world && !tutorial.hidden;
+      if (world) resetGuide(world);
+    }
+    const visible = active && step < GUIDE_STEPS.length && game.screen === 'battle' && !world?.winner;
+    if (tutorial.hidden === visible) tutorial.hidden = !visible;
+    let target = null;
+    if (visible) {
+      for (let i = world.events.length - 1; i >= 0 && world.events[i].id > goals.eventId; i--) {
+        const event = world.events[i];
+        if (event.type === 'gold' && event.reason === 'monster' && event.unitId === world.player.id) goals.monsters++;
+        if (event.type === 'recall' && event.team === world.player.team) goals.recalled = true;
+      }
+      goals.eventId = world.events.at(-1)?.id ?? goals.eventId;
+      const isTouch = touch.matches || document.defaultView.navigator.maxTouchPoints > 0;
+      let lesson = guideLesson(world, step, goals, isTouch);
+      while (lesson.done && step < GUIDE_STEPS.length - 1) {
+        step++;
+        lesson = guideLesson(world, step, goals, isTouch);
+      }
+      setText(steps, `${step + 1}/${GUIDE_STEPS.length}`);
+      setText(title, lesson.title ?? GUIDE_STEPS[step]);
+      setText(text, lesson.text);
+      setText(count, lesson.count ?? '');
+      if (count.hidden === Boolean(lesson.count)) count.hidden = !lesson.count;
+      setText(next, step === GUIDE_STEPS.length - 1 ? '收起引导' : '下一步');
+      if (lesson.target && world.player.alive && modal.hidden) target = find(lesson.target);
+    }
+    if (target !== highlighted) {
+      highlighted?.classList.remove('is-guide-target');
+      highlighted = target;
+      highlighted?.classList.add('is-guide-target');
+    }
+  }
+
+  tutorial.addEventListener('click', event => {
+    const id = event.target.id;
+    if (id !== 'tutorial-next' && id !== 'close-tutorial') return;
+    event.stopPropagation();
+    if (id === 'tutorial-next') step++;
+    else active = false;
+    renderGuide();
+  }, true);
+  document.addEventListener('click', event => {
+    if (event.target.id !== 'tutorial-replay' || !world) return;
+    resetGuide(world);
+    active = true;
+    renderGuide();
+  });
+  document.addEventListener('change', event => {
+    if (event.target.id !== 'setting-tutorial' || !world || readGame().screen !== 'battle') return;
+    active = event.target.checked;
+    if (active && step >= GUIDE_STEPS.length) resetGuide(world);
+    renderGuide();
+  });
+
+  const loading = find('#loading'), panel = find('#match-loading');
+  const progress = find('#loading-progress'), percent = find('#loading-percent');
+  const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
+  let previousWorld, loadId = 0, closeTimer;
+  const setProgress = value => {
+    progress.value = value;
+    setText(percent, `${value}%`);
+  };
+
+  function renderTeam(list, team, match) {
+    const cards = match.entities.filter(unit => unit.type === 'hero' && unit.team === team).map(hero => {
+      const card = document.createElement('li');
+      const img = document.createElement('img');
+      const name = document.createElement('span');
+      img.src = portraitURL(hero.heroId);
+      img.alt = '';
+      name.textContent = hero.name;
+      card.classList.toggle('is-player', hero.isPlayer);
+      if (hero.isPlayer) name.setAttribute('aria-label', `${hero.name}（你）`);
+      card.append(img, name);
+      return card;
+    });
+    list.replaceChildren(...cards);
+    return cards.map(card => card.firstChild.decode());
+  }
+
+  function renderLoading() {
+    const game = readGame();
+    if (!game) return;
+    const id = ++loadId;
+    clearTimeout(closeTimer);
+    if (!loading.hidden) {
+      previousWorld = game.world;
+      blue.replaceChildren();
+      red.replaceChildren();
+      setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
+      setProgress(0);
+      panel.hidden = false;
+      return;
+    }
+    if (game.screen !== 'battle' || game.world === previousWorld) {
+      panel.hidden = true;
+      return;
+    }
+    const match = game.world;
+    if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
+    setProgress(50);
+    Promise.allSettled([...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)]).then(() => {
+      if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+      setProgress(100);
+      closeTimer = setTimeout(() => { panel.hidden = true; }, 800);
+    });
+  }
+
+  const renderFeedback = installCombatFeedback(document, readGame, portraitURL);
+  const renderSettleAndBoard = installSettleAndBoard(document, readGame, portraitURL);
+  new MutationObserver(() => {
+    renderGuide();
+    renderFeedback();
+  }).observe(find('#match-time'), { childList: true });
+  new MutationObserver(renderGuide).observe(tutorial, {
+    attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true
+  });
+  const screenObserver = new MutationObserver(() => {
+    if (battle.hidden && loading.hidden) panel.hidden = true;
+    renderGuide();
+    renderFeedback();
+    renderSettleAndBoard();
+  });
+  screenObserver.observe(battle, { attributes: true, attributeFilter: ['hidden'] });
+  screenObserver.observe(modal, { attributes: true, attributeFilter: ['hidden'] });
+  new MutationObserver(renderLoading).observe(loading, { attributes: true, attributeFilter: ['hidden'] });
 }

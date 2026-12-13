@@ -21,7 +21,20 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const box = sel => page.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height, cx: b.left + b.width / 2, cy: b.top + b.height / 2 }; }, sel);
     async function baseline(name) {
-      await settle(); const shot = await page.screenshot(), file = path.join(BASE, name + '.png');
+      await settle();
+      const frozenScene = name === 'spawn' || name === 'river';
+      const shot = await page.screenshot(frozenScene ? { animations: 'disabled' } : {});
+      if (frozenScene) {
+        const state = await page.evaluate(() => {
+          const { renderer, world } = window.__starfall;
+          return { tier: renderer.renderProfile.effectiveTier, fps: document.querySelector('#fps').textContent, clock: renderer.clock, time: world.time };
+        });
+        t.diagnostic(`${name}: frozen scene ${JSON.stringify(state)}`);
+        assert.equal(state.tier, 'high', `${name}: frozen rendering must not depend on measured FPS`);
+        assert.equal(state.clock, name === 'spawn' ? 1.5 : 2, `${name}: fixed render clock`);
+        assert.ok(Math.abs(state.time - (name === 'spawn' ? 2 : 1.3)) < 1e-6, `${name}: fixed simulation time (${state.time})`);
+      }
+      const file = path.join(BASE, name + '.png');
       if (UPDATE || !fs.existsSync(file)) { fs.writeFileSync(file, shot); t.diagnostic(`baseline written: ${name}.png`); return shot; }
       const d = await diffImages(page, shot, fs.readFileSync(file));
       t.diagnostic(`${name}: mean diff ${d.mean}, changed pixels ${(d.bad * 100).toFixed(2)}%`);
@@ -61,6 +74,18 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
 
     // ---- battlefield at the spawn: WebGL2, 46 degrees, hero ≈ 1/8, HUD layout -------------------
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+    // The loading lineup and match-start/HUD feedback use wall-clock timers;
+    // startFrozen freezes simulation time only, so drain transient overlays first.
+    await page.waitForFunction(() => {
+      const banner = document.querySelector('#announce-banner-wrap');
+      return document.querySelector('#match-loading').hidden &&
+        !!banner && banner.hidden &&
+        !document.querySelector('#announcement').classList.contains('show') &&
+        document.querySelector('#toast').children.length === 0 &&
+        document.querySelector('#killfeed').children.length === 0 &&
+        document.querySelector('#kill-banner').hidden &&
+        document.querySelector('#fps').hidden;
+    }, null, { timeout: 30000 });
     const cam = await page.evaluate(() => { const r = window.__starfall.renderer, w = window.__starfall.world, p = w.player, a = r.worldToScreen(p.x, p.y), b = r.worldToScreen(p.x + 1, p.y), c = r.worldToScreen(p.x, p.y - 1), d = r.worldToScreen(p.x, p.y - 6), e = r.worldToScreen(p.x + 1, p.y - 6);
       return { kind: document.querySelector('#battle').dataset.renderer, is3D: !!r.is3D, pitch: r.pitchDegrees, hero: r.heroScreenFraction(), back: r.screenToWorld(a.x, a.y), p: { x: p.x, y: p.y }, a, unitNear: b.x - a.x, unitFar: e.x - d.x, up: a.y - c.y, h: innerHeight, w: innerWidth, tris: r.triangles }; });
     assert.equal(cam.kind, 'webgl2'); assert.equal(cam.is3D, true);
@@ -126,6 +151,9 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
 
     // ---- river scene with a cast: water, lily pads, tall grass and the purple magic circle --------
     await startFrozen(page, { heroId: 'mage', seed: 1122, seconds: 1, clock: 2 });
+    // The loading lineup closes on a wall-clock timer, independently of frozen simulation time.
+    // Capture the playable river scene only after that transient overlay has closed.
+    await page.waitForFunction(() => document.querySelector('#match-loading').hidden, null, { timeout: 30000 });
     const cast = await page.evaluate(() => { const s = window.__starfall, w = s.world, p = w.player; p.x = -6; p.y = -9; const r = w.command({ type: 'cast', slot: 0, x: 4, y: -9 }); s.advance(.3, 2); return { ok: r.ok, circles: s.renderer.circles.map(c => ({ purple: c.purple, life: c.life, r: c.r })), cd: document.querySelector('.sk-skill[data-skill="0"] .cooldown').textContent, cooling: document.querySelector('.sk-skill[data-skill="0"]').classList.contains('on-cooldown') }; });
     assert.equal(cast.ok, true); assert.equal(cast.circles.length, 1, 'one magic circle per cast');
     assert.deepEqual([cast.circles[0].purple, cast.circles[0].life], [true, 1], 'purple variant for the mage, lasting about one second'); assert.ok(cast.circles[0].r >= 3, 'large circle');
@@ -140,6 +168,7 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(mageHud.value, mageHud.ap, 'mage bottom status card value matches p.ap');
     assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 6\.0/);
     const river = await analyse(page, await baseline('river'));
+    t.diagnostic(`river: water ${river.water}, green ${river.green}`);
     assert.ok(river.water > .12, `bright blue water (${river.water})`); assert.ok(river.green > .12, `grass and tall-grass blades (${river.green})`);
     const mageEquipped = await page.evaluate(() => {
       const w = window.__starfall.world, p = w.player;
@@ -234,7 +263,7 @@ test('selection layout: 960x540, portrait and short-landscape cards and difficul
         assert.ok(m.enter.top >= m.diffRow.bottom - 1, 'start button stacks below difficulty row');
       }
       for (const b of m.diffs) {
-        assert.ok(b.w > b.h && b.h <= 42 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line (${b.w}x${b.h} at ${view.width}x${view.height})`);
+        assert.ok(b.w > b.h && b.h >= 44 && b.h <= 48 && b.sw <= b.cw + 1, `difficulty button ${b.text} stays horizontal single-line with >=44px hit target (${b.w}x${b.h} at ${view.width}x${view.height})`);
       }
       if (view.width === 960 && view.height === 540) {
         await page.click('[data-detail-skill="2"]');
@@ -999,12 +1028,10 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
         const wrap = document.querySelector('#announce-banner-wrap');
         if (wrap) { wrap.innerHTML = ''; wrap.hidden = true; }
         document.querySelector('#hud').classList.remove('has-announce-banner');
-        const tut = document.querySelector('#tutorial');
-        tut.hidden = false;
-        document.querySelector('#tutorial-steps').textContent = '1/5';
-        document.querySelector('#tutorial-title').textContent = '移动';
-        document.querySelector('#tutorial-text').textContent = '按 W A S D 移动，或鼠标右键点地面。';
       });
+      await page.click('#pause-button');
+      await page.click('#tutorial-replay');
+      await page.click('#settings-done');
       const offTutLayout = await readLayout();
       assert.equal(offTutLayout.objective.hidden, true);
       assert.ok(offTutLayout.tutorial.w > 80 && offTutLayout.tutorial.h > 20, `tutorial pill rendered with objectiveHints OFF (${tag})`);
@@ -1015,7 +1042,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       assert.equal(await page.evaluate(() => document.querySelector('#setting-objective-hints').checked), false, `checkbox reflects persisted false (${tag})`);
       await page.click('#setting-objective-hints');
       await page.click('#settings-done');
-      await page.evaluate(() => { document.querySelector('#tutorial').hidden = true; });
+      await page.click('#close-tutorial');
       await showBanners();
       const restored = await readLayout();
       assert.equal(restored.saved.objectiveHints, true, `objectiveHints=true persisted after re-enable (${tag})`);
@@ -1060,7 +1087,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       await page.waitForFunction(() => window.__starfall.screen === 'battle' && !!window.__starfall.world, null, { timeout: 30000 });
     };
 
-    // Start match via real UI flow: tutorial shows at step 1/5
+    // Start match via real UI flow: tutorial shows at step 1/6
     await enterMatchFromHome();
     const match1Tut = await page.evaluate(() => ({
       hidden: document.querySelector('#tutorial').hidden,
@@ -1068,7 +1095,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
       title: document.querySelector('#tutorial-title').textContent,
       objHidden: document.querySelector('#objective').hidden
     }));
-    assert.deepEqual(match1Tut, { hidden: false, steps: '1/5', title: '移动', objHidden: false }, 'tutorial displays normally on first match start');
+    assert.deepEqual(match1Tut, { hidden: false, steps: '1/6', title: '移动', objHidden: false }, 'tutorial displays normally on first match start');
 
     // Mid-match quit must NOT turn off tutorial
     await page.click('#pause-button');
@@ -1126,7 +1153,7 @@ test('settings: objectiveHints toggle hides/restores #objective cleanly across 5
 
     await enterMatchFromHome();
     assert.equal(await page.evaluate(() => document.querySelector('#tutorial').hidden), false, 'manually re-enabled tutorial shows again in next match');
-    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-steps').textContent), '1/5');
+    assert.equal(await page.evaluate(() => document.querySelector('#tutorial-steps').textContent), '1/6');
 
     // Persist objectiveHints=false across reload: verify #objective starts hidden on fresh boot
     await page.click('#pause-button');

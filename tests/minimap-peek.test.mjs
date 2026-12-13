@@ -36,7 +36,7 @@ function element() {
   };
 }
 
-function setup() {
+function setup(press = {}) {
   const map = element(), stick = element(), button = element(), canvas = element(), window = element();
   const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-follow': button };
   const renderer = Object.assign(Object.create(Renderer.prototype), {
@@ -44,7 +44,7 @@ function setup() {
   });
   const moves = [];
   const state = {
-    window, canvas, renderer, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
+    window, canvas, renderer, displayOptions:{quality:"high"}, fps:60, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
     world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), peek: createMinimapPeek(renderer),
     battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
@@ -52,7 +52,7 @@ function setup() {
     joystick: null, joystickVector: {}, lastPointerType: '', pointer: {}, pointerSeen: false,
   };
   runInNewContext(handlers, state);
-  map.fire('pointerdown');
+  map.fire('pointerdown', 1, press);
   assert.ok(renderer.manualTime > 3.5, 'stationary hold outlasts the default pan timeout');
   return { state, renderer, map, stick, button, canvas, moves, key: key => window.fire('keydown', 2, { key }) };
 }
@@ -90,6 +90,36 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
     assert.ok(renderer.camera.x < 0 && renderer.manualTime > 0);
   });
 }
+
+test('mouse left hold suppresses camera follow until release, then follows on the next draw', () => {
+  const { map, state, renderer } = setup({ pointerType: 'mouse', button: 0 });
+  const noop = () => {};
+  Object.assign(renderer, {
+    frame: 0, decorations: [], vfx: { update: noop },
+    width: 100, height: 100, originX: 50, originY: 50, scale: 1, dpr: 1, worldExtent: 64,
+    cameraShake: { offset: { x: 0, y: 0 } },
+    ctx: new Proxy({ createRadialGradient: () => ({ addColorStop: noop }) }, {
+      get: (ctx, key) => ctx[key] ?? noop,
+    }),
+    _stepShake: noop, _drawVfxGround: noop, _drawVfxAir: noop, _drawFloatingTexts: noop,
+  });
+  Object.assign(state.world.player, { x: 0, y: 1.65 });
+  assert.deepEqual(renderer.camera, { x: 0, y: 0 });
+  const dt = .1;
+  const view = miniToMap(75, 50, 100).x * (1 - Math.exp(-14 * dt));
+  state.peek.step(dt);
+  for (let i = 0; i < 40; i++) renderer.draw(state.world, { dt });
+  assert.equal(renderer.manualTime, Infinity);
+  assert.ok(Math.abs(renderer.camera.x - view) < 1e-9);
+
+  map.fire('pointerup', 1, { pointerType: 'mouse', button: 0 });
+  assert.equal(state.peek.pointerId, null);
+  assert.equal(renderer.manualTime, 0);
+  assert.equal(state.peek.step(dt), false);
+  renderer.draw(state.world, { dt });
+  assert.ok(Math.abs(renderer.camera.x - view * Math.exp(-9 * dt)) < 1e-9);
+  assert.equal(renderer.camera.y, 0);
+});
 
 test('explicit follow cancels the gesture even before release', () => {
   for (const via of ['button', 'keyboard']) {
@@ -129,11 +159,13 @@ test('right click moves quietly without capturing the map or stealing a peek', (
   const click = () => map.fire('pointerdown', 2, {button:2,pointerType:'mouse',clientX:160,clientY:45});
   click();
   assert.equal(state.peek.pointerId, 1);
-  map.fire('pointerup');
-  click();
   assert.deepEqual(calls, [[{type:'move', ...miniToMap(75,25,100)}, true]]);
   assert.deepEqual(ripples, [calls[0][0]]);
+  map.fire('pointerup', 2);
+  assert.equal(state.peek.pointerId, 1);
+  map.fire('pointerup');
   click();
+  assert.equal(calls.length, 2);
   assert.equal(ripples.length, 1);
   state.battleState = () => ({inputBlocked:true});
   click();
@@ -162,4 +194,22 @@ test('mouse pan uses viewport-local CSS pixels and yields to reach and touch', (
   canvas.fire('pointerdown', 3);
   runInNewContext(frame, state);
   assert.deepEqual(offsets, [-.5, 0, 0]);
+});
+
+test('middle mouse is ignored and pen barrel press peeks on a rectangular map', () => {
+  const { map, state, renderer, moves } = setup();
+  map.fire('pointerup');
+  const captures = [];
+  map.setPointerCapture = id => captures.push(id);
+  map.getBoundingClientRect = () => ({left:10, top:20, width:200, height:100});
+  map.fire('pointerdown', 2, {pointerType:'mouse', button:1});
+  assert.equal(state.peek.pointerId, null);
+  map.fire('pointerdown', 3, {pointerType:'pen', button:2, clientX:160, clientY:45});
+  assert.deepEqual(captures, [3]);
+  assert.deepEqual(moves, []);
+  state.peek.step(10);
+  assert.deepEqual(renderer.camera, miniToMap(.75, .25, 1));
+  map.fire('pointermove', 3, {pointerType:'pen', clientX:60, clientY:95});
+  state.peek.step(10);
+  assert.deepEqual(renderer.camera, miniToMap(.25, .75, 1));
 });

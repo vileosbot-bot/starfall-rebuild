@@ -3201,6 +3201,10 @@ export class World {
     }
   }
   _validTarget(source, target, includeHidden = false) {
+    // Vanish prevents new locks, but area effects and incoming hits can still deal damage.
+    return !(target?._untargetableUntil > this.time + 1e-8) && this._canHit(source, target, includeHidden);
+  }
+  _canHit(source, target, includeHidden = false) {
     return !!target && target.alive && target.team !== source.team && target.invulnerableTimer <= 0 && target.invisibleTimer <= 0 &&
       (includeHidden || target.type === 'monster' || target.visibleTo[source.team] !== false) && this.isStructureVulnerable(target);
   }
@@ -3395,7 +3399,7 @@ export class World {
         const end = this._dashEnd(h, aim.x, aim.y, def.range, true);
         const leapTime = v('leapTime'), at = this.time + leapTime;
         this._stop(h);
-        h._unstoppableUntil = at + .1; // aq estimate
+        h._unstoppableUntil = at;
         Object.assign(castFx, { toX: end.x, toY: end.y, leapTime, zoneDur: v('zoneDur') });
         this._effect('beam', h, { team: h.team, toX: end.x, toY: end.y, color: h.color, life: .3, radius: .7, vfx: 'tank_ult_leap', heroId: h.heroId, unitId: h.id });
         h._leap = { kind: 'tank_ult_land', at, sourceId: h.id, x: end.x, y: end.y, radius: def.radius,
@@ -3404,7 +3408,7 @@ export class World {
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
-        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._validTarget(h, e) && e.type !== 'tower' && e.type !== 'core') {
+        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
           const a = Math.atan2(e.y - h.y, e.x - h.x), delta = Math.atan2(Math.sin(a - h.facing), Math.cos(a - h.facing));
           if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) {
             // orig-ref/index.html Wm @1922367, UG @1788098: .25 * .4 = .1s.
@@ -3422,7 +3426,7 @@ export class World {
         h.slowTimer = 0; h.slowAmount = 0;
         h._disarmUntil = h._spinUntil;
         castFx.duration = v('duration'); castFx.tick = v('tick');
-        const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._validTarget(h, e) && distance(e, h) <= def.radius + e.radius);
+        const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._canHit(h, e) && distance(e, h) <= def.radius + e.radius);
         this.hitShakes.push({ x: h.x, y: h.y, kind: 'ult', heroId: 'fighter', critical: false, sourceId: h.id, targetId: playerInRange ? this.player.id : h.id });
         this._addZone(h, h, def.radius, v('duration'), v('tick'), damage, 'physical', {}, 'spin', true, 0.1);
       }
@@ -3496,7 +3500,7 @@ export class World {
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
         }
       } else {
-        h.invulnerableTimer = Math.max(h.invulnerableTimer, v('vanish')); h._untargetableUntil = this.time + v('vanish');
+        h._untargetableUntil = this.time + v('vanish');
         this._stop(h);
         castFx.startX = h.x; castFx.startY = h.y; castFx.toX = chosen.x; castFx.toY = chosen.y;
         castFx.targetX = chosen.x; castFx.targetY = chosen.y; castFx.targetId = chosen.id; castFx.vanish = v('vanish'); castFx.facing = h.facing;
@@ -3508,12 +3512,12 @@ export class World {
   }
   _lineTargets(h, start, end, width) {
     const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-    return this._near(middle.x, middle.y, distance(start, end) / 2 + width + 2).filter(e => this._validTarget(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
+    return this._near(middle.x, middle.y, distance(start, end) / 2 + width + 2).filter(e => this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
   }
   _lineDamage(h, start, end, width, amount, dtype) { for (const e of this._lineTargets(h, start, end, width)) this._skillHit(h, e, amount, dtype); }
   _circleDamage(h, center, radius, amount, dtype, status = {}) {
     for (const e of this._near(center.x, center.y, radius + 2)) {
-      if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
+      if (!this._canHit(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive && !this._controlImmune(e) && !this._isEpicMonster(e)) {
         const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
@@ -3615,7 +3619,12 @@ export class World {
         target._lastSupportCombat = this.time;
         if (source.type === 'hero') source._lastSupportCombat = this.time;
       }
-      if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
+      // orig-ref/index.html @1897395: every hostile attacker can draw minion aggro.
+      if (source && source.team !== target.team) {
+        source._hitHeroAt = this.time;
+        source._hitHeroTeam = target.team;
+      }
+      if (source?.type === 'hero') target._damagers.set(source.id, this.time);
     }
     if (target.type === 'monster' && source?.alive && source.team !== 'neutral') this._wakeCamp(target, source);
     if (source?.type === 'hero') source._lastCombat = this.time;
@@ -3922,7 +3931,7 @@ export class World {
       if (job.kind === 'basic') { const target = this.getEntity(job.targetId); if (target?.alive) this._applyBasic(source, target, job.amount, job.dtype, job.critical); }
       if (job.kind === 'skill_hit') {
         const target = this.getEntity(job.targetId);
-        if (!source.alive || !target?.alive || !this._validTarget(source, target)) continue;
+        if (!source.alive || !this._canHit(source, target)) continue;
         if (job.line) {
           const { x1, y1, x2, y2, width } = job.line;
           if (segmentDistance(target, { x: x1, y: y1 }, { x: x2, y: y2 }) > width / 2 + target.radius) continue;
@@ -3940,7 +3949,7 @@ export class World {
       }
       if (job.kind === 'tank_ult_land') {
         if (!source.alive) continue;
-        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._validTarget(source, e) && distance(e, job) <= job.radius + e.radius);
+        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._canHit(source, e) && distance(e, job) <= job.radius + e.radius);
         this._circleDamage(source, job, job.radius, job.damage, 'physical', { stun: job.knockup });
         this.hitShakes.push({ x: job.x, y: job.y, kind: 'ult', heroId: 'tank', critical: false, sourceId: source.id, targetId: playerWasHit ? this.player.id : source.id });
         this._addZone(source, job, job.radius, job.zoneDur, .4, 0, 'physical', { slow: job.slow, slowDur: .6 }, 'tank', false, 0, { leapTime: job.leapTime, startX: job.startX, startY: job.startY });
@@ -5314,17 +5323,29 @@ export class World {
       const allowHero = laneProjection(e, e.lane).distance <= 9;
       // Cover the largest live enemy radius, including structures.
       const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
-      const targets = this._near(e.x, e.y, 8 + maxRadius).filter(t => t.team === OTHER[e.team] &&
-        this._validTarget(e, t) && distance(e, t) - t.radius <= 8 && (allowHero || t.type !== 'hero'));
-      targets.sort((a, b) => distance(e, a) - distance(e, b));
-      const helping = targets.find(t => t.type === 'hero' && t._hitHeroAt >= this.time - 2 && t._hitHeroTeam === e.team);
-      const minion = targets.find(t => t.type === 'minion');
-      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
-      if (helping) target = helping;
-      else if (!keep || (target.type === 'hero' && minion)) {
-        target = minion || targets.find(t => t.type === 'hero') ||
-          targets.find(t => t.type === 'tower' || t.type === 'core') || null;
+      // orig-ref/index.html pS @1917110: compare edges for acquisition, centers for retention.
+      let best = null, bestRank = Infinity, bestEdge = Infinity;
+      let attacker = null, attackerEdge = Infinity;
+      for (const t of this._near(e.x, e.y, 8 + maxRadius)) {
+        if (t.team !== OTHER[e.team] || t.type === 'monster' || (!allowHero && t.type === 'hero') || !this._validTarget(e, t)) continue;
+        const edge = distance(e, t) - t.radius;
+        if (edge > 8) continue;
+        if (t._hitHeroAt >= this.time - 2 && edge < attackerEdge) {
+          attacker = t;
+          attackerEdge = edge;
+        }
+        const rank = t.type === 'minion' ? 0 : t.type === 'hero' ? 1 : 2;
+        if (rank < bestRank || (rank === bestRank && edge < bestEdge)) {
+          best = t;
+          bestRank = rank;
+          bestEdge = edge;
+        }
       }
+      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
+      // Entering or leaving helping always triggers a fresh choice.
+      const helping = attacker !== null;
+      if (!keep || helping !== !!e._helping) target = attacker ?? best;
+      e._helping = helping;
       e.targetId = target?.id || null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
