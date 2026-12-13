@@ -983,3 +983,23 @@ DONE · r142 布料移速响应、阵亡头像与复活倒计时、选人雷达�
 - 仅修改 `dist/cloth3d.js`、`dist/portraits.js`、`tests/character-cloth-verlet.test.mjs`、`tests/portraits-radar.test.mjs`、`HANDOVER.md`、`REPORT.md`。按简报只用本地 shell，未操作 Git，未跑全量、visual 或 character 全套。界面验证为 DOM 替身、模板和样式断言，浏览器实绘未验收。
 
 DONE
+
+## r162 布料与头像第四批
+
+- 请求 `starfall-polish-r162-cloth-portraits4-20261213`，基线 `polish-r156-cloth-portraits3`。接手时旧交接已为 DONE。
+- 只读核对本地 `../../goals/1-1/tracks/visual-refine-01/orig-ref/index.html`，偏移均为零基 Unicode 字符。原版 `bU.simulate` @1107614 使用世界空间粒子、固定链长与身体球碰撞，地面钳制为本轮扩展。原版 `KH` @1560391 计算结算评分，`QH` @1573350 附近选胜方最高分，`.sf-rt__row.is-mvp` @1567347 及 `MVP` @1575656 提供金色高亮和标记参考。原版雷达数据 `fH/Ad/hH` @1481800 附近，`AH` @1513360 绘制五轴和端点，数值标注为本轮扩展。
+
+### 实现与续跑
+
+- 延续半成品，将地面纳入世界空间 Verlet 链的定长约束。五英雄主披风、裙摆和饰物使用挂点处的局部水平面，采样与 `dist/render3d.js` 的 `groundY` 一致，包含出生台和斜边。接触时清零自由粒子竖直速度。倒地姿态约束冲突时先保持链长和地面下限，再求身体间隙，必要时放宽关节锥角。固定挂点过深时，自由粒子沿单节可达的最高方向上移。半转单独处理以保持蒙皮矩阵有限。斜边按挂点采样，布端不逐点追踪坡面。高、中画质的物理链使用该约束，低画质仍走简化布料。
+- 结算取胜方表格，按原版 `KH` 中的 K/D/A、参团率、伤害、承伤、建筑伤害和 16 分上限评估，等分取表格首位。白名单内可取的数据是表格显示的取整伤害，补刀加分未纳入。只给一名胜方英雄的头像加金框和 MVP 标记，支持红蓝胜负对调及重新开局。
+- 选人页在五轴标签下显示分值。单图显示金色数值，对照显示蓝色己方及红色敌方数值，换技能、换英雄、换对手及清除对照时随图更新。补足 SVG 上下留白，沿用图表朗读标签。仅参考本机原版段落，无原版美术入库。
+- 首次复测布料 14/15，失败的球体夹具会把布端抬高约 .228 模型单位。已分别覆盖可同时接触球体和地面、以及球体抬高布端的情况。新增倒地实战骨架检查覆盖五英雄主披风和饰物的触地、链长和蒙皮端点。
+- 斜坡夹具按 Float32 矩阵的横坐标采样。五英雄倒地复核发现近共线时锥角投影导致荆轲饰物单节长度误差约 1.36 × 10⁻⁶。改用双叉乘取正交切线，并将父节方向归一化后再投影。
+
+### r162 验收
+
+- Node v24.22.1 上 `npm run check` 通过。逐文件执行 `node tests/character-cloth-verlet.test.mjs` 16/16、`node tests/portraits-radar.test.mjs` 10/10、`node tests/result.test.mjs` 6/6、`node tests/scoreboard-death-feed.test.mjs` 14/14，共 46 项通过，零失败、零跳过。
+- 交付文件为 `dist/cloth3d.js`、`dist/portraits.js`、`tests/character-cloth-verlet.test.mjs`、`tests/portraits-radar.test.mjs`、`tests/result.test.mjs`、`HANDOVER.md`、`REPORT.md`。本地仅通过 shell 执行语法及定点验证。界面覆盖使用结算模板和 DOM 替身，浏览器画面未验收。未操作 Git，未运行全量、visual 或 character 全套。
+
+DONE
