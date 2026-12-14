@@ -22,6 +22,8 @@ export const HIT_FLASH_ADD = 0.10;
 export const DEATH_DURATION = 1.2;
 export const AIRBORNE_PEAK_Y = 2.2;
 const DEG = Math.PI / 180;
+// Procedural melee minion: 2.15 m x 0.806 = 1.7329 m world height.
+const MELEE_MINION_ASSET_SCALE = 1.7329 / 1.6;
 export const GAIT_DEFAULTS = {
   stride: 2.6, stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.07,
   lean: 12 * DEG, sway: 0.03, twist: 9 * DEG, arm: 38 * DEG, elbow: 70 * DEG,
@@ -2424,6 +2426,23 @@ class GLBase {
     }
     return m;
   }
+  _meleeMinionAsset(team) {
+    const faction = team === 'red' ? 'red' : 'blue';
+    const key = `minion:melee:blender:${faction}`;
+    if (this.models.has(key)) return this.models.get(key);
+    const assets = globalThis.BlenderAssetsExtra;
+    if (!assets?.load) { this.models.set(key, null); return null; }
+    let data;
+    try { data = assets.load(faction === 'red' ? 'meleeMinionRed' : 'meleeMinionBlue'); }
+    catch { this.models.set(key, null); return null; }
+    if (!(data instanceof Float32Array) || !data.length || data.length % VERTEX_STRIDE) {
+      this.models.set(key, null);
+      return null;
+    }
+    const model = { rig: 'rigid-minion', variant: 'melee', team: faction, teamBaked: true, mesh: mesh(this.gl, data), drawCalls: 1 };
+    this.models.set(key, model);
+    return model;
+  }
   _useMesh(mode = 0) {
     const gl = this.gl, P = this.meshP; gl.useProgram(P.p); gl.uniformMatrix4fv(P.u.uVP, false, this.vp); gl.uniform3fv(P.u.uEye, this.eye); gl.uniform1i(P.u.uMode, mode);
     gl.uniform1f(P.u.uTime, this.clock); gl.uniform2f(P.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
@@ -2680,6 +2699,16 @@ class GLBase {
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
   _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
     if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline, rimCol);
+    if (model.rig === 'rigid-minion') {
+      const pose = fieldUnitPose('melee', st);
+      const move = clamp(st.move || 0, 0, 1);
+      const bob = Math.sin((st.walk || 0) * 2) * .022 * move + .012 * Math.sin((st.t || 0) * 2.4);
+      const strike = st.atk >= 0 ? Math.sin(Math.PI * clamp(st.atk, 0, 1)) : 0;
+      const body = M.mul(root, M.translate(0, (pose.lift || 0) + bob, .035 * strike, this.partMatrix), this.bodyMatrix);
+      if (strike > 0) M.mul(body, M.rotX(-.11 * strike, this.partMatrix), body);
+      this._draw(model.mesh, body, tint, add, flash, teamCol, teamMix);
+      return 1;
+    }
     const pose = fieldUnitPose(model.variant, st);
     if (!this._shadowPass && st.standards) pose.standards = standardPose(st.standards,st.clothDt,st.t,st.move);
     const body = M.mul(root, M.translate(0, pose.lift || 0, pose.reach || 0, this.partMatrix), this.bodyMatrix);
@@ -4103,8 +4132,13 @@ export class Renderer3D extends GLBase {
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
     else {
-      scale = fieldUnitScale(e.type, e.variant);
-      model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+      const isMeleeMinion = e.type === 'minion' && (e.variant || 'melee') === 'melee';
+      model = isMeleeMinion ? this._meleeMinionAsset(e.team) : null;
+      if (model) scale = MELEE_MINION_ASSET_SCALE;
+      else {
+        scale = fieldUnitScale(e.type, e.variant);
+        model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+      }
     }
     const vp = isHero ? this.vfx.visualPos(e) : null;
     const stealth = e.invisibleTimer > 0 || !!vp?.vanished;
