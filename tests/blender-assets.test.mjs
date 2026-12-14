@@ -27,10 +27,11 @@ const ASSETS = [
   ['jungleTree', 366, 152, 'map_static', 2000, 120, 120 * 190],
   ['crystalPedestal', 1446, 800, 'building', 5000, 2, 2 * 800],
   ['towerBase', 776, 394, 'building', 5000, 18, 6 * 432 + 12 * 464],
+  ['jungleWall', 348, 116, 'map_static', 2000, 24, 2424],
 ];
 
 const SCENERY_REPLACEMENTS = ASSETS.filter(([name]) =>
-  ['grassWall', 'jungleRock', 'jungleTree'].includes(name),
+  ['grassWall', 'jungleRock', 'jungleTree', 'jungleWall'].includes(name),
 );
 
 const sample = {
@@ -83,6 +84,8 @@ test('generated meshes have consistent winding, per-category budgets and indepen
 
 test('preview manifests agree with shipped meshes, budgets, previews and replacement accounting', () => {
   const packed = JSON.parse(loaderSource.match(/^  const packed = (.*);$/m)[1]);
+  const packedMerge = loaderSource.match(/^  Object.assign\(packed, (\{.*\})\);$/m);
+  if (packedMerge) Object.assign(packed, JSON.parse(packedMerge[1]));
 
   const additive = 3 * stats(pieces.laneSteps).triangles + 6 * stats(pieces.riverBank).triangles;
   const repAdded = SCENERY_REPLACEMENTS.reduce((n, [name, , , , , inst]) => n + stats(pieces[name]).triangles * inst, 0);
@@ -101,13 +104,15 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
   assert.ok(repAdded <= repRemoved, `scenery replacements are net non-increasing (${repAdded} <= ${repRemoved})`);
 
   for (const [name, , , category, budget, instances, old] of ASSETS) {
-    const dir = new URL('../assets/preview/' + name + '/', import.meta.url);
-    const m = JSON.parse(readFileSync(new URL('manifest.json', dir), 'utf8'));
+    const dir = name === 'jungleWall' ? new URL('../tools/blender/', import.meta.url)
+      : new URL('../assets/preview/' + name + '/', import.meta.url);
+    const manifestFile = name === 'jungleWall' ? 'jungleWall.manifest.json' : 'manifest.json';
+    const m = JSON.parse(readFileSync(new URL(manifestFile, dir), 'utf8'));
     assert.strictEqual(validateManifest(name, m), manifests[name]);
     const piece = pieces[name], { triangles } = stats(piece);
     assert.equal(m.name, name);
-    assert.equal(m.round, 'r110');
-    assert.equal(m.script, 'scripts/blender/gen_map_r110.py');
+    assert.equal(m.round, name === 'jungleWall' ? 'r177' : 'r110');
+    assert.equal(m.script, name === 'jungleWall' ? 'tools/blender/gen_jungle_wall.py' : 'scripts/blender/gen_map_r110.py');
     assert.equal(m.category, category);
     assert.equal(m.budgetTriangles, budget);
     assert.equal(m.objects, 1);
@@ -123,6 +128,11 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
     assert.equal(m.exportBytes, Buffer.byteLength(packed[name]));
     assert.ok(m.exportBytes <= 200000);
     assert.ok(Buffer.byteLength(JSON.stringify(piece)) <= 200000);
+    if (name === 'jungleWall') assert.deepEqual(m.accounting, {
+      proceduralWallBefore: 5336, proceduralWallAfter: 2912, proceduralWallReduction: 2424,
+      assetTrianglesPerInstance: 116, instances: 24, assetTrianglesGross: 2784,
+      netSceneTriangleDelta: 360, resultingSceneTriangles: 85902, sceneBudget: 90000, sceneHeadroom: 4098,
+    });
 
     const axes = [0, 1, 2].map(axis => piece.positions.filter((_, i) => i % 3 === axis));
     assert.deepEqual(m.boundsXYZ, {
@@ -210,11 +220,11 @@ test('instance data for buildings and scenery can be uploaded through glkit', ()
 
 test('triangle guard keeps positive headroom with buildings and refuses over-budget catalogs', () => {
   const { scenery, buildings } = checkBudget();
-  assert.equal(scenery.total, 85542);
-  assert.equal(scenery.headroom, 4458);
+  assert.equal(scenery.total, 85902);
+  assert.equal(scenery.headroom, 4098);
   assert.equal(buildings.net, -1068);
-  assert.equal(scenery.totalWithBuildingNetDelta, 84474);
-  assert.equal(scenery.headroomWithBuildingNetDelta, 5526);
+  assert.equal(scenery.totalWithBuildingNetDelta, 84834);
+  assert.equal(scenery.headroomWithBuildingNetDelta, 5166);
 
   const limit = scenery.fallbackBaseline + Math.min(scenery.headroom, scenery.headroomWithBuildingNetDelta);
   assert.equal(checkBudget(limit - 1).scenery.headroom, 1);
@@ -260,12 +270,20 @@ test('fixed seeds reproduce the reference geometry, normals, colors and indices'
     jungleTree: '2b705ce4d0e2b3d1713786087dd3600e88e09de955bf1f89917ad778fafd6dba',
     crystalPedestal: '64bae38abec88c467024e5338fd5b8f06793434148f2abe80702decfdd0fbcc0',
     towerBase: '33ebd159c2fa0812971582cbc1b590c484875eeea85600eeec9e7ba84dde653a',
+    jungleWall: '5db62ee6ac4fcd64cfda68ea9f30406b0990531cfa7eac28ee9b555afb173736',
   });
 });
 
 test('scenery bakes the live wired replacements without moving trees or loose grass', () => {
   const source = Renderer3D.prototype._buildScenery.toString();
   for (const [name] of SCENERY_REPLACEMENTS) assert.ok(source.includes(`load('${name}')`));
+  assert.equal(MAP.walls.length, 24);
+  const proceduralWallTriangles = MAP.walls.reduce((total, wall) => {
+    const geo = new Geo();
+    assert.ok(addJungleWall(geo, wall.map(p => [p.x, p.y]), 1.15, rng(20261122)));
+    return total + geo.count / 3;
+  }, 0);
+  assert.equal(proceduralWallTriangles, 2912);
   function build() {
     const uploads = [];
     const gl = {
@@ -289,8 +307,8 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
     delete globalThis.BlenderAssets;
     fallback = build();
   } finally { globalThis.BlenderAssets = assets; }
-  assert.equal(fallback.triangles, 89049);
-  assert.equal(baked.triangles, 85542);
+  assert.equal(fallback.triangles, 86625);
+  assert.equal(baked.triangles, 85902);
   assert.ok(baked.triangles <= 90000 - 4000, `keeps >=4000 triangle headroom (${baked.triangles})`);
   assert.deepEqual(baked.trees, fallback.trees);
   const count = buffers => buffers.reduce((n, data) => n + data.length / VERTEX_STRIDE / 3, 0);

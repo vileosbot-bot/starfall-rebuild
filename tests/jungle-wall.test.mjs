@@ -15,22 +15,37 @@ const within = (x, z, p) => p.every((a, i) => {
   return Math.sign(area(p)) * (dx * (z - a[1]) - dz * (x - a[0])) / Math.hypot(dx, dz) >= -1e-4;
 });
 
-test('r169: all jungle walls replace exactly the legacy triangles, RNG draws and outgoing style', () => {
+test('r177: jungle wall bases use 3.2m sampling while preserving legacy RNG draws and outgoing style', () => {
   const before = JSON.stringify(MAP.walls);
   const legacyRng = rng(20261122), newRng = rng(20261122);
-  let total = 0;
-  for (const w of MAP.walls) {
+  // Triangles per wall polygon at 3.2m sampling. The first wall's Geo.count
+  // is 381 vertices (127 triangles), not 381 triangles; legacy was 741 vertices.
+  const expectedWallTriangles = [
+    127, 127, 127, 127,
+    140, 140, 140, 140,
+    145, 145, 145, 145,
+    104, 104, 104, 104,
+    104, 104, 104, 104,
+    108, 108, 108, 108,
+  ];
+  assert.equal(expectedWallTriangles.length, MAP.walls.length);
+  let total = 0, legacyTotal = 0;
+  for (let i = 0; i < MAP.walls.length; i++) {
+    const w = MAP.walls[i];
     const legacy = new Geo().mat(MAT.metal).ao(.7), layered = new Geo().mat(MAT.metal).ao(.7);
     addWall(legacy, points(w), H, legacyRng);
     assert.equal(addJungleWall(layered, points(w), H, newRng), true);
-    assert.equal(layered.count, legacy.count);
+    assert.equal(layered.count / 3, expectedWallTriangles[i], `wall ${i} triangle count`);
+    assert.ok(layered.count < legacy.count, `wall ${i} must use fewer vertices than the 1.5m legacy wall`);
     assert.deepEqual(layered.ms, legacy.ms);
     assert.deepEqual(layered.c, legacy.c);
     assert.equal(newRng(), legacyRng());
     total += layered.count / 3;
+    legacyTotal += legacy.count / 3;
   }
   assert.equal(MAP.walls.length, 24);
-  assert.equal(total, 5336);
+  assert.equal(legacyTotal, 5336);
+  assert.equal(total, 2912);
   assert.equal(JSON.stringify(MAP.walls), before);
 });
 

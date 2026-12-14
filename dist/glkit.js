@@ -320,7 +320,7 @@ export function addJungleWall(g, pts, h, r) {
   }
   const blocks = p.map((a, i) => {
     const b = p[(i + 1) % V];
-    return Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+    return Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 3.2));
   });
   const segments = blocks.map(n => Math.max(1, n - 1));
   const N = blocks.reduce((sum, n) => sum + n, 0);
@@ -329,11 +329,15 @@ export function addJungleWall(g, pts, h, r) {
   // New shell: three quad bands and one turf triangle per sample.
   const spare = 6 * N + 5 * V - 7 * S;
   if (spare < 0) return false;
-  // Preserve all 3*N side tint draws and V cap tint draws in addWall. Use
+  // Preserve the legacy 1.5m sampling RNG budget for later scenery props.
   // a private PRNG for the replacement, so later props keep their old seeds.
   const first = r();
   let last = first;
-  for (let i = 1; i < 3 * N + V; i++) last = r();
+  const legacyN = p.reduce((sum, a, i) => {
+    const b = p[(i + 1) % V];
+    return sum + Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5));
+  }, 0);
+  for (let i = 1; i < 3 * legacyN + V; i++) last = r();
   const rand = rng(Math.floor(first * 4294967296));
   const cx = p.reduce((sum, q) => sum + q[0], 0) / V;
   const cz = p.reduce((sum, q) => sum + q[1], 0) / V;

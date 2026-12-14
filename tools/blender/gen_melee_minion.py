@@ -22,10 +22,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUTPUT_DIR = ROOT / "dist"
 ASSET_OUTPUT = OUTPUT_DIR / "melee-minion-assets.json"
-JS_OUTPUT = OUTPUT_DIR / "melee-minion-assets.js"
 MANIFEST_OUTPUT = OUTPUT_DIR / "melee-minion-manifest.json"
 PREVIEW_ROOT = ROOT / "assets" / "preview"
-LOADER_TEMPLATE = HERE / "loader.js.in"
 
 SEED = 176
 MAX_TRIANGLES_PER_VARIANT = 750
@@ -571,15 +569,6 @@ def main():
     ASSET_OUTPUT.write_text(payload, encoding="utf8")
     export_bytes = ASSET_OUTPUT.stat().st_size
 
-    js_written = False
-    if LOADER_TEMPLATE.is_file():
-        template = LOADER_TEMPLATE.read_text(encoding="utf8")
-        if "__ASSETS__" not in template:
-            raise ValueError("loader.js.in does not contain __ASSETS__ placeholder")
-        JS_OUTPUT.write_text(template.replace("__ASSETS__", payload),
-                             encoding="utf8")
-        js_written = True
-
     preview_dirs = []
     preview_files = {}
     if RENDER_PREVIEWS:
@@ -655,9 +644,8 @@ def main():
         "nanCount": nan_count,
         "previewDirectories": preview_dirs,
         "previewFiles": preview_files,
-        "outputs": ([ASSET_OUTPUT.name] + ([JS_OUTPUT.name] if js_written else [])
-                    + [MANIFEST_OUTPUT.name]),
-        "loaderTemplateUsed": js_written,
+        "outputs": [ASSET_OUTPUT.name, MANIFEST_OUTPUT.name],
+        "loaderTemplateUsed": False,
     }
     MANIFEST_OUTPUT.write_text(
         json.dumps(manifest, indent=2, allow_nan=False) + "\n",
@@ -669,8 +657,6 @@ def main():
     print("two-wave scene triangles:", instance_triangles)
     print("runtime dimensions XYZ:", dimensions)
     print("wrote:", ASSET_OUTPUT)
-    if js_written:
-        print("wrote:", JS_OUTPUT)
     print("wrote:", MANIFEST_OUTPUT)
 
 

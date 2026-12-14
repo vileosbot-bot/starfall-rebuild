@@ -765,6 +765,7 @@ export class VfxController {
     this._seenEventObjs = new Set();
     this._recentEventKeys = new Map();
     this._eventSeq = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles = []; // Legacy cast descriptors exposed by the 3D renderer.
     this.decals = [];
@@ -850,6 +851,7 @@ export class VfxController {
     this._seenEventObjs.clear();
     this._recentEventKeys.clear();
     this._eventSeq = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles.length = 0;
     this.decals.length = 0;
@@ -1656,18 +1658,27 @@ export class VfxController {
   _emitRewardEffects(world, quality, playerTeam, scaleN) {
     const leveled = new Map();
     let maxSeen = this.seenEvent;
+    let maxSeenLevel = this.seenLevelEvent;
     for (const ev of world.events || []) {
       if (!ev || typeof ev !== 'object' || !Number.isFinite(ev.id)) continue;
-      if (!(ev.id > this.seenEvent)) continue;
-      maxSeen = Math.max(maxSeen, ev.id);
+      const isNewEvent = ev.id > this.seenEvent;
+      const isNewLevelEvent = ev.id > this.seenLevelEvent;
+      if (!isNewEvent && !isNewLevelEvent) continue;
       const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
-      if (ev.type === 'level' && age < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
-      if (ev.type === 'gold' && ev.isPlayer === true && Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason)
-          && Number.isFinite(ev.amount) && ev.amount > 0 && age < .25) {
-        this._spawnCombatReward(ev, world, quality, scaleN);
+      if (isNewEvent) {
+        maxSeen = Math.max(maxSeen, ev.id);
+        if (ev.type === 'gold' && ev.isPlayer === true && Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason)
+            && Number.isFinite(ev.amount) && ev.amount > 0 && age < .25) {
+          this._spawnCombatReward(ev, world, quality, scaleN);
+        }
+      }
+      if (isNewLevelEvent) {
+        maxSeenLevel = Math.max(maxSeenLevel, ev.id);
+        if (ev.type === 'level' && age < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
       }
     }
     this.seenEvent = maxSeen;
+    this.seenLevelEvent = maxSeenLevel;
     for (const [id, ev] of leveled) {
       const unit = world.entities?.find(e => e.id === id);
       if (!unit?.alive || !effectVisible(unit, playerTeam)) continue;

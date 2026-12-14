@@ -1,0 +1,88 @@
+(() => {
+  const api = globalThis.BlenderAssets;
+  if (!api || typeof api.toBuffer !== 'function' || typeof api.checkBudget !== 'function') return;
+
+  const packed = __PACKED__;
+  const metadata = __METADATA__;
+
+  function decode(encoded) {
+    if (typeof encoded !== 'string' || !encoded.length) {
+      throw new TypeError('packed defense tower must be a base64 string');
+    }
+    const bytes = Uint8Array.from(atob(encoded), ch => ch.charCodeAt(0));
+    const view = new DataView(bytes.buffer);
+    let offset = 0;
+    const word = () => {
+      if (offset + 2 > bytes.length) throw new RangeError('truncated packed defense tower');
+      offset += 2;
+      return view.getUint16(offset - 2, true);
+    };
+    const pointCount = word(), normalCount = word(), vertexCount = word();
+    const points = Array.from({ length: pointCount * 3 }, () => {
+      if (offset + 4 > bytes.length) throw new RangeError('truncated packed positions');
+      offset += 4;
+      return view.getInt32(offset - 4, true) / 10000;
+    });
+    const directions = Array.from({ length: normalCount * 3 }, () => {
+      if (offset + 2 > bytes.length) throw new RangeError('truncated packed normals');
+      offset += 2;
+      return view.getInt16(offset - 2, true) / 10000;
+    });
+    const positions = [], normals = [], colors = [], indices = [];
+    for (let i = 0; i < vertexCount; i++) {
+      const p = word() * 3, n = word() * 3;
+      if (p + 2 >= points.length || n + 2 >= directions.length) {
+        throw new RangeError('invalid packed defense tower attribute index');
+      }
+      positions.push(...points.slice(p, p + 3));
+      normals.push(...directions.slice(n, n + 3));
+      colors.push(word() / 10000, word() / 10000, word() / 10000);
+    }
+    while (offset < bytes.length) indices.push(word());
+    return { positions, normals, colors, indices };
+  }
+
+  const variants = Object.create(null);
+  for (const team of ['blue', 'red']) {
+    const key = team === 'blue' ? 'defenseTowerBlue' : 'defenseTowerRed';
+    const encoded = packed[key];
+    const meta = metadata[team];
+    if (typeof encoded !== 'string' || encoded.length > 200000) {
+      throw new Error(`invalid packed defense tower: ${team}`);
+    }
+    if (!meta || meta.triangles !== 1536 || meta.triangleBudget !== 2500) {
+      throw new Error(`invalid defense tower metadata: ${team}`);
+    }
+    const data = api.toBuffer(decode(encoded));
+    const triangles = data.length / (14 * 3);
+    if (!Number.isSafeInteger(triangles) || triangles !== meta.triangles) {
+      throw new Error(`defense tower triangle mismatch: ${team}`);
+    }
+    variants[team] = data;
+  }
+
+  const baseBudget = api.checkBudget();
+  const accounting = metadata.accounting;
+  const baseCombined = baseBudget.scenery.totalWithBuildingNetDelta;
+  const combined = baseCombined + accounting.netInstanceDelta;
+  if (baseCombined !== accounting.baseCombinedSceneTriangles ||
+      combined !== accounting.combinedSceneTriangles ||
+      combined >= accounting.sceneBudget) {
+    throw new Error('defense tower combined triangle accounting mismatch');
+  }
+
+  globalThis.BlenderAssetPacks = Object.freeze({
+    ...(globalThis.BlenderAssetPacks || {}),
+    defenseTower: Object.freeze({
+      blue: variants.blue,
+      red: variants.red,
+      metadata: Object.freeze({
+        blue: Object.freeze(metadata.blue),
+        red: Object.freeze(metadata.red),
+        accounting: Object.freeze(accounting),
+      }),
+      accounting: Object.freeze(accounting),
+      maxConcurrentInstances: accounting.maxConcurrentInstances,
+    }),
+  });
+})();
