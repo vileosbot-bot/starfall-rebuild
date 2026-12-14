@@ -65,15 +65,20 @@ test('dive requires difficulty, burst, three-shot survival and advantage', () =>
   assert.equal(w._diveOk(h, enemy, t, .89, { dive: true }), false);
   assert.equal(w._diveOk(h, enemy, w.entities.find(e => e.type === 'core'), 9, { dive: true }), false);
 });
-test('reaction restarts after losing sight and WG maps difficulty per team', () => {
+test('reaction survives brief sight loss and restarts after more than .7s, and WG maps difficulty per team', () => {
   const { w, h } = scene(), e = w.entities.find(e => e.type === 'hero' && e.team === 'red');
   Object.assign(h, { x: 0, y: 0 }); Object.assign(e, { x: 2, y: 0, hp: 1 });
   e.visibleTo.blue = true; w._buildGrid();
   for (const [name, reaction] of Object.entries({ novice: .9, easy: .6, normal: .28, hard: .12 })) {
-    e.visibleTo.blue = false; w._thinkHero(h, name); e.visibleTo.blue = true;
+    // GAP-198（orig-ref/index.html sense @1834276）：超过 .7s 未见才重置，每档从首次发现开始计时。
+    e.visibleTo.blue = false; w._thinkHero(h, name);
+    w.time += .701; e.visibleTo.blue = true;
     w._thinkHero(h, name); assert.notEqual(h.targetId, e.id);
-    w.time += reaction - .001; w._thinkHero(h, name); assert.notEqual(h.targetId, e.id);
+    w.time += reaction / 2; w._thinkHero(h, name); assert.notEqual(h.targetId, e.id);
+    w.time += reaction / 2 - .001; w._thinkHero(h, name); assert.notEqual(h.targetId, e.id);
     w.time += .001; w._thinkHero(h, name); assert.equal(h.targetId, e.id);
+    e.visibleTo.blue = false; w._thinkHero(h, name); assert.notEqual(h.targetId, e.id);
+    w.time += .1; e.visibleTo.blue = true; w._thinkHero(h, name); assert.equal(h.targetId, e.id);
   }
   for (const [setting, blue, red] of [['easy','novice','easy'],['normal','normal','normal'],['hard','hard','normal']]) {
     w.options.difficulty = setting;
@@ -86,6 +91,8 @@ test('flee lock lasts 1.4s but breaks for a killable enemy in engage range, and 
   Object.assign(e, { x: 2, y: 0 }); e.visibleTo.blue = true; w._buildGrid();
   h._seen = new Map([[e.id,-1]]);
   w._thinkHero(h, 'normal'); assert.equal(h._fleeUntil, 1.4); h.hp = h.maxHp;
+  // GAP-198（orig-ref/index.html sense @1834276）：锁定期间持续看见敌人，两次观察间隔均不超过 .7s。
+  w.time = .695; w._thinkHero(h, 'normal'); assert.equal(h._forceFight, null);
   e.hp = 1; w.time = 1.39; w._thinkHero(h, 'normal');
   // 原版 survive() @1842663：逃跑锁定期内每 think 重评 forceFight。
   assert.equal(h._forceFight, e.id);

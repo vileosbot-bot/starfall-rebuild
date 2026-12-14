@@ -4487,7 +4487,7 @@ export class World {
       const poked = h._poker === e.id && h._pokedUntil > this.time;
       if (sense.adv >= 1.15 && !poked) continue;
       let gap = e.range + e.radius + h.radius + .8;
-      if (h._respectUntil > this.time) gap = this._threatReach(e,h) + 1;
+      if (h._respectUntil > this.time) gap = this._threatReach(e,h,h) + 1;
       if (poked) gap = Math.max(gap,e.range+e.radius+h.radius+2.5);
       anchor = Math.min(anchor,enemyP-gap);
     }
@@ -4511,13 +4511,18 @@ export class World {
     h._laneSide ??= (this.random()*2-1)*1.8;
     return { x: point.x-(ahead.y-point.y)*h._laneSide/len, y: point.y+(ahead.x-point.x)*h._laneSide/len };
   }
-  _threatReach(e,h) {
+  // GAP-199: orig-ref/index.html threatReach @1836600. Enemy reach uses the observer's cast memory.
+  _threatReach(e,h,observer = e, memory = this._teams[observer.team]?.sight) {
     const gap = { tank: [0,9], fighter: [1,5.5], assassin: [0,6.5] }[e.heroId];
-    return e.range + e.radius + h.radius + .8 + (gap && e.skillLevels[gap[0]] && e.cooldowns[gap[0]] <= 0 ? gap[1] : 0);
+    // Unknown enemy casts are assumed ready, as with _observeBots' initial readyAt [0,0,0].
+    const ready = gap && e.skillLevels[gap[0]] && (observer.team === e.team
+      ? e.cooldowns[gap[0]] <= 0
+      : (memory?.get(e.id)?.readyAt?.[gap[0]] ?? 0) <= this.time);
+    return e.range + e.radius + h.radius + .8 + (ready ? gap[1] : 0);
   }
   // 原版 engageDist @1846211：沿用现有技能就绪距离公式；三个调用点共用。
   _engageDist(h, target) {
-    return this._threatReach(h,target)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5);
+    return this._threatReach(h,target,h)-h.radius-.8+(h.range >= 4 ? 2.5 : 3.5);
   }
   _towerCover(h, tower) {
     const minions = this._near(tower.x, tower.y, tower.range + 2).filter(e =>
@@ -4565,9 +4570,19 @@ export class World {
     const allies = roster.filter(e => e.team === h.team);
     const visible = roster.filter(e => this._validTarget(h,e));
     const friends = allies.filter(e => e!==h && distance(h,e)<=15);
-    const seen = new Map(visible.map(e => [e.id,h._seen?.get(e.id) ?? this.time]));
-    h._seen = seen;
-    const visibleFoes = visible.filter(e => this.time-seen.get(e.id)+1e-8 >= profile.reaction);
+    // GAP-198: orig-ref/index.html sense @1834276. Keep reaction history across brief occlusion.
+    const seen = h._seen ??= new Map();
+    // Save v1 and existing callers may supply the former numeric seenSince entries.
+    for (const [id,last] of seen) {
+      if (typeof last === 'number') seen.set(id,{ seenSince: last, lastSeenAt: h._senseAt ?? this.time });
+    }
+    for (const e of visible) {
+      const last = seen.get(e.id);
+      // Compare absolute timestamps to keep the exact .7-second boundary inclusive.
+      if (!last || this.time > last.lastSeenAt+.7) seen.set(e.id,{ seenSince: this.time, lastSeenAt: this.time });
+      else last.lastSeenAt = this.time;
+    }
+    const visibleFoes = visible.filter(e => this.time-seen.get(e.id).seenSince+1e-8 >= profile.reaction);
     const foes = visibleFoes.filter(e => distance(h,e)<=15);
     const minions = near.filter(e => e.team === OTHER[h.team] && e.type === 'minion' && e.visibleTo[h.team] && distance(h,e)<=13);
     const alliedMinions = near.filter(e => e.team === h.team && e.type === 'minion' && distance(h,e)<=14);
@@ -4607,7 +4622,7 @@ export class World {
       return enemy<=1 ? 9 : Math.min(9,Math.sqrt(strength(alliedPower,h.team,alliedMinions)/enemy));
     };
     const adv = advantageAt(h);
-    const danger = foes.reduce((sum,e) => distance(h,e)<=this._threatReach(e,h)+1.5 ?
+    const danger = foes.reduce((sum,e) => distance(h,e)<=this._threatReach(e,h,h,memory)+1.5 ?
       sum+botOutput(e,2,h,memory.get(e.id)?.readyAt,this.time) : sum,0) / Math.max(1,h.hp+h.shield);
     if (foes.length && ((danger>=.8 && adv<1.2) || adv<.7)) h._respectUntil = this.time+1.6;
     const poker = foes.find(e => e.targetId === h.id);
@@ -4685,7 +4700,10 @@ export class World {
     const commit = h._forceFight === best.id || canFinish && (adv >= threshold ||
       hold && adv >= Math.max(1,threshold*.85) || kill && adv >= .75 && d <= reach);
     const inRange = d <= range+1;
-    const pressed = sense.foes.some(e => e.targetId === h.id) || this.time-h.lastHitTime < 1.2;
+    // GAP-206: orig-ref/index.html combat @1847694. A recent hit alone needs an active combat window.
+    const heroesOnMe = sense.foes.some(e => e.targetId === h.id);
+    const inCombat = this.time-h._lastCombat < 5;
+    const pressed = heroesOnMe || (inCombat && this.time-h.lastHitTime < 1.2);
     const start = this.time-h._tradeEnd < 3 ? h._tradeStart : this.time;
     const fightBack = pressed && adv >= .95+(this.time-start)*.05;
     const press = adv >= 1.08*shaken && !(h._respectUntil > this.time);
@@ -4881,7 +4899,7 @@ export class World {
       const approach = Math.max(0,distance(h,e)-e.radius-h.range);
       if (approach > (h.range >= 4 ? 4.5 : 6) || this._unsafeApproach(h,e) ||
           sense.outnumbered && e.targetId !== h.id && e.targetId !== state.own.id ||
-          h._respectUntil > this.time && sense.foes.some(f => distance(f,e)+h.range+e.radius < this._threatReach(f,h))) continue;
+          h._respectUntil > this.time && sense.foes.some(f => distance(f,e)+h.range+e.radius < this._threatReach(f,h,h))) continue;
       const resist = 600/(600+e.armor), hit = h.ad*resist;
       const attackers = sense.alliedMinions.filter(a => a.targetId === e.id);
       const incoming = this._lastHitIncoming(resist, e, attackers, state.own);
