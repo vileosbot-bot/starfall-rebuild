@@ -26,6 +26,7 @@ function setup(quality, search = '') {
       draw(world, options) { draws.push({...options}); }
     },
     fps:60, frameCount:23, fpsTime:.9, lastFrame:0,
+    document: { hidden: false }, stepDelayedShakes() {},
     world:{}, peek:{step(){}}, modalType:null, renderTime:.1, frozen:false,
     pointerSeen:false, aim:null, aimSlot:null, alpha:1,
   };

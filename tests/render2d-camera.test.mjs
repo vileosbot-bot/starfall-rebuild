@@ -55,6 +55,7 @@ function makeRenderer(overrides = {}) {
     bound: 57.5,
     worldExtent: 68,
     terrain: {},
+    riverMarks: [],
     miniTerrain: {},
     decorations: [],
     previous: new Map(),
