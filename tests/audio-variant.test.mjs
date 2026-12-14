@@ -17,7 +17,7 @@ function spied() {
   audio._noise=(...a)=>noises.push(a);
   audio.jitterRandom=()=>.5;
   function play(key,team) {
-    audio.last.clear();
+    audio.ctx.currentTime+=1;
     tones.length=0;
     noises.length=0;
     audio.play(key,team);
@@ -46,7 +46,7 @@ test('enemy announcement variant is restricted to the 13 frozen keys', () => {
 test('jitter uses per-sound defaults and all announcements have zero jitter', () => {
   for(const [key,value] of [
     ['ann_penta_kill',0],['ann_epic_spawn',0],['attack',.03],['hit_crit',.03],
-    ['cast_mage_ult',.02],['fx_tank_ult_land',.02],['kill',.01],['ui',0],
+    ['cast_mage_ult',.02],['fx_tank_ult_land',.035],['atk_panyue_hit',.04],['kill',.01],['ui',0],
     ['coin_big',0],['unknown_key',.02],[undefined,.02],
   ]) assert.equal(jitterFor(key),value, String(key));
 });
@@ -103,6 +103,83 @@ test('play samples its injected jitter random source once per playback', () => {
   assert.equal(calls,2);
 });
 
+test('each basic and skill impact varies pitch coherently across its layers', () => {
+  const {audio,play}=spied();
+  for(const [key,spread] of [
+    ['atk_panyue_hit',.04],['atk_chijin_hit',.04],['atk_yeque_hit',.04],
+    ['atk_xingli_hit',.04],['atk_fengling_hit',.04],
+    ['fx_tank_s1_impact',.035],['fx_mage_s2_burst',.035],['fx_marksman_s1_hit',.035],
+    ['fx_assassin_s2_hit',.035],['fx_fighter_ult_tick',.035],['hit_magic',.03]
+  ]) {
+    let samples=0;
+    const render=random=>{
+      audio.jitterRandom=()=>{samples++;return random;};
+      return play(key);
+    };
+    const mid=render(.5);
+    assert.ok(mid.tones.length>0,key);
+    for(const [random,ratio] of [[0,1-spread],[1,1+spread]]) {
+      const variant=render(random);
+      assert.equal(variant.tones.length,mid.tones.length,key);
+      for(const [i,tone] of variant.tones.entries()) {
+        approx(tone[0],mid.tones[i][0]*ratio);
+        if(tone[5]!==null) approx(tone[5],mid.tones[i][5]*ratio);
+        assert.deepEqual(tone.slice(1,5),mid.tones[i].slice(1,5),key);
+      }
+      assert.equal(variant.noises.length,mid.noises.length,key);
+      for(const [i,noise] of variant.noises.entries()) approx(noise[2],mid.noises[i][2]*ratio);
+    }
+    assert.equal(samples,3,key);
+  }
+});
+
+test('kill rises from a short accent while tower collapses into a delayed rubble tail', () => {
+  const {play}=spied();
+  const kill=play('kill');
+  const melody=kill.tones.filter(tone=>tone[2]==='triangle');
+  assert.ok(melody.length>=3);
+  assert.ok(melody.every((tone,i)=>i===0?tone[4]>0:tone[0]>melody[i-1][0]&&tone[4]>melody[i-1][4]));
+  assert.equal(kill.noises[0][3],0);
+  assert.ok(kill.noises[0][0]<.06);
+
+  const tower=play('tower');
+  assert.ok(tower.tones.every(tone=>tone[5]<tone[0]));
+  assert.equal(tower.noises[0][3],0);
+  assert.ok(tower.noises.some(noise=>noise[3]>0&&noise[2]<tower.noises[0][2]&&noise[0]>tower.noises[0][0]));
+});
+
+test('queued kill and tower cues layer longer signatures over their short event feedback', () => {
+  const {audio,play}=spied();
+  const ducks=[];
+  audio.duck=(...args)=>ducks.push(args);
+  const lastEnd=({tones,noises})=>Math.max(
+    ...tones.map(([,duration,,,delay])=>duration+delay),
+    ...noises.map(([duration,,,delay])=>duration+delay)
+  );
+  const killEnd=lastEnd(play('kill'));
+  const towerEnd=lastEnd(play('tower'));
+  assert.deepEqual(ducks.splice(0),[[.65,.24],[.65,.24]]);
+
+  for(const key of [
+    'first_blood','double_kill','triple_kill','quadra_kill','penta_kill',
+    'killing_spree','unstoppable','legendary','shutdown','ace'
+  ]) {
+    const cue=play('ann_'+key,'blue');
+    assert.ok(cue.tones.some(([hz,,type])=>hz<200&&type==='sine'),key);
+    assert.ok(cue.tones.some(([,,type,,delay])=>type==='triangle'&&delay>0),key);
+    assert.ok(cue.noises.length>0,key);
+    assert.ok(lastEnd(cue)>killEnd,key);
+  }
+
+  const tower=play('ann_tower_destroyed','blue');
+  const enemyTower=play('ann_tower_destroyed','red');
+  assert.ok(tower.noises[0][1]<.12);
+  assert.ok(lastEnd(tower)>towerEnd);
+  assert.ok(tower.noises.some(([duration,,cutoff,delay])=>duration>.25&&cutoff<600&&delay>.2));
+  assert.ok(hasTone(enemyTower.tones,369.99*.84,'triangle',.14*.85));
+  assert.deepEqual(ducks,[]);
+});
+
 function makeParam(value=0) {
   return {value,targets:[],setTargetAtTime(value,now,timeConstant){
     this.value=value;
@@ -124,6 +201,11 @@ class FakeCtx {
   }
   createGain() {
     const node={...makeNode(),gain:makeParam(1)};
+    this.nodes.push(node);
+    return node;
+  }
+  createBiquadFilter() {
+    const node={...makeNode(),frequency:makeParam()};
     this.nodes.push(node);
     return node;
   }
@@ -189,7 +271,10 @@ test('unlock wires buses through pre gain, compressor, post gain, trim, shaper a
   await withFakeAudioContext(FakeCtx,audio=>{
     assert.equal(audio.master.gain.value,.8);
     assert.equal(audio.sfxGain.connections[0],audio.master);
-    assert.equal(audio.musicGain.connections[0],audio.master);
+    assert.deepEqual(audio.routineGain.connections,[audio.sfxGain]);
+    assert.equal(audio.routineGain.gain.value,1);
+    assert.deepEqual(audio.musicGain.connections,[audio.musicLowpass]);
+    assert.deepEqual(audio.musicLowpass.connections,[audio.master]);
     const limiter=audio.master.connections[0];
     assert.deepEqual([limiter.threshold.value,limiter.knee.value,limiter.ratio.value,limiter.attack.value,limiter.release.value],[-9,6,8,.003,.2]);
     assert.equal(limiter.connections[0],audio.postGain);

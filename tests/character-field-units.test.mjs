@@ -22,7 +22,7 @@ const landmarks = [
   ['glimwing', 'hindL', '93eada', 1, 1.01],
   ['frost_golem', 'head', 'a9f1ff', 1, 2.69],
   ['ember_golem', 'body', 'ffb34e', 1, 1.85],
-  ['abyss_drake', 'body', '456780', 2, -2.60],
+  ['abyss_drake', 'tail', '456780', 2, -2.60],
   ['star_colossus', 'head', 'ffd76a', 1, 2.18],
 ];
 function kind(variant) { return soldiers.includes(variant) ? 'minion' : 'monster'; }
@@ -208,7 +208,7 @@ test('At combat scale shields, flame, twin standards and four planted feet give 
 test('Second-pass monster shapes extend the distinguishing parts on the shared meshes', () => {
   const monsters=v=>buildFieldUnit('monster',v,'neutral').groups;
   const dragon=monsters('abyss_drake'), moth=monsters('glimwing'), deer=monsters('frost_golem');
-  assert.ok(extent(dragon.body,2)[0]<-3.32 && extent(dragon.head,1)[1]>2.74);
+  assert.ok(extent(dragon.tail,2)[0]<-3.32 && extent(dragon.head,1)[1]>2.74);
   assert.ok(extent(moth.hindL,2)[0]<-1.18 && extent(moth.hindR,2)[0]<-1.18);
   const antlers=extent(deer.head,0);
   assert.ok(antlers[0]<-.76 && antlers[1]>.76);
@@ -250,5 +250,28 @@ test('R31 combat heights relative to Wang Zhaojun and proposed proportional cont
     assert.equal(entity.variant, variant);
     assert.ok(Math.abs(entity.radius * scale / oldScale - proposedRadius) < .0006,
       variant + ' proportional radius proposal');
+  }
+});
+
+test('r168 low-cost articulated detail remains attached to the shared field rig', () => {
+  const cases = [
+    ['melee','cape'], ['ranged','cape'], ['siege','slide'],
+    ['abyss_drake','tail'], ['abyss_drake','wingL'], ['star_colossus','cape'],
+  ];
+  for (const [variant,part] of cases) {
+    const model=buildFieldUnit(kind(variant),variant,'blue');
+    const geo=model.groups[part], pivot=model.pivots[part];
+    assert.ok(geo.count>0 && pivot.every(Number.isFinite),variant+' '+part);
+    const a=fieldUnitPose(variant,{t:0,walk:0,move:0,atk:-1});
+    const b=fieldUnitPose(variant,{t:.3,walk:Math.PI/2,move:1,atk:.5});
+    const ma=fieldPartMatrix(part,pivot,a,M.ident());
+    const mb=fieldPartMatrix(part,pivot,b,M.ident());
+    assert.notDeepEqual(ma,mb,variant+' '+part+' moves');
+    assert.ok(ma.every(Number.isFinite) && mb.every(Number.isFinite));
+    let gradient=0;
+    for(let i=0;i<geo.n;i+=3*VERTEX_STRIDE)
+      if ([6,7,8].some(c=>Math.abs(geo.buf[i+c]-geo.buf[i+VERTEX_STRIDE+c])>.05 ||
+        Math.abs(geo.buf[i+c]-geo.buf[i+2*VERTEX_STRIDE+c])>.05)) gradient++;
+    assert.ok(gradient>=4,variant+' '+part+' vertex gradients');
   }
 });

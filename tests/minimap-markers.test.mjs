@@ -11,17 +11,17 @@ function approx(actual, expected) {
   assert.ok(Math.abs(actual - expected) <= 1e-9, `${actual} ≈ ${expected}`);
 }
 
-test('minimap includes three world units on each side and inverts clicks across the margin', () => {
+test('minimap projects a three-unit margin and clamps inverse clicks to the battlefield', () => {
   const b = MAP.bound, s = b + 3;
   for (const size of [172, 344]) {
     const k = size / (2 * s);
-    for (const [x, y] of [[-s, s], [b, -b], [0, 0], [-13.25, 21.5], [s, -s]]) {
+    for (const [x, y] of [[-s, s], [b, -b], [0, 0], [-13.25, 21.5], [s, -s], [s - 1, 21.5]]) {
       const mini = mapToMini(x, y, size);
       approx(mini.x, (x + s) * k);
       approx(mini.y, (y + s) * k);
       const world = miniToMap(mini.x, mini.y, size);
-      approx(world.x, x);
-      approx(world.y, y);
+      approx(world.x, Math.max(-b, Math.min(b, x)));
+      approx(world.y, Math.max(-b, Math.min(b, y)));
     }
   }
 });
@@ -74,7 +74,7 @@ test('live camp shapes, radii and rings follow variant', () => {
   }
 });
 
-test('dead camps require a finite positive total for progress and only epics count down', () => {
+test('waiting camps need a finite positive total for progress and ordinary labels appear at 10 seconds', () => {
   const camp = { variant: 'star_colossus', alive: false, respawnIn: 95 };
   const m = campMarker(camp, 344);
   assert.deepEqual(m.rings, []);
@@ -86,7 +86,11 @@ test('dead camps require a finite positive total for progress and only epics cou
   for (const [respawnIn, expected] of [[105, .5], [211, 0], [-1, 1]]) {
     approx(campMarker({ ...camp, respawnTotal: 210, respawnIn }, 344).respawnProgress, expected);
   }
-  assert.equal(campMarker({ ...camp, variant: 'mossback' }, 344).timerText, null);
+  const normal = { ...camp, variant: 'mossback' };
+  assert.equal(campMarker({ ...normal, respawnIn: 10.01 }, 344).timerText, null);
+  assert.equal(campMarker({ ...normal, respawnIn: 10 }, 344).timerText, '10');
+  assert.equal(campMarker({ ...normal, respawnIn: .01 }, 344).timerText, '1');
+  assert.equal(campMarker({ ...normal, respawnIn: 0 }, 344).timerText, null);
   assert.equal(campMarker({ ...camp, respawnIn: 0 }, 344).timerText, null);
 });
 
@@ -100,7 +104,7 @@ test('missing and unknown camps degrade without mutating inputs', () => {
   assert.deepEqual(camp, { variant: 'unknown', side: 'neutral', alive: true });
 });
 
-test('epic countdown rounds up before choosing the minute format', () => {
+test('countdown rounds up before choosing the minute format', () => {
   assert.equal(campTimerText(59.2), '1:00');
   assert.equal(campTimerText(45), '45');
   assert.equal(campTimerText(60), '1:00');
@@ -114,8 +118,8 @@ test('ping and alert constants', () => {
   assert.equal(ALERT_HZ, 6);
 });
 
-test('persistent ping has two staggered waves, a core and flowing dashes', () => {
-  const ping = { x: 10, y: -5, t0: 100 };
+test('persistent guide has two staggered waves, a core and flowing dashes', () => {
+  const ping = { x: 10, y: -5, t0: 100, persistent: true };
   const m = pingModel(ping, 100, 344);
   assert.equal(m.x, 10);
   assert.equal(m.y, -5);
@@ -133,6 +137,18 @@ test('persistent ping has two staggered waves, a core and flowing dashes', () =>
   assert.deepEqual(m.dash, [8, 7]);
   assert.equal(pingModel(ping, 101, 344).dashOffset, -28);
   assert.equal(pingModel(ping, 1000, 86).rings[0].lineWidth, 1.4);
+  assert.equal(pingModel(ping, 1000, 86).alpha, 1);
+});
+
+test('ordinary pings decay across two periods and expire on the original clock boundary', () => {
+  const ping = { x: 10, y: -5, t0: 100 };
+  for (const [age, alpha] of [[0, 1], [.6, .75], [1.2, .5], [1.8, .25]]) {
+    approx(pingModel(ping, ping.t0 + age, 172).alpha, alpha);
+  }
+  assert.ok(pingModel(ping, 102.4 - 1e-9, 172).alpha > 0);
+  assert.equal(pingModel(ping, 102.4, 172), null);
+  assert.equal(pingModel(ping, 103, 172), null);
+  assert.equal(pingModel({ ...ping, t0: 103 }, 103, 172).alpha, 1);
 });
 
 test('ping validates coordinates and time and only connects distant points', () => {

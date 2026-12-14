@@ -48,8 +48,11 @@ for (const dodge of [.899, .9]) {
     assert.equal(!!h._dodgeDir, dodge < .9);
     assert.equal(h.cooldowns[0] > 0, dodge >= .9);
     if (dodge >= .9) {
-      assert.ok(Math.hypot(h.x-z.x, h.y-z.y) > z.radius+h.radius+.35);
       assert.equal(h._nextCastAt, w.time+profile.comboGap);
+      // GAP-097 moves the assassin over time. Check the last full frame before the first tick.
+      const firstTick = z.next;
+      while (w.time + .05 < firstTick - 1e-8) w.step(.05);
+      assert.ok(Math.hypot(h.x-z.x, h.y-z.y) > z.radius+h.radius+.35);
     }
     w.time = z.next;
     w._advanceZones();

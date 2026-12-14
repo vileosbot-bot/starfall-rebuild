@@ -3,12 +3,11 @@
 set -euo pipefail
 export LC_ALL=C
 shopt -s nullglob
-# The two visual jobs use complementary filters on the same top-level tests.
-visual_group='(visual regression:|selection layout:|title layout:|kill banner )'
 filters=()
 case "$1" in
-  visual-scenes) filters=("--test-name-pattern=^$visual_group") ;;
-  visual-ui) filters=("--test-name-pattern=^(?!${visual_group})") ;;
+  visual-scenes|visual-ui)
+    pattern=$(node tests/visual-shards.mjs "$1")
+    filters=("--test-name-pattern=$pattern") ;;
 esac
 files=()
 logic_index=0
@@ -20,6 +19,7 @@ for file in tests/*.test.mjs; do
     tests/skill-vfx-chengyaojin.test.mjs) target=vfx-chengyaojin ;;
     tests/skill-vfx-fanwang.test.mjs) target=vfx-fanwang ;;
     tests/skill-vfx-jingke-liguang.test.mjs) target=vfx-jingke-liguang ;;
+    tests/skill-vfx-consistency-viewports.test.mjs) target=vfx-consistency-viewports ;;
     # Keep new skill suites in the full matrix until explicitly split.
     tests/skill-vfx-*.test.mjs) target=vfx-consistency ;;
     *)

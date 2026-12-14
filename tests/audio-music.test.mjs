@@ -299,14 +299,15 @@ test('major SFX duck musicGain and recover; spatial delay and track crossfade wi
     audio.setVolumes({ master: .8, sfx: .9, music: .6 });
     assert.equal(await audio.unlock(), true);
 
-    // Spatial feedback delay chain wired off musicGain while preserving musicGain -> master at [0]
-    assert.equal(audio.musicGain.connections[0], audio.master, 'dry music routes directly to master');
+    // The feedback delay and dry music share the music-only output filter.
+    assert.equal(audio.musicGain.connections[0], audio.musicLowpass);
+    assert.deepEqual(audio.musicLowpass.connections, [audio.master]);
     assert.equal(created.delays.length, 1, 'creates feedback delay node');
     assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 66) * .75) < 1e-6, 'menu delayTime = dotted eighth at 66 BPM');
     assert.equal(audio.musicDelayLp.type, 'lowpass');
     assert.equal(audio.musicDelayLp.frequency.value, 2600);
     assert.ok(audio.musicGain.connections.includes(audio.musicDelay), 'musicGain feeds spatial delay');
-    assert.ok(audio.musicDelayWet.connections.includes(audio.master), 'delay wet send routes to master');
+    assert.deepEqual(audio.musicDelayWet.connections, [audio.musicLowpass]);
 
     // Start menu music so active music voices exist
     audio.update();
@@ -385,7 +386,12 @@ test('strum counts per owner, includes three seconds, resets on timeout and rewi
   assert.equal(audio.strum(a,9.001),0);
   assert.equal(audio.strum(a,10),1);
   assert.equal(audio.strum(a,9),0);
-  assert.deepEqual(STRUM_NOTES.map((_,i)=>strumNote(i+STRUM_NOTES.length)), STRUM_NOTES);
+  const phrase=[76,79,81,83,86,83,81,79];
+  assert.deepEqual(STRUM_NOTES,phrase);
+  for(const [i,note] of phrase.entries()) {
+    assert.equal(strumNote(i),midiToFreq(note));
+    assert.equal(strumNote(i+phrase.length),midiToFreq(note));
+  }
 });
 
 test('each mage basic launch plays one successive pluck, even alongside another ranged attacker', () => {
@@ -407,9 +413,17 @@ test('each mage basic launch plays one successive pluck, even alongside another 
   assert.ok(world._basicAttack(ally,enemy));
   audio.playMageBasics(world);
   audio.playMageBasics(world);
-  assert.deepEqual(notes,[587.33]);
+  assert.deepEqual(notes,[midiToFreq(76)]);
   mage.attackTimer = 0;
+  audio.ctx.currentTime += .15;
   world.step(1/30);
   audio.playMageBasics(world);
-  assert.deepEqual(notes,[587.33,659.25]);
+  assert.deepEqual(notes,[midiToFreq(76),midiToFreq(79)]);
+  for(let i=2;i<=8;i++) {
+    mage.attackTimer = 0;
+    audio.ctx.currentTime += .15;
+    world.step(1/30);
+    audio.playMageBasics(world);
+  }
+  assert.deepEqual(notes,[76,79,81,83,86,83,81,79,76].map(midiToFreq));
 });

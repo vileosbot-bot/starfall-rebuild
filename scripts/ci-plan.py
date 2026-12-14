@@ -4,13 +4,16 @@ import json
 import sys
 
 VISUAL = ("visual-scenes", "visual-ui")
-VFX = ("vfx-chengyaojin", "vfx-consistency", "vfx-fanwang", "vfx-jingke-liguang")
+VFX = (
+    "vfx-chengyaojin", "vfx-consistency", "vfx-consistency-viewports",
+    "vfx-fanwang", "vfx-jingke-liguang",
+)
 ALL = (*VISUAL, "game", *VFX)
 
-# Keep source rules explicit. In particular, all four skill suites assert audio.
+# Both visual shards contain cases previously selected for VFX and audio changes.
 RULES = {
-    "dist/vfx.js": ("visual-scenes", "game", *VFX),
-    "dist/audio.js": ("visual-ui", "game", *VFX),
+    "dist/vfx.js": (*VISUAL, "game", *VFX),
+    "dist/audio.js": (*VISUAL, "game", *VFX),
     "dist/hud.js": (*VISUAL, "game"),
     "dist/hud.css": (*VISUAL, "game"),
     "dist/minimap.js": (*VISUAL, "game"),

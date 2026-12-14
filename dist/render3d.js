@@ -4,7 +4,7 @@
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayTier } from './display.js';
-import { campTerrain, Geo, VERTEX_STRIDE, M, Q, TAU, clamp, lerp, smooth, hex, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, MESH_VS, MESH_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS } from './glkit.js';
+import { addJungleWall, campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -22,6 +22,8 @@ export const HIT_FLASH_ADD = 0.10;
 export const DEATH_DURATION = 1.2;
 export const AIRBORNE_PEAK_Y = 2.2;
 const DEG = Math.PI / 180;
+// Procedural melee minion: 2.15 m x 0.806 = 1.7329 m world height.
+const MELEE_MINION_ASSET_SCALE = 1.7329 / 1.6;
 export const GAIT_DEFAULTS = {
   stride: 2.6, stance: 0.36, lift: 0.26, bob: 0.045, drop: 0.07,
   lean: 12 * DEG, sway: 0.03, twist: 9 * DEG, arm: 38 * DEG, elbow: 70 * DEG,
@@ -1584,6 +1586,778 @@ export function environmentQuality(quality) {
   return ENV_QUALITY[quality] ?? ENV_QUALITY.high;
 }
 
+// GAP-186/189 & r130: tier-switchable real-time directional shadows (low falls back to blob),
+// lightweight quarter-res bloom (high on, medium/low off), and map atmosphere
+// (river flow/reflection, jungle fog & lighting hierarchy, grass-wall wind sway, base glow).
+export const SHADOW_HALF_EXTENT = 26;
+export const MAP_TRIANGLE_BUDGET = 90000;
+export const ATMOSPHERE_TIERS = Object.freeze({
+  high:   Object.freeze({ atmosphere: true,  riverAnim: 1.0,  jungleFog: 1.0,  jungleLight: 1.0,  grassWind: 1.0, windScale: 1.0,  baseGlow: 1.0 }),
+  medium: Object.freeze({ atmosphere: true,  riverAnim: 0.65, jungleFog: 0.55, jungleLight: 0.70, grassWind: 0.6, windScale: 0.75, baseGlow: 0.65 }),
+  low:    Object.freeze({ atmosphere: false, riverAnim: 0,    jungleFog: 0,    jungleLight: 0,    grassWind: 0,   windScale: 0,    baseGlow: 0 }),
+});
+export const MAP_DETAIL_TIERS = Object.freeze({
+  high:   Object.freeze({ mapDetail: true,  riverDetail: 1.0,  grassLayer: 1.0,  jungleDecal: 1.0,  baseDecor: 1.0 }),
+  medium: Object.freeze({ mapDetail: true,  riverDetail: 0.75, grassLayer: 0.70, jungleDecal: 0.80, baseDecor: 0.80 }),
+  low:    Object.freeze({ mapDetail: false, riverDetail: 0,    grassLayer: 0,    jungleDecal: 0,    baseDecor: 0 }),
+});
+export const RENDER_TIERS = Object.freeze({
+  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high, ...MAP_DETAIL_TIERS.high }),
+  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium, ...MAP_DETAIL_TIERS.medium }),
+  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low, ...MAP_DETAIL_TIERS.low }),
+});
+const TIER_RANK = { low: 0, medium: 1, high: 2 };
+const RANK_TIER = ['low', 'medium', 'high'];
+
+function resolveAtmoChannel(override, current, highDefault) {
+  if (typeof override === 'boolean') return override ? (current > 0 ? current : highDefault) : 0;
+  if (typeof override === 'number' && Number.isFinite(override)) return clamp(override, 0, 1);
+  return current;
+}
+
+/** Maps numeric FPS to tier using the same 50 / 30 thresholds as app.js fpsClass(). */
+export function fpsToTier(fps) {
+  if (typeof fps !== 'number' || !Number.isFinite(fps) || fps < 0) return null;
+  return fps >= 50 ? 'high' : fps >= 30 ? 'medium' : 'low';
+}
+
+/** Read-only inspection of #fps element updated by app.js without modifying app.js. */
+export function readFpsTierFromDom(doc = typeof document !== 'undefined' ? document : null) {
+  const el = doc?.getElementById?.('fps');
+  if (!el) return null;
+  const cls = String(el.className || '');
+  if (/\bis-low\b/.test(cls)) return 'low';
+  if (/\bis-mid\b/.test(cls)) return 'medium';
+  const text = String(el.textContent || '').trim();
+  const m = text.match(/(\d+(?:\.\d+)?)\s*fps/i);
+  if (m) return fpsToTier(Number(m[1]));
+  return text ? 'high' : null;
+}
+
+export function createFpsTierState() {
+  return { tier: null, candidate: null, holdSec: 0, liveSec: 0 };
+}
+
+/** Hysteresis step for live DOM FPS tiering (2s warmup, 2s downgrade, 4s upgrade). */
+export function stepFpsTierState(state, sampleTier, dt) {
+  if (!state || !(dt > 0) || !Number.isFinite(dt)) return state?.tier ?? null;
+  const step = Math.min(dt, 0.25);
+  state.liveSec += step;
+  if (state.liveSec < 2.0 || !sampleTier || !(sampleTier in TIER_RANK)) return state.tier;
+  if (sampleTier === state.tier) { state.candidate = null; state.holdSec = 0; return state.tier; }
+  if (state.candidate !== sampleTier) { state.candidate = sampleTier; state.holdSec = step; return state.tier; }
+  state.holdSec += step;
+  const currentRank = state.tier ? TIER_RANK[state.tier] : TIER_RANK.high;
+  const needed = TIER_RANK[sampleTier] < currentRank ? 2.0 : 4.0;
+  if (state.holdSec >= needed) { state.tier = sampleTier; state.candidate = null; state.holdSec = 0; }
+  return state.tier;
+}
+
+/** Resolve effective shadow + bloom + atmosphere + map-detail profile from quality setting, FPS tier, and optional overrides. */
+export function resolveRenderProfile({
+  quality = 'high', fpsTier = null, fps = null,
+  shadows = undefined, bloom = undefined,
+  atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
+  jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+  mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
+  jungleDecal = undefined, baseDecor = undefined,
+} = {}) {
+  const qualityTier = (quality in RENDER_TIERS) ? quality : 'high';
+  const fpsGrade = (fpsTier && (fpsTier in RENDER_TIERS)) ? fpsTier : fpsToTier(fps);
+  const effectiveRank = fpsGrade ? Math.min(TIER_RANK[qualityTier], TIER_RANK[fpsGrade]) : TIER_RANK[qualityTier];
+  const effectiveTier = RANK_TIER[effectiveRank];
+  const base = { ...RENDER_TIERS[effectiveTier], qualityTier, fpsTier: fpsGrade, effectiveTier };
+  if (typeof shadows === 'boolean') {
+    if (shadows) {
+      base.shadow = true;
+      base.shadowSize = base.shadowSize || RENDER_TIERS.high.shadowSize;
+      base.shadowStrength = base.shadowStrength || RENDER_TIERS.high.shadowStrength;
+      base.blobFallback = false;
+    } else {
+      base.shadow = false;
+      base.shadowSize = 0;
+      base.shadowPcf = false;
+      base.shadowStrength = 0;
+      base.blobFallback = true;
+    }
+  }
+  if (typeof bloom === 'boolean') {
+    if (bloom) {
+      base.bloom = true;
+      base.bloomIntensity = base.bloomIntensity || RENDER_TIERS.high.bloomIntensity;
+    } else {
+      base.bloom = false;
+      base.bloomIntensity = 0;
+    }
+  }
+  if (typeof atmosphere === 'boolean') {
+    const src = atmosphere ? ATMOSPHERE_TIERS.high : ATMOSPHERE_TIERS.low;
+    base.riverAnim = atmosphere ? (base.riverAnim || src.riverAnim) : 0;
+    base.jungleFog = atmosphere ? (base.jungleFog || src.jungleFog) : 0;
+    base.jungleLight = atmosphere ? (base.jungleLight || src.jungleLight) : 0;
+    base.grassWind = atmosphere ? (base.grassWind || src.grassWind) : 0;
+    base.windScale = atmosphere ? (base.windScale || src.windScale) : 0;
+    base.baseGlow = atmosphere ? (base.baseGlow || src.baseGlow) : 0;
+  }
+  base.riverAnim = resolveAtmoChannel(riverAnim, base.riverAnim, ATMOSPHERE_TIERS.high.riverAnim);
+  base.jungleFog = resolveAtmoChannel(jungleFog, base.jungleFog, ATMOSPHERE_TIERS.high.jungleFog);
+  base.jungleLight = resolveAtmoChannel(jungleLight, base.jungleLight, ATMOSPHERE_TIERS.high.jungleLight);
+  base.grassWind = resolveAtmoChannel(grassWind, base.grassWind, ATMOSPHERE_TIERS.high.grassWind);
+  base.baseGlow = resolveAtmoChannel(baseGlow, base.baseGlow, ATMOSPHERE_TIERS.high.baseGlow);
+  if (typeof grassWind === 'boolean' || typeof grassWind === 'number') {
+    base.windScale = base.grassWind > 0 ? Math.max(base.windScale, base.grassWind) : 0;
+  }
+  base.atmosphere = base.riverAnim > 0 || base.jungleFog > 0 || base.jungleLight > 0 || base.grassWind > 0 || base.baseGlow > 0;
+  if (typeof mapDetail === 'boolean') {
+    const dsrc = mapDetail ? MAP_DETAIL_TIERS.high : MAP_DETAIL_TIERS.low;
+    base.riverDetail = mapDetail ? (base.riverDetail || dsrc.riverDetail) : 0;
+    base.grassLayer = mapDetail ? (base.grassLayer || dsrc.grassLayer) : 0;
+    base.jungleDecal = mapDetail ? (base.jungleDecal || dsrc.jungleDecal) : 0;
+    base.baseDecor = mapDetail ? (base.baseDecor || dsrc.baseDecor) : 0;
+  }
+  base.riverDetail = resolveAtmoChannel(riverDetail, base.riverDetail, MAP_DETAIL_TIERS.high.riverDetail);
+  base.grassLayer = resolveAtmoChannel(grassLayer, base.grassLayer, MAP_DETAIL_TIERS.high.grassLayer);
+  base.jungleDecal = resolveAtmoChannel(jungleDecal, base.jungleDecal, MAP_DETAIL_TIERS.high.jungleDecal);
+  base.baseDecor = resolveAtmoChannel(baseDecor, base.baseDecor, MAP_DETAIL_TIERS.high.baseDecor);
+  base.mapDetail = base.riverDetail > 0 || base.grassLayer > 0 || base.jungleDecal > 0 || base.baseDecor > 0;
+  return base;
+}
+
+/** Deterministic low-cost drifting ground mist quads around jungle camps (zero static triangles, r130). */
+export function evaluateJungleMistPlan(time, camps = MAP.camps, strength = 1) {
+  const s = clamp(Number(strength) || 0, 0, 1);
+  if (!(s > 0.001) || !Array.isArray(camps)) return [];
+  const t = Number.isFinite(time) ? time : 0;
+  const puffs = [];
+  const layers = s >= 0.85 ? 2 : 1;
+  for (let i = 0; i < camps.length; i++) {
+    const c = camps[i];
+    if (!c || c.side === 'neutral') continue;
+    const blue = c.side === 'blue';
+    const col = blue ? [0.42, 0.78, 0.82] : [0.70, 0.74, 0.64];
+    for (let k = 0; k < layers; k++) {
+      const phase = i * 1.73 + k * 2.91;
+      const orbit = (c.radius || 3) * (0.72 + k * 0.38);
+      const ang = phase + t * (0.14 + k * 0.05) * (k % 2 ? -1 : 1);
+      const x = c.x + Math.cos(ang) * orbit;
+      const z = c.y + Math.sin(ang) * orbit;
+      const r = (c.radius || 3) * (1.08 + k * 0.36) * (0.94 + 0.06 * Math.sin(t * 0.7 + phase));
+      const alpha = (k === 0 ? 0.095 : 0.070) * (0.85 + 0.15 * Math.sin(t * 0.55 + phase)) * s;
+      puffs.push({ x, y: 0.055 + k * 0.015, z, r, alpha, color: col, rot: ang * 0.35 });
+    }
+  }
+  return puffs;
+}
+
+/** Deterministic base crystal & fountain sanctuary aura plan (zero static triangles, r130). */
+export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength = 1, coreAlive = true) {
+  const s = clamp(Number(strength) || 0, 0, 1);
+  if (!(s > 0.001)) return { ground: [], glow: [] };
+  const t = Number.isFinite(time) ? time : 0;
+  const isBlue = team === 'blue';
+  const mainCol = isBlue ? [0.16, 0.58, 1.00] : [1.00, 0.26, 0.20];
+  const rimCol  = isBlue ? [0.36, 0.78, 1.00] : [1.00, 0.56, 0.34];
+  const goldCol = [1.00, 0.86, 0.48];
+  const ground = [], glow = [];
+  const highDetail = s >= 0.85;
+  if (fountainPos && Number.isFinite(fountainPos.x) && Number.isFinite(fountainPos.y)) {
+    const pulse = 0.88 + 0.12 * Math.sin(t * 2.3 + (isBlue ? 0 : 1.5));
+    const y = DAIS_H + 0.045;
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 1.32 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.15 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.96 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.24 * pulse * s] });
+    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.24, color: [...goldCol, 0.20 * pulse * s] });
+    if (highDetail) {
+      for (let i = 0; i < 6; i++) {
+        const u = ((t * 0.28 + i / 6) % 1 + 1) % 1;
+        const a = t * 0.45 + i * TAU / 6;
+        const rad = DAIS_R * (0.58 + 0.36 * (1 - u * 0.25));
+        const fade = Math.sin(u * Math.PI);
+        glow.push({
+          kind: 'bill', sprite: i % 2 ? 'GLINT' : 'SPARK',
+          x: fountainPos.x + Math.cos(a) * rad,
+          y: DAIS_H + 0.35 + u * 2.4,
+          z: fountainPos.y + Math.sin(a) * rad,
+          r: (0.28 + 0.16 * (1 - u)) * (i % 2 ? 1.15 : 0.9),
+          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.52 * fade * s],
+        });
+      }
+    }
+  }
+  if (coreAlive && corePos && Number.isFinite(corePos.x) && Number.isFinite(corePos.y)) {
+    const pulse = 0.86 + 0.14 * Math.sin(t * 2.0 + (isBlue ? 0.6 : 2.1));
+    const waveU = ((t * 0.38) % 1 + 1) % 1;
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: corePos.x, y: 0.06, z: corePos.y, r: 7.4 * (0.96 + 0.04 * pulse), color: [...mainCol, 0.22 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: corePos.x, y: 0.075, z: corePos.y, r: 3.6 + waveU * 3.4, color: [...rimCol, 0.28 * (1 - waveU) * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.1, z: corePos.y, r: 6.4 * (0.95 + 0.05 * pulse), color: [...mainCol, 0.22 * pulse * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.6, z: corePos.y, r: 3.0 * pulse, color: [...rimCol, 0.26 * pulse * s] });
+    if (highDetail) {
+      for (let i = 0; i < 5; i++) {
+        const a = t * 0.65 + i * TAU / 5;
+        const bob = Math.sin(t * 2.1 + i * 1.4) * 0.45;
+        glow.push({
+          kind: 'bill', sprite: i % 2 ? 'SPARK' : 'GLINT',
+          x: corePos.x + Math.cos(a) * 2.55,
+          y: 2.8 + (i % 3) * 0.85 + bob,
+          z: corePos.y + Math.sin(a) * 2.55,
+          r: 0.42 + 0.10 * Math.sin(t * 3.2 + i),
+          color: [...(i % 2 ? rimCol : goldCol), 0.62 * s],
+        });
+      }
+    }
+  }
+  return { ground, glow };
+}
+
+// ---- r147 procedural map details (low-poly, budget-guarded, low-tier toggleable) ----
+// Original references not present in sandbox; constructed procedurally per r147 brief & MAP layout.
+function addOpenBox(g, w, h, d, x = 0, y = 0, z = 0) {
+  const x0 = x - w / 2, x1 = x + w / 2, y0 = y, y1 = y + h, z0 = z - d / 2, z1 = z + d / 2;
+  return g
+    .quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1])
+    .quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0])
+    .quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1])
+    .quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0])
+    .quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]);
+}
+function addFlatStone(g, x, z, rx, rz, yaw, y, col, sides = 5, r = null) {
+  const up = [0, 1, 0], c = Math.cos(yaw), s = Math.sin(yaw);
+  const pts = [];
+  for (let i = 0; i < sides; i++) {
+    const a = i / sides * TAU + (r ? (r() - 0.5) * 0.28 : 0);
+    const k = r ? 0.84 + r() * 0.30 : (i % 2 ? 0.90 : 1.04);
+    const lx = Math.cos(a) * rx * k, lz = Math.sin(a) * rz * k;
+    pts.push([x + c * lx + s * lz, y, z - s * lx + c * lz]);
+  }
+  g.color(col);
+  for (let i = 0; i < sides; i++) {
+    g.tri([x, y, z], pts[(i + 1) % sides], pts[i], up, up, up);
+  }
+}
+function addRiverBoulder(g, x, y, z, r, h, yaw, col, mossCol, sides = 5) {
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const base = [], top = [];
+  for (let i = 0; i < sides; i++) {
+    const a = i / sides * TAU;
+    const kr = 0.85 + ((i * 7) % 3) * 0.11;
+    const lx0 = Math.cos(a) * r * kr, lz0 = Math.sin(a) * r * kr;
+    const lx1 = lx0 * 0.64, lz1 = lz0 * 0.64;
+    base.push([x + c * lx0 + s * lz0, y, z - s * lx0 + c * lz0]);
+    top.push([x + c * lx1 + s * lz1, y + h * (0.88 + (i % 2) * 0.18), z - s * lx1 + c * lz1]);
+  }
+  const crown = [x, y + h * 1.08, z], up = [0, 1, 0];
+  g.resetStyle().mat(MAT.rock).color(col);
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    g.quad(base[i], base[j], top[j], top[i]);
+  }
+  g.color(mossCol);
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides;
+    g.tri(crown, top[j], top[i], up, up, up);
+  }
+  g.resetStyle();
+}
+function addReedClump(g, x, z, s, rand, withCattail = true) {
+  const up = [0, 1, 0], n = 4;
+  for (let i = 0; i < n; i++) {
+    const ang = rand() * TAU, ax = Math.cos(ang), az = Math.sin(ang);
+    const d = (0.06 + rand() * 0.24) * s;
+    const bx = x + ax * d, bz = z + az * d;
+    const h = (0.72 + rand() * 0.44) * s, w = 0.055 * s;
+    const p = (side, lift, bend) => [bx + az * w * side + ax * bend * h, lift * h, bz - ax * w * side + az * bend * h];
+    const root = hex('#1f4d2d', 2);
+    const mid = hex('#3d753b', 2 + clamp(0.55 * h, 0, 1.2));
+    const tip = hex('#79a949', 2 + clamp(h, 0, 1.2));
+    const a = p(-1, 0, 0), b = p(1, 0, 0), c = p(0.45, 0.58, 0.09), e = p(-0.45, 0.58, 0.09);
+    g.tri(a, b, c, up, up, up, root, root, mid).tri(a, c, e, up, up, up, root, mid, mid)
+      .tri(e, c, p(0, 1, 0.26), up, up, up, mid, mid, tip);
+  }
+  if (withCattail) {
+    const ang = rand() * TAU, bx = x + Math.cos(ang) * 0.14 * s, bz = z + Math.sin(ang) * 0.14 * s;
+    const h0 = 0.62 * s, h1 = 0.94 * s, rw = 0.055 * s;
+    const cLow = hex('#6b4125', 2 + clamp(h0, 0, 1.2)), cHigh = hex('#4f2d18', 2 + clamp(h1, 0, 1.2));
+    const pts0 = [[bx - rw, h0, bz], [bx + rw, h0, bz], [bx, h0, bz - rw], [bx, h0, bz + rw]];
+    const tip = [bx, h1, bz];
+    g.tri(pts0[0], pts0[1], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[1], pts0[3], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[3], pts0[2], tip, null, null, null, cLow, cLow, cHigh)
+      .tri(pts0[2], pts0[0], tip, null, null, null, cLow, cLow, cHigh);
+  }
+}
+function addUnderstoryFern(g, x, z, s, rand) {
+  const up = [0, 1, 0], baseAng = rand() * TAU;
+  for (let i = 0; i < 4; i++) {
+    const ang = baseAng + i * TAU / 4 + (rand() - 0.5) * 0.35;
+    const ax = Math.cos(ang), az = Math.sin(ang);
+    const len = (0.62 + rand() * 0.28) * s, h = (0.36 + rand() * 0.22) * s, w = 0.17 * s;
+    const root = hex('#103016', 2);
+    const mid = hex('#1b4b1e', 2 + clamp(h * 0.7, 0, 1.2));
+    const tip = hex('#346d2d', 2 + clamp(h * 0.9, 0, 1.2));
+    const a = [x - az * w * 0.55, 0.02, z + ax * w * 0.55];
+    const b = [x + az * w * 0.55, 0.02, z - ax * w * 0.55];
+    const m1 = [x + ax * len * 0.55 + az * w, h, z + az * len * 0.55 - ax * w];
+    const m0 = [x + ax * len * 0.55 - az * w, h, z + az * len * 0.55 + ax * w];
+    const t = [x + ax * len, h * 0.72, z + az * len];
+    g.tri(a, b, m1, up, up, up, root, root, mid).tri(a, m1, m0, up, up, up, root, mid, mid)
+      .tri(m0, m1, t, up, up, up, mid, mid, tip);
+  }
+}
+function addFringeTuft(g, x, z, s, rand, flower = false) {
+  const up = [0, 1, 0], n = 3;
+  for (let i = 0; i < n; i++) {
+    const ang = rand() * TAU, ax = Math.cos(ang), az = Math.sin(ang);
+    const d = rand() * 0.28 * s, bx = x + ax * d, bz = z + az * d;
+    const h = (0.42 + rand() * 0.26) * s, w = 0.092 * s;
+    const p = (side, lift, bend) => [bx + az * w * side + ax * bend * h, lift * h, bz - ax * w * side + az * bend * h];
+    const root = hex('#1c4620', 2);
+    const tip = hex('#8ec652', 2 + clamp(h, 0, 1.2));
+    const a = p(-1, 0, 0), b = p(1, 0, 0), t = p(0, 1, 0.36);
+    g.tri(a, b, t, up, up, up, root, root, tip);
+  }
+  if (flower) {
+    const h = (0.48 + rand() * 0.22) * s, rw = 0.145 * s;
+    const pal = ['#f8ee9e', '#bfe4fb', '#f0a68a'];
+    const fc = hex(pal[Math.floor(rand() * pal.length)], 2 + clamp(h, 0, 1.2));
+    const c = [x, h, z];
+    for (let i = 0; i < 3; i++) {
+      const a0 = i * TAU / 3, a1 = (i + 1) * TAU / 3;
+      g.tri(c, [x + Math.cos(a1) * rw, h + 0.05, z + Math.sin(a1) * rw], [x + Math.cos(a0) * rw, h + 0.05, z + Math.sin(a0) * rw], up, up, up, fc, fc, fc);
+    }
+  }
+}
+function addSanctuaryPillar(g, x, z, yaw, team, { height = 2.0, banner = false, lantern = true, wide = false } = {}) {
+  const tc = TEAM[team], stone = '#c5c0b3', stoneDark = '#8d887c', gold = '#e3b84f';
+  const pw = wide ? 1.05 : 0.78, colR0 = wide ? 0.36 : 0.27, colR1 = wide ? 0.29 : 0.22;
+  g.resetStyle().at(M.trs(x, 0, z, yaw, 1));
+  g.mat(MAT.rock).color(stoneDark); addOpenBox(g, pw, 0.28, pw, 0, 0, 0);
+  g.color(stone); addOpenBox(g, pw * 0.78, 0.18, pw * 0.78, 0, 0.28, 0);
+  g.cyl(colR0, colR1, height, 4, 0, 0.46, 0, { caps: false, smooth: false, phase: Math.PI / 4 });
+  const topY = 0.46 + height;
+  g.mat(MAT.metal).color(gold).cyl(colR1 * 1.18, colR1 * 1.24, 0.14, 4, 0, topY - 0.16, 0, { caps: false, smooth: false, phase: Math.PI / 4 });
+  g.mat(MAT.rock).color(stoneDark); addOpenBox(g, pw * 0.80, 0.18, pw * 0.80, 0, topY, 0);
+  if (lantern) {
+    g.mat(MAT.crystal).color(hex(tc, 0.82)).crystal(wide ? 0.28 : 0.20, wide ? 0.72 : 0.54, 4, 0, topY + 0.16, 0, 0.38);
+  }
+  if (banner) {
+    const by1 = topY - 0.14, by0 = Math.max(0.55, topY - 1.32), bz = colR1 * 0.92 + 0.04, bw = wide ? 0.34 : 0.25;
+    g.mat(MAT.cloth).color(tc)
+      .quad([-bw, by0 + 0.24, bz], [bw, by0 + 0.24, bz], [bw, by1, bz], [-bw, by1, bz])
+      .tri([-bw, by0 + 0.24, bz], [0, by0, bz + 0.04], [bw, by0 + 0.24, bz]);
+    g.mat(MAT.metal).color(gold)
+      .quad([-bw * 1.06, by1 - 0.08, bz + 0.01], [bw * 1.06, by1 - 0.08, bz + 0.01], [bw * 1.06, by1 + 0.03, bz + 0.01], [-bw * 1.06, by1 + 0.03, bz + 0.01]);
+  }
+  g.at(null).resetStyle();
+}
+
+/** Pure procedural builder for r147 river bridge deck & shoreline details. */
+export function buildRiverBridgeAndShoreDetails({ addChunk, addGrassChunk, decal, bound = MAP.bound, compact = false }) {
+  const r = rng(14701);
+  const walls = MAP.walls || [], bushes = MAP.bushes || [], camps = MAP.camps || [];
+  const shoreHalf = (MAP.riverWidth || 10.6) * 0.86 / 2;
+  const bridgeMat = M.rotY(Math.PI / 4); // local +X = mid-lane (+u), local +Z = river (+v)
+  const bridgeGeo = addChunk(0, 0, 8.5);
+  // 1. Mid-lane stone bridge deck parapets, lantern corner piers & waterline cutwater piers at (0, 0)
+  bridgeGeo.resetStyle().at(bridgeMat);
+  for (const side of [-1, 1]) {
+    const vz = side * 4.18;
+    // Continuous low dressed-stone curb outside the 7.8-wide stone roadway
+    bridgeGeo.mat(MAT.rock).color('#bab4a3');
+    addOpenBox(bridgeGeo, 10.6, 0.26, 0.56, 0, 0, vz);
+    // Low arched central parapet rail segments + bronze top trim
+    if (!compact) {
+      for (const [ux, bw, bh] of [[-2.5, 2.35, 0.20], [0, 2.55, 0.30], [2.5, 2.35, 0.20]]) {
+        bridgeGeo.mat(MAT.rock).color('#cbc5b5');
+        addOpenBox(bridgeGeo, bw, bh, 0.34, ux, 0.26, vz);
+        bridgeGeo.mat(MAT.metal).color('#cca34e');
+        addOpenBox(bridgeGeo, bw * 0.94, 0.05, 0.38, ux, 0.26 + bh, vz);
+      }
+      // Central keystone post
+      bridgeGeo.mat(MAT.rock).color('#a7a192');
+      addOpenBox(bridgeGeo, 0.52, 0.72, 0.52, 0, 0, side * 4.24);
+      bridgeGeo.mat(MAT.metal).color('#e2b855');
+      addOpenBox(bridgeGeo, 0.58, 0.09, 0.58, 0, 0.72, side * 4.24);
+    }
+    // Corner carved lantern pillars at u = ±5.05
+    for (const ux of [-5.05, 5.05]) {
+      if (!compact) {
+        bridgeGeo.mat(MAT.rock).color('#928d80');
+        addOpenBox(bridgeGeo, 0.74, 0.28, 0.74, ux, 0, side * 4.24);
+      }
+      bridgeGeo.mat(MAT.rock).color('#c7c1b2');
+      addOpenBox(bridgeGeo, 0.50, 0.86, 0.50, ux, compact ? 0 : 0.28, side * 4.24);
+      if (!compact) {
+        bridgeGeo.mat(MAT.metal).color('#e2b855');
+        addOpenBox(bridgeGeo, 0.58, 0.10, 0.58, ux, 1.14, side * 4.24);
+      }
+      bridgeGeo.mat(MAT.crystal).color(hex('#ffe08c', 0.82)).crystal(0.17, 0.44, 4, ux, compact ? 0.86 : 1.24, side * 4.24, 0.4);
+    }
+    // Submerged cutwater buttress piers anchoring bridge into river water
+    if (!compact) {
+      for (const ux of [-2.85, 2.85]) {
+        bridgeGeo.mat(MAT.rock).color('#526a58');
+        addOpenBox(bridgeGeo, 0.82, 0.22, 0.62, ux, 0, side * 4.62);
+        bridgeGeo.color('#858277');
+        addOpenBox(bridgeGeo, 0.68, 0.32, 0.46, ux, 0.22, side * 4.56);
+      }
+    }
+  }
+  bridgeGeo.at(null).resetStyle();
+
+  // Bridge deck surface decals (curb border lines, transverse arch-rib joints, central sunburst inlay)
+  decal.resetStyle().at(bridgeMat);
+  decal.color(hex('#ded8c6', 0.64));
+  for (const side of [-1, 1]) decal.line(-5.0, side * 3.74, 5.0, side * 3.74, 0.26, 0.025);
+  decal.color(hex('#7e7869', 0.44));
+  for (const ux of (compact ? [-3.2, 0, 3.2] : [-4.2, -2.1, 0, 2.1, 4.2])) decal.line(ux, -3.62, ux, 3.62, 0.16, 0.024);
+  if (!compact) decal.color(hex('#d6b86a', 0.50)).ring(1.45, 1.68, 16, 0, 0.026, 0).star(1.42, 8, 0.08, 0, 0.027, 0, 0, 3);
+  decal.at(null).resetStyle();
+
+  // 2. NW & SE river-head stone culvert curbs (frame outer-lane river turns)
+  if (!compact) {
+    for (const end of [-1, 1]) {
+      const along = end * 45.2;
+      const gx = along * Math.SQRT1_2, gz = along * Math.SQRT1_2;
+      const cg = addChunk(gx, gz, 5.5);
+      cg.resetStyle().at(M.chain(M.translate(gx, 0, gz), M.rotY(Math.PI / 4)));
+      for (const side of [-1, 1]) {
+        const ax = side * (shoreHalf + 0.35);
+        cg.mat(MAT.rock).color('#9f9a8c');
+        addOpenBox(cg, 0.72, 0.42, 2.6, ax, 0, 0);
+        cg.mat(MAT.metal).color('#d6b055');
+        addOpenBox(cg, 0.54, 0.10, 0.54, ax, 0.42, -end * 1.1);
+      }
+      cg.at(null).resetStyle();
+    }
+  }
+  if (compact) return;
+
+  // 3. Shoreline cobble boulders, bank posts, reeds/cattails & wet-shore decals along both banks
+  const step = 3.5;
+  const rockCols = ['#85857b', '#767a72', '#959184'];
+  const mossCols = ['#5a6f4c', '#6a7c54', '#7d836b'];
+  const blocked = (x, z, pad = 0.5) => Math.abs(x) > bound - 1.2 || Math.abs(z) > bound - 1.2 ||
+    walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < pad) ||
+    camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 0.8);
+  const inBush = (x, z) => bushes.some(b => inside(x, z, b) || edgeDist(x, z, b) < 0.2);
+  for (const half of [-1, 1]) {
+    for (const side of [-1, 1]) {
+      for (let dist = 7.4; dist <= 40.0; dist += step) {
+        const along = half * (dist + (r() - 0.5) * 1.1);
+        // Existing Blender riverBank covers half=-1,side=1 and half=1,side=-1 at dist 9..21: keep boulders hugging waterline there
+        const hasBankPiece = ((half < 0 && side > 0) || (half > 0 && side < 0)) && dist >= 7.5 && dist <= 23.5;
+        const off = shoreHalf + (hasBankPiece ? -0.22 + r() * 0.22 : 0.02 + r() * 0.48);
+        const x = (along + side * off) * Math.SQRT1_2;
+        const z = (along - side * off) * Math.SQRT1_2;
+        if (blocked(x, z, 0.45)) continue;
+        const idx = Math.floor(r() * 3);
+        const cg = addChunk(x, z, 1.4);
+        const rad = (hasBankPiece ? 0.34 : 0.48) + r() * 0.24;
+        const bh = (hasBankPiece ? 0.14 : 0.22) + r() * 0.16;
+        addRiverBoulder(cg, x, 0, z, rad, bh, r() * TAU, rockCols[idx], mossCols[idx], 5);
+        if (!hasBankPiece && r() < 0.58) {
+          const sx = x + (r() - 0.5) * 0.9, sz = z + (r() - 0.5) * 0.9;
+          addRiverBoulder(cg, sx, 0, sz, rad * 0.64, bh * 0.68, r() * TAU, rockCols[(idx + 1) % 3], mossCols[(idx + 2) % 3], 5);
+        }
+        // Wet-shore silt/pebble transition decal right next to boulders
+        if (!hasBankPiece) {
+          addFlatStone(decal, x, z, rad * 1.45, rad * 1.15, r() * TAU, 0.020, hex('#7d7964', 0.52), 5, r);
+        }
+        // Riverbank reed/cattail clump tucked right along the shallow water edge
+        if (r() < 0.78) {
+          const rxOff = shoreHalf + (hasBankPiece ? -0.30 : -0.10) + r() * 0.36;
+          const ra = along + (r() - 0.5) * 1.4;
+          const rx = (ra + side * rxOff) * Math.SQRT1_2;
+          const rz = (ra - side * rxOff) * Math.SQRT1_2;
+          if (!blocked(rx, rz, 0.35) && !inBush(rx, rz)) {
+            const gg = addGrassChunk(rx, rz, 1.0);
+            addReedClump(gg, rx, rz, 0.95 + r() * 0.35, r, r() < 0.78);
+          }
+        }
+        // Occasional weathered wooden/stone bank bollard at key bends
+        if (!hasBankPiece && (Math.abs(dist - 10.9) < 2.0 || Math.abs(dist - 28.4) < 2.0)) {
+          const px = (along + side * (shoreHalf + 0.72)) * Math.SQRT1_2;
+          const pz = (along - side * (shoreHalf + 0.72)) * Math.SQRT1_2;
+          if (!blocked(px, pz, 0.50) && !inBush(px, pz)) {
+            const pg = addChunk(px, pz, 0.9);
+            pg.resetStyle().mat(MAT.rock).color('#786852');
+            addOpenBox(pg, 0.34, 0.62, 0.34, px, 0, pz);
+            pg.color('#b5ac98');
+            addOpenBox(pg, 0.40, 0.09, 0.40, px, 0.62, pz);
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 grass wall layering (understory fern core + stepped outer fringe + wildflower accents). */
+export function buildGrassLayerDetails({ addGrassChunk, compact = false }) {
+  const r = rng(14702);
+  const bushes = MAP.bushes || [];
+  const coreStep = compact ? 5.2 : 2.35;
+  const edgeStep = compact ? 5.5 : 1.75;
+  for (const b of bushes) {
+    if (!b || b.length < 3) continue;
+    const xs = b.map(p => p.x), zs = b.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    let cx = 0, cz = 0; for (const p of b) { cx += p.x; cz += p.y; } cx /= b.length; cz /= b.length;
+    // Layer 1: deep dark-emerald understory fern/shrub rosettes in the bush core
+    let corePlaced = 0;
+    for (let x = x0 + 0.5; x <= x1 - 0.5; x += coreStep) {
+      for (let z = z0 + 0.5; z <= z1 - 0.5; z += coreStep) {
+        const px = x + (r() - 0.5) * 0.85, pz = z + (r() - 0.5) * 0.85;
+        if (!inside(px, pz, b) || edgeDist(px, pz, b) < 0.42) continue;
+        const g = addGrassChunk(px, pz, 1.0);
+        addUnderstoryFern(g, px, pz, 0.88 + r() * 0.36, r);
+        corePlaced++;
+      }
+    }
+    if (!corePlaced && inside(cx, cz, b)) {
+      const g = addGrassChunk(cx, cz, 1.0);
+      addUnderstoryFern(g, cx, cz, 0.95, r);
+    }
+    if (compact) continue;
+    // Layer 2 & 3: stepped shorter outer fringe skirt + occasional pale wildflower buds along bush perimeter
+    for (let i = 0; i < b.length; i++) {
+      const a = b[i], q = b[(i + 1) % b.length];
+      const dx = q.x - a.x, dz = q.y - a.y, len = Math.hypot(dx, dz);
+      if (!(len > 0.5)) continue;
+      const count = Math.max(1, Math.floor(len / edgeStep));
+      for (let j = 0; j < count; j++) {
+        const u = (j + 0.3 + r() * 0.4) / count;
+        const ex = a.x + dx * u, ez = a.y + dz * u;
+        const ix = cx - ex, iz = cz - ez, il = Math.hypot(ix, iz) || 1;
+        const inset = 0.06 + r() * 0.24;
+        const px = ex + ix / il * inset, pz = ez + iz / il * inset;
+        if (!inside(px, pz, b)) continue;
+        const g = addGrassChunk(px, pz, 0.9);
+        addFringeTuft(g, px, pz, 0.92 + r() * 0.34, r, !compact && r() < 0.44);
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 jungle path decals (worn stepping flagstones, companion pebbles & camp threshold arcs). */
+export function buildJunglePathDecals({ decal, compact = false }) {
+  const r = rng(14703);
+  const walls = MAP.walls || [], bushes = MAP.bushes || [], camps = MAP.camps || [], lanes = Object.values(MAP.lanes || {});
+  const safePathPt = (x, z, wallPad = 0.42, campPad = 0.72) =>
+    !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < wallPad) &&
+    !bushes.some(b => inside(x, z, b)) &&
+    !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + campPad) &&
+    !lanes.some(l => polyDist(x, z, l) < 4.5);
+  const stoneCols = ['#b0a68e', '#9c947f', '#a69c84'];
+  const pebCols = ['#847c69', '#6f6b5c'];
+  const step = compact ? 4.4 : 2.15;
+
+  for (const camp of MAP.camps || []) {
+    const { trail } = campTerrain(camp);
+    if (!trail || trail.length < 2) continue;
+    // Trailhead 3-stone arc where trail meets the camp perimeter
+    const p0 = trail[0], p1 = trail[1];
+    const hdx = p1.x - p0.x, hdz = p1.y - p0.y, hl = Math.hypot(hdx, hdz) || 1;
+    const hux = hdx / hl, huz = hdz / hl, hnx = -huz, hnz = hux;
+    const mouthDist = camp.radius + 0.92;
+    const mx = camp.x + hux * mouthDist, mz = camp.y + huz * mouthDist;
+    const mYaw = Math.atan2(-huz, hux);
+    if (safePathPt(mx, mz, 0.35)) {
+      addFlatStone(decal, mx, mz, 0.56, 0.36, mYaw, 0.025, hex('#b6ac94', 0.78), 5, r);
+      if (!compact) {
+        for (const s of [-1, 1]) {
+          const sx = mx + hnx * s * 0.76 - hux * 0.18, sz = mz + hnz * s * 0.76 - huz * 0.18;
+          if (safePathPt(sx, sz, 0.30)) addFlatStone(decal, sx, sz, 0.34, 0.24, mYaw + s * 0.35, 0.025, hex('#9a927d', 0.70), 5, r);
+        }
+      }
+    }
+    if (compact) continue;
+    // Stepping flagstones and companion gravel chips along every trail segment
+    for (let i = 1; i < trail.length; i++) {
+      const a = trail[i - 1], b = trail[i];
+      const dx = b.x - a.x, dz = b.y - a.y, segLen = Math.hypot(dx, dz);
+      if (!(segLen > 0.4)) continue;
+      const ux = dx / segLen, uz = dz / segLen, nx = -uz, nz = ux;
+      const yaw = Math.atan2(-uz, ux);
+      const count = Math.max(1, Math.floor(segLen / step));
+      for (let j = 0; j < count; j++) {
+        const t = (j + 0.5) / count;
+        const lateral = (r() - 0.5) * 0.52;
+        const px = a.x + dx * t + nx * lateral, pz = a.y + dz * t + nz * lateral;
+        if (Math.hypot(px - camp.x, pz - camp.y) < camp.radius + 1.15) continue;
+        if (!safePathPt(px, pz)) continue;
+        const rx = 0.48 + r() * 0.20, rz = 0.34 + r() * 0.15;
+        const stoneYaw = yaw + (r() - 0.5) * 0.45;
+        const col = hex(stoneCols[Math.floor(r() * stoneCols.length)], 0.82 + r() * 0.10);
+        if (!compact) addFlatStone(decal, px, pz, rx * 1.24, rz * 1.24, stoneYaw, 0.022, hex('#4e4635', 0.42), 5, r);
+        addFlatStone(decal, px, pz, rx, rz, stoneYaw, 0.025, col, 5, r);
+        if (!compact) {
+          for (let k = 0; k < 2; k++) {
+            const side = k ? 1 : -1;
+            const qx = px + nx * side * (0.45 + r() * 0.42) + ux * (r() - 0.5) * 0.65;
+            const qz = pz + nz * side * (0.45 + r() * 0.42) + uz * (r() - 0.5) * 0.65;
+            if (!safePathPt(qx, qz, 0.32)) continue;
+            addFlatStone(decal, qx, qz, 0.15 + r() * 0.09, 0.12 + r() * 0.07, r() * TAU, 0.025, hex(pebCols[k], 0.62), 3, r);
+          }
+        }
+      }
+    }
+  }
+  // Subtle mossy stepping clusters at the 4 open river-to-jungle corridor entries
+  if (!compact) {
+    for (const [fx, fz] of [[-12.5, -5.5], [5.5, 12.5], [-5.5, -12.5], [12.5, 5.5]]) {
+      if (!safePathPt(fx, fz, 0.4)) continue;
+      for (let k = 0; k < 3; k++) {
+        const ang = k * TAU / 3 + 0.4, sx = fx + Math.cos(ang) * 0.72, sz = fz + Math.sin(ang) * 0.72;
+        if (safePathPt(sx, sz, 0.35)) addFlatStone(decal, sx, sz, 0.36, 0.25, ang, 0.024, hex('#a59e88', 0.68), 5, r);
+      }
+    }
+  }
+}
+
+/** Pure procedural builder for r147 base building decorative details (fountain columns, core obelisks, banners, gate pilasters & plaza inlays). */
+export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
+  for (const team of ['blue', 'red']) {
+    const s = team === 'blue' ? 1 : -1;
+    const tc = TEAM[team], gold = '#e4ba52', stoneTrim = '#ded8c6';
+    const corePos = MAP.cores[team], fntPos = MAP.fountains[team];
+    const baseChunk = addChunk(corePos.x, corePos.y, 16);
+    const fntChunk = addChunk(fntPos.x, fntPos.y, 10);
+
+    // 1. Fountain sanctuary flanking brazier columns & corner monument stele (strictly outside DAIS_R = 5.6)
+    const fntCols = compact
+      ? [{ x: -59.0 * s, z: 59.0 * s, wide: true, h: 2.80 }]
+      : [
+          { x: -58.8 * s, z: 48.0 * s, wide: false, h: 2.20 },
+          { x: -48.0 * s, z: 58.8 * s, wide: false, h: 2.20 },
+          { x: -59.0 * s, z: 59.0 * s, wide: true,  h: 2.85 },
+        ];
+    for (const p of fntCols) {
+      const yaw = Math.atan2(fntPos.x - p.x, fntPos.y - p.z);
+      addSanctuaryPillar(fntChunk, p.x, p.z, yaw, team, { height: p.h, banner: !compact || p.wide, lantern: true, wide: p.wide });
+    }
+    // Low carved stone courtyard wall plinths along perimeter sides (clear of fountain dais & top/bot lanes)
+    if (!compact) {
+      for (const [cx, cz, ry] of [[-59.2 * s, 44.2 * s, Math.PI / 2], [-44.2 * s, 59.2 * s, 0]]) {
+        fntChunk.resetStyle().at(M.trs(cx, 0, cz, ry, 1));
+        fntChunk.mat(MAT.rock).color('#9f9a8e'); addOpenBox(fntChunk, 4.4, 0.40, 0.58, 0, 0, 0);
+        fntChunk.mat(MAT.metal).color(gold); addOpenBox(fntChunk, 4.1, 0.07, 0.64, 0, 0.40, 0);
+        fntChunk.at(null).resetStyle();
+      }
+    }
+
+    // 2. Core crystal sanctuary obelisks with draped team banners (4 lane-clear cardinal positions)
+    const coreObelisks = compact
+      ? [[-47.0 * s, 41.3 * s]]
+      : [[-47.0 * s, 41.3 * s], [-41.3 * s, 47.0 * s], [-52.7 * s, 47.4 * s], [-47.4 * s, 52.7 * s]];
+    for (const [ox, oz] of coreObelisks) {
+      const yaw = Math.atan2(corePos.x - ox, corePos.y - oz);
+      addSanctuaryPillar(baseChunk, ox, oz, yaw, team, { height: 2.35, banner: true, lantern: true, wide: false });
+    }
+
+    // 3. Base lane-gate guardian lantern pilasters framing Top / Mid / Bot base thresholds
+    if (!compact) {
+      const gatePosts = [
+        [-46.8 * s, 36.2 * s], [-42.0 * s, 36.2 * s],
+        [-36.2 * s, 46.8 * s], [-36.2 * s, 42.0 * s],
+      ];
+      for (const [gx, gz] of gatePosts) {
+        const gc = addChunk(gx, gz, 2.5);
+        const yaw = Math.atan2(corePos.x - gx, corePos.y - gz);
+        addSanctuaryPillar(gc, gx, gz, yaw, team, { height: 1.78, banner: false, lantern: true, wide: false });
+      }
+    }
+
+    // 4. Base plaza ceremonial floor decals (core sanctuary rings, compass ticks, fountain->core processional runner)
+    const y = 0.022;
+    decal.resetStyle();
+    decal.color(hex(gold, 0.72)).ring(4.12, 4.38, compact ? 12 : 24, corePos.x, y, corePos.y);
+    if (!compact) decal.color(hex(tc, 0.56)).ring(5.26, 5.48, 24, corePos.x, y, corePos.y);
+    if (!compact) {
+      decal.color(hex(stoneTrim, 0.52));
+      for (let i = 0; i < 8; i++) {
+        const a = i * TAU / 8;
+        decal.line(
+          corePos.x + Math.cos(a) * 4.44, corePos.y + Math.sin(a) * 4.44,
+          corePos.x + Math.cos(a) * 5.20, corePos.y + Math.sin(a) * 5.20,
+          0.16, y + 0.001,
+        );
+      }
+    }
+    // Sanctuary threshold medallion bridging the fountain dais and core sanctuary ring
+    const mx = (fntPos.x + corePos.x) * 0.5, mz = (fntPos.y + corePos.y) * 0.5;
+    decal.color(hex(gold, 0.68)).ring(0.74, 0.96, 12, mx, y + 0.001, mz);
+    decal.color(hex(tc, 0.45)).ring(0, 0.72, 12, mx, y, mz);
+    decal.color(hex(stoneTrim, 0.62)).ring(0, 0.34, 4, mx, y + 0.002, mz);
+    // Double-bordered stone & team threshold inlays at top / mid / bot base exits
+    if (!compact) {
+      const thresholds = [
+        [-54.8 * s, 38.2 * s, -49.2 * s, 38.2 * s],
+        [-38.2 * s, 54.8 * s, -38.2 * s, 49.2 * s],
+        [-42.0 * s, 37.8 * s, -37.8 * s, 42.0 * s],
+      ];
+      for (const [ax, az, bx, bz] of thresholds) {
+        decal.color(hex('#6d695e', 0.55)).line(ax, az, bx, bz, 0.58, y);
+        decal.color(hex(gold, 0.58)).line(ax, az, bx, bz, 0.16, y + 0.001);
+        decal.color(hex(tc, 0.70)).ring(0, 0.36, 4, (ax + bx) * 0.5, y + 0.002, (az + bz) * 0.5);
+      }
+    }
+  }
+}
+
+/** Build all r147 procedural map details, automatically respecting the remaining triangle budget (<= 90000 total). */
+export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, compact = false } = {}) {
+  const buildPass = (useCompact) => {
+    const CH = 24;
+    const riverMap = new Map(), riverGrassMap = new Map(), baseMap = new Map(), grassMap = new Map();
+    const riverDecal = new Geo(), jungleDecal = new Geo(), baseDecal = new Geo();
+    const getChunk = (map, x, z, pad) => {
+      const key = `${Math.floor((x + EXTENT) / CH)},${Math.floor((z + EXTENT) / CH)}`;
+      let c = map.get(key);
+      if (!c) map.set(key, c = { geo: new Geo(), x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity });
+      c.x0 = Math.min(c.x0, x - pad); c.x1 = Math.max(c.x1, x + pad);
+      c.z0 = Math.min(c.z0, z - pad); c.z1 = Math.max(c.z1, z + pad);
+      return c.geo;
+    };
+    const addRiver = (x, z, pad = 1.5) => getChunk(riverMap, x, z, pad);
+    const addRiverGrass = (x, z, pad = 1.2) => getChunk(riverGrassMap, x, z, pad);
+    const addBase = (x, z, pad = 2.5) => getChunk(baseMap, x, z, pad);
+    const addGrass = (x, z, pad = 1.2) => getChunk(grassMap, x, z, pad);
+    buildRiverBridgeAndShoreDetails({ addChunk: addRiver, addGrassChunk: addRiverGrass, decal: riverDecal, bound, compact: useCompact });
+    buildGrassLayerDetails({ addGrassChunk: addGrass, compact: useCompact });
+    buildJunglePathDecals({ decal: jungleDecal, compact: useCompact });
+    buildBaseDecorDetails({ addChunk: addBase, decal: baseDecal, compact: useCompact });
+
+    const sumMap = m => [...m.values()].reduce((n, c) => n + c.geo.count / 3, 0);
+    const riverMeshTris = sumMap(riverMap);
+    const riverGrassTris = sumMap(riverGrassMap);
+    const grassLayerTris = sumMap(grassMap);
+    const baseMeshTris = sumMap(baseMap);
+    const riverDecalTris = riverDecal.count / 3;
+    const jungleDecalTris = jungleDecal.count / 3;
+    const baseDecalTris = baseDecal.count / 3;
+    const counts = {
+      river: riverMeshTris + riverGrassTris + riverDecalTris,
+      grass: grassLayerTris,
+      jungleDecal: jungleDecalTris,
+      base: baseMeshTris + baseDecalTris,
+      total: riverMeshTris + riverGrassTris + grassLayerTris + baseMeshTris + riverDecalTris + jungleDecalTris + baseDecalTris,
+    };
+    return { riverMap, riverGrassMap, baseMap, grassMap, riverDecal, jungleDecal, baseDecal, counts, compact: useCompact };
+  };
+  let res = buildPass(compact);
+  if (!compact && Number.isFinite(budget) && res.counts.total > budget) {
+    res = buildPass(true);
+  }
+  if (Number.isFinite(budget) && res.counts.total > budget) {
+    const empty = {
+      riverMap: new Map(), riverGrassMap: new Map(), baseMap: new Map(), grassMap: new Map(),
+      riverDecal: new Geo(), jungleDecal: new Geo(), baseDecal: new Geo(),
+      counts: { river: 0, grass: 0, jungleDecal: 0, base: 0, total: 0 }, compact: true,
+    };
+    return empty;
+  }
+  return res;
+}
+
 // Bake just the new tree into the same channel used by addGrassTuft.
 // Height is relative to the planting surface, including raised walls.
 export function addWindTree(geo, x, y, z, size, random) {
@@ -1600,7 +2374,8 @@ function applyTreeWind(geo, start, y, size) {
   }
 }
 
-const MESH_UNIFORMS = ['uWind', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash'];
+const MESH_UNIFORMS = ['uWind', 'uGrassWind', 'uAtmo', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf'];
+const SHADOW_UNIFORMS = ['uWind', 'uGrassWind', 'uCloth[0]', 'uClothActive', 'uLightVP', 'uM', 'uTime'];
 const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
@@ -1612,6 +2387,11 @@ class GLBase {
     if (!gl) throw new Error('WebGL2 unavailable');
     this.meshP = program(gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
     this.outlineP = program(gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
+    this.dummyShadowTex = createDummyShadowTex(gl);
+    this.lightVP = M.ident();
+    this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
+    this._shadowPass = false;
+    this._atmoVec = new Float32Array(4);
     this.outlineEnabled = true;
     this.outlinePx = OUTLINE_DEFAULTS.px;
     this.projY = 1 / Math.tan(CAMERA_FOV / 2);
@@ -1621,6 +2401,18 @@ class GLBase {
     this._jointMats = Object.fromEntries(HERO_JOINTS.map(j => [j, new Float32Array(16)]));
     this.view = M.ident(); this.ivp = M.ident();
     this.models = new Map(); this.vp = M.ident(); this.eye = [0, 10, 10];
+  }
+  _bindShadowUniforms(u) {
+    if (!u || u.uShadowMap === undefined) return;
+    const gl = this.gl, sh = this._shadowState;
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, sh.tex || this.dummyShadowTex);
+    gl.uniform1i(u.uShadowMap, 4);
+    gl.uniformMatrix4fv(u.uLightVP, false, this.lightVP);
+    gl.uniform1f(u.uShadowStrength, sh.active ? sh.strength : 0);
+    gl.uniform2f(u.uShadowTexel, sh.texel, sh.texel);
+    gl.uniform1i(u.uShadowPcf, sh.pcf ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
   }
   _model(key, build, { outline = false } = {}) {
     let m = this.models.get(key);
@@ -1634,11 +2426,36 @@ class GLBase {
     }
     return m;
   }
+  _meleeMinionAsset(team) {
+    if (!(this.models instanceof Map)) this.models = new Map();
+    const faction = team === 'red' ? 'red' : 'blue';
+    const key = `minion:melee:blender:${faction}`;
+    if (this.models.has(key)) return this.models.get(key);
+    const assets = globalThis.BlenderAssetsExtra;
+    if (!assets?.load) { this.models.set(key, null); return null; }
+    let data;
+    try { data = assets.load(faction === 'red' ? 'meleeMinionRed' : 'meleeMinionBlue'); }
+    catch { this.models.set(key, null); return null; }
+    if (!(data instanceof Float32Array) || !data.length || data.length % VERTEX_STRIDE) {
+      this.models.set(key, null);
+      return null;
+    }
+    if (!this.gl || typeof this.gl.createVertexArray !== 'function') {
+      this.models.set(key, null);
+      return null;
+    }
+    const model = { rig: 'rigid-minion', variant: 'melee', team: faction, teamBaked: true, mesh: mesh(this.gl, data), drawCalls: 1 };
+    this.models.set(key, model);
+    return model;
+  }
   _useMesh(mode = 0) {
     const gl = this.gl, P = this.meshP; gl.useProgram(P.p); gl.uniformMatrix4fv(P.u.uVP, false, this.vp); gl.uniform3fv(P.u.uEye, this.eye); gl.uniform1i(P.u.uMode, mode);
     gl.uniform1f(P.u.uTime, this.clock); gl.uniform2f(P.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gl.uniform4f(P.u.uTint, 1, 1, 1, 1); gl.uniform3f(P.u.uAdd, 0, 0, 0);
     gl.uniform3f(P.u.uTeamCol, 0.25, 0.56, 1.0); gl.uniform1f(P.u.uTeamMix, 0.0); gl.uniform1f(P.u.uFlash, 0.0);
+    gl.uniform1f(P.u.uGrassWind, 0.0);
+    gl.uniform4fv(P.u.uAtmo, this._atmoVec);
+    this._bindShadowUniforms(P.u);
   }
   _meshMaterial(tint, add, flash, teamCol, teamMix) {
     const gl = this.gl, u = this.meshP.u;
@@ -1651,6 +2468,12 @@ class GLBase {
   _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0, materialBound = false) {
     if (!m) return;
     const gl = this.gl;
+    if (this._shadowPass) {
+      gl.uniformMatrix4fv(this.shadowP.u.uM, false, matrix);
+      gl.bindVertexArray(m.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, m.count);
+      return;
+    }
     if (!materialBound) this._meshMaterial(tint, add, flash, teamCol, teamMix);
     gl.uniformMatrix4fv(this.meshP.u.uM, false, matrix);
     gl.bindVertexArray(m.vao);
@@ -1658,23 +2481,26 @@ class GLBase {
   }
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
   _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
+    const shadowPass = !!this._shadowPass;
     const targetPose = applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp });
     const targetQ = poseToQuats(targetPose);
     let finalQ = targetQ;
     if (st.blendState) {
       const bs = st.blendState;
-      if (bs.curPose && bs.action !== targetPose.action) {
-        bs.fromPose = bs.curPose;
-        bs.blendDur = heroBlendDuration(model.id, targetPose.action);
-        bs.blendT = 0;
-        bs.action = targetPose.action;
-      } else if (!bs.action) {
-        bs.action = targetPose.action;
+      if (!shadowPass) {
+        if (bs.curPose && bs.action !== targetPose.action) {
+          bs.fromPose = bs.curPose;
+          bs.blendDur = heroBlendDuration(model.id, targetPose.action);
+          bs.blendT = 0;
+          bs.action = targetPose.action;
+        } else if (!bs.action) {
+          bs.action = targetPose.action;
+        }
       }
       if (bs.fromPose && bs.blendT < 1) {
         finalQ = blendHeroPose(bs.fromPose, targetQ, bs.blendT);
       }
-      bs.curPose = finalQ;
+      if (!shadowPass) bs.curPose = finalQ;
     }
     const P = model.pivots, parents = model.parents, G = model.meshes, W = this._jointMats;
     const rot = this._rotBuf, loc = this._localBuf, off = this._offBuf;
@@ -1707,7 +2533,7 @@ class GLBase {
       const k = finalQ.bowScale;
       M.mul(W.weaponL, M.pivot(P.weaponL, M.scale(k, k, k), loc), W.weaponL);
     }
-    if (st.attachId != null) {
+    if (!shadowPass && st.attachId != null) {
       const leftWeapon = model.id === 'mage' || model.id === 'marksman';
       const record = {};
       for (const [name, spec] of Object.entries(ATTACH_POINTS)) {
@@ -1725,31 +2551,36 @@ class GLBase {
       const spheres = clothSpheres(rig, W, scale, state.spheres ??= []);
       return solveCloth(state, rig, frame, st.clothDt, st.t, st.phase || 0, st.move || 0, 1, spheres, index);
     };
-    let palette;
+    let palette = null;
     if (cloth) {
-      const anchor = model.id === 'tank' ? W.hips : W.torso;
-      const main = step(CAPES[model.id], anchor, 0);
-      palette = cloth.palette ??= new Float32Array(16 * model.cloth.slots);
-      palette.set(anchor);
-      for (let i=0; i<3; i++) {
-        W['cape'+i].set(main[i]);
-        palette.set(main[i],16*(i+1));
-      }
-      let offset = 64;
-      for (const [i, rig] of model.cloth.rigs.entries()) {
-        palette.set(W[rig.parent], offset);
-        offset += 16;
-        for (const mat of step(rig,W[rig.parent],i+1)) {
-          palette.set(mat, offset);
+      if (shadowPass) {
+        palette = cloth.palette || null;
+      } else {
+        const anchor = model.id === 'tank' ? W.hips : W.torso;
+        const main = step(CAPES[model.id], anchor, 0);
+        palette = cloth.palette ??= new Float32Array(16 * model.cloth.slots);
+        palette.set(anchor);
+        for (let i=0; i<3; i++) {
+          W['cape'+i].set(main[i]);
+          palette.set(main[i],16*(i+1));
+        }
+        let offset = 64;
+        for (const [i, rig] of model.cloth.rigs.entries()) {
+          palette.set(W[rig.parent], offset);
           offset += 16;
+          for (const mat of step(rig,W[rig.parent],i+1)) {
+            palette.set(mat, offset);
+            offset += 16;
+          }
         }
       }
     }
     const uploadCloth = u => {
-      this.gl.uniform1i(u.uClothActive, !!cloth);
-      if (cloth) this.gl.uniformMatrix4fv(u['uCloth[0]'], false, palette);
+      this.gl.uniform1i(u.uClothActive, !!(cloth && palette));
+      if (cloth && palette) this.gl.uniformMatrix4fv(u['uCloth[0]'], false, palette);
     };
-    if (this.meshP) uploadCloth(this.meshP.u);
+    if (shadowPass) { if (this.shadowP) uploadCloth(this.shadowP.u); }
+    else if (this.meshP) uploadCloth(this.meshP.u);
     // Prepare dynamic extra sub-meshes (Jing Ke unrolling Dukang map scroll; Li Guang bending recurve bow limbs, taut bowstring & nocked arrow)
     const extraDraws = [];
     const EM = model.extraMeshes;
@@ -1799,7 +2630,7 @@ class GLBase {
         ['tassel', tasselRig, M.mul(W.weaponR, M.translate(s.shoulderX,s.handY+A.tasselY,.04))],
       ]) {
         const index = model.cloth.rigs.length + (name === 'plume' ? 1 : 2);
-        const mats = cloth && step(rig, base, index);
+        const mats = !shadowPass && cloth && step(rig, base, index);
         for (let i=0; i<rig.points.length-1; i++) {
           const mat = M.mul(mats ? mats[i] : base, M.translate(...rig.points[i]));
           extraDraws.push({mesh: EM[name+i], mat});
@@ -1807,6 +2638,12 @@ class GLBase {
       }
     }
     let calls = 0;
+    if (shadowPass) {
+      for (const j of model.joints) { const mj = G[j]; if (!mj) continue; this._draw(mj, W[j]); calls++; }
+      for (const ex of extraDraws) { this._draw(ex.mesh, ex.mat); calls++; }
+      if (this.shadowP) this.gl.uniform1i(this.shadowP.u.uClothActive, 0);
+      return calls;
+    }
     const tc = teamCol || hex(model.teamColor || TEAM_MAIN.blue);
     // Optional warm golden bloom on Wang Zhaojun's pipa strings during pluck / ult tremolo (stringGlow up to 3.6x)
     const glowBoost = targetPose.stringGlow > 1.08 ? clamp((targetPose.stringGlow - 1.0) / 2.6, 0, 1) : 0;
@@ -1867,8 +2704,18 @@ class GLBase {
   // Pose and draw a humanoid / beast / cart model. st: { walk, move, atk (0..1 or -1), t }
   _drawModel(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
     if (model.rig === 'humanoid16') return this._drawHero16(model, root, st, tint, add, flash, teamCol, teamMix, allowOutline, rimCol);
+    if (model.rig === 'rigid-minion') {
+      const pose = fieldUnitPose('melee', st);
+      const move = clamp(st.move || 0, 0, 1);
+      const bob = Math.sin((st.walk || 0) * 2) * .022 * move + .012 * Math.sin((st.t || 0) * 2.4);
+      const strike = st.atk >= 0 ? Math.sin(Math.PI * clamp(st.atk, 0, 1)) : 0;
+      const body = M.mul(root, M.translate(0, (pose.lift || 0) + bob, .035 * strike, this.partMatrix), this.bodyMatrix);
+      if (strike > 0) M.mul(body, M.rotX(-.11 * strike, this.partMatrix), body);
+      this._draw(model.mesh, body, tint, add, flash, teamCol, teamMix);
+      return 1;
+    }
     const pose = fieldUnitPose(model.variant, st);
-    if (st.standards) pose.standards = standardPose(st.standards,st.clothDt,st.t,st.move);
+    if (!this._shadowPass && st.standards) pose.standards = standardPose(st.standards,st.clothDt,st.t,st.move);
     const body = M.mul(root, M.translate(0, pose.lift || 0, pose.reach || 0, this.partMatrix), this.bodyMatrix);
     for (const [name, mesh] of Object.entries(model.meshes)) {
       if (!mesh) continue;
@@ -2234,19 +3081,37 @@ export class Renderer3D extends GLBase {
       msaaSamples: antialias ? undefined : 0,
     });
     this._msaaTarget = null;
+    this._antialias = false;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
-    this.stats = { drawCalls: 0, frameMs: 0 };
+    this._shadowTarget = null; this._postTarget = null; this._postVao = null;
+    this._detailVec = new Float32Array(4);
+    this._postOverrides = {
+      shadows: undefined, bloom: undefined, autoFpsTier: true,
+      atmosphere: undefined, riverAnim: undefined, jungleFog: undefined,
+      jungleLight: undefined, grassWind: undefined, baseGlow: undefined,
+      mapDetail: undefined, riverDetail: undefined, grassLayer: undefined,
+      jungleDecal: undefined, baseDecor: undefined,
+    };
+    this._fpsState = createFpsTierState();
+    this._renderProfile = resolveRenderProfile({ quality: 'high' });
+    this.stats = {
+      drawCalls: 0, frameMs: 0, shadow: false, shadowSize: 0, blobFallback: true, bloom: false, renderTier: 'high',
+      atmosphere: true, riverAnim: 1, jungleFog: 1, jungleLight: 1, grassWind: 1, baseGlow: 1,
+      mapDetail: true, riverDetail: 1, grassLayer: 1, jungleDecal: 1, baseDecor: 1, detailTriangles: 0, triangles: 0,
+    };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => {
       this.models.clear();
       this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
       this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
+      this.dummyShadowTex = createDummyShadowTex(this.gl);
+      this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
       this._init();
       this._msaaTarget = null;
       this.lost = false;
@@ -2265,9 +3130,16 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye']);
+    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
+    this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
+    this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
+    this.bloomBlurP = program(gl, POST_VS, BLOOM_BLUR_FS, ['uTex', 'uStep']);
+    this.bloomCompositeP = program(gl, POST_VS, BLOOM_COMPOSITE_FS, ['uScene', 'uBloom', 'uIntensity']);
+    this._postVao = gl.createVertexArray();
+    this._shadowTarget = null; this._postTarget = null;
     const trees = this._buildScenery();
+    this._buildMapDetails();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
@@ -2326,9 +3198,10 @@ export class Renderer3D extends GLBase {
   }
   _presentBattlePass() {
     const gl = this.gl;
-    gl.colorMask(true, true, true, true);
     const { framebuffer, width, height } = this._msaaTarget;
-    if (!framebuffer) return;
+    if (!this._battlePassForFrame || !framebuffer) return;
+    this._battlePassForFrame = false;
+    gl.colorMask(true, true, true, true);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
@@ -2343,6 +3216,11 @@ export class Renderer3D extends GLBase {
     gl.uniform1f(u.uExtent, EXTENT);
     gl.uniform1i(u.uDetail, detail);
     gl.uniform1f(u.uCloudShadow, cloudShadow);
+    this._atmoVec.fill(0);
+    gl.uniform4fv(u.uAtmo, this._atmoVec);
+    this._detailVec.fill(0);
+    gl.uniform4fv(u.uMapDetail, this._detailVec);
+    this._bindShadowUniforms(u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(u.uMaskA, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(u.uMaskB, 1);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
@@ -2353,6 +3231,198 @@ export class Renderer3D extends GLBase {
     }
     gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
     gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+  }
+  _buildMapDetails() {
+    this.baseTriangles = this.triangles || 0;
+    const budget = Math.max(0, MAP_TRIANGLE_BUDGET - this.baseTriangles);
+    const built = buildMapDetailGeometry({ bound: this.bound, budget });
+    const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
+    this.detailRiverChunks = bake(built.riverMap);
+    this.detailRiverGrassChunks = bake(built.riverGrassMap);
+    this.detailBaseChunks = bake(built.baseMap);
+    this.detailGrassChunks = bake(built.grassMap);
+    this.detailRiverDecals = built.riverDecal.count ? mesh(this.gl, built.riverDecal) : null;
+    this.detailJungleDecals = built.jungleDecal.count ? mesh(this.gl, built.jungleDecal) : null;
+    this.detailBaseDecals = built.baseDecal.count ? mesh(this.gl, built.baseDecal) : null;
+    this.detailCounts = built.counts;
+    this.detailTriangles = built.counts.total;
+    this.triangles = this.baseTriangles + this.detailTriangles;
+    if (this.stats) {
+      this.stats.detailTriangles = this.detailTriangles;
+      this.stats.triangles = this.triangles;
+    }
+    return built.counts;
+  }
+  setPostOptions({
+    shadows = undefined, bloom = undefined, autoFpsTier = undefined,
+    atmosphere = undefined, riverAnim = undefined, jungleFog = undefined,
+    jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
+    mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
+    jungleDecal = undefined, baseDecor = undefined,
+  } = {}) {
+    const arg = arguments.length ? arguments[0] : null;
+    if (arg) {
+      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow', 'mapDetail', 'riverDetail', 'grassLayer', 'jungleDecal', 'baseDecor']) {
+        if (k in arg) this._postOverrides[k] = arg[k];
+      }
+    }
+    if (autoFpsTier !== undefined) this._postOverrides.autoFpsTier = !!autoFpsTier;
+  }
+  setAtmosphereOptions(opts = {}) { this.setPostOptions(opts); }
+  setMapDetailOptions(opts = {}) { this.setPostOptions(opts); }
+  get renderProfile() { return this._renderProfile; }
+  _ensureShadowTarget(size) {
+    if (!(size > 0)) return null;
+    if (this._shadowTarget && this._shadowTarget.size === size) return this._shadowTarget;
+    if (this._shadowTarget) disposeShadowTarget(this.gl, this._shadowTarget);
+    this._shadowTarget = createShadowTarget(this.gl, size);
+    return this._shadowTarget;
+  }
+  _ensurePostTarget(w, h, bloomScale) {
+    if (!(w > 1 && h > 1)) return null;
+    if (this._postTarget && this._postTarget.w === w && this._postTarget.h === h && this._postTarget.bloomScale === bloomScale) return this._postTarget;
+    if (this._postTarget) disposePostTarget(this.gl, this._postTarget);
+    this._postTarget = createPostTarget(this.gl, w, h, { antialias: this._antialias, bloomScale });
+    return this._postTarget;
+  }
+  _resolveFrameProfile(quality, options, dt) {
+    let fpsTier = null;
+    let fps = null;
+    if (options.fpsTier !== undefined) fpsTier = options.fpsTier;
+    else if (options.fps !== undefined) fps = options.fps;
+    else if (this._postOverrides.autoFpsTier !== false && options.useDomFps !== false) {
+      fpsTier = dt > 0 ? stepFpsTierState(this._fpsState, readFpsTierFromDom(), dt) : this._fpsState.tier;
+    }
+    const shadows = options.shadows !== undefined ? options.shadows : this._postOverrides.shadows;
+    const bloom = options.bloom !== undefined ? options.bloom : this._postOverrides.bloom;
+    const atmosphere = options.atmosphere !== undefined ? options.atmosphere : this._postOverrides.atmosphere;
+    const riverAnim = options.riverAnim !== undefined ? options.riverAnim : this._postOverrides.riverAnim;
+    const jungleFog = options.jungleFog !== undefined ? options.jungleFog : this._postOverrides.jungleFog;
+    const jungleLight = options.jungleLight !== undefined ? options.jungleLight : this._postOverrides.jungleLight;
+    const grassWind = options.grassWind !== undefined ? options.grassWind : this._postOverrides.grassWind;
+    const baseGlow = options.baseGlow !== undefined ? options.baseGlow : this._postOverrides.baseGlow;
+    const mapDetail = options.mapDetail !== undefined ? options.mapDetail : this._postOverrides.mapDetail;
+    const riverDetail = options.riverDetail !== undefined ? options.riverDetail : this._postOverrides.riverDetail;
+    const grassLayer = options.grassLayer !== undefined ? options.grassLayer : this._postOverrides.grassLayer;
+    const jungleDecal = options.jungleDecal !== undefined ? options.jungleDecal : this._postOverrides.jungleDecal;
+    const baseDecor = options.baseDecor !== undefined ? options.baseDecor : this._postOverrides.baseDecor;
+    this._renderProfile = resolveRenderProfile({
+      quality, fpsTier, fps, shadows, bloom,
+      atmosphere, riverAnim, jungleFog, jungleLight, grassWind, baseGlow,
+      mapDetail, riverDetail, grassLayer, jungleDecal, baseDecor,
+    });
+    return this._renderProfile;
+  }
+  _renderShadowPass(world, units, p, T, quality, env, profile) {
+    const target = this._ensureShadowTarget(profile.shadowSize);
+    if (!target) return { ok: false, calls: 0 };
+    const gl = this.gl, S = this.shadowP;
+    const cx = this.targetX ?? this.camera.x, cz = this.targetZ ?? this.camera.y;
+    computeShadowVP(cx, cz, SHADOW_HALF_EXTENT, target.size, SUN_DIR, this.lightVP);
+    const pad = SHADOW_HALF_EXTENT + 12;
+    const nearShadow = (x0, x1, z0, z1) => x1 >= cx - pad && x0 <= cx + pad && z1 >= cz - pad && z0 <= cz + pad;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, target.size, target.size);
+    gl.colorMask(false, false, false, false);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
+    gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2.0, 4.0);
+    gl.clearDepth(1.0); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(S.p);
+    gl.uniformMatrix4fv(S.u.uLightVP, false, this.lightVP);
+    gl.uniform1f(S.u.uTime, T);
+    gl.uniform1f(S.u.uWind, env.wind * profile.windScale);
+    gl.uniform1f(S.u.uGrassWind, 0);
+    gl.uniform1i(S.u.uClothActive, 0);
+    this._shadowPass = true;
+    let calls = 0;
+    try {
+      for (const c of this.chunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      gl.uniform1f(S.u.uWind, 0);
+      if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
+        for (const c of this.detailRiverChunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      }
+      if (profile.baseDecor > 0.001 && this.detailBaseChunks) {
+        for (const c of this.detailBaseChunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      }
+      const castIds = new Set();
+      for (const e of units) {
+        castIds.add(e.id);
+        const st = this.state.get(e.id);
+        if (!st || st.hidden || st.fade < 0.15) continue;
+        calls += this._unit(e, st, p, T, null, 0, quality, null, true);
+      }
+      // Include nearby offscreen towers/cores inside the shadow frustum so long shadows do not pop at screen edges.
+      for (const e of world.entities || []) {
+        if ((e.type !== 'tower' && e.type !== 'core') || castIds.has(e.id)) continue;
+        if (!nearShadow(e.x - 4, e.x + 4, e.y - 4, e.y + 4)) continue;
+        const st = this.state.get(e.id) || this._state(e, 0, e.x, e.y);
+        calls += this._unit(e, st, p, T, null, 0, quality, null, true);
+      }
+    } finally {
+      this._shadowPass = false;
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.colorMask(true, true, true, true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    this._shadowState = { active: true, tex: target.tex, strength: profile.shadowStrength, texel: 1 / target.size, pcf: profile.shadowPcf ? 1 : 0 };
+    return { ok: true, calls };
+  }
+  _applyBloomPass(post, profile) {
+    const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+    gl.bindVertexArray(this._postVao);
+    if (this._battlePassForFrame) {
+      const target = this._msaaTarget;
+      gl.colorMask(true, true, true, true);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
+      gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, post.w, post.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      this._battlePassForFrame = false;
+    }
+    if (post.msaa) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, post.msaa.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
+      gl.blitFramebuffer(0, 0, post.w, post.h, 0, 0, post.w, post.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    }
+    // 1. Bright extract + 4-tap downsample to quarter resolution
+    gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomA.fbo);
+    gl.viewport(0, 0, post.bw, post.bh);
+    const E = this.bloomExtractP;
+    gl.useProgram(E.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.scene.tex);
+    gl.uniform1i(E.u.uScene, 0);
+    gl.uniform2f(E.u.uTexel, 1 / post.w, 1 / post.h);
+    gl.uniform1f(E.u.uThreshold, profile.bloomThreshold);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // 2. Two separable 9-tap linear-sampled Gaussian passes (H/V ping-pong)
+    const B = this.bloomBlurP;
+    gl.useProgram(B.p);
+    gl.uniform1i(B.u.uTex, 0);
+    for (const spread of [1.0, 1.8]) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomB.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, post.bloomA.tex);
+      gl.uniform2f(B.u.uStep, spread / post.bw, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomA.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, post.bloomB.tex);
+      gl.uniform2f(B.u.uStep, 0, spread / post.bh);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    // 3. Composite bloom onto default framebuffer with highlight shoulder protection
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    const C = this.bloomCompositeP;
+    gl.useProgram(C.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.scene.tex); gl.uniform1i(C.u.uScene, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.bloomA.tex); gl.uniform1i(C.u.uBloom, 1);
+    gl.uniform1f(C.u.uIntensity, profile.bloomIntensity);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null);
+    gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
+    return 6;
   }
   // Draw after opaque terrain so covered pixels fail depth before sampling fbm.
   // The ground pass already has the procedural noise bound on texture unit 2.
@@ -2401,6 +3471,7 @@ export class Renderer3D extends GLBase {
         this._flush(this.fx.glow, true);
       }
     } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -2426,7 +3497,7 @@ export class Renderer3D extends GLBase {
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
     const assets = globalThis.BlenderAssets;
-    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree');
+    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree'), jungleWall = assets?.load('jungleWall');
     function bakePiece(geo, data, transform, brightness = 1) {
       geo.resetStyle().at(transform);
       const triple = i => data.subarray(i, i + 3);
@@ -2461,11 +3532,32 @@ export class Renderer3D extends GLBase {
       for (let i = start; i < geo.n; i += VERTEX_STRIDE)
         geo.buf[i + 9] = 2 + clamp(geo.buf[i + 1] - y, 0, 1.2);
     }
-    // stone walls with trees and rocks planted on top (their footprint is impassable in the sim)
+    // Layered jungle cliffs: visual mesh only; the sim keeps its original wall footprints.
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
       let cx = 0, cz = 0; for (const p of w) { cx += p.x; cz += p.y; } cx /= w.length; cz /= w.length;
-      const c = chunk(chunks, cx, cz); addWall(c.geo, w.map(pt), WALL_H, r); for (const p of w) grow(c, p.x, p.y, 1);
+      const c = chunk(chunks, cx, cz), footprint = w.map(pt);
+      if (!addJungleWall(c.geo, footprint, WALL_H, r)) addWall(c.geo, footprint, WALL_H, r);
+      for (const p of w) grow(c, p.x, p.y, 1);
+      // One static Blender detail segment per polygon; the procedural wall
+      // remains the complete visual/collision footprint and shares this chunk draw.
+      if (jungleWall) {
+        let bestA = null, bestB = null, bestLength = -Infinity;
+        for (let i = 0; i < w.length; i++) {
+          const a = w[i], b = w[(i + 1) % w.length];
+          const length = Math.hypot(b.x - a.x, b.y - a.y);
+          if (length > bestLength) { bestA = a; bestB = b; bestLength = length; }
+        }
+        if (bestA && bestLength > 0) {
+          const dx = bestB.x - bestA.x, dz = bestB.y - bestA.y;
+          const mx = (bestA.x + bestB.x) * .5, mz = (bestA.y + bestB.y) * .5;
+          let nx = -dz / bestLength, nz = dx / bestLength;
+          if ((cx - mx) * nx + (cz - mz) * nz < 0) { nx = -nx; nz = -nz; }
+          const yaw = Math.atan2(-dz, dx);
+          bakePiece(c.geo, jungleWall, M.trs(mx + nx * .12, 0, mz + nz * .12, yaw));
+          grow(c, mx, mz, 2.6);
+        }
+      }
       const xs = w.map(p => p.x), zs = w.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), placed = [];
       for (let i = 0; i < (x1 - x0) * (z1 - z0) * .5; i++) {
         const x = lerp(x0, x1, r()), z = lerp(z0, z1, r()); if (!inside(x, z, w)) continue; const ed = edgeDist(x, z, w);
@@ -2822,19 +3914,9 @@ export class Renderer3D extends GLBase {
     const near = (x0,x1,z0,z1) => planes.every(([x,y,z,w]) =>
       x*(x>0 ? x1 : x0) + Math.max(y*10,-y) + z*(z>0 ? z1 : z0) + w >= 0);
 
-    this._beginBattlePass();
-    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     const env = environmentQuality(quality);
-    this._drawGround(env.cloudShadow);
-    this._drawCloudSea(env.cloudLayers);
-    // static scenery
-    this._useMesh(0); const I = IDENT; let calls = 2;
-    gl.uniform1f(this.meshP.u.uWind, env.wind);
-    for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
-    if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
-
-    gl.uniform1f(this.meshP.u.uWind, 0);
-    // gather visible units
+    const profile = this._resolveFrameProfile(quality, options, dt);
+    // gather visible units & advance per-frame animation/VFX state before shadow & color passes
     const units = [], seen = new Set();
     for (const e of world.entities || []) {
       const pad = Math.max(4,(e.radius || 1)*2);
@@ -2856,21 +3938,101 @@ export class Renderer3D extends GLBase {
     }
     this.vfx.emitEnvFx(this.envFx.update(envSnaps, dt), quality);
     this._ingestHeroSkills(world);
+    for (const e of units) {
+      const pos = this._renderPos(e, interp);
+      this._state(e, dt, pos.x, pos.y);
+    }
+
+    // Pass 0 (GAP-186): directional shadow map on high/medium tiers; low tier falls back to blob shadow
+    let calls = 0, shadowActive = false;
+    if (profile.shadow) {
+      const sh = this._renderShadowPass(world, units, p, T, quality, env, profile);
+      shadowActive = sh.ok;
+      calls += sh.calls;
+    }
+    if (!shadowActive) {
+      this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
+    }
+    const useBlobFallback = profile.blobFallback || !shadowActive;
+
+    // Optional offscreen target for lightweight bloom (GAP-189: high tier on, medium/low off)
+    const postTarget = profile.bloom ? this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight, profile.bloomScale) : null;
+    this._battlePassForFrame = !!this._msaaTarget?.framebuffer;
+    if (this._battlePassForFrame) this._beginBattlePass();
+    else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget ? postTarget.scene.fbo : null);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.colorMask(true, true, true, true);
+      gl.clearColor(...ENV_COLORS.horizon, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+
+    // ground
+    this._atmoVec[0] = profile.riverAnim;
+    this._atmoVec[1] = profile.jungleFog;
+    this._atmoVec[2] = profile.baseGlow;
+    this._atmoVec[3] = profile.jungleLight;
+    this._detailVec[0] = profile.riverDetail;
+    this._detailVec[1] = profile.grassLayer;
+    this._detailVec[2] = profile.jungleDecal;
+    this._detailVec[3] = profile.baseDecor;
+    const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, this.displayTier.groundDetail);
+    gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
+    gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+    gl.uniform4fv(G.u.uMapDetail, this._detailVec);
+    this._bindShadowUniforms(G.u);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
+    if (!this.stoneTex && this.displayTier.groundDetail > 0) {
+      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
+      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
+    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+    this._drawCloudSea(env.cloudLayers);
+    // static scenery
+    this._useMesh(0); const I = IDENT; calls += 2;
+    gl.uniform1f(this.meshP.u.uWind, env.wind);
+    if (profile.windScale !== 1) gl.uniform1f(this.meshP.u.uWind, env.wind * profile.windScale);
+    gl.uniform1f(this.meshP.u.uGrassWind, 0);
+    for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
+      for (const c of this.detailRiverChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+    if (profile.baseDecor > 0.001 && this.detailBaseChunks) {
+      for (const c of this.detailBaseChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+    gl.uniform1f(this.meshP.u.uGrassWind, profile.grassWind);
+    if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    if (profile.riverDetail > 0.001 && this.detailRiverGrassChunks) {
+      for (const c of this.detailRiverGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+    if (profile.grassLayer > 0.001 && this.detailGrassChunks) {
+      for (const c of this.detailGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    }
+
+    gl.uniform1f(this.meshP.u.uWind, 0);
+    gl.uniform1f(this.meshP.u.uGrassWind, 0);
     // ground decals (inlays, shadows, rings, typed aiming indicators, hero VFX decals)
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); this._useMesh(1); this._draw(this.decals, I); calls++;
+    if (profile.riverDetail > 0.001 && this.detailRiverDecals) { this._draw(this.detailRiverDecals, I); calls++; }
+    if (profile.jungleDecal > 0.001 && this.detailJungleDecals) { this._draw(this.detailJungleDecals, I); calls++; }
+    if (profile.baseDecor > 0.001 && this.detailBaseDecals) { this._draw(this.detailBaseDecals, I); calls++; }
     const fg = this.fx.ground, fa = this.fx.glow;
     for (const e of units) {
-      const pos = this._renderPos(e, interp);
-      const st = this._state(e, dt, pos.x, pos.y), structure = e.type === 'tower' || e.type === 'core';
-      if (st.hidden) continue;
+      const st = this.state.get(e.id), structure = e.type === 'tower' || e.type === 'core';
+      if (!st || st.hidden) continue;
       const vp = e.type === 'hero' ? this.vfx.visualPos(e) : null;
       const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y, lift = vp?.active ? vp.lift : 0;
       const statuses = this.vfx.statusFx.get(e.id);
       if (statuses) this._drawStatuses(statuses, fg, fa, vx, vy, lift, st.yaw, e);
-      const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
-      const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
-      this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
+      if (useBlobFallback) {
+        const shadowScale = lift > 0 ? clamp(1 - lift * .08, .55, 1) : 1;
+        const r = (structure ? e.radius * 1.5 : e.type === 'hero' ? .95 : (e.radius || .5) * 1.5) * shadowScale;
+        this._flat(fg, vx + .17 * r, vy - .17 * r, r, BLOB, [0, 0, 0, .45 * st.fade * shadowScale], -Math.PI / 4, groundY(vx, vy), 1.35);
+      }
       if (e.alive && (e.type === 'minion' || e.type === 'hero')) {
         const role = e.type === 'minion' ? 'minion' : e === p ? 'player' : e.team === team ? 'ally' : 'enemy';
         const plan = groundRingPlan({ role, yaw: st.yaw, time: T });
@@ -2890,6 +4052,7 @@ export class Renderer3D extends GLBase {
       else if (showRanges) this._flat(fg, pPos.x, pPos.y, (p.range || 6) * 1.11, RING, [.55, .92, 1, .7]);
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
+    this._drawMapAtmosphereFx(fg, fa, world, T, profile, near);
     this._effects(world, dt, fg, fa, p, team, this.fx.xray);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
@@ -2918,11 +4081,57 @@ export class Renderer3D extends GLBase {
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     this._flush(fa, true); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
+    if (postTarget) calls += this._applyBloomPass(postTarget, profile);
 
     this._presentBattlePass();
     this._overlay(world, units, p, team);
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;
+    this.stats.shadow = shadowActive; this.stats.shadowSize = shadowActive ? profile.shadowSize : 0;
+    this.stats.blobFallback = useBlobFallback; this.stats.bloom = !!postTarget;
+    this.stats.renderTier = profile.effectiveTier;
+    this.stats.atmosphere = profile.atmosphere;
+    this.stats.riverAnim = profile.riverAnim;
+    this.stats.jungleFog = profile.jungleFog;
+    this.stats.jungleLight = profile.jungleLight;
+    this.stats.grassWind = profile.grassWind;
+    this.stats.baseGlow = profile.baseGlow;
+    this.stats.mapDetail = profile.mapDetail;
+    this.stats.riverDetail = profile.riverDetail;
+    this.stats.grassLayer = profile.grassLayer;
+    this.stats.jungleDecal = profile.jungleDecal;
+    this.stats.baseDecor = profile.baseDecor;
+    this.stats.detailTriangles = this.detailTriangles || 0;
+    this.stats.triangles = this.triangles || 0;
+  }
+  _drawMapAtmosphereFx(fg, fa, world, T, profile, near) {
+    if (profile.jungleFog > 0.001) {
+      const puffs = evaluateJungleMistPlan(T, MAP.camps, profile.jungleFog);
+      for (const m of puffs) {
+        if (!near(m.x - m.r, m.x + m.r, m.z - m.r, m.z + m.r)) continue;
+        this._flat(fg, m.x, m.z, m.r, DUST, [m.color[0], m.color[1], m.color[2], m.alpha], m.rot, m.y);
+      }
+    }
+    if (profile.baseGlow > 0.001) {
+      const spriteMap = { BLOB, RING, SPARK, GLINT };
+      const entities = world.entities || [];
+      for (const t of ['blue', 'red']) {
+        const coreEnt = entities.find(e => e.type === 'core' && e.team === t);
+        const corePos = coreEnt ? { x: coreEnt.x, y: coreEnt.y } : MAP.cores[t];
+        const fntPos = MAP.fountains[t];
+        if (!near(Math.min(corePos.x, fntPos.x) - 10, Math.max(corePos.x, fntPos.x) + 10,
+                  Math.min(corePos.y, fntPos.y) - 10, Math.max(corePos.y, fntPos.y) + 10)) continue;
+        const plan = evaluateBaseAuraPlan(T, t, corePos, fntPos, profile.baseGlow, coreEnt ? !!coreEnt.alive : true);
+        for (const q of plan.ground) {
+          this._flat(fg, q.x, q.z, q.r, spriteMap[q.sprite] ?? BLOB, q.color, 0, q.y);
+        }
+        for (const q of plan.glow) {
+          const sp = spriteMap[q.sprite] ?? BLOB;
+          if (q.kind === 'flat') this._flat(fa, q.x, q.z, q.r, sp, q.color, 0, q.y);
+          else this._bill(fa, q.x, q.y, q.z, q.r, sp, q.color);
+        }
+      }
+    }
   }
   _ingestHeroSkills(world) {
     if (!this._seenFx) this._seenFx = new WeakSet();
@@ -3027,10 +4236,10 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
-  _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null) {
+  _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null, shadowOnly = false) {
     const isHero = e.type === 'hero';
-    const heroFlash = isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
-    const hit = !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
+    const heroFlash = !shadowOnly && isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
+    const hit = !shadowOnly && !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
     if (e.type === 'tower' || e.type === 'core') {
       if (xray) return 0;
       const key = e.type + e.team + (e.tier || 0); let m = this.towerModels.get(key);
@@ -3039,17 +4248,32 @@ export class Renderer3D extends GLBase {
       if (!e.alive) { this._draw(m.ruin, root); return 1; }
       this._draw(m.base, root, null, hit);
       const c = hex(tm), bob = Math.sin(T * 1.6 + e.id) * .12, shielded = e.protected ? .55 : 1;
-      if (e.type === 'tower') { this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob, e.y, root), M.rotY(T * .9 + e.id, this.partMatrix), root), [shielded, shielded, shielded, 1], hit); this._bill(fa, e.x, m.gemY + bob + .7, e.y, 1.7, BLOB, [c[0], c[1], c[2], .33 * shielded]); }
-      else { this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob * .6, e.y, root), M.rotY(T * .35, this.partMatrix), root), null, hit); this._bill(fa, e.x, m.gemY + 2.6, e.y, 5.2, BLOB, [c[0], c[1], c[2], .3 + Math.sin(T * 2) * .05]); this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.5 + Math.sin(T * 3) * .15, SPARK, [1, 1, 1, .75]); }
+      if (e.type === 'tower') {
+        this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob, e.y, root), M.rotY(T * .9 + e.id, this.partMatrix), root), [shielded, shielded, shielded, 1], hit);
+        if (!shadowOnly && fa) this._bill(fa, e.x, m.gemY + bob + .7, e.y, 1.7, BLOB, [c[0], c[1], c[2], .33 * shielded]);
+      } else {
+        this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob * .6, e.y, root), M.rotY(T * .35, this.partMatrix), root), null, hit);
+        if (!shadowOnly && fa) {
+          this._bill(fa, e.x, m.gemY + 2.6, e.y, 5.2, BLOB, [c[0], c[1], c[2], .3 + Math.sin(T * 2) * .05]);
+          this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.5 + Math.sin(T * 3) * .15, SPARK, [1, 1, 1, .75]);
+        }
+      }
       return 2;
     }
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
     else {
-      scale = fieldUnitScale(e.type, e.variant);
-      model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+      const isMeleeMinion = e.type === 'minion' && (e.variant || 'melee') === 'melee';
+      model = isMeleeMinion ? this._meleeMinionAsset(e.team) : null;
+      if (model) scale = MELEE_MINION_ASSET_SCALE;
+      else {
+        scale = fieldUnitScale(e.type, e.variant);
+        model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+      }
     }
     const vp = isHero ? this.vfx.visualPos(e) : null;
+    const stealth = e.invisibleTimer > 0 || !!vp?.vanished;
+    if (shadowOnly && stealth) return 0;
     const vx = vp?.active ? vp.x : st.x, vy = vp?.active ? vp.y : st.y;
     const airborneLift = isHero && e.alive && e.airborneTimer > 0 ? 4 * AIRBORNE_PEAK_Y * st.airborneProg * (1 - st.airborneProg) : 0;
     const lift = (vp?.active ? vp.lift : 0) + airborneLift;
@@ -3068,7 +4292,7 @@ export class Renderer3D extends GLBase {
     }
     if (!isRig16 && e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
     M.mul(root, M.scale(scale, scale, scale, part), root);
-    const stealth = e.invisibleTimer > 0 || !!vp?.vanished, tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
+    const tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
     const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
     const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
     const activeSkill = !e.alive ? null : (
@@ -3082,7 +4306,7 @@ export class Renderer3D extends GLBase {
     const activeSkillProg = fighterSpinning ? clamp((spinAura ? spinAura.age : (T % 3)) / 3, 0, 1)
       : vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 's2' && (e.heroId === 'fighter' || e.heroId === 'marksman')) || (activeSkill === 'ult' && e.heroId === 'tank')) ? vp.t
       : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
-    if (isHero) {
+    if (isHero && !shadowOnly) {
       if (quality === 'low') st.cape = null;
       else if (!st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime) st.cape = newCapeState();
       st.lastClothTime = T;
@@ -3094,14 +4318,15 @@ export class Renderer3D extends GLBase {
       t: T + e.id,
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
-      standards: e.variant === 'super' ? (st.standards ??= []) : null,
+      standards: !shadowOnly && e.variant === 'super' ? (st.standards ??= []) : null,
       cloth: st.cape, clothDt: dt, phase: e.id * .9,
-      capeAngles: quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
+      capeAngles: !shadowOnly && quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
       spawnT: isHero ? st.spawnT : 1,
       hitAmp: isHero && e.alive ? computeHitPoseAmp(this.time - st.lastFlashStart) : 0,
       blendState: st.blendState,
       attachId: !xray && isHero && e.alive ? e.id : null,
     };
+    if (shadowOnly) return this._drawModel(model, root, poseInput, null, null, 0, null, 0, false, null);
     const blessingLeft = this._blessing && (e.team === 'blue' || e.team === 'red') ? Math.max(0, (this._blessing[e.team] || 0) - this.time) : 0;
     const rimInfo = e.alive ? computeRim({ blessingLeft, rimLeft: this._rimFlash?.[e.team] || 0, isMinion: e.type === 'minion' }) : null;
     const rimCol = isHero && rimInfo && rimInfo.rim > 0 ? outlineColorForRim(rimInfo) : null;

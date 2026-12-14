@@ -111,7 +111,7 @@ Browser acceptance was blocked by environment policy: Chromium reports `ERR_BLOC
 
 - Compared with the uploaded baseline archive: 18 files affected in total (13 modified, 5 added), +514 / −110 text lines (net +404). The exact per-file byte counts and SHA-256 values are in the root `MANIFEST.tsv`.
 - Added one new test file: `tests/render3d.test.mjs`.
-- Added `Plan.md`, `docs/GPT6PRO-ITERATION.md`, `docs/check-output.txt`, and `docs/sim-output.txt`; refreshed `docs/test-output.txt` and the README iteration note.
+- Added `Plan.md`, `docs/archive/GPT6PRO-ITERATION.md`, `docs/archive/check-output.txt`, and `docs/archive/sim-output.txt`; refreshed `docs/archive/test-output.txt` and the README iteration note.
 
 ### Skipped / not checked
 

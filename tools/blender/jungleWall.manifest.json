@@ -1,0 +1,67 @@
+{
+  "name": "jungleWall",
+  "round": "r177",
+  "script": "tools/blender/gen_jungle_wall.py",
+  "seed": 174,
+  "category": "map_static",
+  "budgetTriangles": 2000,
+  "replacementMode": "replace_wired",
+  "objects": 1,
+  "triangles": 116,
+  "materials": 1,
+  "boundsXYZ": {
+    "min": [
+      -2.0,
+      0.0,
+      -0.6
+    ],
+    "max": [
+      2.0,
+      2.2,
+      0.6
+    ]
+  },
+  "dimensionsXYZ": [
+    4.0,
+    2.2,
+    1.2
+  ],
+  "vertexColors": true,
+  "missingExternalFiles": 0,
+  "nanCount": 0,
+  "instances": 24,
+  "instanceTriangles": 2784,
+  "replacedTriangles": 2424,
+  "netInstanceDelta": 360,
+  "exportBytes": 8336,
+  "accounting": {
+    "proceduralWallBefore": 5336,
+    "proceduralWallAfter": 2912,
+    "proceduralWallReduction": 2424,
+    "assetTrianglesPerInstance": 116,
+    "instances": 24,
+    "assetTrianglesGross": 2784,
+    "netSceneTriangleDelta": 360,
+    "resultingSceneTriangles": 85902,
+    "sceneBudget": 90000,
+    "sceneHeadroom": 4098
+  },
+  "scenery": {
+    "fallbackBaseline": 89049,
+    "additiveStepsAndBank": 1656,
+    "replacedAdded": 39424,
+    "replacedRemoved": 44227,
+    "netVsFallback": -3147,
+    "total": 85902,
+    "budget": 90000,
+    "headroom": 4098,
+    "totalWithBuildingNetDelta": 84834,
+    "headroomWithBuildingNetDelta": 5166
+  },
+  "buildings": {
+    "added": 8692,
+    "removed": 9760,
+    "net": -1068,
+    "pendingRender3dWire": true
+  }
+}

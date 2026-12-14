@@ -116,7 +116,7 @@ test('Cheng Yaojin (fighter): s1 dual axe arcs + cone scorch + 14 dust + 6 tange
 
   const hpBeforeS2 = enemy.hp;
   assert.ok(world.command({ type: 'cast', slot: 1, x: 5.5, y: 0 }).ok);
-  assert.ok(enemy.hp < hpBeforeS2, 's2 line damage settlement preserved');
+  assert.equal(enemy.hp, hpBeforeS2, 'dash damage waits for contact');
   assert.ok(player.attackBuffTimer > 3.5, 's2 4s attack speed buff preserved');
   assert.ok(world.hitShakes.some(s => s.kind === 'dash' && s.heroId === 'fighter' && s.amount === .08), 's2 pushes 0.08 player dash shake');
 
@@ -124,7 +124,7 @@ test('Cheng Yaojin (fighter): s1 dual axe arcs + cone scorch + 14 dust + 6 tange
   assert.equal(vfx.stats.fighterS2Dashes, 1);
   const midPos = vfx.visualPos(player);
   assert.equal(midPos.active, true, 's2 smoothly interpolates dash visually');
-  assert.ok(midPos.x > 0 && midPos.x < player.x, `s2 visual x=${midPos.x} interpolates between 0 and ${player.x}`);
+  assert.ok(midPos.x > 0 && midPos.x < 5.5, 'dash visual is between start and maximum range');
 
   const s2Streak = vfx.decals.find(d => d.kind === 'streak' && d.life === .6 && d.width === 2);
   assert.ok(s2Streak, 's2 stamps width-2 0.6s ground fiery sweep streak');
@@ -139,7 +139,11 @@ test('Cheng Yaojin (fighter): s1 dual axe arcs + cone scorch + 14 dust + 6 tange
   assert.ok(s2Slashes[0].delay < s2Slashes[1].delay && s2Slashes[1].delay < s2Slashes[2].delay, 's2 slashes are staggered in time');
 
   // Step through full dash duration (~0.23s) -> all 3 slashes fire + endpoint braking dust & 5 sparks
-  for (let i = 0; i < 18; i++) vfx.update(world, 1 / 60, 'high', 'blue');
+  for (let i = 0; i < 18; i++) {
+    world.step(1 / 60);
+    vfx.update(world, 1 / 60, 'high', 'blue');
+  }
+  assert.ok(enemy.hp < hpBeforeS2, 'dash damage settles on contact');
   assert.equal(vfx.stats.fighterS2Slashes, 3, 'all 3 staggered diagonal slashes fired');
   assert.ok(vfx.particles.filter(p => p.tag === 'fighter_s2_end_dust').length >= 3, 's2 arrival emits 3 braking dust puffs');
   assert.ok(vfx.particles.filter(p => p.tag === 'fighter_s2_end_spark').length >= 5, 's2 arrival emits 5 forward sparks');
@@ -233,7 +237,7 @@ test('Cheng Yaojin 3D WebGL2 & 2D Canvas2D dual-backend e2e rendering with zero 
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const s2Slashes = r.vfx.shapes.filter(s => s.kind === 'axeArc' && s.tag === 'fighter_s2_slash').map(s => ({ p: s.progress, tilt: s.tilt }));
           const s2RibbonCount = r.vfx.ribbons.length;
-          for (let i = 0; i < 20; i++) r.draw(w, { quality: 'high', dt: 1 / 60 });
+          for (let i = 0; i < 20; i++) { w.step(1 / 60); r.draw(w, { quality: 'high', dt: 1 / 60 }); }
           const s2FiredSlashes = r.vfx.stats.fighterS2Slashes;
 
           // 4. ult self aim + cast + 0.30 shake + 3s continuous whirlwind + rotating ticks

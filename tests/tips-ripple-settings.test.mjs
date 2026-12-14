@@ -75,12 +75,12 @@ test('replay, auto buy reset, tips lifetime and ground commands in a frozen matc
     await page.waitForFunction(() => document.querySelector('#tutorial-replay').textContent==='重看');
     await page.click('#settings-done');
     await page.evaluate(() => window.__starfall.hud());
-    assert.equal(await page.textContent('#tutorial-steps'),'1/5');
+    assert.equal(await page.textContent('#tutorial-steps'),'1/6');
     await page.click('#tutorial-next');
     await page.click('#pause-button');
     await page.click('#tutorial-replay');
     await page.click('#settings-done');
-    assert.equal(await page.textContent('#tutorial-steps'),'1/5');
+    assert.equal(await page.textContent('#tutorial-steps'),'1/6');
     assert.ok(await page.isHidden('#opening-tips'));
     await startFrozen(page);
     assert.ok(await page.isVisible('#opening-tips'));

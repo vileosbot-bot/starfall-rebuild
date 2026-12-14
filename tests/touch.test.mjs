@@ -4,7 +4,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { World } from '../dist/sim.js';
-import { serveDist, launch, openGame } from './browser-harness.mjs';
+import { serveDist, launch, openGame, startFrozen } from './browser-harness.mjs';
+
+async function touchPointers(context, page) {
+  const cdp = await context.newCDPSession(page);
+  const active = new Map(); // id -> {x,y}: CDP wants the full list of touching points on start/move
+  const send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([id, p]) => ({ id, x: p.x, y: p.y, radiusX: 9, radiusY: 9, force: 1 })) });
+  const down = async (id, p) => { active.set(id, p); await send('touchStart', [...active]); };
+  const move = async (id, p) => { active.set(id, p); await send('touchMove', [...active]); };
+  // Lifting ONE finger: touchEnd that lists exactly the lifted point (verified against Chromium: the other
+  // fingers stay down and keep their pointerIds). An empty touchEnd lifts everything.
+  const up = async id => { const p = active.get(id); active.delete(id); await send('touchEnd', [[id, p]]); };
+  return { active, send, down, move, up };
+}
 
 test('flash from behind an ally snaps a blocked destination to the nearby legal node', () => {
   const w = new World({ heroId: 'fighter', seed: 1122 }), h = w.player;
@@ -25,14 +37,7 @@ test('multi-touch: joystick held + skill/flash/heal/recall taps work together', 
   const server = await serveDist();
   try {
     const { context, page, errors } = await openGame(browser, server.url, { width: 844, height: 390, touch: true });
-    const cdp = await context.newCDPSession(page);
-    const active = new Map(); // id -> {x,y}: CDP wants the full list of touching points on start/move
-    const send = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([id, p]) => ({ id, x: p.x, y: p.y, radiusX: 9, radiusY: 9, force: 1 })) });
-    const down = async (id, p) => { active.set(id, p); await send('touchStart', [...active]); };
-    const move = async (id, p) => { active.set(id, p); await send('touchMove', [...active]); };
-    // Lifting ONE finger: touchEnd that lists exactly the lifted point (verified against Chromium: the other
-    // fingers stay down and keep their pointerIds). An empty touchEnd lifts everything.
-    const up = async id => { const p = active.get(id); active.delete(id); await send('touchEnd', [[id, p]]); };
+    const { active, send, down, move, up } = await touchPointers(context, page);
     const tap = async (id, p) => { await down(id, p); await page.waitForTimeout(40); await up(id); };
     const centre = sel => page.evaluate(s => { const b = document.querySelector(s).getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }, sel);
     // software WebGL frames can be slow, so waits are expressed in simulation time, not wall time
@@ -122,6 +127,90 @@ test('multi-touch: joystick held + skill/flash/heal/recall taps work together', 
   } finally { await browser.close(); await server.close(); }
 });
 
+test('orientation hot zones and three-finger skill cancellation preserve movement', async t => {
+  const { browser, skip } = await launch();
+  if (skip) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    for (const [width, height] of [[844, 390], [390, 844]]) {
+      const portrait = height > width;
+      const { context, page, errors } = await openGame(browser, server.url, { width, height, touch: true, query: '?renderer=2d' });
+      await startFrozen(page);
+      await page.evaluate(() => {
+        const w = window.__starfall.world;
+        const command = w.command.bind(w);
+        window.__touchCommands = [];
+        w.command = cmd => { window.__touchCommands.push(cmd.type); return command(cmd); };
+      });
+      const { down, move, up } = await touchPointers(context, page);
+      const stick = () => page.evaluate(() => {
+        const { pointerId, vector } = window.__starfall.joystick;
+        return { pointerId, vector };
+      });
+      const touches = () => page.evaluate(() => window.__touchCommands);
+      const onField = async ({ x, y }) => assert.equal(
+        await page.evaluate(([x, y]) => document.elementFromPoint(x, y).id, [x, y]), 'battlefield');
+      const low = { x: width * .53, y: height * .60 };
+      const high = { x: width * .40, y: height * .36 };
+      const outside = portrait ? high : low;
+      const origin = portrait ? low : high;
+
+      await onField(outside);
+      await down(1, outside);
+      assert.equal((await stick()).pointerId, null);
+      await up(1);
+      await page.evaluate(() => { window.__touchCommands.length = 0; });
+      await onField(origin);
+      await down(2, origin);
+      const held = await stick();
+      assert.notEqual(held.pointerId, null);
+      assert.deepEqual(held.vector, { x: 0, y: 0 });
+      await move(2, { x: origin.x + 45, y: origin.y - 45 });
+      const moving = await stick();
+      assert.ok(moving.vector.x > .5 && moving.vector.y < -.5);
+
+      const q = page.locator('.sk-skill[data-skill="0"]');
+      const bounds = await q.boundingBox();
+      const skill = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      const disc = page.locator('#aim-cancel');
+      await down(3, skill);
+      await move(3, { x: skill.x - 24, y: skill.y });
+      // CDP touchMove can return before the renderer dispatches pointermove.
+      await disc.waitFor({ state: 'visible', timeout: 3000 });
+      assert.ok(await disc.isVisible());
+      const circle = await disc.boundingBox();
+      const centre = { x: circle.x + circle.width / 2, y: circle.y + circle.height / 2 };
+      await onField(centre);
+      await down(4, centre);
+      assert.ok(await disc.isHidden());
+      await up(4);
+      await up(3);
+      assert.deepEqual(await stick(), moving);
+      assert.deepEqual(await touches(), []);
+
+      await down(5, skill);
+      await move(5, { x: skill.x - 24, y: skill.y });
+      await disc.waitFor({ state: 'visible', timeout: 3000 });
+      assert.ok(await disc.isVisible());
+      // Left of the printed circle, inside its enlarged touch radius.
+      await move(5, { x: centre.x - circle.width * .55, y: centre.y });
+      await up(5);
+      assert.ok(await disc.isHidden());
+      assert.deepEqual(await touches(), []);
+
+      await down(6, skill);
+      await move(6, { x: skill.x - 24, y: skill.y });
+      await up(6);
+      assert.deepEqual(await touches(), ['cast']);
+      assert.deepEqual(await stick(), moving);
+      await up(2);
+      assert.deepEqual(await stick(), { pointerId: null, vector: { x: 0, y: 0 } });
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally { await browser.close(); await server.close(); }
+});
+
 test('HUD hit targets, live record and central play area in both orientations', async t => {
   const {browser, skip} = await launch();
   if (skip) return t.skip(skip);
@@ -136,14 +225,27 @@ test('HUD hit targets, live record and central play area in both orientations', 
       const bounds = await page.evaluate(() => {
         const ids = ['#minimap','#scorebar','#wave-time','#kda','#cs','#gold-chip','#pause-button','#fullscreen-button','#scoreboard-button','#tutorial','#objective','#hero-card','#joystick','#flash','#heal','#recall','.sk-q','.sk-e','.sk-r','#attack-button'];
         const els = ids.map(id => document.querySelector(id));
-        return els.map((el,i) => ({id: ids[i], ...el.getBoundingClientRect().toJSON(), ancestor: els.findIndex((o,j) => j !== i && o.contains(el))}));
+        const cluster = document.querySelector('#skill-controls');
+        return els.map((el,i) => {
+          const r = el.getBoundingClientRect().toJSON();
+          return {
+            id: ids[i], ...r,
+            cx: r.left + r.width / 2, cy: r.top + r.height / 2,
+            isSkill: !!(cluster && cluster.contains(el) && el.classList.contains('sk')),
+            ancestor: els.findIndex((o,j) => j !== i && o.contains(el))
+          };
+        });
       });
       for (const [i,a] of bounds.entries()) {
         assert.ok(a.width > 0 && a.left >= 0 && a.top >= 0 && a.right <= width && a.bottom <= height, a.id);
         for (const [j,b] of bounds.entries()) {
           if (j <= i) continue;
           if (a.ancestor === j || b.ancestor === i) continue; // nested label (e.g. #wave-time under #scorebar) is intentional, not a collision
-          assert.ok(a.right <= b.left+1 || b.right <= a.left+1 || a.bottom <= b.top+1 || b.bottom <= a.top+1, a.id+' overlaps '+b.id);
+          if (a.isSkill && b.isSkill) {
+            assert.ok(Math.hypot(a.cx - b.cx, a.cy - b.cy) >= (a.width + b.width) / 2 - 1, a.id + ' circle overlaps ' + b.id);
+          } else {
+            assert.ok(a.right <= b.left+1 || b.right <= a.left+1 || a.bottom <= b.top+1 || b.bottom <= a.top+1, a.id+' overlaps '+b.id);
+          }
         }
       }
       const gold = await page.locator('#card-gold').boundingBox();
