@@ -22,7 +22,7 @@ const handlers = [
   section('function followHero(', 'function setKillBannerVisible('),
   section("window.addEventListener('keydown',e=>{", "window.addEventListener('keyup'"),
 ].join('\n');
-const draw = section('if(drawBattle){', 'if(drawBattle&&activeSim');
+const draw = section('if(drawBattle){', 'if(moveRipples.size)');
 
 function element() {
   const listeners = new Map();

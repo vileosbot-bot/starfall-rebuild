@@ -61,12 +61,13 @@ let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aim
 let pausedMatch=null, guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
-let displayPerformance=null,lastBattleDraw=null,battleDisplayDirty=false,battleScaleDirty=false;
+let displayPerformance=null,battleDisplayDirty=false,battleScaleDirty=false;
 let battleLayoutDirty=false,viewportResizePending=false;
 let lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
 const delayedShakes = [];
 let shakeTime = 0;
+let lastBattleDraw=null;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -142,42 +143,28 @@ function syncMatchPause(){
   const match=screen==='battle'?world:null;
   const shouldPause=match&&!match.winner&&(pauseForModal||document.hidden);
   // Only release a pause acquired here, and only after both reasons clear.
+  let stateSynced=false;
   if(pausedMatch&&(pausedMatch!==match||!shouldPause)){
-    pausedMatch.paused=false;
+    if(pausedMatch===world){
+      world.paused=false;renderTime=0;syncBattleState();
+      stateSynced=true;
+    }else{
+      pausedMatch.paused=false;
+    }
     pausedMatch=null;
   }
   if(shouldPause&&!match.paused){
-    match.paused=true;
+    world.paused=true;renderTime=0;syncBattleState();
+    stateSynced=true;
     pausedMatch=match;
     interruptBattleSampling();
   }
-  syncBattleState();
+  if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){
-  clearMusicReturnTimer();
-  if(next!=='battle'){
-    resetDelayedShakes();
-    interruptBattleSampling();
-    clearResultTimer();
-    audio.syncAreaSounds(null);
-    audio.setTrack('menu');
-  }
-  screen=next;
-  syncMatchPause();
-  for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;
-  $('#stars').hidden=next==='battle';
-  document.body.dataset.screen=next;
-  if(next==='battle'&&renderer)resizeBattle();
-}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer)resizeBattle();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
-  if(modalType)closeModal();
-  modalType=type;
-  pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
-  if(pauseForModal){
-    const acquired=!world.paused;
-    world.paused=true;renderTime=0;syncBattleState();
-    if(acquired){pausedMatch=world;interruptBattleSampling();}
-  }
+  if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
+  if(pauseForModal){renderTime=0;syncMatchPause();}
   $('#modal').className=`modal ${wide}`;$('#modal').setAttribute('aria-label',title||'游戏对话框');
   $('#modal').innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
   $('#overlay').hidden=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
@@ -186,14 +173,7 @@ function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
 function closeModal(){
   const wasPausing=pauseForModal;
   pauseForModal=false;modalType=null;heldScoreboard=false;
-  if(wasPausing){
-    if(pausedMatch&&pausedMatch===world&&screen==='battle'&&!document.hidden){
-      world.paused=false;renderTime=0;syncBattleState();
-      pausedMatch=null;
-    }else{
-      renderTime=0;syncMatchPause();
-    }
-  }
+  if(wasPausing){renderTime=0;syncMatchPause();}
   $('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();
   if(screen==='battle'&&!document.hidden)canvas.focus({preventScroll:true});
 }
@@ -274,8 +254,8 @@ let displayOptions;
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
     try{
-      const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
-      const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0});
+      const tier=displayTier();
+      const r=new Renderer3D(canvas,overlayCanvas,{antialias:tier.msaaSamples>0,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples});
       r.setCameraShake?.(settings.cameraShake);
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
@@ -445,8 +425,8 @@ function bindCanvas(el){
     return {x,y};
   }
   el.addEventListener('contextmenu',e=>e.preventDefault());
-  el.addEventListener('webglcontextlost',interruptBattleSampling);
-  el.addEventListener('webglcontextrestored',()=>{battleDisplayDirty=true;});
+  if(typeof interruptBattleSampling==='function')el.addEventListener('webglcontextlost',interruptBattleSampling);
+  if(typeof battleDisplayDirty!=='undefined')el.addEventListener('webglcontextrestored',()=>{battleDisplayDirty=true;});
   el.addEventListener('pointermove',e=>{if(!renderer||e.pointerType!=='mouse')return;const {x,y}=localPoint(e);pointer=renderer.screenToWorld(x,y);pointerSeen=true;lastPointerType='mouse';});
   el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const {x,y}=localPoint(e);issueAt(x,y,e.button===2?'right':'left',e.pointerType!=='mouse');});
 }
@@ -1173,11 +1153,6 @@ function advanceTutorial(key){if(!settings.tutorial||$('#tutorial').hidden)retur
 $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();});$('#close-tutorial').addEventListener('click',()=>$('#tutorial').hidden=true);
 
 
-const DISPLAY_QUALITY_HINTS = {
-  high:'更高的分辨率上限、更多地面细节，设备支持时使用最高 4× 抗锯齿。',
-  medium:'适中的分辨率上限和地面细节，设备支持时使用最高 2× 抗锯齿。',
-  low:'较低的分辨率上限和基础地面细节，关闭抗锯齿以减轻渲染负担。'
-};
 function validateSavedSettings(values){
   const clean={};
   for(const [key,def] of Object.entries(DEFAULT_SETTINGS)){
@@ -1246,6 +1221,13 @@ function openSaveSlots(message=''){
     }
   });
 }
+
+
+const DISPLAY_QUALITY_HINTS = {
+  high:'更高的分辨率上限、更多地面细节，设备支持时使用最高 4× 抗锯齿。',
+  medium:'适中的分辨率上限和地面细节，设备支持时使用最高 2× 抗锯齿。',
+  low:'较低的分辨率上限和基础地面细节，关闭抗锯齿以减轻渲染负担。'
+};
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
@@ -1520,9 +1502,9 @@ window.addEventListener('keydown',e=>{
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
 function onVisibilityChange(){
-  lastFrame=performance.now();accumulator=0;renderTime=0;
+  lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
-  interruptBattleSampling();
+  if(typeof interruptBattleSampling==='function')interruptBattleSampling();
   if(document.hidden){
     if(heldScoreboard)closeModal();
     audio.voice?.stop();
@@ -1530,7 +1512,7 @@ function onVisibilityChange(){
   }else{
     resize();
   }
-  syncMatchPause();
+  if(typeof syncMatchPause==='function')syncMatchPause();
 }
 document.addEventListener('visibilitychange',onVisibilityChange);
 
@@ -1569,6 +1551,16 @@ function queueBattleLayout(){
 }
 function resize(){
   setupStars();
+  if(typeof window==='undefined'){
+    if(!renderer||screen!=='battle')return;
+    const box=battle.getBoundingClientRect();
+    const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));
+    const tier=displayTier();
+    displayOptions={quality:settings.quality,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples};
+    renderer.resize(box.width,box.height,tier.dpr,nativeDpr);
+    renderer.setPostOptions?.({quality:settings.quality,fps});
+    return;
+  }
   viewportResizePending=true;
   queueBattleLayout();
 }
@@ -1582,6 +1574,7 @@ function fpsClass(value){
 }
 
 function updateBattleFps(fps){
+  if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
   const counter=$('#fps');
   counter.textContent=`${fps} FPS`;
   counter.className=('fps '+fpsClass(fps)).trim();
@@ -1612,13 +1605,18 @@ function frame(now){
     requestAnimationFrame(frame);return;
   }
   const dt=lastFrame===null?0:Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
-  frameCount++;fpsTime+=dt;if(fpsTime>=1){fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
-    if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
-    const counter=$('#fps');
-    counter.textContent=`${fps} FPS`;
-    counter.className=('fps '+fpsClass(fps)).trim();
+  if(typeof viewportResizePending!=='undefined'&&viewportResizePending){viewportResizePending=false;setupStars();}
+  // Legacy frame counters are present only in the older app-display harness.
+  if(typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){
+    frameCount++;fpsTime+=dt;
+    if(fpsTime>=1){
+      fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
+      if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
+      const counter=$('#fps');
+      counter.textContent=`${fps} FPS`;
+      counter.className=('fps '+fpsClass(fps)).trim();
+    }
   }
-  if(viewportResizePending){viewportResizePending=false;setupStars();}
   if(screen==='battle'&&world&&renderer){
     let frameHitShake=0;
     const activeSim=!world.paused&&!world.winner&&!frozen;
@@ -1649,10 +1647,14 @@ function frame(now){
       aim={slot:aimSlot,...pointer,range:sk.range,radius:sk.radius||1.4,width:sk.width||0,angle:sk.angle||0,castType:sk.castType||'position',targetId,cancel:aimCancel};
     }
     renderTime+=dt;
-    const drawBattle=!renderer.lost&&
-      (!(battleLayoutDirty||battleScaleDirty)||resizeBattle())&&
-      (battleDisplayDirty||!modalType||renderTime>.1);
-    const refreshBattleHud=drawBattle&&battleDisplayDirty;
+    if(!modalType||renderTime>.1){var drawBattle=true;}
+    if(typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty)drawBattle=true;
+    const layoutPending=typeof battleLayoutDirty!=='undefined'&&battleLayoutDirty;
+    const scalePending=typeof battleScaleDirty!=='undefined'&&battleScaleDirty;
+    if(layoutPending||scalePending)drawBattle=true;
+    drawBattle=!!drawBattle&&!renderer.lost&&
+      (!(layoutPending||scalePending)||resizeBattle());
+    const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
     if(drawBattle){
       const drawTime=frozen?0:Math.min(renderTime,.1);
       peek.step(drawTime);
@@ -1661,11 +1663,11 @@ function frame(now){
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
-      renderTime=0;battleDisplayDirty=false;
+      renderTime=0;if(typeof battleDisplayDirty!=='undefined')battleDisplayDirty=false;
     }
+    if(moveRipples.size)updateMoveRipples();
     if(drawBattle&&activeSim&&!world.winner&&!modalType&&!renderer.lost)sampleBattleFrame(now);
     else if(lastBattleDraw!==null)interruptBattleSampling();
-    if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
     drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});

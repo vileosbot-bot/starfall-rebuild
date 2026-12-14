@@ -30,7 +30,7 @@ function startSettings(localStorage) {
     appSection('const clamp =','const fmt ='),
     appSection('const storage =','let musicReturnTimer='),
     appSection('function saveSettings()','let toastList='),
-    appSection('function openSettings()','function showQuit()'),
+    appSection('const DISPLAY_QUALITY_HINTS','function showQuit()'),
     'openSettings(); audio;'
   ].join('\n'),{
     $,localStorage,document,GameAudio,screen:'home',world:null,renderer:null,

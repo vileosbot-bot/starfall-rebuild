@@ -4,7 +4,8 @@
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayTier } from './display.js';
-import { addJungleWall, campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
+import { addJungleWall } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
@@ -3074,14 +3075,15 @@ ${fine.trimEnd()}
 );
 
 export class Renderer3D extends GLBase {
-  constructor(canvas, overlay, { antialias = true, displayTier } = {}) {
+  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
     super(canvas, { alpha: true, antialias: false });
-    this.displayTier = displayTier ?? resolveDisplayTier('high', window.devicePixelRatio, {
-      msaaSamples: antialias ? undefined : 0,
+    const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
+    this.displayTier = displayTier ?? resolveDisplayTier(initialQuality, window.devicePixelRatio, {
+      msaaSamples: msaaSamples ?? (antialias ? undefined : 0),
     });
     this._msaaTarget = null;
-    this._antialias = false;
+    this._antialias = !!antialias;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
@@ -3130,7 +3132,7 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
+    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
     this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
@@ -3144,93 +3146,6 @@ export class Renderer3D extends GLBase {
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
-  }
-  _syncMsaaTarget() {
-    if (this.lost) return;
-    const gl = this.gl, width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
-    const requested = this.displayTier.msaaSamples;
-    const prev = this._msaaTarget;
-    if (prev?.width === width && prev.height === height && prev.requested === requested) return;
-    if (prev?.framebuffer) {
-      gl.deleteFramebuffer(prev.framebuffer);
-      gl.deleteRenderbuffer(prev.color);
-      gl.deleteRenderbuffer(prev.depth);
-    }
-
-    const target = this._msaaTarget = { width, height, requested, framebuffer: null, samples: 0 };
-    if (!requested || !width || !height) return;
-    const depthCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) ?? [];
-    const colorCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES) ?? [];
-    // WebGL may expose only 4x. Never round a medium request up to high.
-    for (const samples of colorCounts) {
-      if (samples < 2 || samples > requested || !depthCounts.includes(samples)) continue;
-      const framebuffer = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
-      if (framebuffer && color && depth) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, color);
-        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        if (complete) {
-          Object.assign(target, { framebuffer, color, depth, samples });
-          return;
-        }
-      }
-      gl.deleteFramebuffer(framebuffer);
-      gl.deleteRenderbuffer(color);
-      gl.deleteRenderbuffer(depth);
-    }
-  }
-  _beginBattlePass() {
-    const gl = this.gl;
-    const { framebuffer, width, height } = this._msaaTarget;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.viewport(0, 0, width, height);
-    gl.colorMask(true, true, true, true);
-    gl.clearColor(...ENV_COLORS.horizon, 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.colorMask(true, true, true, false);
-  }
-  _presentBattlePass() {
-    const gl = this.gl;
-    const { framebuffer, width, height } = this._msaaTarget;
-    if (!this._battlePassForFrame || !framebuffer) return;
-    this._battlePassForFrame = false;
-    gl.colorMask(true, true, true, true);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-  }
-  _drawGround(cloudShadow) {
-    const gl = this.gl, { p, u } = this.groundP, detail = this.displayTier.groundDetail;
-    gl.useProgram(p);
-    gl.uniformMatrix4fv(u.uVP, false, this.vp);
-    gl.uniform1f(u.uTime, this.clock);
-    gl.uniform2f(u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
-    gl.uniform3fv(u.uEye, this.eye);
-    gl.uniform1f(u.uExtent, EXTENT);
-    gl.uniform1i(u.uDetail, detail);
-    gl.uniform1f(u.uCloudShadow, cloudShadow);
-    this._atmoVec.fill(0);
-    gl.uniform4fv(u.uAtmo, this._atmoVec);
-    this._detailVec.fill(0);
-    gl.uniform4fv(u.uMapDetail, this._detailVec);
-    this._bindShadowUniforms(u);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(u.uMaskA, 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(u.uMaskB, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
-    gl.activeTexture(gl.TEXTURE3);
-    if (!this.stoneTex && detail > 0) {
-      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
-    }
-    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
-    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
   }
   _buildMapDetails() {
     this.baseTriangles = this.triangles || 0;
@@ -3372,16 +3287,6 @@ export class Renderer3D extends GLBase {
     const gl = this.gl;
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this._postVao);
-    if (this._battlePassForFrame) {
-      const target = this._msaaTarget;
-      gl.colorMask(true, true, true, true);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
-      gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, post.w, post.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-      this._battlePassForFrame = false;
-    }
     if (post.msaa) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, post.msaa.fbo);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
@@ -3424,6 +3329,91 @@ export class Renderer3D extends GLBase {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
     return 6;
   }
+  _syncMsaaTarget() {
+    if (this.lost) return;
+    const gl = this.gl, width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+    const requested = this.displayTier.msaaSamples;
+    const prev = this._msaaTarget;
+    if (prev?.width === width && prev.height === height && prev.requested === requested) return;
+    if (prev?.framebuffer) {
+      gl.deleteFramebuffer(prev.framebuffer);
+      gl.deleteRenderbuffer(prev.color);
+      gl.deleteRenderbuffer(prev.depth);
+    }
+
+    const target = this._msaaTarget = { width, height, requested, framebuffer: null, samples: 0 };
+    if (!requested || !width || !height) return;
+    const depthCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) ?? [];
+    const colorCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES) ?? [];
+    // WebGL may expose only 4x. Never round a medium request up to high.
+    for (const samples of colorCounts) {
+      if (samples < 2 || samples > requested || !depthCounts.includes(samples)) continue;
+      const framebuffer = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
+      if (framebuffer && color && depth) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (complete) {
+          Object.assign(target, { framebuffer, color, depth, samples });
+          return;
+        }
+      }
+      gl.deleteFramebuffer(framebuffer);
+      gl.deleteRenderbuffer(color);
+      gl.deleteRenderbuffer(depth);
+    }
+  }
+  _beginBattlePass() {
+    const gl = this.gl;
+    const { framebuffer, width, height } = this._msaaTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(...ENV_COLORS.horizon, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.colorMask(true, true, true, false);
+  }
+  _presentBattlePass() {
+    const gl = this.gl;
+    gl.colorMask(true, true, true, true);
+    const { framebuffer, width, height } = this._msaaTarget;
+    if (!framebuffer) return;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+  }
+  _drawGround(env) {
+    if (typeof env === 'number') env = { cloudShadow: env };
+    const gl = this.gl, G = this.groundP, { p, u } = G, detail = this.displayTier.groundDetail;
+    gl.useProgram(p);
+    gl.uniformMatrix4fv(u.uVP, false, this.vp);
+    gl.uniform1f(u.uTime, this.clock);
+    gl.uniform2f(u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.uniform3fv(u.uEye, this.eye);
+    gl.uniform1f(u.uExtent, EXTENT);
+    gl.uniform1i(u.uDetail, detail);
+    gl.uniform1f(u.uCloudShadow, env.cloudShadow);
+    if (G.u.uAtmo !== undefined) gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+    if (G.u.uMapDetail !== undefined) gl.uniform4fv(G.u.uMapDetail, this._detailVec);
+    this._bindShadowUniforms(u);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(u.uMaskA, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(u.uMaskB, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    if (!this.stoneTex && detail > 0) {
+      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
+      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
+    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+  }
   // Draw after opaque terrain so covered pixels fail depth before sampling fbm.
   // The ground pass already has the procedural noise bound on texture unit 2.
   _drawCloudSea(layers) {
@@ -3453,6 +3443,8 @@ export class Renderer3D extends GLBase {
       for (let frame = 0; frame < plan.frames; frame++) {
         this._beginBattlePass();
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+        this._atmoVec.fill(0);
+        this._detailVec.fill(0);
         this._drawGround(0);
         this._drawCloudSea(ENV_QUALITY.high.cloudLayers);
         // mesh program, both modes, bypassing near() culling
@@ -3957,14 +3949,11 @@ export class Renderer3D extends GLBase {
 
     // Optional offscreen target for lightweight bloom (GAP-189: high tier on, medium/low off)
     const postTarget = profile.bloom ? this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight, profile.bloomScale) : null;
-    this._battlePassForFrame = !!this._msaaTarget?.framebuffer;
-    if (this._battlePassForFrame) this._beginBattlePass();
-    else {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget ? postTarget.scene.fbo : null);
-      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-      gl.colorMask(true, true, true, true);
-      gl.clearColor(...ENV_COLORS.horizon, 1);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (postTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget.msaa ? postTarget.msaa.fbo : postTarget.scene.fbo);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    } else {
+      this._beginBattlePass();
     }
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
 
@@ -3977,19 +3966,7 @@ export class Renderer3D extends GLBase {
     this._detailVec[1] = profile.grassLayer;
     this._detailVec[2] = profile.jungleDecal;
     this._detailVec[3] = profile.baseDecor;
-    const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, this.displayTier.groundDetail);
-    gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
-    gl.uniform4fv(G.u.uAtmo, this._atmoVec);
-    gl.uniform4fv(G.u.uMapDetail, this._detailVec);
-    this._bindShadowUniforms(G.u);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
-    if (!this.stoneTex && this.displayTier.groundDetail > 0) {
-      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
-    }
-    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
-    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+    this._drawGround(env);
     this._drawCloudSea(env.cloudLayers);
     // static scenery
     this._useMesh(0); const I = IDENT; calls += 2;
@@ -4069,7 +4046,7 @@ export class Renderer3D extends GLBase {
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
-      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color) });
+      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3) });
     }
     if (this.fx.xray.n) {
       gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
@@ -4082,8 +4059,7 @@ export class Renderer3D extends GLBase {
     this._flush(fa, true); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
     if (postTarget) calls += this._applyBloomPass(postTarget, profile);
-
-    this._presentBattlePass();
+    else this._presentBattlePass();
     this._overlay(world, units, p, team);
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;
