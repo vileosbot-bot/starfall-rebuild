@@ -267,13 +267,17 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.equal(created.oscillators[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
     assert.equal(created.sources[0].connections[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
 
-    // Background music routes through musicGain
+    // Background music routes through the ducking mix and then the music slider gain.
     audio.setMusic(true);
     audio.update();
     assert.ok(created.oscillators.length > 1, 'music step creates oscillators');
     for (let i = 1; i < created.oscillators.length; i++) {
-      assert.equal(created.oscillators[i].connections[0].connections[0], audio.musicGain, `music tone ${i} routes to musicGain`);
+      const oscillator = created.oscillators[i];
+      assert.equal(oscillator.connections.length, 1, `music tone ${i} connects to one envelope`);
+      const envelope = oscillator.connections[0];
+      assert.deepEqual(envelope.connections, [audio.musicMix], `music tone ${i} envelope routes to musicMix`);
     }
+    assert.deepEqual(audio.musicMix.connections, [audio.musicGain], 'musicMix routes to musicGain');
 
     // sfxVolume = 0 silences SFX without killing music
     audio.setVolumes({ sfx: 0 });
