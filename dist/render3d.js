@@ -2431,16 +2431,16 @@ class GLBase {
     const faction = team === 'red' ? 'red' : 'blue';
     const key = `minion:melee:blender:${faction}`;
     if (this.models.has(key)) return this.models.get(key);
-    if (!this.gl || typeof this.gl.createVertexArray !== 'function') {
-      this.models.set(key, null);
-      return null;
-    }
     const assets = globalThis.BlenderAssetsExtra;
     if (!assets?.load) { this.models.set(key, null); return null; }
     let data;
     try { data = assets.load(faction === 'red' ? 'meleeMinionRed' : 'meleeMinionBlue'); }
     catch { this.models.set(key, null); return null; }
     if (!(data instanceof Float32Array) || !data.length || data.length % VERTEX_STRIDE) {
+      this.models.set(key, null);
+      return null;
+    }
+    if (!this.gl || typeof this.gl.createVertexArray !== 'function') {
       this.models.set(key, null);
       return null;
     }
