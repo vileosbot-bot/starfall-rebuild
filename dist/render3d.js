@@ -3083,7 +3083,7 @@ export class Renderer3D extends GLBase {
       msaaSamples: msaaSamples ?? (antialias ? undefined : 0),
     });
     this._msaaTarget = null;
-    this._antialias = !!antialias;
+    this._antialias = false;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
@@ -3132,7 +3132,7 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
+    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
     this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
@@ -3287,6 +3287,16 @@ export class Renderer3D extends GLBase {
     const gl = this.gl;
     gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(this._postVao);
+    if (this._battlePassForFrame) {
+      const target = this._msaaTarget;
+      gl.colorMask(true, true, true, true);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.framebuffer);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
+      gl.blitFramebuffer(0, 0, target.width, target.height, 0, 0, post.w, post.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      this._battlePassForFrame = false;
+    }
     if (post.msaa) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, post.msaa.fbo);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, post.scene.fbo);
@@ -3382,9 +3392,10 @@ export class Renderer3D extends GLBase {
   }
   _presentBattlePass() {
     const gl = this.gl;
-    gl.colorMask(true, true, true, true);
     const { framebuffer, width, height } = this._msaaTarget;
-    if (!framebuffer) return;
+    if (!this._battlePassForFrame || !framebuffer) return;
+    this._battlePassForFrame = false;
+    gl.colorMask(true, true, true, true);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
@@ -3949,11 +3960,14 @@ export class Renderer3D extends GLBase {
 
     // Optional offscreen target for lightweight bloom (GAP-189: high tier on, medium/low off)
     const postTarget = profile.bloom ? this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight, profile.bloomScale) : null;
-    if (postTarget) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget.msaa ? postTarget.msaa.fbo : postTarget.scene.fbo);
-      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    } else {
-      this._beginBattlePass();
+    this._battlePassForFrame = !!this._msaaTarget?.framebuffer;
+    if (this._battlePassForFrame) this._beginBattlePass();
+    else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget ? postTarget.scene.fbo : null);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+      gl.colorMask(true, true, true, true);
+      gl.clearColor(...ENV_COLORS.horizon, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
 
@@ -4059,7 +4073,8 @@ export class Renderer3D extends GLBase {
     this._flush(fa, true); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
     if (postTarget) calls += this._applyBloomPass(postTarget, profile);
-    else this._presentBattlePass();
+
+    this._presentBattlePass();
     this._overlay(world, units, p, team);
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;

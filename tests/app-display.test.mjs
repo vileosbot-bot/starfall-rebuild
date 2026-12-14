@@ -12,30 +12,43 @@ function section(start, end) {
 }
 
 // Execute the actual app handlers with a recording renderer and no browser loop.
+const draw = section('if(drawBattle){', 'if(moveRipples.size)');
+const frameFps = section('function frame(now){', "if(screen==='battle'&&world&&renderer){") + '}';
+
 function setup(quality, search = '') {
   const sizes = [], posts = [], draws = [], counter = {};
+  const window = {devicePixelRatio:3};
   const ctx = {
-    resolveDisplayTier, settings:{quality}, query:new URLSearchParams(search),
-    devicePixelRatio:3, screen:'battle', canvas:{}, overlayCanvas:{},
+    resolveDisplayTier, settings:{quality}, query:new URLSearchParams(search), window,
+    screen:'battle', canvas:{}, overlayCanvas:{},
     battle:{dataset:{}, getBoundingClientRect:()=>({width:800,height:450})},
-    webgl2Available:()=>true, setupStars(){}, $:()=>counter,
+    webgl2Available:()=>true, $:()=>counter,
     Renderer3D:class {
-      constructor(canvas, overlay, options) { this.options = {...options}; }
+      constructor(canvas, overlay, {displayTier, antialias}) {
+        this.options = {antialias, groundDetail:displayTier.groundDetail, msaaSamples:displayTier.msaaSamples};
+        this.width = 800; this.height = 450; this.is3D = true;
+      }
       resize(...args) { sizes.push(args); }
       setPostOptions(options) { posts.push({...options}); }
       draw(world, options) { draws.push({...options}); }
     },
+    Renderer:class {},
     fps:60, frameCount:23, fpsTime:.9, lastFrame:0,
-    document: { hidden: false }, stepDelayedShakes() {},
-    world:{}, peek:{step(){}}, modalType:null, renderTime:.1, frozen:false,
-    pointerSeen:false, aim:null, aimSlot:null, alpha:1,
+    document: {hidden:false}, requestAnimationFrame(){}, stepDelayedShakes() {},
+    world:{player:{alive:true}}, peek:{step(){}}, modalType:null, renderTime:.1, frozen:false,
+    pointerSeen:false, pointer:{}, lastPointerType:'mouse', aimDragging:false, pointerY:0, pointerHeight:0,
+    aim:null, aimSlot:null, alpha:1,
   };
   runInNewContext([
-    section('function displayTier()', 'async function startMatch('),
-    section('function resize(){', "window.addEventListener('resize'"),
-    section('function fpsClass(', "if(screen==='battle'&&world&&renderer){") + '}',
-    'function drawFrame(){' + section('if(!modalType||renderTime>.1)', 'if(moveRipples.size)') + '}',
-    'var renderer=makeRenderer(); resize();',
+    'var renderer; let displayOptions; let displayPerformance=null;',
+    'let battleLayoutDirty=false,battleScaleDirty=false,battleDisplayDirty=false;',
+    'const battleMsaaOverride=query.get(\"aa\")===\"0\"?0:undefined;',
+    section('function makeRenderer(){', 'async function startMatch('),
+    section('function resolveBattleTier(', 'function queueBattleLayout('),
+    section('function fpsClass(', 'function interruptBattleSampling('),
+    frameFps,
+    'function drawFrame(){const drawBattle=true;' + draw + '}',
+    'renderer=makeRenderer(); resizeBattle();',
   ].join('\n'), ctx);
   return {ctx, sizes, posts, draws, counter};
 }
@@ -43,27 +56,31 @@ function setup(quality, search = '') {
 test('quality changes update the main DPR and draw options independently of overlay DPR', () => {
   const {ctx, sizes, draws, posts} = setup('high');
   assert.deepEqual(ctx.renderer.options, {antialias:true, groundDetail:2, msaaSamples:4});
-  for (const [quality,dpr,groundDetail,msaaSamples] of [
-    ['low',1,0,0], ['medium',1.5,1,2], ['high',2,2,4],
+  for (const [quality,dpr,dprCap,groundDetail,msaaSamples] of [
+    ['low',1,1,0,0], ['medium',1.5,1.5,1,2], ['high',2,2,2,4],
   ]) {
     ctx.settings.quality = quality;
-    ctx.resize();
+    ctx.resizeBattle();
     ctx.drawFrame();
-    assert.deepEqual(sizes.at(-1), [800,450,dpr,2]);
+    const resizeArgs = sizes.at(-1);
+    assert.deepEqual(resizeArgs.slice(0,4), [800,450,dpr,2]);
+    assert.deepEqual(resizeArgs[4], {dprCap,dpr,msaaSamples,groundDetail});
     assert.deepEqual(posts.at(-1), {quality,fps:60});
     const draw = draws.at(-1);
     assert.deepEqual([draw.quality,draw.groundDetail,draw.msaaSamples], [quality,groundDetail,msaaSamples]);
   }
-  ctx.devicePixelRatio = 1.25;
-  ctx.resize();
-  assert.deepEqual(sizes.at(-1), [800,450,1.25,1.25]);
+  ctx.window.devicePixelRatio = 1.25;
+  ctx.resizeBattle();
+  const resizeArgs = sizes.at(-1);
+  assert.deepEqual(resizeArgs.slice(0,4), [800,450,1.25,1.25]);
+  assert.deepEqual(resizeArgs[4], {dprCap:2,dpr:1.25,msaaSamples:4,groundDetail:2});
 });
 
 test('aa=0 explicitly disables sampling across quality changes without lowering ground detail', () => {
   const {ctx, draws} = setup('high','?aa=0');
   assert.deepEqual(ctx.renderer.options, {antialias:false,groundDetail:2,msaaSamples:0});
   ctx.settings.quality = 'medium';
-  ctx.resize();
+  ctx.resizeBattle();
   ctx.drawFrame();
   assert.equal(draws[0].msaaSamples, 0);
   assert.equal(draws[0].groundDetail, 1);
@@ -79,7 +96,7 @@ test('FPS sampling forwards the existing value without changing quality or requi
   ctx.drawFrame();
   assert.equal(draws[0].fps, 24);
   ctx.renderer.setPostOptions = undefined;
-  ctx.resize();
+  ctx.resizeBattle();
   ctx.fpsTime = .9;
   ctx.frameCount = 49;
   ctx.frame(200);
