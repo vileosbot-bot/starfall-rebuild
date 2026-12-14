@@ -21,6 +21,7 @@ const displayRuntime =
   section('function setDisplayQuality(', "window.addEventListener('resize',resize);") +
   section('function fpsClass(', 'function frame(') +
   section('function shakeStrengthForPos(', 'function hitShakeAmount(');
+assert.match(displayRuntime, /function stepDelayedShakes\(/);
 
 test('in-match settings explain each quality and preserve the paused match when changing tiers', () => {
   const world = new World({ heroId: 'fighter', autoBuy: false });

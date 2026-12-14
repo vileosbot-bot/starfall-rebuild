@@ -12,8 +12,8 @@ function section(start, end) {
 }
 
 // Execute the actual app handlers with a recording renderer and no browser loop.
-const draw = section('if(drawBattle){', 'if(drawBattle&&activeSim');
-const frameFps = section('function frame(now){', 'if(viewportResizePending){') + '}';
+const draw = section('if(drawBattle){', 'if(moveRipples.size)');
+const frameFps = section('function frame(now){', "if(screen==='battle'&&world&&renderer){") + '}';
 
 function setup(quality, search = '') {
   const sizes = [], posts = [], draws = [], counter = {};
@@ -42,7 +42,7 @@ function setup(quality, search = '') {
   runInNewContext([
     'var renderer; let displayOptions; let displayPerformance=null;',
     'let battleLayoutDirty=false,battleScaleDirty=false,battleDisplayDirty=false;',
-    'const battleMsaaOverride=query.get("aa")==="0"?0:undefined;',
+    'const battleMsaaOverride=query.get(\"aa\")===\"0\"?0:undefined;',
     section('function makeRenderer(){', 'async function startMatch('),
     section('function resolveBattleTier(', 'function queueBattleLayout('),
     section('function fpsClass(', 'function interruptBattleSampling('),

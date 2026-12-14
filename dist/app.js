@@ -254,8 +254,8 @@ let displayOptions;
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
     try{
-      const tier=displayTier();
-      const r=new Renderer3D(canvas,overlayCanvas,{antialias:tier.msaaSamples>0,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples});
+      const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
+      const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0});
       r.setCameraShake?.(settings.cameraShake);
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
