@@ -51,6 +51,9 @@ const towerAssets = fs.readFileSync(path.join(repo, 'dist/blender-assets-towers.
 if (!html.includes(towerAssetTag)) throw new Error('tower asset tag missing');
 const towerRenderTag = '  <script type="module" src="./defense-tower-render.js"></script>';
 if (!html.includes(towerRenderTag)) throw new Error('tower renderer module tag missing');
+const extraAssetTag = '  <script src="./blender-assets-extra.js"></script>';
+const extraAssets = fs.readFileSync(path.join(repo, 'dist/blender-assets-extra.js'), 'utf8');
+if (!html.includes(extraAssetTag)) throw new Error('Extra Blender asset tag missing');
 const scriptTag = '  <script type="module" src="./app.js"></script>';
 if (!html.includes(scriptTag)) throw new Error('script tag not found in dist/index.html');
 const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
@@ -61,6 +64,7 @@ const output = html.replace(linkTags, () => styleBlock)
   .replace(assetTag, () => `  <script>${assets}</script>`)
   .replace(towerAssetTag, () => `  <script>${towerAssets}</script>`)
   .replace(towerRenderTag, () => '')
+  .replace(extraAssetTag, () => `  <script>${extraAssets}</script>`)
   .replace(scriptTag, () => scriptBlock);
 if (!output.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');

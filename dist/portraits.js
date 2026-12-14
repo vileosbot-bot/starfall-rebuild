@@ -314,7 +314,13 @@ export function portraitSVG(heroId, {idPrefix='',full=false}={}) {
     <linearGradient id="${g}-skin" x1="0" y1="0" x2="1" y2=".7"><stop stop-color="${h.skin}"/><stop offset=".55" stop-color="${h.skin}"/><stop offset="1" stop-color="#a8765c"/></linearGradient>
     <linearGradient id="${g}-scarf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ece8de"/><stop offset=".55" stop-color="#8b8792"/><stop offset="1" stop-color="#1a1626"/></linearGradient>
     <linearGradient id="${g}-fade" x1="0" y1="0" x2="0" y2="1"><stop offset=".68" stop-color="#080e1b" stop-opacity="0"/><stop offset="1" stop-color="#080e1b" stop-opacity=".85"/></linearGradient>
-  </defs>${bg}<ellipse cx="164" cy="413" rx="119" ry="18" fill="#030711" opacity=".5"/>${BODIES[id](g)}<rect width="320" height="420" fill="url(#${g}-fade)"/></svg>`;
+    <linearGradient id="${g}-rim" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${h.light}"/><stop offset=".48" stop-color="${h.accent}"/><stop offset="1" stop-color="${h.dark}"/></linearGradient>
+  </defs>${bg}<ellipse cx="164" cy="413" rx="119" ry="18" fill="#030711" opacity=".5"/>${BODIES[id](g)}<rect width="320" height="420" fill="url(#${g}-fade)"/>
+  <g data-part="portrait-frame" fill="none" aria-hidden="true">
+    <rect x="3" y="3" width="314" height="414" rx="10" stroke="#080e1b" stroke-width="6"/>
+    <rect x="6" y="6" width="308" height="408" rx="7" stroke="url(#${g}-rim)" stroke-width="2" stroke-opacity=".8"/>
+    <rect x="11" y="11" width="298" height="398" rx="4" stroke="${h.light}" stroke-opacity=".32"/>
+  </g></svg>`;
 }
 const urls=new Map();
 export function portraitURL(heroId) {
@@ -375,23 +381,315 @@ export function iconSVG(name, {size=32,color='currentColor'}={}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${s}" height="${s}" viewBox="0 0 32 32" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[key]}</svg>`;
 }
 
-// Keep the selection panel's four scores (app.js renderSelected) and native star scale.
+// Selection ratings from orig-ref/index.html, fH / Ad / hH.
 export const RADAR_AXES = [
-  { label: '生存', max: 5 }, { label: '输出', max: 5 },
-  { label: '机动', max: 5 }, { label: '控制', max: 5 },
-  { label: '难度', max: 3 },
+  { label: '生存', max: 10 }, { label: '输出', max: 10 },
+  { label: '控制', max: 10 }, { label: '机动', max: 10 },
+  { label: '上手', max: 10 },
 ];
 const abilityScores = {
-  tank: [5, 2, 2, 4], fighter: [4, 4, 3, 3], mage: [2, 5, 2, 4],
-  marksman: [2, 5, 3, 2], assassin: [2, 5, 5, 3],
+  tank: [9.6, 4.6, 9.4, 5.4, 9], fighter: [7.2, 7.6, 4.4, 7.4, 7],
+  mage: [4.2, 9, 8, 2.6, 6.2], marksman: [3.8, 9.6, 5, 6.8, 6.6],
+  assassin: [5.4, 9.2, 3.4, 9.6, 3.6],
 };
 
 export function heroRadarValues(hero) {
-  return [...abilityScores[hero.id], hero.difficulty];
+  return [...abilityScores[hero.id]];
+}
+
+// Applied to the HUD frame so both the WebGL bust and the SVG fallback use
+// the same state. The centre-screen countdown remains the accessible source.
+const portraitPresentation = `
+#battle .hc-portrait,
+#team-strip .ts-mate { transition: border-color .2s ease; }
+#player-portrait > img,
+#team-strip .ts-mate > img { transition: filter .2s ease; }
+#battle.player-dead .hc-portrait,
+#team-strip .ts-mate.down,
+.modal .score-table .is-dead .score-avatar { border-color: #87909d; }
+#battle.player-dead #player-portrait > img,
+#team-strip .ts-mate.down > img,
+.modal .score-table .is-dead .score-avatar > img { filter: grayscale(1) brightness(.55); }
+.hc-portrait > .portrait-respawn { display: none; }
+#battle.player-dead .portrait-respawn:not(:empty),
+#team-strip .ts-mate.down > em {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 3px #000, 0 0 8px #000;
+}
+#battle .portrait-respawn { font-size: clamp(16px, 3.4vmin, 22px); font-weight: 800; }
+#team-strip .ts-mate > em { display: none; }
+
+#killfeed .feed-face.killer > img,
+#kill-banner:not([hidden]) #kb-killer > img {
+  animation: sf-portrait-kill .48s ease-out;
+}
+@keyframes sf-portrait-kill {
+  0% { filter: brightness(1.65) sepia(.55); }
+  100% { filter: none; }
+}
+#killfeed .feed-assists::after {
+  content: "+";
+  content: "+" / "助攻";
+  margin-left: .28em;
+  color: #ffe7a0;
+  font-weight: 800;
+}
+
+#modal.result-modal .result-mvp .score-avatar {
+  border-color: #ffdd86;
+  box-shadow: 0 0 0 1px #f7c15d80, 0 0 9px #f7c15d80;
+}
+.result-mvp-label {
+  display: inline-block;
+  margin-inline-start: .35em;
+  padding-inline: .25em;
+  border-radius: .2em;
+  background: #ffdd86;
+  color: #372200;
+  font-size: .75em;
+  font-weight: 800;
+}
+@media (max-width: 560px) {
+  .result-table .result-mvp th { white-space: normal; }
+}
+
+#hero-detail .radar [data-radar-scores] {
+  font-size: 11px;
+  font-weight: 700;
+  fill: #ffe098;
+}
+#hero-detail .radar:has(> [data-radar-foe]) [data-radar-scores] { fill: #8ed6ff; }
+#hero-detail .radar [data-radar-foe-score] { fill: #ff9e94; }
+#hero-detail .ability.radar-comparison { flex-wrap: wrap; }
+#hero-detail .radar-compare {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .85em;
+  flex: 0 0 100%;
+  font-size: 12px;
+}
+.radar-compare > span { color: #8ed6ff; }
+.radar-compare > label { color: #ff9e94; }
+.radar-compare select {
+  max-width: 100%;
+  font: inherit;
+  color: #f0f3ff;
+  background: #14223a;
+  border: 1px solid #7c5b66;
+  border-radius: 4px;
+}
+#hero-detail .radar-comparison > svg.radar > polygon:last-of-type {
+  fill: #55b9ff38;
+  stroke: #8ed6ff;
+}
+#hero-detail .radar > [data-radar-foe] {
+  fill: #ff776828;
+  stroke: #ff9e94;
+  stroke-width: 3;
+  stroke-dasharray: 3 2;
+  stroke-linejoin: round;
+}
+#hero-detail .radar > [data-radar-enter] {
+  transform-box: view-box;
+  transform-origin: 50% 52.38%;
+  animation: sf-radar-enter .36s cubic-bezier(.2,.75,.3,1) both;
+}
+@keyframes sf-radar-enter {
+  from { transform: scale(.15); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #battle .hc-portrait, #team-strip .ts-mate,
+  #player-portrait > img, #team-strip .ts-mate > img { transition: none; }
+  #killfeed .feed-face.killer > img,
+  #kill-banner:not([hidden]) #kb-killer > img { animation: none; }
+  #hero-detail .radar > [data-radar-enter] { animation: none; }
+}
+`;
+
+export function observePortraitStatus(root) {
+  const battle = root.getElementById('battle');
+  const timer = root.getElementById('respawn-time');
+  const frame = root.getElementById('player-portrait')?.parentElement;
+  if (!battle || !timer || !frame) return;
+  const label = root.createElement('span');
+  label.className = 'portrait-respawn';
+  label.setAttribute('aria-hidden', 'true');
+  frame.append(label);
+  function refresh() {
+    const seconds = !battle.hidden && battle.classList.contains('player-dead') ? timer.textContent : '';
+    if (label.textContent !== seconds) label.textContent = seconds;
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(battle, { attributes: true, attributeFilter: ['class', 'hidden'] });
+  observer.observe(timer, { childList: true, characterData: true, subtree: true });
+  refresh();
+  return observer;
+}
+
+// The result table exposes K/D/A and rounded damage totals. Apply the
+// corresponding KH terms to the winner's rows, keeping their order for ties.
+function resultMvpRow(rows) {
+  const entries = Array.from(rows, row => {
+    const [kills, deaths, assists] = row.cells[2].textContent.split('/').map(Number);
+    return {
+      row, kills, deaths, assists,
+      damage: Array.from(row.querySelectorAll('.result-meter'), cell =>
+        Number(cell.textContent.replace(/[,\s]/g, ''))),
+    };
+  });
+  const kills = Math.max(1, entries.reduce((sum, hero) => sum + hero.kills, 0));
+  const totals = [0, 1, 2].map(i =>
+    Math.max(1, entries.reduce((sum, hero) => sum + hero.damage[i], 0)));
+  let best, bestScore = -Infinity;
+  for (const hero of entries) {
+    const kda = (hero.kills + .6*hero.assists) / Math.max(1,hero.deaths);
+    const participation = Math.min(1, (hero.kills + hero.assists) / kills);
+    const contribution = [6, 3, 2.5].reduce((sum, weight, i) =>
+      sum + weight*hero.damage[i]/totals[i], 0);
+    const rating = Math.min(16, 4 + Math.min(4,.8*kda) + 2.5*participation + contribution);
+    if (rating > bestScore) {
+      best = hero.row;
+      bestScore = rating;
+    }
+  }
+  return best;
+}
+
+export function observeResultMvp(root) {
+  const modal = root.getElementById('modal');
+  if (!modal) return;
+  function refresh() {
+    if (!modal.classList.contains('result-modal') || modal.querySelector('.result-mvp')) return;
+    const winner = modal.querySelector('.result-badge.win')?.closest('tbody');
+    const row = winner && resultMvpRow(winner.rows);
+    if (!row) return;
+    row.classList.add('result-mvp');
+    const badge = root.createElement('span');
+    badge.className = 'result-mvp-label';
+    badge.textContent = 'MVP';
+    row.cells[0].append(badge);
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(modal, { childList: true });
+  refresh();
+  return observer;
+}
+
+export function observeRadarMotion(root) {
+  const selection = root.getElementById('selection');
+  const detail = root.getElementById('hero-detail');
+  if (!selection || !detail) return;
+  let lastHero;
+  function refresh() {
+    if (selection.hidden) {
+      lastHero = undefined;
+      return;
+    }
+    // render.js first replaces the app's temporary four-axis SVG. Animate
+    // only the score polygon of the finished five-axis chart.
+    const polygon = detail.querySelector('.ability > svg.radar[role="img"] > polygon:last-of-type');
+    const hero = root.querySelector('#roster [data-hero][aria-selected="true"]')?.dataset.hero;
+    if (!polygon || !hero || hero === lastHero) return;
+    polygon.setAttribute('data-radar-enter', '');
+    lastHero = hero;
+  }
+  const observer = new MutationObserver(refresh);
+  observer.observe(selection, { attributes: true, attributeFilter: ['hidden'] });
+  observer.observe(detail, { childList: true, subtree: true });
+  refresh();
+  return observer;
+}
+
+export function observeRadarComparison(root) {
+  const detail = root.getElementById('hero-detail');
+  if (!detail) return;
+  const controls = root.createElement('div');
+  controls.className = 'radar-compare';
+  const options = Object.entries(CAST).map(([id, hero]) => `<option value="${id}">${hero.name}</option>`).join('');
+  controls.innerHTML = `<span>我方</span><label>敌方 <select><option value="">仅显示我方</option>${options}</select></label>`;
+  const select = controls.querySelector('select');
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const foe = root.createElementNS(svgNS, 'polygon');
+  foe.setAttribute('data-radar-foe', '');
+  let activeChart, activeOpponent, ownLabel, scoreLabels;
+
+  function refresh() {
+    const chart = detail.querySelector('.ability > svg.radar[role="img"]');
+    if (!chart || (chart === activeChart && select.value === activeOpponent)) return;
+    if (chart !== activeChart) {
+      ownLabel = chart.getAttribute('aria-label');
+      const hero = root.querySelector('#roster [data-hero][aria-selected="true"]')?.dataset.hero;
+      const ownScores = abilityScores[hero];
+      if (ownScores) {
+        // Reserve room above the grid and below the two lower labels.
+        const box = chart.viewBox.baseVal;
+        box.y -= 4;
+        box.height += 12;
+      }
+      scoreLabels = ownScores ? Array.from(chart.querySelectorAll('text'), (axis, i) => {
+        if (i === 0) axis.setAttribute('y', Number(axis.getAttribute('y'))-4);
+        const label = root.createElementNS(svgNS, 'tspan');
+        label.setAttribute('data-radar-scores', '');
+        label.setAttribute('x', axis.getAttribute('x'));
+        label.setAttribute('dy', '11');
+        label.textContent = String(ownScores[i]);
+        axis.append(label);
+        return label;
+      }) : [];
+      const ability = chart.parentElement;
+      ability.classList.add('radar-comparison');
+      ability.append(controls);
+    }
+    activeChart = chart;
+    activeOpponent = select.value;
+    const scores = abilityScores[activeOpponent];
+    scoreLabels.forEach((label, i) => {
+      let enemy = label.querySelector('[data-radar-foe-score]');
+      if (scores) {
+        if (!enemy) {
+          enemy = root.createElementNS(svgNS, 'tspan');
+          enemy.setAttribute('data-radar-foe-score', '');
+          label.append(enemy);
+        }
+        enemy.textContent = ` / ${scores[i]}`;
+      } else {
+        enemy?.remove();
+      }
+    });
+    if (!scores) {
+      foe.remove();
+      chart.setAttribute('aria-label', ownLabel);
+      return;
+    }
+
+    // Use the existing axis endpoints so the comparison shares the chart's
+    // center, scale and orientation. Insert before the animated own polygon.
+    const points = Array.from(chart.querySelectorAll('line'), (line, i) => {
+      const x = Number(line.getAttribute('x2')), y = Number(line.getAttribute('y2'));
+      const ratio = scores[i] / RADAR_AXES[i].max;
+      return `${(60+(x-60)*ratio).toFixed(1)},${(60+(y-60)*ratio).toFixed(1)}`;
+    });
+    foe.setAttribute('points', points.join(' '));
+    chart.querySelector('polygon:last-of-type').before(foe);
+    const description = RADAR_AXES.map(({label,max}, i) => `${label} ${scores[i]}/${max}`).join('，');
+    chart.setAttribute('aria-label', `我方 ${ownLabel}。敌方 ${CAST[activeOpponent].name} ${description}`);
+  }
+
+  select.addEventListener('change', refresh);
+  const observer = new MutationObserver(refresh);
+  observer.observe(detail, { childList: true, subtree: true });
+  refresh();
+  return observer;
 }
 
 // Style the existing slots so the same frame wraps either WebGL or SVG art.
-const portraitPresentation = `
+const portraitFramePresentation = `
   #roster .card-portrait {
     background: radial-gradient(ellipse at 50% 34%, color-mix(in srgb, var(--hero) 32%, #252d40), #090f1e 78%);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--hero) 58%, #8a9bbc);
@@ -466,6 +764,12 @@ const portraitPresentation = `
 
 if (typeof document !== 'undefined') {
   const style = document.createElement('style');
-  style.textContent = portraitPresentation;
+  style.textContent = portraitFramePresentation + '\n' + portraitPresentation;
   document.head.append(style);
+  if (typeof MutationObserver !== 'undefined') {
+    observePortraitStatus(document);
+    observeResultMvp(document);
+    observeRadarMotion(document);
+    observeRadarComparison(document);
+  }
 }
