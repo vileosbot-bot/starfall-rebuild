@@ -42,9 +42,46 @@ test('marker palettes and scale', () => {
 });
 
 test('minion squares have a minimum side and neutral fallback', () => {
-  assert.deepEqual(minionMarker('blue', 344), { shape: 'square', color: '#7fc0ff', side: 4 });
-  assert.deepEqual(minionMarker('red', 86), { shape: 'square', color: '#ff8a8a', side: 1.6 });
+  assert.deepEqual(minionMarker('blue', 172), { shape: 'square', color: '#7fc0ff', side: 3.2 });
+  assert.deepEqual(minionMarker('red', 86), { shape: 'square', color: '#ff8a8a', side: 3.2 });
+  assert.deepEqual(minionMarker('blue', 344), { shape: 'square', color: '#7fc0ff', side: 6.4 });
   assert.equal(minionMarker('unknown', 344).color, '#e2b53e');
+
+  const operations = [];
+  const context = {
+    globalAlpha: 1,
+    setTransform() {},
+    drawImage() {},
+    fillRect(...args) { operations.push({ type: 'fillRect', args, fillStyle: this.fillStyle }); },
+    strokeRect(...args) {
+      operations.push({ type: 'strokeRect', args, strokeStyle: this.strokeStyle, lineWidth: this.lineWidth });
+    },
+  };
+  const terrainContext = new Proxy({}, { get: () => () => {} });
+  const previousDocument = globalThis.document;
+  try {
+    globalThis.document = {
+      createElement: () => ({ width: 0, height: 0, getContext: () => terrainContext }),
+    };
+    drawMinimap(
+      { width: 172, getContext: () => context },
+      { player: { team: 'blue' }, camps: [], entities: [{ type: 'minion', team: 'blue', alive: true, x: 0, y: 0 }] },
+      null,
+    );
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+
+  const fill = operations.find(operation => operation.type === 'fillRect');
+  const outline = operations.find(operation => operation.type === 'strokeRect');
+  assert.ok(fill);
+  assert.ok(outline);
+  assert.deepEqual(fill.args.slice(2), [3.2, 3.2]);
+  assert.equal(fill.fillStyle, '#7fc0ff');
+  assert.deepEqual(outline.args, fill.args);
+  assert.equal(outline.strokeStyle, 'rgba(6, 10, 22, 0.95)');
+  assert.equal(outline.lineWidth, 0.8);
 });
 
 test('live camp shapes, radii and rings follow variant', () => {
