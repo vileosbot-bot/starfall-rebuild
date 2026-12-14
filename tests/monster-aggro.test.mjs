@@ -91,19 +91,22 @@ test('GAP-052/064: leash is inclusive at 12 and 9, return blocks hits and resets
   assert.equal(d._specialAt, -1);
 });
 
-test('GAP-064/066: breath needs four seconds and range < 8, then locks for 1.7 seconds', () => {
+test('GAP-064/066: breath needs four seconds and range <= 6.5, then locks for 1.7 seconds', () => {
   const { w, a, pack: [d], home } = scene('abyss_drake');
   w.time = 200;
   w._damage(a, d, 10);
   w.time = 203.999;
-  a.x = home.x + 7;
+  // r222 GAP-065: check the timer in range, then test the inclusive 6.5 boundary.
+  a.x = home.x + 6.5;
   w._tickMonster(d, 0);
   assert.ok(d.moveTarget);
+  assert.equal(w._pending.length, 0);
   w.time = 204;
-  a.x = home.x + 8;
+  a.x = home.x + 6.501;
   w._tickMonster(d, 0);
   assert.equal(w._pending.length, 0);
-  a.x -= .001;
+  assert.equal(d.targetId, a.id);
+  a.x = home.x + 6.5;
   w._tickMonster(d, .05);
   assert.deepEqual([d._breathUntil, d._specialAt, d.moveTarget], [205.7, 216, null]);
   assert.equal(w._pending.length, 4);

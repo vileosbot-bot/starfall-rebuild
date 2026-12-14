@@ -4174,9 +4174,13 @@ export class World {
       }
       if (job.kind === 'breath') {
         if (!source.alive) continue; // GAP-077: a dead drake cannot resolve a queued hit.
-        for (const e of this._near(job.x, job.y, 8.5)) if (e.type === 'hero' && e.team !== 'neutral' && e.alive) {
+        // GAP-068/069: orig-ref/index.html IW @1885926: heroes and minions, with target-radius angular padding.
+        for (const e of this._near(job.x, job.y, 8.5)) if ((e.type === 'hero' || e.type === 'minion') && e.team !== 'neutral' && e.alive) {
+          const d = distance(e, job);
+          if (d > 7.5 + e.radius) continue;
           const angle = Math.atan2(e.y - job.y, e.x - job.x), delta = Math.atan2(Math.sin(angle - job.facing), Math.cos(angle - job.facing));
-          if (Math.abs(delta) <= Math.PI / 6 && distance(e, job) <= 7.5 + e.radius) this._damage(source, e, job.damage, 'magic', 'skill');
+          const angularPad = Math.asin(Math.min(1, e.radius / Math.max(d, 1e-8)));
+          if (d <= e.radius || Math.abs(delta) <= Math.PI / 6 + angularPad) this._damage(source, e, job.damage, 'magic', 'skill');
         }
       }
     }
@@ -5660,6 +5664,11 @@ export class World {
   _tickMonster(e, dt) {
     // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
     if (e._breathUntil > this.time + 1e-8) { e.facing = e._breathFacing; return; }
+    // GAP-067: orig-ref/index.html PW @1886399: apply recovery once, when the breath lock ends.
+    if (e._breathUntil > 0) {
+      e._breathUntil = 0;
+      e.attackTimer = Math.max(e.attackTimer, .5);
+    }
     const home = e._home || e._campHome;
     const campHome = e._campHome || home;
     let target = this.getEntity(e.targetId);
@@ -5696,7 +5705,8 @@ export class World {
     // orig-ref/index.html zW @1887000: start the four-second timer on the first combat tick.
     if (e.variant === 'abyss_drake' && e._specialAt < 0) e._specialAt = this.time + 4;
     // orig-ref/index.html PW @1886399 and zW @1887000: resolve breath before normal combat.
-    if (e.variant === 'abyss_drake' && this.time + 1e-8 >= e._specialAt && distance(e, target) < 8) {
+    // GAP-065: orig-ref/index.html zW @1887000: breathRadius (7.5) minus 1, inclusive.
+    if (e.variant === 'abyss_drake' && this.time + 1e-8 >= e._specialAt && distance(e, target) <= 6.5) {
       e._specialAt = this.time + 12; const facing = Math.atan2(target.y - e.y, target.x - e.x);
       // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
       e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
