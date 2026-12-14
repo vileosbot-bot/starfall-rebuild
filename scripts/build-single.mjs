@@ -33,7 +33,7 @@ function minify(input, flags = []) {
 const styleCss = minify('dist/style.css');
 const hudCss = minify('dist/hud.css');
 // Keep the literal $$ selector helper in the standalone build.
-const bundle = minify('dist/app.js', ['--bundle', '--format=esm', '--minify-identifiers=false']);
+const bundle = minify('scripts/build-single-entry.mjs', ['--bundle', '--format=esm', '--minify-identifiers=false']);
 
 const styleBlock =
   '  <style>\n' + styleCss + '\n</style>\n' +
@@ -46,6 +46,11 @@ if (!html.includes(linkTags)) throw new Error('link tags not found in dist/index
 const assetTag = '  <script src="./blender-assets.js"></script>';
 const assets = fs.readFileSync(path.join(repo, 'dist/blender-assets.js'), 'utf8');
 if (!html.includes(assetTag)) throw new Error('Blender asset tag missing');
+const towerAssetTag = '  <script src="./blender-assets-towers.js"></script>';
+const towerAssets = fs.readFileSync(path.join(repo, 'dist/blender-assets-towers.js'), 'utf8');
+if (!html.includes(towerAssetTag)) throw new Error('tower asset tag missing');
+const towerRenderTag = '  <script type="module" src="./defense-tower-render.js"></script>';
+if (!html.includes(towerRenderTag)) throw new Error('tower renderer module tag missing');
 const scriptTag = '  <script type="module" src="./app.js"></script>';
 if (!html.includes(scriptTag)) throw new Error('script tag not found in dist/index.html');
 const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
@@ -54,6 +59,8 @@ const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
 // helper) and a plain-string replacement would collapse it to "$".
 const output = html.replace(linkTags, () => styleBlock)
   .replace(assetTag, () => `  <script>${assets}</script>`)
+  .replace(towerAssetTag, () => `  <script>${towerAssets}</script>`)
+  .replace(towerRenderTag, () => '')
   .replace(scriptTag, () => scriptBlock);
 if (!output.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');
