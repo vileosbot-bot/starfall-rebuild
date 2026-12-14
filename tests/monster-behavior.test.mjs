@@ -130,7 +130,8 @@ test('GAP-064: leashing resets the first-breath timer', () => {
 // orig-ref/index.html PW @1886399: locked facing and no chase/basic attack during breath.
 test('GAP-066: breath holds its position and direction for 1.7 seconds', () => {
   const { w, hero, monsters: [drake] } = scene('abyss_drake');
-  placeOnRiver(w, hero, drake, 7);
+  // r222 GAP-065: start inside the 6.5 trigger radius but outside basic-attack range.
+  placeOnRiver(w, hero, drake, 6);
   w._damage(hero, drake, 10, 'physical', 'attack');
   drake._specialAt = w.time;
   const start = pos(drake), heroStart = pos(hero);
