@@ -3716,6 +3716,11 @@ export class World {
       const kind = skillHit ? 'skill' : source.type === 'tower' ? 'tower' : 'basic';
       this.hitShakes.push({ x: target.x, y: target.y, kind, critical: kind === 'basic' && critical, sourceId: source.id, targetId: target.id });
     }
+    // GAP-070 (NW @1888290): keep hero reward attribution separate from the aggro attacker.
+    if (target.type === 'monster') {
+      const lastHero = source?.type === 'hero' ? source : this.getEntity(target._lastAttackerId);
+      if (lastHero?.type === 'hero') target._lastHeroAttackerId = lastHero.id;
+    }
     target.lastHitTime = this.time; target._lastAttackerId = source?.id;
     if (target.type === 'hero') {
       this._cancelRecall(target);
@@ -3858,24 +3863,35 @@ export class World {
     } else if (target.type === 'monster') {
       const camp = this._camps.find(c => c.id === target.campId);
       if (camp) { camp.members = camp.members.filter(id => id !== target.id); if (!camp.members.length) camp.spawnAt = this.time + camp.respawn; }
-      if (source?.type === 'hero') {
+      // GAP-077 (orig-ref Jk): cancel queued breath damage and its telegraph on death.
+      if (target.variant === 'abyss_drake') {
+        target._breathUntil = 0;
+        this._pending = this._pending.filter(job => job.kind !== 'breath' || job.sourceId !== target.id);
+        this.effects = this.effects.filter(fx => !(fx.cone && fx.sourceId === target.id));
+      }
+      // GAP-070/071 (NW @1888290): the direct hero, or the last hero attacker, gets credit.
+      const lastAttacker = this.getEntity(target._lastHeroAttackerId ?? target._lastAttackerId);
+      const killer = source?.type === 'hero' ? source : lastAttacker?.type === 'hero' ? lastAttacker : null;
+      if (killer) {
+        killer.cs++;
         const def = MONSTERS[target.variant];
-        this._earnGold(source, def.gold, 'monster');
-        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === source.team && h !== source);
-        recipients.push(source);
+        this._earnGold(killer, def.gold, 'monster');
+        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === killer.team && h !== killer);
+        recipients.push(killer);
         const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
         for (const h of recipients) this._gainXp(h, xp);
-        if (target.variant === 'frost_golem') { source._frostUntil = this.time + 70; this._recalculate(source); this._event('buff', `${source.name} 获得蓝色增益`, source.team); }
-        if (target.variant === 'ember_golem') { source._burnUntil = this.time + 70; this._event('buff', `${source.name} 获得红色增益`, source.team); }
+        // GAP-072 (NW @1888290): dead heroes retain gold/XP, but cannot receive buffs.
+        if (killer.alive && target.variant === 'frost_golem') { killer._frostUntil = this.time + 70; this._recalculate(killer); this._event('buff', `${killer.name} 获得蓝色增益`, killer.team); }
+        if (killer.alive && target.variant === 'ember_golem') { killer._burnUntil = this.time + 70; this._event('buff', `${killer.name} 获得红色增益`, killer.team); }
         if (target.variant === 'abyss_drake' || target.variant === 'star_colossus') {
-          for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120, 'epic'); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
+          for (const h of this.entities) if (h.type === 'hero' && h.team === killer.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120, 'epic'); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
           if (target.variant === 'star_colossus') {
-            this._blessing[source.team] = this.time + 80;
-            this._applyBlessing(source.team, true);
+            this._blessing[killer.team] = this.time + 80;
+            this._applyBlessing(killer.team, true);
           }
-          this._event('monster', `${source.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, source.team);
-          this._event('announce', `${source.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, source.team, {
-            key: 'epic_slain', killerId: source.id, monsterName: def.name, variant: target.variant
+          this._event('monster', `${killer.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, killer.team);
+          this._event('announce', `${killer.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, killer.team, {
+            key: 'epic_slain', killerId: killer.id, monsterName: def.name, variant: target.variant
           });
         }
       }
@@ -3961,11 +3977,12 @@ export class World {
     }
     if (!target.alive) return;
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
+    // GAP-073/074 (orig-ref/index.html @1901377, QW): four half-second ticks, one-second slow.
     if (!structure && source._burnUntil > this.time) {
       if (!this._controlImmune(target)) {
-        target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
+        target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1);
       }
-      target._burn = { sourceId: source.id, until: this.time + 3, next: this.time + 1, damage: 14 + source.level * 3 };
+      target._burn = { sourceId: source.id, until: this.time + 2, next: this.time + .5, damage: 14 + source.level * 3 };
     }
   }
   _spawnWave() {
@@ -4066,6 +4083,8 @@ export class World {
       const offset = camp.count > 1 ? (formation[i] || [0, 0]) : [0, 0];
       const x = camp.x + offset[0] * quadrantX, y = camp.y + offset[1] * quadrantY;
       const e = this._unit('monster', 'neutral', x, y, def.name);
+      // GAP-078 (orig-ref/index.html tW @1870944): face the map center at birth.
+      e.facing = Math.atan2(-y, -x);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
         ad: def.ad + minutes * def.adGrowth, armor: def.armor, mr: def.mr, attackSpeed: def.attackSpeed, range: def.range, speed: def.speed,
         // GAP-049: each member returns to its own spawn; leash checks use the shared camp center.
@@ -4123,13 +4142,15 @@ export class World {
         this._effect('slash', target, { team: source.team, radius: 2.5, life: .55, color: '#e8b7ff', facing: source.facing, vfx: 'assassin_ult_strike', heroId: 'assassin', slot: 2, unitId: source.id, startX: job.startX, startY: job.startY, vanish: job.vanish });
       }
       if (job.kind === 'breath') {
+        if (!source.alive) continue; // GAP-077: a dead drake cannot resolve a queued hit.
         for (const e of this._near(job.x, job.y, 8.5)) if (e.type === 'hero' && e.team !== 'neutral' && e.alive) {
           const angle = Math.atan2(e.y - job.y, e.x - job.x), delta = Math.atan2(Math.sin(angle - job.facing), Math.cos(angle - job.facing));
           if (Math.abs(delta) <= Math.PI / 6 && distance(e, job) <= 7.5 + e.radius) this._damage(source, e, job.damage, 'magic', 'skill');
         }
       }
     }
-    this._pending = remaining;
+    // A drake can die in this loop after an earlier future breath was retained.
+    this._pending = remaining.filter(job => job.kind !== 'breath' || this.getEntity(job.sourceId)?.alive);
   }
   _advanceZones() {
     const live = [];
@@ -4161,10 +4182,15 @@ export class World {
     if (e.invulnerableTimer < 1e-8) e.invulnerableTimer = 0;
     if (e._shields?.length) this._syncShield(e);
     else if (e.shieldTimer > 0) { e.shieldTimer -= dt; if (e.shieldTimer <= 0) e.shield = 0; }
-    if (e._burn && e._burn.until >= this.time && e._burn.next <= this.time) {
-      e._burn.next += 1; const source = this.getEntity(e._burn.sourceId); this._damage(source, e, e._burn.damage, 'true', 'burn');
+    // GAP-073 (orig-ref/index.html @1901377): include the tick at expiry despite float drift.
+    const burn = e._burn;
+    if (burn) {
+      while (e.alive && burn.next <= burn.until + 1e-8 && burn.next <= this.time + 1e-8) {
+        burn.next += .5;
+        this._damage(this.getEntity(burn.sourceId), e, burn.damage, 'true', 'burn');
+      }
+      if (!e.alive || burn.next > burn.until + 1e-8 || burn.until < this.time) e._burn = null;
     }
-    if (e._burn?.until < this.time) e._burn = null;
     if (e._marks) for (const [id, mark] of e._marks) if (mark.until <= this.time) e._marks.delete(id);
   }
   _tickHero(h, dt) {
@@ -5591,7 +5617,8 @@ export class World {
       if (e.variant === 'abyss_drake') e._specialAt = -1;
       // GAP-057/058: return healing is 25% max HP/sec; arrival is independent of full health.
       e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .25 * dt); this._setGoal(e, home.x, home.y);
-      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; }
+      // GAP-078 (orig-ref/index.html zW @1887000): restore the home-to-center facing on return.
+      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; e.facing = Math.atan2(-home.y, -home.x); }
       this._move(e, dt); return;
     }
     // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
@@ -5612,7 +5639,7 @@ export class World {
       // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
       e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
       this._stop(e);
-      this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true });
+      this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true, sourceId: e.id });
       for (let i = 0; i < 4; i++) this._pending.push({ kind: 'breath', at: this.time + .9 + i * .2, sourceId: e.id, x: e.x, y: e.y, facing, damage: e.ad * 3 / 4 });
       return;
     }
