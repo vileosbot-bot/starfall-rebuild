@@ -1651,6 +1651,7 @@ function frame(now){
     if(typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty)drawBattle=true;
     const layoutPending=typeof battleLayoutDirty!=='undefined'&&battleLayoutDirty;
     const scalePending=typeof battleScaleDirty!=='undefined'&&battleScaleDirty;
+    if(layoutPending||scalePending)drawBattle=true;
     drawBattle=!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
