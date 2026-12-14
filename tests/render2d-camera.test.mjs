@@ -310,8 +310,17 @@ test('GAP-407: per-frame minimap refresh interface supports canvas, custom drawe
   // 4. Built-in Canvas2D minimap draw via setMinimap(canvas) works without custom drawer
   const drawLog = [];
   const rawCanvas = { width: 128, height: 128, getContext: () => mockCtx(drawLog) };
-  r.setMinimap(rawCanvas);
-  r.draw(world, { dt: 1 / 60 });
+  const previousDocument = globalThis.document;
+  try {
+    globalThis.document = {
+      createElement: () => ({ getContext: () => mockCtx() }),
+    };
+    r.setMinimap(rawCanvas);
+    r.draw(world, { dt: 1 / 60 });
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
   assert.ok(drawLog.some(c => c.name === 'strokeRect'), 'built-in drawMinimap draws viewport frame');
 
   // 5. Unbinding stops automatic refreshes; safe false returns on missing inputs
