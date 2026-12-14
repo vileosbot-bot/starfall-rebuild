@@ -66,14 +66,15 @@ async function unlock(audio = new GameAudio()) {
 
 test('menu bypasses the layer gains and both battle layers share one sequencer and output', async () => {
   const audio = await unlock();
-  const { ctx, musicGain, explorationGain, battleLayerGain } = audio;
-  assert.deepEqual(explorationGain.connections, [musicGain]);
-  assert.deepEqual(battleLayerGain.connections, [musicGain]);
+  const { ctx, musicMix, musicGain, explorationGain, battleLayerGain } = audio;
+  assert.deepEqual(explorationGain.connections, [musicMix]);
+  assert.deepEqual(battleLayerGain.connections, [musicMix]);
+  assert.deepEqual(musicMix.connections, [musicGain]);
   assert.deepEqual(musicGain.connections, [audio.musicLowpass, audio.musicDelay]);
 
   audio.update();
   assert.ok(ctx.oscillators.length > 0);
-  assert.ok(ctx.oscillators.every(tone => tone.connections[0].connections[0] === musicGain));
+  assert.ok(ctx.oscillators.every(tone => tone.connections[0].connections[0] === musicMix));
   assert.equal(ctx.buffers.length, 0);
 
   audio.setTrack('battle');
@@ -127,7 +128,7 @@ test('mix inputs clamp at both ends, ignore invalid samples and reset with a new
 test('each eligible queued announcement schedules one shared duck and each result skips it', async () => {
   const audio = await unlock();
   audio.setTrack('battle');
-  const { ctx, musicGain, explorationGain, battleLayerGain } = audio;
+  const { ctx, musicMix, explorationGain, battleLayerGain } = audio;
   const { plays } = scheduleAnnounces([
     { key: 'first_blood', priority: 2 },
     { key: 'double_kill', priority: 1 }
@@ -137,16 +138,16 @@ test('each eligible queued announcement schedules one shared duck and each resul
   const startedAt = ctx.currentTime;
   for (const play of plays) {
     ctx.currentTime = startedAt + play.delaySec;
-    const previousTargets = musicGain.gain.targets.length;
+    const previousTargets = musicMix.gain.targets.length;
     audio.play('ann_' + play.key);
-    assert.equal(musicGain.gain.targets.length, previousTargets);
+    assert.equal(musicMix.gain.targets.length, previousTargets);
     if (play.duck) audio.duck(.5, play.occupySec);
-    assert.deepEqual(musicGain.gain.targets.slice(previousTargets), [
-      [.25, ctx.currentTime, .04],
-      [.5, ctx.currentTime + play.occupySec, .12]
+    assert.deepEqual(musicMix.gain.targets.slice(previousTargets), [
+      [.5, ctx.currentTime, .04],
+      [1, ctx.currentTime + play.occupySec, .12]
     ]);
   }
-  assert.deepEqual(musicGain.gain.cancellations, plays.map(play => startedAt + play.delaySec));
+  assert.deepEqual(musicMix.gain.cancellations, plays.map(play => startedAt + play.delaySec));
 
   for (const key of ['victory', 'defeat']) {
     const [play] = scheduleAnnounces([{ key }], ctx.currentTime, 0).plays;
@@ -154,14 +155,37 @@ test('each eligible queued announcement schedules one shared duck and each resul
     audio.play('ann_' + key);
     audio.play(key);
   }
-  assert.equal(musicGain.gain.targets.length, 4);
+  assert.equal(musicMix.gain.targets.length, 4);
   assert.deepEqual(explorationGain.gain.targets, []);
   assert.deepEqual(battleLayerGain.gain.targets, []);
 
   audio.setTrack('battle');
   audio.setBattleMusicMix({ exploration: .6, battle: .8 });
-  assert.equal(musicGain.gain.targets.length, 4);
-  assert.equal(musicGain.gain.cancellations.length, 2);
+  assert.equal(musicMix.gain.targets.length, 4);
+  assert.equal(musicMix.gain.cancellations.length, 2);
+});
+
+test('slider zero and music off gate the delayed return during a pending duck recovery', async () => {
+  const audio=await unlock();
+  const {ctx,musicGain,musicMix}=audio;
+  assert.deepEqual(audio.musicDelayWet.connections,[musicGain]);
+  audio.duck(.5,1);
+  ctx.currentTime+=.1;
+  audio.setVolumes({music:0});
+  assert.deepEqual(musicGain.gain.targets.at(-1),[0,ctx.currentTime,.03]);
+  ctx.currentTime+=.1;
+  audio.setMusic(false);
+  audio.setVolumes({music:.37});
+  assert.deepEqual(musicGain.gain.targets.at(-1),[0,ctx.currentTime,.03]);
+  assert.deepEqual(musicMix.gain.targets,[[.5,1,.04],[1,2,.12]]);
+
+  ctx.currentTime=2.5;
+  audio.setMusic(true);
+  assert.deepEqual(musicGain.gain.targets.at(-1),[.37,2.5,.03]);
+  audio.setMuted(true);
+  assert.deepEqual(audio.outputGain.gain.targets.at(-1),[0,2.5,.03]);
+  audio.setMuted(false);
+  assert.deepEqual(audio.outputGain.gain.targets.at(-1),[.8,2.5,.03]);
 });
 
 function battleWorld() {
@@ -241,7 +265,7 @@ test('settlement selects distinct finite scores on the music bus independently o
       audio.play(result);
     }
     assert.equal(ctx.oscillators.length, result === 'victory' ? 16 : 12);
-    assert.ok(ctx.oscillators.every(tone => tone.connections[0].connections[0] === audio.musicGain));
+    assert.ok(ctx.oscillators.every(tone => tone.connections[0].connections[0] === audio.musicMix));
     phrases.push(ctx.oscillators.slice(0, 4).map(tone => tone.frequency.value));
 
     audio.setVolumes({ music: 0 });
@@ -266,7 +290,7 @@ test('player death muffles dry and delayed music, then restores cutoff on respaw
   assert.equal(filter.type, 'lowpass');
   assert.equal(filter.frequency.value, 800, 'death before unlock applies at graph creation');
   assert.deepEqual(audio.musicGain.connections, [filter, audio.musicDelay]);
-  assert.deepEqual(audio.musicDelayWet.connections, [filter]);
+  assert.deepEqual(audio.musicDelayWet.connections, [audio.musicGain]);
   assert.deepEqual(filter.connections, [audio.master]);
   assert.deepEqual(audio.sfxGain.connections, [audio.master]);
 
