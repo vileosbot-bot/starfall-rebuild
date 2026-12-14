@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Renderer } from '../dist/render.js';
+import { MAX_FRAME_DT, Renderer } from '../dist/render.js';
 import { MAP } from '../dist/sim.js';
 import { fieldUnitScale } from '../dist/models3d.js';
 import { VfxController } from '../dist/vfx.js';
@@ -154,6 +154,13 @@ test('2D projected jungle wall fades and recovers without changing other draw st
   }
   renderer.decorations = [wall(0, -.2), wall(0, 1.5), wall(9, 1.5)];
   const opacities = calls => calls.filter(c => c.color === '#a3ad8c').map(c => c.alpha);
+  // Renderer.draw clamps each frame to MAX_FRAME_DT; advance one second in capped frames.
+  const drawOneSecond = () => {
+    let calls;
+    const steps = Math.ceil(1 / MAX_FRAME_DT);
+    for (let i = 0; i < steps; i++) calls = draw({ dt: 1 / steps });
+    return calls;
+  };
   assert.deepEqual(opacities(draw()), [1, 1, 1]);
   const first = draw({ dt: 1 / 60 });
   const [rear, front, far] = opacities(first);
@@ -172,7 +179,7 @@ test('2D projected jungle wall fades and recovers without changing other draw st
   player.x = 4;
   const recovering = opacities(draw({ dt: 1 / 60 }))[1];
   assert.ok(recovering > edge && recovering < 1);
-  assert.deepEqual(opacities(draw({ dt: 1 })), [1, 1, 1]);
+  assert.deepEqual(opacities(drawOneSecond()), [1, 1, 1]);
 
   // The live dash position overlaps even while the simulation destination is elsewhere.
   const castFx = { toX: 4, toY: 0 };
@@ -183,7 +190,7 @@ test('2D projected jungle wall fades and recovers without changing other draw st
   assert.equal(renderer.ctx.globalAlpha, 1);
   assert.equal(world.player.x, 4);
   player.alive = false;
-  assert.deepEqual(opacities(draw({ dt: 1 })), [1, 1, 1]);
+  assert.deepEqual(opacities(drawOneSecond()), [1, 1, 1]);
 });
 
 const shadows = calls => calls.filter(c => c.kind === 'fill' && c.color?.startsWith('rgba(29, 52, 57,'));
