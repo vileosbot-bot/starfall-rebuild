@@ -3051,17 +3051,36 @@ export class World {
     this._navGrids.set(radius, grid);
     return grid;
   }
-  _setGoal(e, x, y, force = false) {
+  _setGoal(e, x, y, force = false, laneSlide = false) {
     x = clamp(x, -56.6, 56.6); y = clamp(y, -56.6, 56.6);
-    if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
-    if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
+    const minion = e.type === 'minion';
+    if (minion) {
+      const wasSliding = e._laneSliding;
+      e._laneSliding = laneSlide;
+      e._dodgeDir = null;
+      // GAP-041/043 (Uj @1918088, Gm @1902269, dy @1871843): always
+      // refresh the requested endpoint; on-lane advance uses collision slide only.
+      e.moveTarget = { x, y };
+      if (laneSlide) {
+        e._path = [e.moveTarget]; e._pathIndex = 0;
+        return;
+      }
+      // Reuse an active navigation path for .25s, but not a lane-slide waypoint.
+      if (!force && !wasSliding && this.time + 1e-8 < e._navAt && e._pathIndex < e._path.length) return;
+    } else {
+      if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
+      if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
+    }
     e._dodgeDir = null;
     e.moveTarget = { x, y };
-    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
+    e._navAt = this.time + (minion ? .25 : .45); e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
     if (!e._path.length) e._path = [{ x, y }];
     e._pathIndex = 0;
   }
-  _stop(e) { e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
+  _stop(e) {
+    e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false;
+    if (e.type === 'minion') e._laneSliding = false;
+  }
   _moveSpeed(e) {
     const shieldSlow = e._shieldSlowUntil > this.time ? HERO_BY_ID.get('tank').passive.values.slow : 0;
     const slow = e._spinUntil > this.time ? 0 : Math.max(shieldSlow, e.slowTimer > 0 ? e.slowAmount : 0);
@@ -3168,7 +3187,8 @@ export class World {
     const arrived = this._walk(e, next.x-e.x, next.y-e.y);
     if (Math.hypot(e.x-startX, e.y-startY) > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
     e.moving = e.x !== startX || e.y !== startY;
-    if (!arrived && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
+    // GAP-041: a blocked lane-slide step stays a slide; it cannot enter A*.
+    if (!arrived && !e._laneSliding && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
     if (arrived && dist <= step + .08) {
       e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e);
     }
@@ -3899,6 +3919,7 @@ export class World {
   }
 
   _basicAttack(source, target) {
+    if (source.type === 'minion' && (!source.alive || source._minionWindup)) return false;
     if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time + 1e-8 || !this._validTarget(source, target)) return false;
     if (distance(source, target) > source.range + target.radius + .12) return false;
     let attackSpeed = source.attackSpeed;
@@ -3912,6 +3933,16 @@ export class World {
     source.attackTimer = 1 / Math.min(2.5, Math.max(.1, attackSpeed)); source.attackFlash = .24;
     source.facing = Math.atan2(target.y - source.y, target.x - source.x); source._revealedUntil = this.time + 1.5;
     if (source.type === 'hero') this._cancelRecall(source);
+    if (source.type === 'minion') {
+      // GAP-044: orig-ref ij @1899475 / ZV @1869481. All four base
+      // minion attack speeds give min(period, .7) * .35 = .245 seconds.
+      source._minionWindup = { at: this.time + Math.min(source.attackTimer, .7) * .35, targetId: target.id };
+      this._stop(source);
+      return true;
+    }
+    return this._releaseBasic(source, target);
+  }
+  _releaseBasic(source, target, launchAt = this.time) {
     let raw = source.ad, dtype = HERO_BY_ID.get(source.heroId)?.damageType || 'physical', critical = false;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
@@ -3925,7 +3956,7 @@ export class World {
     if (ranged) {
       const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : source.type === 'minion' && source.variant === 'siege' ? 14 : 18;
       const travel = Math.max(.05, distance(source, target) / speed);
-      this._pending.push({ kind: 'basic', at: this.time + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical });
+      this._pending.push({ kind: 'basic', at: launchAt + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical });
       this._effect('projectile', source, { toX: target.x, toY: target.y, life: travel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
     } else {
       this._applyBasic(source, target, raw, dtype, critical);
@@ -5485,11 +5516,14 @@ export class World {
     }
     return true;
   }
-  _advanceLane(e, lane, amount = 3) {
-    const projection = laneProjection(e, lane), direction = sign(e.team);
+  _advanceLane(e, lane, amount = 3, projection = laneProjection(e, lane)) {
+    const direction = sign(e.team);
+    // GAP-041: Uj @1918088 uses dy off lane and Kk on lane.
+    if (e.type === 'minion') e.offLane = projection.distance > 4;
+    const laneSlide = e.type === 'minion' && !e.offLane;
     const completed = direction > 0 ? projection.progress >= projection.total - 1 : projection.progress <= 1;
     const enemyCore = this.entities.find(u => u.type === 'core' && u.team === OTHER[e.team]);
-    if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y); return; }
+    if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y, false, laneSlide); return; }
     const targetProgress = projection.progress + direction * amount;
     const next = lanePoint(lane, targetProgress);
     // Original pS @1918036 applies team direction only to progress.
@@ -5506,18 +5540,41 @@ export class World {
       remaining -= length;
     }
     const offset = Number.isFinite(e._laneOffset) ? e._laneOffset : 0;
-    this._setGoal(e, next.x + normal.x * offset, next.y + normal.y * offset);
+    this._setGoal(e, next.x + normal.x * offset, next.y + normal.y * offset, false, laneSlide);
   }
   _tickMinion(e, dt) {
     e._think -= dt;
-    if (e.stunTimer > 0) return;
+    if (e.stunTimer > 0) {
+      e._minionWindup = null;
+      return;
+    }
+    const projection = laneProjection(e, e.lane);
+    e.offLane = projection.distance > 4;
+    // GAP-044: hold still and retain the attack's target until release.
+    // Preserve the existing control and target-validity gates at release.
+    if (e._minionWindup) {
+      const windup = e._minionWindup, locked = this.getEntity(windup.targetId);
+      if (!e.alive || e._castingUntil > this.time || e._disarmUntil > this.time + 1e-8 ||
+          !this._validTarget(e, locked) || distance(e, locked) > e.range + locked.radius + .12) {
+        e._minionWindup = null;
+      } else {
+        this._stop(e);
+        if (this.time + 1e-8 >= windup.at) {
+          e._minionWindup = null;
+          // Use the authored release deadline, not the quantized frame time,
+          // for flight timing. The effect/hit is still processed on a real tick.
+          this._releaseBasic(e, locked, windup.at);
+        }
+        return;
+      }
+    }
     let target = this.getEntity(e.targetId);
     if (e.targetId != null && (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target))) {
       target = null; e.targetId = null; e._think = 0;
     }
     if (e._think <= 0) {
       e._think = .25;
-      const allowHero = laneProjection(e, e.lane).distance <= 9;
+      const allowHero = projection.distance <= 9;
       // Cover the largest live enemy radius, including structures.
       const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
       // orig-ref/index.html pS @1917110: compare edges for acquisition, centers for retention.
@@ -5544,11 +5601,16 @@ export class World {
       if (!keep || helping !== !!e._helping) target = attacker ?? best;
       e._helping = helping;
       e.targetId = target?.id || null;
-      if (target) {
-        if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
-      } else this._advanceLane(e, e.lane, 3);
     }
-    if (target?.alive && distance(e, target) <= e.range + target.radius) { this._basicAttack(e, target); this._stop(e); }
+    // GAP-043: thinking selects the target; action tracks its position each tick.
+    if (target?.alive) {
+      if (distance(e, target) <= e.range + target.radius) {
+        this._basicAttack(e, target);
+        this._stop(e);
+        return;
+      }
+      this._setGoal(e, target.x, target.y);
+    } else this._advanceLane(e, e.lane, 3, projection);
     if (e.stunTimer <= 0) this._move(e, dt);
   }
   _tickStructure(e, dt) {
