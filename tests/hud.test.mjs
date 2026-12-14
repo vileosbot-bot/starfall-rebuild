@@ -254,8 +254,11 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
     assert.equal(audio.musicGain.connections[0], audio.musicLowpass, 'music bus routes into music lowpass');
     assert.equal(audio.musicLowpass.connections[0], audio.master, 'music lowpass routes into master gain');
-    assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
-    assert.equal(created.compressors[0].connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
+    assert.equal(created.compressors.length, 2, 'creates separate combat and output compressors');
+    const limiter = audio.master.connections[0];
+    assert.ok(created.compressors.includes(limiter), 'master routes into an output compressor');
+    assert.notEqual(limiter, audio.combatCompressor, 'output limiter is separate from combat compressor');
+    assert.equal(limiter.connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
 
     // SFX routes through sfxGain (both tone and noise)
     audio.play('attack');

@@ -271,7 +271,7 @@ test('unlock wires buses through pre gain, compressor, post gain, trim, shaper a
   await withFakeAudioContext(FakeCtx,audio=>{
     assert.equal(audio.master.gain.value,.8);
     assert.equal(audio.sfxGain.connections[0],audio.master);
-    assert.deepEqual(audio.routineGain.connections,[audio.combatCompressor]);
+    assert.deepEqual(audio.routineGain.connections,[audio.sfxGain]);
     assert.deepEqual(audio.combatCompressor.connections,[audio.sfxGain]);
     const {threshold,knee,ratio,attack,release}=audio.combatCompressor;
     assert.deepEqual([threshold.value,knee.value,ratio.value,attack.value,release.value],[-18,6,8,.003,.16]);
