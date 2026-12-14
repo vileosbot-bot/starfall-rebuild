@@ -85,10 +85,11 @@ test('prewarm skips lost or completed contexts and copies its steps', () => {
 });
 
 test('renderer warms after resize and context restoration, then restores draw state', () => {
-  const resize = render.indexOf('this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));');
+  const resize = render.indexOf('this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, this.displayTier.dpr);');
   const warm = render.indexOf('this.prewarm();', resize);
   assert.ok(resize >= 0 && warm > resize && warm < render.indexOf('  _init() {', resize));
-  assert.ok(render.includes('this._prewarmed = false; this.lost = false; this.prewarm();'));
+  const restore = render.slice(render.indexOf("canvas.addEventListener('webglcontextrestored'"), resize);
+  assert.match(restore, /this\._msaaTarget = null;\s*this\.lost = false;\s*this\._syncMsaaTarget\(\);\s*this\._prewarmed = false;\s*this\.prewarm\(\);/);
   const start = render.indexOf('  prewarm() {');
   assert.ok(start >= 0);
   const body = render.slice(start, render.indexOf('  _fxBuffer(quads)', start));
@@ -96,7 +97,7 @@ test('renderer warms after resize and context restoration, then restores draw st
   for (const line of [
     'const plan = prewarmPlan({ lost: !!this.lost, done: !!this._prewarmed });',
     'for (let frame = 0; frame < plan.frames; frame++)',
-    'gl.useProgram(G.p)', 'this._useMesh(0)', 'this._useMesh(1)',
+    'this._beginBattlePass();', 'this._drawGround(0);', 'this._useMesh(0)', 'this._useMesh(1)',
     'M.translate(0, -100, 0)',
     'this._bill(this.fx.glow, 0, -100, 0, 1, BLOB, [1, 1, 1, 1]);',
     'this._flush(this.fx.glow, true);', 'finally {',

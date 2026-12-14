@@ -63,8 +63,6 @@ test('双方获胜均立即锁定并淡出，下一局清除终局状态', () =>
 test('仅锁战场和战斗控件，暂停入口、终局横幅与弹窗可命中', () => {
   assert.match(app, /battle.classList.toggle\('is-over',isOver\)/);
   assert.match(app, /battle.classList.toggle\('is-locked',locked\)/);
-  assert.match(app, /world.paused=true;syncBattleState\(\)/);
-  assert.match(app, /world.paused=false;syncBattleState\(\)/);
   assert.match(app, /function updateHUD\(\)\{\s*syncBattleState\(\)/);
   assert.match(app, /if\(locked[^{}]+\{\s*pressed.clear\(\);joystick\?\.reset\(\);autoAttackHeld=false/);
   assert.match(app, /function issueAt[^{]+\{\s*if\(modalType\|\|battleState\(\).inputBlocked\)return/);
@@ -95,7 +93,8 @@ test('多指操作和阵亡保留摇杆，进入暂停、终局或离场时各�
   const world = {player:{alive:true}, paused:false};
   let resets = 0, followCalls = 0;
   const ctx = {
-    world, screen:'battle', hudState, battle:{classList}, pressed:new Set(),
+    world, screen:'battle', hudState, battle:{classList,dataset:{}}, pressed:new Set(),
+    pausedMatch:null, pauseForModal:false, document:{hidden:false}, interruptBattleSampling(){},
     joystick:{reset(){ resets++; joystick.reset(); }},
     syncAimCancel(){}, skillPresses:[], peek:{pointerId:6}, followHero(){ followCalls++; }
   };
@@ -115,14 +114,18 @@ test('多指操作和阵亡保留摇杆，进入暂停、终局或离场时各�
   assert.equal(ctx.battleState().inputBlocked, true);
   assert.equal(joystick.pointerId, 2);
   assert.equal(resets, 0);
-  world.paused = true;
-  sync(); sync();
+  ctx.pauseForModal = true;
+  ctx.syncMatchPause(); sync();
+  assert.equal(world.paused, true);
+  assert.equal(ctx.battle.dataset.matchState, 'paused');
   assert.equal(joystick.pointerId, null);
   assert.equal(resets, 1);
   assert.equal(followCalls, 1);
-  world.paused = false;
+  ctx.pauseForModal = false;
   world.player.alive = true;
-  sync();
+  ctx.syncMatchPause();
+  assert.equal(world.paused, false);
+  assert.equal(ctx.battle.dataset.matchState, 'running');
   touch('pointerdown', 5);
   world.winner = 'blue';
   sync(); sync();
