@@ -15,7 +15,7 @@ const near = (actual, expected, tol = 1e-9, msg = '') => {
 
 function mockCtx(log = null) {
   const grad = { addColorStop() {} };
-  const record = (name, args) => { if (log) log.push({ name, args }); };
+  const record = (name, args, target) => { if (log) log.push({ name, args, strokeStyle: target.strokeStyle }); };
   return new Proxy({
     globalAlpha: 1,
     fillStyle: '',
@@ -34,7 +34,7 @@ function mockCtx(log = null) {
   }, {
     get(target, prop) {
       if (prop in target) return target[prop];
-      return (...args) => record(String(prop), args);
+      return (...args) => record(String(prop), args, target);
     },
   });
 }
@@ -321,7 +321,7 @@ test('GAP-407: per-frame minimap refresh interface supports canvas, custom drawe
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
-  assert.ok(drawLog.some(c => c.name === 'strokeRect'), 'built-in drawMinimap draws viewport frame');
+  assert.ok(drawLog.some(c => c.name === 'stroke' && c.strokeStyle === 'rgba(255,255,255,.85)'), 'built-in drawMinimap draws viewport frame');
 
   // 5. Unbinding stops automatic refreshes; safe false returns on missing inputs
   r.setMinimap(null);
