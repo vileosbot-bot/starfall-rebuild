@@ -46,6 +46,9 @@ if (!html.includes(linkTags)) throw new Error('link tags not found in dist/index
 const assetTag = '  <script src="./blender-assets.js"></script>';
 const assets = fs.readFileSync(path.join(repo, 'dist/blender-assets.js'), 'utf8');
 if (!html.includes(assetTag)) throw new Error('Blender asset tag missing');
+const extraAssetTag = '  <script src="./blender-assets-extra.js"></script>';
+const extraAssets = fs.readFileSync(path.join(repo, 'dist/blender-assets-extra.js'), 'utf8');
+if (!html.includes(extraAssetTag)) throw new Error('Extra Blender asset tag missing');
 const scriptTag = '  <script type="module" src="./app.js"></script>';
 if (!html.includes(scriptTag)) throw new Error('script tag not found in dist/index.html');
 const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
@@ -54,6 +57,7 @@ const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
 // helper) and a plain-string replacement would collapse it to "$".
 const output = html.replace(linkTags, () => styleBlock)
   .replace(assetTag, () => `  <script>${assets}</script>`)
+  .replace(extraAssetTag, () => `  <script>${extraAssets}</script>`)
   .replace(scriptTag, () => scriptBlock);
 if (!output.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');
