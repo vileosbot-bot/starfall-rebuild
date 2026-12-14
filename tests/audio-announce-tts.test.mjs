@@ -207,3 +207,38 @@ test('B7 GameAudio 同步主音量、音效音量及静音状态',()=>{
   audio.setVolume(.75);
   approx(audio.voice.volume,.3);
 });
+
+test('queued speech reads live volume and cannot return after mute or zero SFX',()=>{
+  const audio=new GameAudio(), pending=new Set(), spoken=[];
+  let cancellations=0;
+  audio.voice=new AnnounceVoice({
+    synth:{getVoices:()=>[],speak:utterance=>spoken.push(utterance),cancel:()=>cancellations++},
+    makeUtterance:text=>({text}),
+    setTimer(fn){pending.add(fn);return fn;},
+    clearTimer(fn){pending.delete(fn);}
+  });
+  audio.setVolumes({master:.8,sfx:.5});
+  assert.equal(audio.sayAnnounce('double_kill','red',.5),true);
+  audio.setVolumes({master:.4});
+  for(const fire of [...pending]) {
+    pending.delete(fire);
+    fire();
+  }
+  assert.equal(spoken.length,1);
+  assert.equal(spoken[0].volume,.2);
+  assert.equal(spoken[0].pitch,.5);
+
+  assert.equal(audio.sayAnnounce('ace','blue',.5),true);
+  audio.setMuted(true);
+  assert.equal(cancellations,2);
+  assert.equal(pending.size,0);
+  audio.setMuted(false);
+  assert.equal(audio.sayAnnounce('ace','blue',.5),true);
+  audio.setVolumes({sfx:0});
+  assert.equal(cancellations,3);
+  assert.equal(pending.size,0);
+  audio.setVolumes({sfx:.5});
+  assert.equal(spoken.length,1);
+  assert.equal(audio.sayAnnounce('ace','blue'),true);
+  assert.equal(spoken[1].volume,.2);
+});

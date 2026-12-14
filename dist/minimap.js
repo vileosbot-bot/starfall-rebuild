@@ -81,7 +81,7 @@ export function markerScale(size) { return size / 172; }
 
 export function minionMarker(team, size) {
   const color = Object.hasOwn(MINION_MARKER_COLORS, team) ? MINION_MARKER_COLORS[team] : COLORS.neutral;
-  return { shape: 'square', color, side: Math.max(1.6, 2 * markerScale(size)) };
+  return { shape: 'square', color, side: Math.max(3.2, 3.2 * markerScale(size)) };
 }
 
 export function campMarker(camp, size, now) {
@@ -359,12 +359,18 @@ export function drawMinimap(canvas, world, renderer, markers) {
   const layer = e => e.type === 'hero' ? (e === world.player ? 5 : e.team === team ? 4 : 3) : order[e.type];
   const list = (world.entities || []).filter(e => {
     if (e.type === 'tower' || e.type === 'core') return true;
-    return e.alive !== false && e.type !== 'monster' && visibleToTeam(e, team);
+    if (e.alive === false || e.type === 'monster') return false;
+    if (e.type === 'minion' && e.team === team) return true;
+    return visibleToTeam(e, team);
   }).sort((a, b) => layer(a) - layer(b));
   for (const e of list) {
     const x = X(e.x), y = X(e.y), col = COLORS[e.team] || COLORS.neutral;
-    if (e.type === 'minion') { const m = minionMarker(e.team, size); c.fillStyle = m.color; c.fillRect(x - m.side / 2, y - m.side / 2, m.side, m.side); }
-    else if (e.type === 'tower') drawTower(c, e, x, y, d, col);
+    if (e.type === 'minion') {
+      const m = minionMarker(e.team, size), left = x - m.side / 2, top = y - m.side / 2;
+      c.fillStyle = m.color; c.fillRect(left, top, m.side, m.side);
+      c.strokeStyle = 'rgba(6, 10, 22, 0.95)'; c.lineWidth = Math.max(.8, .8 * d);
+      c.strokeRect(left, top, m.side, m.side);
+    } else if (e.type === 'tower') drawTower(c, e, x, y, d, col);
     else if (e.type === 'core') drawCore(c, e, x, y, d, col);
     else if (e.type === 'hero') drawHero(c, e, world.player, team, x, y, d, col);
   }

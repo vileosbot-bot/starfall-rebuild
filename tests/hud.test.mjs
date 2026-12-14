@@ -261,8 +261,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.play('attack');
     assert.equal(created.oscillators.length, 1, 'attack creates SFX oscillator');
     assert.equal(created.sources.length, 1, 'attack creates SFX noise');
-    assert.equal(created.oscillators[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
-    assert.equal(created.sources[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
+    assert.equal(created.oscillators[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
+    assert.equal(created.sources[0].connections[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
 
     // Background music routes through musicGain
     audio.setMusic(true);

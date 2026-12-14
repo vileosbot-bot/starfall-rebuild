@@ -63,6 +63,8 @@ test('双方获胜均立即锁定并淡出，下一局清除终局状态', () =>
 test('仅锁战场和战斗控件，暂停入口、终局横幅与弹窗可命中', () => {
   assert.match(app, /battle.classList.toggle\('is-over',isOver\)/);
   assert.match(app, /battle.classList.toggle\('is-locked',locked\)/);
+  assert.match(app, /world\.paused=true;(?:renderTime=0;)?syncBattleState\(\)/);
+  assert.match(app, /world\.paused=false;(?:renderTime=0;)?syncBattleState\(\)/);
   assert.match(app, /function updateHUD\(\)\{\s*syncBattleState\(\)/);
   assert.match(app, /if\(locked[^{}]+\{\s*pressed.clear\(\);joystick\?\.reset\(\);autoAttackHeld=false/);
   assert.match(app, /function issueAt[^{]+\{\s*if\(modalType\|\|battleState\(\).inputBlocked\)return/);

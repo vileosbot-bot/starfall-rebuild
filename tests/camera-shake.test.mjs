@@ -390,7 +390,7 @@ browserTest('camera shake e2e: default on, live toggle, reset defaults, event of
       await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
       const onRun = await page.evaluate(async () => {
         const s = window.__starfall, w = s.world, r = s.renderer, p = w.player;
-        const measureEvent = async (triggerFn, waitMs = 0) => {
+        const measureEvent = async (triggerFn, delayed = false) => {
           r.resetCamera(p);
           r.panTo(p.x, p.y);
           const camBefore = { x: r.camera.x, y: r.camera.y };
@@ -398,7 +398,20 @@ browserTest('camera shake e2e: default on, live toggle, reset defaults, event of
           const projBefore = r.worldToScreen(p.x, p.y);
           triggerFn();
           s.hud();
-          if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+          if (delayed) {
+            // Render real frames while keeping the camera and simulated match fixed.
+            const step = w.step;
+            w.step = () => {};
+            s.freeze(false);
+            try {
+              for (let i = 0; i < 180 && r.cameraShake.trauma === 0; i++) {
+                await new Promise(resolve => requestAnimationFrame(resolve));
+              }
+            } finally {
+              s.freeze(true);
+              w.step = step;
+            }
+          }
           r.draw(w, { quality: s.settings.quality, dt: 1 / 60 });
           const firstOff = r.getCameraShakeOffset();
           const eyeShift = eyeBefore && Math.hypot(...r.eye.map((v, i) => v - eyeBefore[i]));
@@ -432,7 +445,7 @@ browserTest('camera shake e2e: default on, live toggle, reset defaults, event of
         const towerRes = await measureEvent(() => w._kill(tower, p));
 
         p.x = 20; p.y = 24; w._buildGrid();
-        const epicRes = await measureEvent(() => w._event('announce', '我方击败星陨巨灵', 'blue', { key: 'epic_slain', variant: 'star_colossus', monsterName: '星陨巨灵' }), 1150);
+        const epicRes = await measureEvent(() => w._event('announce', '我方击败星陨巨灵', 'blue', { key: 'epic_slain', variant: 'star_colossus', monsterName: '星陨巨灵' }), true);
 
         const enemy = w.entities.find(e => e.type === 'hero' && e.team === 'red' && e.alive);
         p.x = 0; p.y = 0; enemy.x = 2; enemy.y = 0; w._buildGrid();
