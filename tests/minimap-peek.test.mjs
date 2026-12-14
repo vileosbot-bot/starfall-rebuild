@@ -46,6 +46,7 @@ function setup(press = {}) {
   const moves = [];
   const state = {
     window, canvas, renderer, displayOptions:{quality:"high"}, fps:60, minimapMoveCommand, pointerPan, aimDragging:false, $: id => elements[id], createJoystick, miniToMap,
+    document: { hidden: false }, stepDelayedShakes() {},
     world: { player: { alive: true } }, screen: 'battle', pressed: new Set(), peek: createMinimapPeek(renderer),
     battleState: () => ({ isOver: false, inputBlocked: false }),
     modalType: null, aimSlot: null, flashAim: false, pickEntityAt: () => null,
@@ -96,7 +97,12 @@ test('mouse left hold suppresses camera follow until release, then follows on th
   const { map, state, renderer } = setup({ pointerType: 'mouse', button: 0 });
   const noop = () => {};
   Object.assign(renderer, {
-    frame: 0, decorations: [], vfx: { update: noop },
+    frame: 0, decorations: [],
+    riverMarks: [],
+    vfx: {
+      update: noop,
+      visualPos: unit => ({ x: unit.x, y: unit.y, lift: 0, vanished: false, alpha: 1, active: false }),
+    },
     width: 100, height: 100, originX: 50, originY: 50, scale: 1, dpr: 1, worldExtent: 64,
     cameraShake: { offset: { x: 0, y: 0 } },
     ctx: new Proxy({ createRadialGradient: () => ({ addColorStop: noop }) }, {
@@ -142,7 +148,7 @@ test('the app steps peek before drawing and forwards world markers', () => {
   Object.assign(state, { frozen:true, renderTime:.1, aim:null, settings:{}, alpha:1 });
   runInNewContext(frame, state);
   state.frozen = false;
-  state.renderTime = .1;
+  state.renderTime = .25;
   runInNewContext(frame, state);
   assert.deepEqual(draws[0], [0, 0]);
   assert.ok(Math.abs(draws[1][0] - miniToMap(75,50,100).x * (1-Math.exp(-1.4))) < 1e-9);
