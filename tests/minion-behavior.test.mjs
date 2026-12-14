@@ -152,10 +152,14 @@ test('GAP-045: siege and ranged pending projectiles use 14 and 18', () => {
     const { w } = scene();
     const m = spawn(w, 'blue', 0, 0, variant), a = spawn(w, 'red', dist);
     w._buildGrid();
-    w._basicAttack(m, a);
+    assert.ok(w._basicAttack(m, a));
+    // r221 (GAP-044): flight starts at windup completion, even if the tick ends later.
+    const launchAt = w.time + .245;
+    w.time += .25;
+    w._tickMinion(m, .25);
     const shot = w._pending.find(p => p.kind === 'basic' && p.sourceId === m.id && p.targetId === a.id);
     assert.ok(shot);
-    close(shot.at - w.time, dist / speed);
+    close(shot.at - launchAt, dist / speed);
   }
 });
 
