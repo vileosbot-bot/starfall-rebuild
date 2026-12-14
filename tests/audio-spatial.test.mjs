@@ -8,7 +8,7 @@ const listener={x:4,y:5};
 function fixture() {
   const audio=new GameAudio();
   const param=()=>({value:0,setValueAtTime(){},exponentialRampToValueAtTime(){}});
-  const node=()=>({connect(next){this.next=next;},start(){},stop(){}});
+  const node=()=>({connect(next){this.next=next;},start(at){this.startedAt=at;},stop(){}});
   audio.ctx={
     state:'running',currentTime:1,
     createGain:()=>({...node(),gain:param()}),
@@ -28,17 +28,71 @@ test('full gain through three units, then power decay to the specified range',()
   assert.equal(locate(6,8,17).gain,Math.pow(.5,1.6));
   assert.equal(locate(17,0,17).gain,0);
   assert.equal(locate(18,0,17).gain,0);
+  assert.equal(soundRange('attack'),26);
+  assert.ok(Math.abs(locate(20,0).gain-Math.pow(6/23,1.6))<1e-12);
+  assert.equal(locate(26,0).gain,0);
 });
 
 test('inaudible cues skip synthesis and leave the cooldown free',()=>{
   const audio=fixture();
-  const {gain}=locate(17.6,0);
+  const {gain}=locate(25.5,0);
   assert.ok(gain>0 && gain<=.004);
-  audio.play('attack','blue',{x:21.6,y:5},listener);
+  audio.play('attack','blue',{x:29.5,y:5},listener);
   assert.equal(audio.active.size,0);
   assert.equal(audio.last.has('attack'),false);
-  audio.play('attack','blue',{x:21.4,y:5},listener);
+  audio.play('attack','blue',{x:24,y:5},listener);
   assert.equal(audio.active.size,2);
+});
+
+test('objective gain floors retain falloff, panning and lowpass beyond the range',()=>{
+  assert.equal(locate(3,0,26,.6).gain,1);
+  assert.equal(locate(10,0,26,.3).gain,locate(10,0,26).gain);
+  assert.equal(locate(25,0,26,.3).gain,.3);
+  assert.deepEqual(locate(-50,0,26,.6),{...locate(-50,0),gain:.6});
+
+  for(const [key,floor] of [['epic_roar',.3],['epic_fall',.3],['core_destroyed',.6]]) {
+    const audio=fixture();
+    audio.play(key,'neutral',{x:54,y:5,soundRange:12},listener);
+    assert.ok(audio.active.size>=2,key);
+    const [tone]=audio.active;
+    const input=tone.next.next;
+    assert.equal(input.gain.value,floor);
+    assert.equal(input.next.frequency.value,17000*.13);
+    assert.equal(input.next.next.pan.value,.85);
+  }
+});
+
+test('epic spawn, epic death and core destruction play once from world events',()=>{
+  const audio=fixture(), calls=[];
+  const play=audio.play.bind(audio);
+  audio.play=(key,team,point,listener)=>{
+    play(key,team,point,listener);
+    calls.push([key,point.x,point.y]);
+  };
+  for(let match=0;match<2;match++) {
+    const world=new World({heroId:'tank',noBots:true,noSpawns:true});
+    const camp=world._camps.find(c=>c.variant==='abyss_drake');
+    world._spawnCamp(camp);
+    audio.tickBattleSounds(world);
+    audio.tickBattleSounds(world);
+
+    const drake=world.getEntity(camp.members[0]);
+    drake.x+=2;
+    world._damage(world.player,drake,1e6,'true');
+    audio.tickBattleSounds(world);
+    audio.tickBattleSounds(world);
+
+    const core=world.entities.find(e=>e.type==='core' && e.team==='red');
+    const inhibitor=world.entities.find(e=>e.type==='tower' && e.team==='red' && e.tier===3);
+    inhibitor.alive=false;
+    world._damage(world.player,core,1e6,'true');
+    assert.equal(world.winner,'blue');
+    audio.tickBattleSounds(world);
+    audio.tickBattleSounds(world);
+    assert.deepEqual(calls.splice(0),[
+      ['epic_roar',camp.x,camp.y],['epic_fall',drake.x,drake.y],['core_destroyed',core.x,core.y]
+    ]);
+  }
 });
 
 test('pan clamps at both ends and is centered on the listener',()=>{
@@ -136,6 +190,7 @@ test('five heroes have twelve distinct synthesized basic cues',()=>{
     const layers=[];
     audio._tone=(...args)=>layers.push(['tone',...args]);
     audio._noise=(...args)=>layers.push(['noise',...args]);
+    audio.ctx.currentTime+=.2;
     audio.play(key);
     assert.ok(layers.length && layers[0][1]!==480,key);
     signatures.add(JSON.stringify(layers));
@@ -143,33 +198,70 @@ test('five heroes have twelve distinct synthesized basic cues',()=>{
   assert.equal(signatures.size,12);
 });
 
-function battle(heroId) {
+function battle(heroId,{distance=2,noDamage=false,catchUp=false}={}) {
   const world=new World({heroId,noBots:true,noSpawns:true});
   const p=world.player, enemy=world.entities.find(e=>e.type==='hero' && e.team!==p.team);
   p.x=p.y=enemy.y=0;
-  enemy.x=2;
+  enemy.x=distance;
+  if(noDamage) p.ad=0;
   enemy.visibleTo[p.team]=true;
   world._buildGrid();
-  const audio=new GameAudio(), calls=[];
-  audio.play=(key,team,fx)=>calls.push([key,fx.kind]);
+  const audio=fixture(), calls=[];
+  const play=audio.play.bind(audio);
+  audio.play=(key,team,fx,...args)=>{
+    const prior=new Set(audio.active);
+    play(key,team,fx,...args);
+    const started=[...audio.active].filter(source=>!prior.has(source)).map(source=>source.startedAt);
+    calls.push({key,fx,start:Math.min(...started)});
+  };
   assert.ok(world.command({type:'attack',targetId:enemy.id}).ok);
   function step() {
     world.step(1/30);
+    if(!catchUp) audio.ctx.currentTime=1+world.time;
     audio.tickBattleSounds(world);
     audio.tickBattleSounds(world);
   }
   step();
-  return {world,enemy,calls,step};
+  return {audio,world,enemy,calls,step};
 }
 
-for(const {id} of HEROES) test(id+' basic emits each phase once at its effect',()=>{
-  const {calls,step}=battle(id);
+for(const {id} of HEROES) test(id+' basic schedules distinct cue onsets from its observed effects',()=>{
+  const {audio,calls,step,world,enemy}=battle(id);
   const cues=BASIC_SOUNDS[id];
-  if(id==='mage'||id==='marksman') {
-    assert.deepEqual(calls,[[cues.charge,'projectile'],[cues.fire,'projectile']]);
-    for(let i=0;i<6;i++) step();
-    assert.deepEqual(calls.slice(2),[[cues.hit,'hit']]);
-  } else assert.deepEqual(calls,[[cues.swing,'slash'],[cues.hit,'hit']]);
+  const keys=()=>calls.map(call=>call.key);
+  const time=1+world.time;
+  if(cues.fire) {
+    assert.deepEqual(keys(),[cues.charge,cues.fire]);
+    assert.deepEqual(calls.map(call=>call.fx.kind),['projectile','projectile']);
+    assert.deepEqual(calls.map(call=>call.start),[time,time+.035]);
+    const hp=enemy.hp;
+    enemy.x+=.5;
+    step();
+    assert.equal(enemy.hp,hp);
+    assert.deepEqual(keys(),[cues.charge,cues.fire]);
+    for(let i=0;i<6 && calls.length===2;i++) step();
+    assert.deepEqual(keys(),[cues.charge,cues.fire,cues.hit]);
+    assert.equal(calls[2].fx.kind,'hit');
+    assert.equal(calls[2].fx.x,enemy.x);
+    assert.equal(calls[2].start,1+world.time);
+    assert.ok(enemy.hp<hp);
+  } else {
+    assert.deepEqual(keys(),[cues.swing,cues.hit]);
+    assert.deepEqual(calls.map(call=>call.fx.kind),['slash','hit']);
+    assert.deepEqual(calls.map(call=>call.start),[time,time+.035]);
+    assert.equal(calls[1].fx.targetId,enemy.id);
+  }
+  assert.ok(calls.every(call=>audio.basicEffects.has(call.fx)));
+});
+
+test('short flight keeps charge, release and impact in order during catch-up ticks',()=>{
+  const {calls,step}=battle('marksman',{distance:1,catchUp:true});
+  step();
+  step();
+  assert.deepEqual(calls.map(call=>call.key),Object.values(BASIC_SOUNDS.marksman));
+  for(const [i,time] of [1,1.035,1.05].entries()) {
+    assert.ok(Math.abs(calls[i].start-time)<1e-12);
+  }
 });
 
 test('expired projectile with a dead target produces no impact',()=>{
@@ -177,6 +269,11 @@ test('expired projectile with a dead target produces no impact',()=>{
   enemy.alive=false;
   for(let i=0;i<6;i++) step();
   assert.equal(calls.length,2);
+});
+
+test('melee swing without damage produces no impact',()=>{
+  const {calls}=battle('tank',{noDamage:true});
+  assert.deepEqual(calls.map(call=>call.key),[BASIC_SOUNDS.tank.swing]);
 });
 
 test('cast reach does not limit audible range',()=>{
