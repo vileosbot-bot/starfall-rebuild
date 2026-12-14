@@ -358,8 +358,8 @@ test('understaffed drake candidates resume home assignments even with a two-hero
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  // With N6 spawns, 303 no longer exercises advantage pushes. 302 lasts ten minutes again.
-  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
+  // After r232–r235, 302 ends early. 301 lasts ten minutes and exercises advantage pushes and drake fights.
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(301, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');

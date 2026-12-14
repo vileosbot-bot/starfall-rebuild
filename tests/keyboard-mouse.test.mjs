@@ -108,14 +108,14 @@ function setup(heroId = 'mage') {
     audio: { syncAreaSounds() {}, unlock() {} }, joystick: null, joystickVector: { x: 0, y: 0 },
     bindPress, isAimCancelDrag, $$: () => skills, $: () => attack, syncAimCancel() {}, aimDragging: false,
     aimSlot: null, aimCancel: false, flashAim: false, autoAttackHeld: false,
-    modalType: null, heldScoreboard: false, pointer: { x: 0, y: 0 }, pointerSeen: false,
+    modalType: null, heldScoreboard: false, scoreboardPinned: false, pointer: { x: 0, y: 0 }, pointerSeen: false,
     pressed: new Set(), lastPointerType: 'mouse',
     getHero: id => HEROES.find(h => h.id === id), command: order => world.command(order),
     notify() {}, advanceTutorial() {}, showMoveRipple() {},
     battleState: () => ({ inputBlocked: !world.player.alive || world.paused || !!world.winner }),
     openSettings() { state.modalType = 'settings'; overlay.hidden = false; },
-    openScoreboard() { state.modalType = 'scoreboard'; overlay.hidden = false; },
-    closeModal() { state.modalType = null; state.heldScoreboard = false; overlay.hidden = true; state.pressed.clear(); }
+    openScoreboard({pinned=false}={}) { state.modalType = 'scoreboard'; state.scoreboardPinned = pinned; overlay.hidden = false; },
+    closeModal() { state.modalType = null; state.heldScoreboard = false; state.scoreboardPinned = false; overlay.hidden = true; state.pressed.clear(); }
   };
   window.__starfall = {
     get screen() { return state.screen; }, world, renderer,

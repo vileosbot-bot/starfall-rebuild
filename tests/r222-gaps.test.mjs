@@ -61,8 +61,15 @@ test('GAP-067: breath completion prevents a basic attack for 0.5 seconds, withou
   w.time = end + .5;
   w._timers(drake, .25);
   w._tickMonster(drake, 0);
-  assert.equal(basicJobs(w, drake).length, 1);
+  assert.equal(basicJobs(w, drake).length, 0, 'recovery ends at windup start, not projectile launch');
   assert.ok(drake.attackTimer > .5, 'normal drake attack cooldown is installed after recovery');
+  assert.ok(Math.abs(drake._basicWindup.at - (end + .5 + .245)) < 1e-8);
+  w.time = end + .5 + .244;
+  w._tickMonster(drake, 0);
+  assert.equal(basicJobs(w, drake).length, 0);
+  w.time = end + .5 + .245;
+  w._tickMonster(drake, 0);
+  assert.equal(basicJobs(w, drake).length, 1);
 });
 
 test('GAP-067: a longer current attack cooldown is not shortened at breath completion', () => {
