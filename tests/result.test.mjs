@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { World, ITEMS } from '../dist/sim.js';
+import { observeResultMvp } from '../dist/portraits.js';
 import { scoreboardRowState } from '../dist/hud.js';
 
 // Load the actual settlement functions without booting the browser UI.
@@ -88,4 +89,77 @@ test('全零列不产生无效宽度，红方胜利时徽章反转', () => {
     assert.equal(row.won,team.team === 'red');
     assert.ok(row.bars.every(b=>b.value === 0 && b.percent === 0));
   }
+});
+
+test('结算模板只给胜方最高分头像加框，支持换局、同英雄和同分', t => {
+  const previous = globalThis.MutationObserver;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.MutationObserver;
+    else globalThis.MutationObserver = previous;
+  });
+  globalThis.MutationObserver = class {
+    constructor(refresh) { this.refresh = refresh; }
+    observe(node, options) {
+      assert.equal(node,modal);
+      assert.deepEqual(options,{ childList:true });
+    }
+  };
+  const { w,p,h } = fixture();
+  const ally = w.entities.find(e => e.type === 'hero' && e.team === 'blue' && e !== p);
+  h.heroId = ally.heroId;
+  Object.assign(ally,{kills:3,assists:4,heroDamage:12345,damageTaken:8670,structureDamage:2000});
+  Object.assign(h,{kills:20,assists:5,heroDamage:98000,damageTaken:91000,structureDamage:11000});
+  Object.assign(p,{kills:4,deaths:9,heroDamage:1200});
+  w.winner = 'blue';
+
+  let teams = [], resultOpen = false;
+  const modal = {
+    classList: { contains: name => name === 'result-modal' && resultOpen },
+    querySelector(selector) {
+      if (selector === '.result-badge.win') {
+        const winner = teams.find(team => team.won);
+        return winner && { closest: name => name === 'tbody' ? winner : null };
+      }
+      return teams.flatMap(team => team.rows).find(row => row.marked);
+    },
+  };
+  function mount() {
+    teams = Array.from(resultBoardHTML(w).matchAll(/<tbody class="(blue|red)"[^>]*>([\s\S]*?)<\/tbody>/g), ([,team,html]) => ({
+      team, won:html.includes('result-badge win'),
+      rows: Array.from(html.matchAll(/<tr class="[^"]*">([\s\S]*?)<\/tr>/g), ([,rowHTML]) => {
+        const avatar = rowHTML.match(/<img alt="([^"]+)"/)[1];
+        const kda = rowHTML.match(/<\/td><td>([\d /]+)<\/td>/)[1];
+        const meters = Array.from(rowHTML.matchAll(/class="result-meter"[^>]*>([^<]+)/g), ([,textContent]) => ({ textContent }));
+        const row = {
+          avatar, badges: [],
+          classList: { add: name => { assert.equal(name,'result-mvp'); row.marked = true; } },
+          querySelectorAll: selector => selector === '.result-meter' ? meters : [],
+          cells: [{ append: badge => row.badges.push(badge) }, {}, { textContent:kda }],
+        };
+        return row;
+      }),
+    }));
+  }
+  mount();
+  const observer = observeResultMvp({ getElementById: id => id === 'modal' && modal, createElement: () => ({}) });
+  const marked = () => teams.flatMap(team => team.rows).filter(row => row.marked);
+  assert.equal(marked().length,0);
+  resultOpen = true;
+  observer.refresh();
+  observer.refresh();
+  assert.deepEqual(marked(),[teams[0].rows[1]]);
+  assert.deepEqual(marked()[0].badges,[{className:'result-mvp-label',textContent:'MVP'}]);
+
+  w.winner = 'red';
+  mount();
+  observer.refresh();
+  assert.deepEqual(marked(),[teams[1].rows[0]]);
+  assert.equal(marked()[0].avatar,ally.heroId);
+
+  for (const hero of w.entities.filter(e => e.type === 'hero')) {
+    Object.assign(hero,{kills:0,deaths:0,assists:0,heroDamage:0,damageTaken:0,structureDamage:0});
+  }
+  mount();
+  observer.refresh();
+  assert.deepEqual(marked(),[teams[1].rows[0]]);
 });
