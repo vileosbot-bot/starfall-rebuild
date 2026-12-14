@@ -4059,12 +4059,18 @@ export class World {
   }
   _spawnCamp(camp) {
     const def = MONSTERS[camp.variant], minutes = this.time / 60;
+    // GAP-048: mirror the original two-member formation by the camp-center quadrant.
+    const quadrantX = camp.x < 0 ? -1 : 1, quadrantY = camp.y < 0 ? -1 : 1;
+    const formation = [[-1, -.2], [1, .3]];
     for (let i = 0; i < camp.count; i++) {
-      const e = this._unit('monster', 'neutral', camp.x + (camp.count > 1 ? (i ? 1 : -1) : 0), camp.y, def.name);
+      const offset = camp.count > 1 ? (formation[i] || [0, 0]) : [0, 0];
+      const x = camp.x + offset[0] * quadrantX, y = camp.y + offset[1] * quadrantY;
+      const e = this._unit('monster', 'neutral', x, y, def.name);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
         ad: def.ad + minutes * def.adGrowth, armor: def.armor, mr: def.mr, attackSpeed: def.attackSpeed, range: def.range, speed: def.speed,
+        // GAP-049: each member returns to its own spawn; leash checks use the shared camp center.
         // orig-ref/index.html zW @1887000: special timing begins in combat, not at spawn.
-        radius: def.radius, _home: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
+        radius: def.radius, _home: { x, y }, _campHome: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
       camp.members.push(e.id); this.entities.push(e);
     }
     if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') {
@@ -5555,7 +5561,8 @@ export class World {
       if (!m?.alive || m._returning) continue;
       const current = m.targetId == null ? null : this.getEntity(m.targetId);
       if (m === target) m._aggroAt = this.time;
-      if (current?.alive && (distance(current, m._home) <= 11 || distance(source, m._home) > 11)) continue;
+      // _tickMonster checks the camp leash and recent attacker before switching live targets.
+      if (current?.alive) continue;
       m.targetId = source.id;
       m._aggroAt = this.time;
       // A hit can arrive between monster ticks. Later hits must not postpone the cast.
@@ -5565,20 +5572,37 @@ export class World {
   _tickMonster(e, dt) {
     // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
     if (e._breathUntil > this.time + 1e-8) { e.facing = e._breathFacing; return; }
+    const home = e._home || e._campHome;
+    const campHome = e._campHome || home;
     let target = this.getEntity(e.targetId);
-    if (e.targetId != null && (!target?.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
+    // GAP-054/056: validate the current target every tick; leash is camp 9 + target width 3.
+    if (e.targetId != null && (!this._validTarget(e, target) || distance(target, campHome) > 12 || distance(e, campHome) > 9)) {
+      target = null; e.targetId = null;
+      // GAP-053: a recent valid non-neutral attacker can take over before the camp resets.
+      const attacker = this.getEntity(e._lastAttackerId);
+      const recentHit = Number.isFinite(e.lastHitTime) && e.lastHitTime >= this.time - 2.5 - 1e-8;
+      if (distance(e, campHome) <= 9 && recentHit && attacker?.team !== 'neutral' &&
+          this._validTarget(e, attacker) && distance(attacker, campHome) <= 9) {
+        target = attacker; e.targetId = attacker.id; e._returning = false;
+      } else e._returning = true;
+    }
     if (e._returning) {
       // orig-ref/index.html zW @1887000: leaving combat resets the drake's first-breath timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .2 * dt); this._setGoal(e, e._home.x, e._home.y);
-      if (distance(e, e._home) < .7 && e.hp >= e.maxHp) { this._stop(e); e._returning = false; }
+      // GAP-057/058: return healing is 25% max HP/sec; arrival is independent of full health.
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .25 * dt); this._setGoal(e, home.x, home.y);
+      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; }
       this._move(e, dt); return;
     }
     // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
-    if (!target || !target.alive) {
+    if (!target) {
       // orig-ref/index.html zW @1887000: idle drakes have no active special timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .025 * dt); return;
+      // GAP-059/060: idle healing is 5% max HP/sec and displaced monsters walk home.
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .05 * dt);
+      if (distance(e, home) > .6) { this._setGoal(e, home.x, home.y); this._move(e, dt); }
+      else this._stop(e);
+      return;
     }
     // orig-ref/index.html zW @1887000: start the four-second timer on the first combat tick.
     if (e.variant === 'abyss_drake' && e._specialAt < 0) e._specialAt = this.time + 4;
