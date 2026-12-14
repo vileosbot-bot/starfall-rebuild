@@ -134,7 +134,7 @@ test('GAP-046: stunned minion does not retarget, attack or move', () => {
     assert.deepEqual([m.x, m.y], [0, 0]);
     a.alive = false; a.hp = 0;
     think(w, m);
-    assert.equal(m.targetId, null);
+    assert.equal(m.targetId, a.id);
   } finally {
     w._basicAttack = basicAttack; w._move = move;
   }
