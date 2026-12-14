@@ -61,12 +61,13 @@ let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aim
 let pausedMatch=null, guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
-let displayPerformance=null,lastBattleDraw=null,battleDisplayDirty=false,battleScaleDirty=false;
+let displayPerformance=null,battleDisplayDirty=false,battleScaleDirty=false;
 let battleLayoutDirty=false,viewportResizePending=false;
 let lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
 const delayedShakes = [];
 let shakeTime = 0;
+let lastBattleDraw=null;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){

@@ -19,7 +19,8 @@ const pauseRuntime = section('function syncMatchPause(', 'function changeScreen(
 const displayRuntime =
   'let displayOptions;\nlet fps = 60;\n' +
   section('function setDisplayQuality(', "window.addEventListener('resize',resize);") +
-  section('function fpsClass(', 'function frame(');
+  section('function fpsClass(', 'function frame(') +
+  section('function shakeStrengthForPos(', 'function hitShakeAmount(');
 
 test('in-match settings explain each quality and preserve the paused match when changing tiers', () => {
   const world = new World({ heroId: 'fighter', autoBuy: false });
@@ -153,6 +154,7 @@ function battleFrameHarness() {
   const ctx = {
     DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
     displayPerformance: null, lastBattleDraw: null, battleDisplayDirty: false, battleScaleDirty: false,
+    delayedShakes: [], shakeTime: 0,
     battleLayoutDirty: false, viewportResizePending: false,
     settings: { quality: 'high' }, navigator: { webdriver: false },
     window: {
