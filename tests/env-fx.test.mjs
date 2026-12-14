@@ -103,7 +103,7 @@ test('GAP-306/307: emit wade ripple, droplets and grass with exact counts', () =
     { type: 'wade-droplet', id: 1, x: 0, y: 0, radius: .58, count: 3 },
     { type: 'bush-leaf', id: 1, x: 0, y: 0, radius: .58, count: 6, bushId: 0, prevBushId: -1 },
   ], 'high');
-  assert.equal(vfx.decals.filter(d => d.kind === 'ripple').length, 1);
+  assert.equal(vfx.decals.filter(d => d.kind === 'ripple').length, 2);
   assert.equal(vfx.particles.filter(p => p.kind === 'droplet').length, 3);
   assert.equal(vfx.particles.filter(p => p.kind === 'grass').length, 6);
   assert.deepEqual([vfx.stats.envRipples, vfx.stats.envDroplets, vfx.stats.envLeaves], [1, 3, 6]);
@@ -262,7 +262,8 @@ test('GAP-306/307: wake trails movement while leaves follow it, even across a lo
   const moving = new VfxController(), still = new VfxController();
   moving.emitEnvFx(events);
   still.emitEnvFx(events.map(e => ({ ...e, dirX: 0, dirY: 0 })));
-  assert.ok(moving.decals[0].x < 30 && moving.decals[0].y > -40);
+  const wake = moving.decals[1];
+  assert.ok(wake.x < 30 && wake.y > -40);
   assert.equal(moving.particles.length, 9);
   moving.particles.forEach((p, i) => {
     const bias = p.kind === 'grass' ? 1.4 : -1.2;
@@ -320,7 +321,7 @@ test('GAP-306/307: simultaneous bush entry and capped dash catch-up cost at most
   tracker.update([water], 0);
   const burst = tracker.update([{ ...water, bushId: 1 }], 10);
   vfx.emitEnvFx(burst, 'low');
-  assert.equal(vfx.decals.length, 4);
+  assert.equal(vfx.decals.length, 5);
   assert.equal(vfx.particles.length, 18);
   for (let i = 0; i < 12; i++) vfx.emitEnvFx(burst, 'low');
   assert.equal(vfx.particles.length, 200);

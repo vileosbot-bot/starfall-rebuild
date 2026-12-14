@@ -10,7 +10,12 @@ const DEPTH = Math.sin(46 * Math.PI / 180);
 const HEIGHT = Math.cos(46 * Math.PI / 180);
 const TAU = Math.PI * 2;
 const SHAKE_DECAY = 2.4;
-const CAMERA_FOLLOW_Y_OFFSET = -1.65;
+export const MAX_FRAME_DT = 0.1;
+export const CAMERA_FOLLOW_OFFSET_Y = -1.65;
+export function clampFrameDt(dt = 1 / 60) {
+  const n = Number(dt);
+  return Number.isNaN(n) ? 0 : Math.max(0, Math.min(MAX_FRAME_DT, n));
+}
 const PALETTE = {
   blue: { light: '#bcf6ff', main: '#43bded', dark: '#185d90', glow: '#7fe7ff', stone: '#ced6d8', trim: '#e5c577' },
   red: { light: '#ffcfaf', main: '#f17261', dark: '#9b3943', glow: '#ff9b73', stone: '#70636b', trim: '#deb07d' },
@@ -194,8 +199,9 @@ export class Renderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 28;
-    this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false;
+    this.camera = { x: -47, y: 47 }; this.rig = { focus: this.camera }; this.manualTime = 0; this.hasCamera = false;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
+    this.delayedShakes = []; this.minimap = null; this.minimapFrame = 0;
     this.time = 0; this.frame = 0; this.decorations = []; this.previous = new Map();
     this.fieldModels = new Map();
     this.vfx = new VfxController(); this.lastAimType = null;
@@ -219,25 +225,97 @@ export class Renderer {
     if (!this.cameraShake.enabled) this.clearShake();
   }
   getCameraShake() { return this.cameraShake.enabled; }
-  clearShake() { this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; }
+  clearShake() {
+    if (this.cameraShake) {
+      this.cameraShake.trauma = 0;
+      this.cameraShake.time = 0;
+      this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
+    }
+    if (this.delayedShakes) this.delayedShakes.length = 0;
+  }
   getCameraShakeOffset() { const o = this.cameraShake.offset; return { x: o.x, y: o.y, roll: o.roll }; }
-  shake(amount, x = null, y = null) {
+  _syncRigFocus() {
+    if (!this.camera) return;
+    if (!this.rig) this.rig = { focus: this.camera };
+    else if (!this.rig.focus) this.rig.focus = this.camera;
+    else if (this.rig.focus !== this.camera) {
+      this.rig.focus.x = this.camera.x;
+      if (Number.isFinite(this.rig.focus.z)) this.rig.focus.z = this.camera.y;
+      else this.rig.focus.y = this.camera.y;
+    }
+  }
+  _shakeFocus() {
+    const focus = this.rig?.focus;
+    if (focus && Number.isFinite(focus.x)) {
+      const fy = Number.isFinite(focus.z) ? focus.z : focus.y;
+      if (Number.isFinite(fy)) return { x: focus.x, y: fy };
+    }
+    if (this.camera && Number.isFinite(this.camera.x) && Number.isFinite(this.camera.y)) {
+      return { x: this.camera.x, y: this.camera.y };
+    }
+    return null;
+  }
+  shakeAttenuation(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
+    const focus = this._shakeFocus();
+    if (!focus) return 1;
+    const dist = Math.hypot(x - focus.x, y - focus.y);
+    return dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
+  }
+  scheduleShake(delay, amount, x = null, y = null) {
+    if (!this.cameraShake?.enabled) return false;
+    const strength = Number(amount);
+    if (!Number.isFinite(strength) || strength <= 0) return false;
+    const wait = Number(delay);
+    if (!Number.isFinite(wait) || wait <= 0) return this.shake(strength, x, y);
+    (this.delayedShakes ??= []).push({
+      remaining: wait,
+      amount: strength,
+      x: Number.isFinite(x) ? x : null,
+      y: Number.isFinite(y) ? y : null,
+    });
+    return true;
+  }
+  _stepDelayedShakes(dt = 0) {
+    const list = this.delayedShakes;
+    if (!Array.isArray(list) || !list.length) return 0;
+    if (!this.cameraShake?.enabled) { list.length = 0; return 0; }
+    const step = clampFrameDt(dt);
+    if (step <= 0) return 0;
+    let fired = 0;
+    for (let i = 0; i < list.length; ) {
+      const item = list[i];
+      item.remaining -= step;
+      if (item.remaining <= 1e-9) {
+        list.splice(i, 1);
+        if (this.shake(item.amount, item.x, item.y)) fired++;
+      } else {
+        i++;
+      }
+    }
+    return fired;
+  }
+  shake(amount, x = null, y = null, delay = 0) {
+    if (Number(delay) > 0) return this.scheduleShake(delay, amount, x, y);
     if (!this.cameraShake.enabled) return false;
     const strength = Number(amount);
     if (!Number.isFinite(strength) || strength <= 0) return false;
-    let scale = 1;
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      const dist = Math.hypot(x - this.camera.x, y - this.camera.y);
-      scale = dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
-    }
+    const scale = this.shakeAttenuation(x, y);
     if (scale <= 0) return false;
     this.cameraShake.trauma = Math.min(1, this.cameraShake.trauma + strength * scale);
     return true;
   }
-  _stepShake(dt) {
+  _stepShake(dt = 0) {
     const s = this.cameraShake;
-    if (!s.enabled || !(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
-    const step = Math.max(0, Number(dt) || 0);
+    const step = clampFrameDt(dt);
+    if (!s.enabled) {
+      s.trauma = 0;
+      s.offset = { x: 0, y: 0, roll: 0 };
+      if (this.delayedShakes) this.delayedShakes.length = 0;
+      return s.offset;
+    }
+    if (step > 0 && this.delayedShakes?.length) this._stepDelayedShakes(step);
+    if (!(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
     s.time += step;
     const t = s.time, d = s.trauma * s.trauma, unit = .945 * Math.min(1, this.width / Math.max(1, this.height));
     const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
@@ -248,11 +326,54 @@ export class Renderer {
     return s.offset;
   }
 
+  setMinimap(target, drawFn = null) {
+    if (!target) { this.minimap = null; return null; }
+    if (typeof target === 'function') {
+      this.minimap = { canvas: null, draw: target, markers: undefined };
+    } else if (typeof target === 'object' && ('canvas' in target || typeof target.draw === 'function')) {
+      this.minimap = {
+        canvas: target.canvas ?? null,
+        draw: typeof target.draw === 'function' ? target.draw : (typeof drawFn === 'function' ? drawFn : null),
+        markers: target.markers,
+      };
+    } else {
+      this.minimap = {
+        canvas: target,
+        draw: typeof drawFn === 'function' ? drawFn : null,
+        markers: undefined,
+      };
+    }
+    return this.minimap;
+  }
+  refreshMinimap(world, markers = undefined, override = undefined) {
+    if (!world || override === false || override === null) return false;
+    let target = this.minimap;
+    if (override !== undefined) {
+      if (typeof override === 'function') target = { canvas: null, draw: override, markers: undefined };
+      else if (typeof override === 'object' && ('canvas' in override || typeof override.draw === 'function')) target = override;
+      else target = { canvas: override, draw: null, markers: undefined };
+    }
+    if (!target) return false;
+    const effectiveMarkers = markers !== undefined
+      ? markers
+      : (target.markers !== undefined ? target.markers : { now: world.time || 0, ping: world.ping, alerts: world.alerts });
+    if (typeof target.draw === 'function') {
+      if (target.canvas) target.draw(target.canvas, world, this, effectiveMarkers);
+      else target.draw(world, this, effectiveMarkers);
+    } else if (target.canvas) {
+      this.drawMinimap(target.canvas, world, effectiveMarkers);
+    } else {
+      return false;
+    }
+    this.minimapFrame = (this.minimapFrame || 0) + 1;
+    return true;
+  }
+
   screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
   viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
   worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_Y_OFFSET; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
-  panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_OFFSET_Y; } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
+  panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._syncRigFocus(); }
   follow() { this.manualTime = 0; }
 
   _makeTerrain() {
@@ -458,16 +579,13 @@ export class Renderer {
 
   draw(world, options = {}) {
     if(!world)return;
-    const {aim=null,pointer=null,showRanges=false,quality='high',dt=1/60}=options;
+    const {aim=null,pointer=null,showRanges=false,quality='high',dt:rawDt=1/60,minimap=undefined,minimapMarkers=undefined}=options;
+    const dt=clampFrameDt(rawDt);
     const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){
-      const targetY=p.y+CAMERA_FOLLOW_Y_OFFSET;
-      const dx=p.x-this.camera.x,dy=targetY-this.camera.y;
-      if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}
-      else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}
-    }
+    else if(p){const targetY=p.y+CAMERA_FOLLOW_OFFSET_Y,dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    this._syncRigFocus();
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);
     const playerPos=p?.alive ? this.vfx.visualPos(p) : null;
@@ -528,6 +646,7 @@ export class Renderer {
     // A subtle peripheral shade helps the HUD and battlefield share one visual frame.
     const vignette=ctx.createRadialGradient(this.width*.5,this.height*.5,Math.min(this.width,this.height)*.22,this.width*.5,this.height*.5,Math.max(this.width,this.height)*.7);vignette.addColorStop(0,'rgba(9,20,25,0)');vignette.addColorStop(1,'rgba(9,20,25,.22)');ctx.fillStyle=vignette;ctx.fillRect(0,0,this.width,this.height);
     if(this.frame%120===0){const ids=new Set((world.entities||[]).map(e=>e.id));for(const id of this.previous.keys())if(!ids.has(id))this.previous.delete(id);}
+    if(minimap!==false&&minimap!==null&&(minimap!==undefined||this.minimap)){this.refreshMinimap(world,minimapMarkers,minimap);}
   }
 
   _drawRiverMotion(c) {
@@ -1284,11 +1403,14 @@ export class Renderer {
     c.restore();
   }
 
-  drawMinimap(canvas, world, markers) { drawSharedMinimap(canvas, world, this, markers); }
+  drawMinimap(canvas, world, markers) {
+    if (!canvas || !world) return false;
+    return drawSharedMinimap(canvas, world, this, markers);
+  }
 }
 
 export function drawMinimap(canvas, world, renderer, markers) {
-  renderer?.drawMinimap(canvas, world, markers);
+  return renderer ? renderer.drawMinimap(canvas, world, markers) : false;
 }
 
 export function drawHeroPortrait(canvas, heroId, team = 'blue') {

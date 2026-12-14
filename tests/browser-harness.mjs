@@ -60,7 +60,7 @@ export async function openGame(browser, url, { width = 1280, height = 720, touch
 }
 /** Start a deterministic match and stop the real-time loop; the sim only moves via advance(). */
 export async function startFrozen(page, { heroId = 'fighter', seed = 1122, seconds = 0, clock = 1.5 } = {}) {
-  await page.evaluate(async o => { await window.__starfall.start({ heroId: o.heroId, seed: o.seed }); window.__starfall.freeze(true); window.__starfall.advance(o.seconds, o.clock); }, { heroId, seed, seconds, clock });
+  await page.evaluate(async o => { window.__starfall.freeze(true); await window.__starfall.start({ heroId: o.heroId, seed: o.seed }); window.__starfall.advance(o.seconds, o.clock); }, { heroId, seed, seconds, clock });
   await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 

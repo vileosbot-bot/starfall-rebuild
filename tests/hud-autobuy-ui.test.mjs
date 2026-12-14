@@ -21,6 +21,34 @@ const shopbarState = runInNewContext(
   { buildSteps, shopOffer }
 );
 
+test('manual HUD recommendation expires at 10 seconds and only a new offer restarts it', () => {
+  const label={textContent:''},button={hidden:true,dataset:{},classList:{toggle(){}},
+    addEventListener(){},querySelector:()=>label};
+  const quickButton={hidden:true};
+  const ctx={world:{},quickButton,$:()=>button,iconSVG:()=>'',escape:String};
+  runInNewContext(app.slice(app.indexOf("const autoBuyButton="),app.indexOf('function shopbarState(')),ctx);
+  const update=(model,now)=>{ctx.updateAutoBuy(model,now);return !button.hidden;};
+  const offer=(id,price=250)=>({item:{id,name:id},price,warn:true,tag:'推荐 · 可购买'});
+  assert.equal(update(offer('boots'),0),true);
+  assert.equal(update(offer('boots'),9999),true);
+  assert.equal(update(offer('boots'),10000),false);
+  assert.equal(update(offer('boots'),20000),false,'refresh must not restart the timer');
+  assert.equal(update(offer('boots_guard',560),20000),true);
+  assert.equal(update(offer('boots_guard',560),29999),true);
+  assert.equal(update(offer('boots_guard',560),30000),false);
+  assert.equal(update(null,31000),false);
+  quickButton.hidden=false;
+  assert.equal(update(offer('boots'),32000),false,'quick-buy takes precedence');
+  assert.equal(update(offer('boots'),45000),false);
+  quickButton.hidden=true;
+  assert.equal(update(offer('boots'),45001),true,'timer starts on actual display');
+  assert.equal(update(offer('boots'),55001),false);
+  ctx.world={};
+  assert.equal(update(offer('boots'),60000),true,'new match resets the display window');
+  assert.equal(update({...offer('boots'),warn:false,tag:'已自动购买'},70000),true);
+  assert.equal(update(null,70001),false);
+});
+
 function stepWorld(world, seconds, dt = 0.05) {
   const steps = Math.round(seconds / dt);
   for (let i = 0; i < steps; i++) world.step(dt);

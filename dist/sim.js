@@ -2822,6 +2822,70 @@ function botOutput(h, seconds, target, readyAt, time) {
   return damage;
 }
 
+// Save format v1: preserve shared references, Maps/Sets and non-JSON scalars.
+export const WORLD_SAVE_VERSION = 1;
+export function saveChecksum(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+function encodeSaveGraph(root) {
+  const nodes = [], seen = new Map();
+  function visit(value) {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0) ? value : ['n', Object.is(value, -0) ? '-0' : String(value)];
+    if (value === undefined) return ['u'];
+    if (typeof value !== 'object') throw new Error('对局包含不能保存的数据');
+    if (seen.has(value)) return ['r', seen.get(value)];
+    const id = nodes.length; seen.set(value, id); nodes.push(null);
+    if (Array.isArray(value)) nodes[id] = ['a', Array.from(value, visit)];
+    else if (value instanceof Map) nodes[id] = ['m', [...value].map(([k, v]) => [visit(k), visit(v)])];
+    else if (value instanceof Set) nodes[id] = ['s', [...value].map(visit)];
+    else if (Object.getPrototypeOf(value) === Object.prototype) nodes[id] = ['o', Object.entries(value).map(([k, v]) => [k, visit(v)])];
+    else throw new Error('对局包含不能保存的对象');
+    return ['r', id];
+  }
+  visit(root);
+  return nodes;
+}
+function decodeSaveGraph(nodes) {
+  const invalid = () => { throw new Error('存档数据损坏'); };
+  if (!Array.isArray(nodes) || !nodes.length || nodes.length > 200000) invalid();
+  const values = nodes.map(node => {
+    if (!Array.isArray(node) || node.length !== 2 || !Array.isArray(node[1])) invalid();
+    switch (node[0]) {
+      case 'a': return [];
+      case 'm': return new Map();
+      case 's': return new Set();
+      case 'o': return {};
+      default: return invalid();
+    }
+  });
+  function read(token) {
+    if (token === null || typeof token === 'string' || typeof token === 'boolean' || Number.isFinite(token)) return token;
+    if (!Array.isArray(token)) return invalid();
+    if (token.length === 1 && token[0] === 'u') return undefined;
+    if (token.length === 2 && token[0] === 'r' && Number.isInteger(token[1]) && token[1] >= 0 && token[1] < values.length) return values[token[1]];
+    if (token.length === 2 && token[0] === 'n' && ['NaN', 'Infinity', '-Infinity', '-0'].includes(token[1])) return Number(token[1]);
+    return invalid();
+  }
+  function pair(entry) { if (!Array.isArray(entry) || entry.length !== 2) invalid(); return entry; }
+  nodes.forEach(([kind, entries], i) => {
+    const target = values[i];
+    for (const entry of entries) {
+      if (kind === 'a') target.push(read(entry));
+      else if (kind === 's') target.add(read(entry));
+      else if (kind === 'm') { const [k, v] = pair(entry); target.set(read(k), read(v)); }
+      else {
+        const [k, v] = pair(entry);
+        if (typeof k !== 'string' || ['__proto__', 'constructor', 'prototype'].includes(k) || Object.hasOwn(target, k)) invalid();
+        target[k] = read(v);
+      }
+    }
+  });
+  return values[0];
+}
+
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
@@ -2867,6 +2931,42 @@ export class World {
     this._buildGrid(); this._updateVisibility();
     this._event('start', '星陨战场 · 战斗开始', 'blue');
     this._event('announce', '对战开始', 'neutral', { key: 'match_start' });
+  }
+
+  serialize() {
+    // Navigation grids are derived solely from terrain and live buildings. Keep
+    // the actual spatial grid: it may deliberately contain pre-move positions.
+    const { _navGrids, _buildingMask, ...state } = this;
+    const nodes = encodeSaveGraph(state);
+    return { version: WORLD_SAVE_VERSION, nodes, checksum: saveChecksum(JSON.stringify(nodes)) };
+  }
+
+  static deserialize(snapshot) {
+    if (!snapshot || snapshot.version !== WORLD_SAVE_VERSION) throw new Error('存档版本不兼容');
+    if (!Array.isArray(snapshot.nodes) || snapshot.checksum !== saveChecksum(JSON.stringify(snapshot.nodes))) throw new Error('存档数据损坏');
+    const state = decodeSaveGraph(snapshot.nodes);
+    const bad = () => { throw new Error('存档对局状态无效'); };
+    if (!state || Object.getPrototypeOf(state) !== Object.prototype || Object.keys(state).some(k => k in World.prototype || k === '_navGrids' || k === '_buildingMask')) bad();
+    if (!state.options || !HERO_BY_ID.has(state.options.heroId) || !['easy', 'normal', 'hard'].includes(state.options.difficulty) ||
+        !Number.isFinite(state.time) || state.time < 0 || !Number.isInteger(state._seed) || state._seed < 0 || state._seed > 0xffffffff ||
+        ![state._id, state._effectId, state._eventId].every(n => Number.isSafeInteger(n) && n > 0) ||
+        !['entities', 'effects', 'events', 'hitShakes', '_pending', '_zones', '_camps', '_buildings'].every(k => Array.isArray(state[k])) ||
+        !(state._grid instanceof Map) || !(state._superAnnounced instanceof Set) ||
+        !state._teams?.blue || !state._teams?.red || !state._blessing || !state.score || !state.input ||
+        typeof state.paused !== 'boolean' || ![null, 'blue', 'red'].includes(state.winner)) bad();
+    const ids = new Set();
+    for (const e of state.entities) {
+      if (!e || !Number.isSafeInteger(e.id) || ids.has(e.id) || !['hero', 'minion', 'monster', 'tower', 'core'].includes(e.type) ||
+          ![e.x, e.y, e.hp, e.maxHp].every(Number.isFinite) || typeof e.alive !== 'boolean') bad();
+      ids.add(e.id);
+      if (e.type === 'hero' && (!HERO_BY_ID.has(e.heroId) || !Array.isArray(e.items) || !Array.isArray(e.cooldowns) ||
+          !Array.isArray(e.skillLevels) || !(e._damagers instanceof Map) || !(e._marks instanceof Map) || !(e._towerFocus instanceof Map))) bad();
+      if (e._dash && (!(e._dash.hit instanceof Set) || !['tank', 'piercing'].includes(e._dash.impact?.kind) || !e._dash.castFx || !e._dash.beam)) bad();
+    }
+    if (!state.entities.includes(state.player) || state.player.type !== 'hero' || !state.player.isPlayer ||
+        state.player.heroId !== state.options.heroId || state.entities.filter(e => e.isPlayer).length !== 1 ||
+        !state._buildings.every(e => state.entities.includes(e) && ['tower', 'core'].includes(e.type))) bad();
+    return Object.setPrototypeOf(state, World.prototype);
   }
 
   random() { this._seed = (Math.imul(this._seed, 1664525) + 1013904223) >>> 0; return this._seed / 4294967296; }
@@ -3101,7 +3201,7 @@ export class World {
     return { start, end };
   }
 
-  _dash(h, def, castFx, vfx, onHit, onEnd) {
+  _dash(h, def, castFx, vfx, impact) {
     const start = { x: h.x, y: h.y }, dx = Math.cos(h.facing), dy = Math.sin(h.facing);
     const speed = def.values.dashSpeed;
     // Only the visual preview uses the full path. Recheck terrain and units every tick.
@@ -3109,7 +3209,7 @@ export class World {
     Object.assign(castFx, { toX: end.x, toY: end.y, dashSpeed: speed });
     const beam = this._effect('beam', start, { team: h.team, toX: end.x, toY: end.y, color: h.color, life: .3, radius: .7, vfx, heroId: h.heroId, unitId: h.id });
     this._stop(h);
-    h._dash = { dx, dy, speed, remaining: def.range, width: def.width, hit: new Set(), onHit, onEnd, castFx, beam };
+    h._dash = { dx, dy, speed, remaining: def.range, width: def.width, hit: new Set(), impact, castFx, beam };
   }
 
   _tickDash(h, dt) {
@@ -3129,30 +3229,38 @@ export class World {
     for (const { e, at } of contacts) {
       d.hit.add(e.id);
       h.x = x + d.dx * at; h.y = y + d.dy * at;
-      if (d.onHit(e)) { travel = at; done = true; break; }
+      if (this._dashHit(h, d, e)) { travel = at; done = true; break; }
     }
     h.x = x + d.dx * travel; h.y = y + d.dy * travel; h.moving = true;
     d.remaining -= travel;
     if (!done && d.remaining > 1e-8) return;
     h._dash = null;
     for (const fx of [d.castFx, d.beam]) { fx.toX = h.x; fx.toY = h.y; }
-    d.onEnd?.();
+    if (d.impact.kind === 'tank') {
+      const { radius, damage, knockup, dashSpeed } = d.impact;
+      this._circleDamage(h, h, radius, damage, 'physical', { stun: knockup });
+      this._effect('ring', h, { team: h.team, color: h.color, radius, life: .55, vfx: 'tank_s1_impact', heroId: 'tank', slot: 0, unitId: h.id, facing: h.facing, startX: d.castFx.startX, startY: d.castFx.startY, dashSpeed });
+    }
     if (d.next && h.alive && h.stunTimer <= 0) this._flash(h, h.x + d.next.dx, h.y + d.next.dy);
+  }
+
+  _dashHit(h, d, e) {
+    if (d.impact.kind === 'tank') return e.type === 'hero';
+    const { damage, refund } = d.impact, castFx = d.castFx;
+    const isHero = e.type === 'hero';
+    castFx.hitPts.push({ x: e.x, y: e.y, d: Math.hypot(e.x - castFx.startX, e.y - castFx.startY), isHero });
+    this._skillHit(h, e, damage, 'physical');
+    if (refund && isHero && !castFx.refunded) {
+      h.cooldowns[castFx.slot] = Math.max(0, h.cooldowns[castFx.slot] - refund);
+      castFx.refunded = true;
+    }
+    return false;
   }
 
   _piercingDash(h, def, castFx, damage, refund = 0) {
     castFx.hitPts = [];
     if (refund) castFx.refunded = false;
-    this._dash(h, def, castFx, h.heroId + '_s' + (castFx.slot + 1) + '_dash', e => {
-      const isHero = e.type === 'hero';
-      castFx.hitPts.push({ x: e.x, y: e.y, d: Math.hypot(e.x - castFx.startX, e.y - castFx.startY), isHero });
-      this._skillHit(h, e, damage, 'physical');
-      if (refund && isHero && !castFx.refunded) {
-        h.cooldowns[castFx.slot] = Math.max(0, h.cooldowns[castFx.slot] - refund);
-        castFx.refunded = true;
-      }
-      return false;
-    });
+    this._dash(h, def, castFx, h.heroId + '_s' + (castFx.slot + 1) + '_dash', { kind: 'piercing', damage, refund });
     if (h.isPlayer) this.hitShakes.push({ x: castFx.toX, y: castFx.toY, kind: 'dash', heroId: h.heroId, amount: .08, critical: false, sourceId: h.id, targetId: h.id });
   }
 
@@ -3201,6 +3309,10 @@ export class World {
     }
   }
   _validTarget(source, target, includeHidden = false) {
+    // Vanish prevents new locks, but area effects and incoming hits can still deal damage.
+    return !(target?._untargetableUntil > this.time + 1e-8) && this._canHit(source, target, includeHidden);
+  }
+  _canHit(source, target, includeHidden = false) {
     return !!target && target.alive && target.team !== source.team && target.invulnerableTimer <= 0 && target.invisibleTimer <= 0 &&
       (includeHidden || target.type === 'monster' || target.visibleTo[source.team] !== false) && this.isStructureVulnerable(target);
   }
@@ -3381,9 +3493,8 @@ export class World {
     if (h.heroId === 'tank') {
       if (slot === 0) {
         castFx.impactRadius = v('impactRadius');
-        this._dash(h, def, castFx, 'tank_s1_dash', e => e.type === 'hero', () => {
-          this._circleDamage(h, h, v('impactRadius'), damage, 'physical', { stun: v('knockup') });
-          this._effect('ring', h, { team: h.team, color: h.color, radius: v('impactRadius'), life: .55, vfx: 'tank_s1_impact', heroId: 'tank', slot: 0, unitId: h.id, facing: h.facing, startX: castFx.startX, startY: castFx.startY, dashSpeed: v('dashSpeed') });
+        this._dash(h, def, castFx, 'tank_s1_dash', {
+          kind: 'tank', radius: v('impactRadius'), damage, knockup: v('knockup'), dashSpeed: v('dashSpeed')
         });
       } else if (slot === 1) {
         castFx.duration = v('duration');
@@ -3395,7 +3506,7 @@ export class World {
         const end = this._dashEnd(h, aim.x, aim.y, def.range, true);
         const leapTime = v('leapTime'), at = this.time + leapTime;
         this._stop(h);
-        h._unstoppableUntil = at + .1; // aq estimate
+        h._unstoppableUntil = at;
         Object.assign(castFx, { toX: end.x, toY: end.y, leapTime, zoneDur: v('zoneDur') });
         this._effect('beam', h, { team: h.team, toX: end.x, toY: end.y, color: h.color, life: .3, radius: .7, vfx: 'tank_ult_leap', heroId: h.heroId, unitId: h.id });
         h._leap = { kind: 'tank_ult_land', at, sourceId: h.id, x: end.x, y: end.y, radius: def.radius,
@@ -3404,7 +3515,7 @@ export class World {
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
-        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._validTarget(h, e) && e.type !== 'tower' && e.type !== 'core') {
+        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
           const a = Math.atan2(e.y - h.y, e.x - h.x), delta = Math.atan2(Math.sin(a - h.facing), Math.cos(a - h.facing));
           if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) {
             // orig-ref/index.html Wm @1922367, UG @1788098: .25 * .4 = .1s.
@@ -3422,7 +3533,7 @@ export class World {
         h.slowTimer = 0; h.slowAmount = 0;
         h._disarmUntil = h._spinUntil;
         castFx.duration = v('duration'); castFx.tick = v('tick');
-        const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._validTarget(h, e) && distance(e, h) <= def.radius + e.radius);
+        const playerInRange = this._near(h.x, h.y, def.radius + 2).some(e => e.isPlayer && this._canHit(h, e) && distance(e, h) <= def.radius + e.radius);
         this.hitShakes.push({ x: h.x, y: h.y, kind: 'ult', heroId: 'fighter', critical: false, sourceId: h.id, targetId: playerInRange ? this.player.id : h.id });
         this._addZone(h, h, def.radius, v('duration'), v('tick'), damage, 'physical', {}, 'spin', true, 0.1);
       }
@@ -3496,7 +3607,7 @@ export class World {
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
         }
       } else {
-        h.invulnerableTimer = Math.max(h.invulnerableTimer, v('vanish')); h._untargetableUntil = this.time + v('vanish');
+        h._untargetableUntil = this.time + v('vanish');
         this._stop(h);
         castFx.startX = h.x; castFx.startY = h.y; castFx.toX = chosen.x; castFx.toY = chosen.y;
         castFx.targetX = chosen.x; castFx.targetY = chosen.y; castFx.targetId = chosen.id; castFx.vanish = v('vanish'); castFx.facing = h.facing;
@@ -3508,12 +3619,12 @@ export class World {
   }
   _lineTargets(h, start, end, width) {
     const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
-    return this._near(middle.x, middle.y, distance(start, end) / 2 + width + 2).filter(e => this._validTarget(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
+    return this._near(middle.x, middle.y, distance(start, end) / 2 + width + 2).filter(e => this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core' && segmentDistance(e, start, end) <= width / 2 + e.radius);
   }
   _lineDamage(h, start, end, width, amount, dtype) { for (const e of this._lineTargets(h, start, end, width)) this._skillHit(h, e, amount, dtype); }
   _circleDamage(h, center, radius, amount, dtype, status = {}) {
     for (const e of this._near(center.x, center.y, radius + 2)) {
-      if (!this._validTarget(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
+      if (!this._canHit(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive && !this._controlImmune(e) && !this._isEpicMonster(e)) {
         const d = distance(e, center); if (d > .1) { const step = Math.min(status.pull, d); const x = e.x + (center.x - e.x) / d * step, y = e.y + (center.y - e.y) / d * step; if (terrainFree(x, y, .5) && structuresClear(e, { x, y }, e.radius, this._buildings)) { e.x = x; e.y = y; } }
@@ -3615,7 +3726,12 @@ export class World {
         target._lastSupportCombat = this.time;
         if (source.type === 'hero') source._lastSupportCombat = this.time;
       }
-      if (source?.type === 'hero') { target._damagers.set(source.id, this.time); source._lastCombat = this.time; source._hitHeroAt = this.time; source._hitHeroTeam = target.team; }
+      // orig-ref/index.html @1897395: every hostile attacker can draw minion aggro.
+      if (source && source.team !== target.team) {
+        source._hitHeroAt = this.time;
+        source._hitHeroTeam = target.team;
+      }
+      if (source?.type === 'hero') target._damagers.set(source.id, this.time);
     }
     if (target.type === 'monster' && source?.alive && source.team !== 'neutral') this._wakeCamp(target, source);
     if (source?.type === 'hero') source._lastCombat = this.time;
@@ -3922,7 +4038,7 @@ export class World {
       if (job.kind === 'basic') { const target = this.getEntity(job.targetId); if (target?.alive) this._applyBasic(source, target, job.amount, job.dtype, job.critical); }
       if (job.kind === 'skill_hit') {
         const target = this.getEntity(job.targetId);
-        if (!source.alive || !target?.alive || !this._validTarget(source, target)) continue;
+        if (!source.alive || !this._canHit(source, target)) continue;
         if (job.line) {
           const { x1, y1, x2, y2, width } = job.line;
           if (segmentDistance(target, { x: x1, y: y1 }, { x: x2, y: y2 }) > width / 2 + target.radius) continue;
@@ -3940,7 +4056,7 @@ export class World {
       }
       if (job.kind === 'tank_ult_land') {
         if (!source.alive) continue;
-        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._validTarget(source, e) && distance(e, job) <= job.radius + e.radius);
+        const playerWasHit = this._near(job.x, job.y, job.radius + 2).some(e => e.isPlayer && this._canHit(source, e) && distance(e, job) <= job.radius + e.radius);
         this._circleDamage(source, job, job.radius, job.damage, 'physical', { stun: job.knockup });
         this.hitShakes.push({ x: job.x, y: job.y, kind: 'ult', heroId: 'tank', critical: false, sourceId: source.id, targetId: playerWasHit ? this.player.id : source.id });
         this._addZone(source, job, job.radius, job.zoneDur, .4, 0, 'physical', { slow: job.slow, slowDur: .6 }, 'tank', false, 0, { leapTime: job.leapTime, startX: job.startX, startY: job.startY });
@@ -5314,17 +5430,29 @@ export class World {
       const allowHero = laneProjection(e, e.lane).distance <= 9;
       // Cover the largest live enemy radius, including structures.
       const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
-      const targets = this._near(e.x, e.y, 8 + maxRadius).filter(t => t.team === OTHER[e.team] &&
-        this._validTarget(e, t) && distance(e, t) - t.radius <= 8 && (allowHero || t.type !== 'hero'));
-      targets.sort((a, b) => distance(e, a) - distance(e, b));
-      const helping = targets.find(t => t.type === 'hero' && t._hitHeroAt >= this.time - 2 && t._hitHeroTeam === e.team);
-      const minion = targets.find(t => t.type === 'minion');
-      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
-      if (helping) target = helping;
-      else if (!keep || (target.type === 'hero' && minion)) {
-        target = minion || targets.find(t => t.type === 'hero') ||
-          targets.find(t => t.type === 'tower' || t.type === 'core') || null;
+      // orig-ref/index.html pS @1917110: compare edges for acquisition, centers for retention.
+      let best = null, bestRank = Infinity, bestEdge = Infinity;
+      let attacker = null, attackerEdge = Infinity;
+      for (const t of this._near(e.x, e.y, 8 + maxRadius)) {
+        if (t.team !== OTHER[e.team] || t.type === 'monster' || (!allowHero && t.type === 'hero') || !this._validTarget(e, t)) continue;
+        const edge = distance(e, t) - t.radius;
+        if (edge > 8) continue;
+        if (t._hitHeroAt >= this.time - 2 && edge < attackerEdge) {
+          attacker = t;
+          attackerEdge = edge;
+        }
+        const rank = t.type === 'minion' ? 0 : t.type === 'hero' ? 1 : 2;
+        if (rank < bestRank || (rank === bestRank && edge < bestEdge)) {
+          best = t;
+          bestRank = rank;
+          bestEdge = edge;
+        }
       }
+      const keep = target && distance(e, target) <= 11 && (allowHero || target.type !== 'hero');
+      // Entering or leaving helping always triggers a fresh choice.
+      const helping = attacker !== null;
+      if (!keep || helping !== !!e._helping) target = attacker ?? best;
+      e._helping = helping;
       e.targetId = target?.id || null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);

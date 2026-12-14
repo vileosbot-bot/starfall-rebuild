@@ -20,7 +20,8 @@ export class EnvFxTracker {
         this.state.set(id, state);
       }
       // Unit displacement gives a bounded direction even on a long frame.
-      const dx = x - state.x, dy = y - state.y;
+      const prevX = state.x, prevY = state.y;
+      const dx = x - prevX, dy = y - prevY;
       const distance = Math.hypot(dx, dy);
       const dirX = distance > .001 ? dx / distance : 0;
       const dirY = distance > .001 ? dy / distance : 0;
@@ -28,7 +29,7 @@ export class EnvFxTracker {
       state.y = y;
       const emit = (type, count, extra = {}) => events.push({ type, id, x, y, radius, count, dirX, dirY, ...extra });
       if (!first && bushId !== state.bushId) {
-        emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId });
+        emit('bush-leaf', ENV_FX.leafCount, { bushId, prevBushId: state.bushId, prevX, prevY });
       }
       state.bushId = bushId;
 
@@ -235,13 +236,19 @@ export const GOLD_FLOAT_LIFE = 1.2;
 export const LEVEL_FLOAT_LIFE = 1.5;
 export const GOLD_FLOAT_PASSIVE_SCALE = 0.8;
 
+const COMBAT_REWARD_STYLES = {
+  kill: { scale: 1.28, life: 1.35, color: '#ffe69a', spark: '#fff6ca', count: 8 },
+  assist: { scale: GOLD_FLOAT_PASSIVE_SCALE, life: 1.1, color: '#f3cb80', spark: '#ffe6ad', count: 3 },
+};
+
 export function rewardFloatSpec(ev) {
   if (!ev) return null;
   if (ev.type === 'gold' && ev.isPlayer && Number.isFinite(ev.amount) && ev.amount > 0) {
+    const style = Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason) ? COMBAT_REWARD_STYLES[ev.reason] : null;
     return {
       kind: 'gold', label: '+' + Math.round(ev.amount),
-      scale: ev.reason === 'share' || ev.reason === 'assist' ? GOLD_FLOAT_PASSIVE_SCALE : 1,
-      life: GOLD_FLOAT_LIFE, color: '#ffd866', icon: 'coin',
+      scale: style?.scale ?? (ev.reason === 'share' ? GOLD_FLOAT_PASSIVE_SCALE : 1),
+      life: style?.life ?? GOLD_FLOAT_LIFE, color: style?.color ?? '#ffd866', icon: 'coin',
     };
   }
   if (ev.type === 'level' && Number.isFinite(ev.level) && ev.level >= 2) {
@@ -464,11 +471,301 @@ export const STATUS_VFX = Object.freeze({
   unstoppable: (e, now) => e._unstoppableUntil > now,
 });
 const statusReaders = Object.entries(STATUS_VFX).filter(([, read]) => read);
+const controlIcons = {
+  stun: { kind: 'glint', color: '#ffdd75', height: 2.52, rise: .6, radius: .6, interval: .19, size: .32 },
+  slow: { kind: 'streak', color: '#8cdcff', height: .73, rise: -1.25, radius: .8, interval: .26, size: .24 },
+};
+
+const RECALL_CHANNEL = 5;
+const RECALL_LIGHT = '#81d7ff';
+const LEVEL_LIGHT = '#ffc65e';
+const LEVEL_LIGHT_LIFE = .9;
+
+function effectVisible(unit, team) {
+  return unit.team === team || unit.team === 'neutral' ||
+    (unit.visibleTo?.[team] !== false && !(unit.invisibleTimer > 0));
+}
+
+// ---- Structured Gameplay Event VFX (GAP-394~403) ----------------------------
+// Defensive structured event consumer for monster_slain, buff_gain, epicSlain,
+// tower_destroyed, and core_destroyed. Supports both structured events and
+// current sim.js legacy/announce events with deduplication.
+export const VFX_EVENT_TYPES = Object.freeze([
+  'monster_slain',
+  'buff_gain',
+  'epicSlain',
+  'tower_destroyed',
+  'core_destroyed',
+]);
+
+export const VFX_EVENT_PALETTES = Object.freeze({
+  monster: Object.freeze({
+    mossback: Object.freeze({ glow: '#c8d870', hot: '#fff2b8', deep: '#5a7838', dust: '#b8a688', dustDark: '#6b604e' }),
+    glimwing: Object.freeze({ glow: '#7ef6be', hot: '#e8fff4', deep: '#28a878', dust: '#a8c0a8', dustDark: '#52685a' }),
+    frost_golem: Object.freeze({ glow: '#5ec8ff', hot: '#d8f4ff', deep: '#2a6fd6', dust: '#9cb8d4', dustDark: '#4f647a' }),
+    ember_golem: Object.freeze({ glow: '#ff6828', hot: '#ffd478', deep: '#b82610', dust: '#b89480', dustDark: '#6a4838' }),
+    default: Object.freeze({ glow: '#c8d870', hot: '#fff2b8', deep: '#5a7838', dust: '#b8a688', dustDark: '#6b604e' }),
+  }),
+  buff: Object.freeze({
+    blue: Object.freeze({ glow: '#4eb8ff', hot: '#d6f2ff', deep: '#2860e8', accent: '#9ae2ff' }),
+    red: Object.freeze({ glow: '#ff5c28', hot: '#ffd266', deep: '#c81e12', accent: '#ff9c54' }),
+    epic: Object.freeze({ glow: '#c888ff', hot: '#ffe9a6', deep: '#6a38d8', accent: '#e8c4ff' }),
+    generic: Object.freeze({ glow: '#7ef6be', hot: '#fff4cc', deep: '#2ea878', accent: '#c0ffe0' }),
+  }),
+  epic: Object.freeze({
+    abyss_drake: Object.freeze({ glow: '#48d2ff', hot: '#ffe28a', deep: '#2658d8', under: '#10203a', accent: '#9cecff' }),
+    star_colossus: Object.freeze({ glow: '#b86eff', hot: '#fff0a8', deep: '#5a24c8', under: '#1c1238', accent: '#e0b8ff' }),
+  }),
+  tower: Object.freeze({
+    blue: Object.freeze({ glow: '#5cb8ff', hot: '#dff4ff', deep: '#2864d8', stone: '#a8a296', stoneDark: '#5a554c', dust: '#c4b89c', dustDark: '#7a6c56', under: '#1e2430' }),
+    red: Object.freeze({ glow: '#ff6448', hot: '#ffe0a8', deep: '#c82418', stone: '#9a8e82', stoneDark: '#524942', dust: '#c4b29c', dustDark: '#766454', under: '#2a1c1a' }),
+  }),
+  core: Object.freeze({
+    blue: Object.freeze({ glow: '#48b8ff', hot: '#ffffff', deep: '#2854e8', accent: '#ffe48a', shard: '#a8d8ff', shardDark: '#3658a0', dust: '#c4d2e0', dustDark: '#5e6b7c', under: '#121c34' }),
+    red: Object.freeze({ glow: '#ff4a36', hot: '#fff2cc', deep: '#b81814', accent: '#ffd066', shard: '#ff9c88', shardDark: '#7a221c', dust: '#d4b8b0', dustDark: '#6c4e48', under: '#2e1214' }),
+  }),
+});
+
+const MONSTER_DEFAULT_RADIUS = Object.freeze({
+  mossback: .9,
+  glimwing: .6,
+  frost_golem: 1.3,
+  ember_golem: 1.3,
+  abyss_drake: 2.0,
+  star_colossus: 2.4,
+});
+
+function _otherTeam(team) {
+  return team === 'blue' ? 'red' : team === 'red' ? 'blue' : null;
+}
+
+function _readPos(obj) {
+  return obj && Number.isFinite(obj.x) && Number.isFinite(obj.y) ? { x: obj.x, y: obj.y } : null;
+}
+
+function _normBuffType(raw, text) {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'blue' || s === 'frost' || s === 'mana' || s === 'frost_golem') return 'blue';
+  if (s === 'red' || s === 'burn' || s === 'ember' || s === 'ember_golem') return 'red';
+  if (s === 'epic' || s === 'blessing' || s === 'colossus' || s === 'star_colossus' || s === 'drake' || s === 'abyss_drake') return 'epic';
+  const t = String(text || '');
+  if (/蓝|霜|frost|blue/i.test(t)) return 'blue';
+  if (/红|焰|burn|red|ember/i.test(t)) return 'red';
+  if (/星陨|巨灵|巨龙|blessing|epic/i.test(t)) return 'epic';
+  return 'generic';
+}
+
+function _latestByDeadAt(list) {
+  let best = null;
+  for (const e of list) {
+    if (!best || (e._deadAt ?? -Infinity) > (best._deadAt ?? -Infinity)) best = e;
+  }
+  return best;
+}
+
+/**
+ * Defensively classify & normalize a raw world event into one of the five
+ * gameplay VFX event descriptors (or null when unrecognized / unlocatable).
+ */
+export function normalizeVfxEvent(ev, world = null) {
+  if (!ev || typeof ev !== 'object') return null;
+  const entities = Array.isArray(world?.entities) ? world.entities : [];
+  const camps = Array.isArray(world?.camps) ? world.camps : [];
+  const findUnit = id => (id != null ? entities.find(e => e && e.id === id) || null : null);
+
+  // 1. monster_slain (defensive structured event; sim.js currently has no non-epic monster_slain event)
+  if (ev.type === 'monster_slain' || ev.key === 'monster_slain') {
+    const unit = findUnit(ev.unitId ?? ev.monsterId ?? ev.targetId);
+    const killer = findUnit(ev.killerId ?? ev.sourceId);
+    const variant = ev.variant || ev.monsterVariant || unit?.variant || 'mossback';
+    const camp = ev.campId != null ? camps.find(c => c && c.id === ev.campId) || null : null;
+    const pos = _readPos(ev) || _readPos(ev.pos) || _readPos(unit) || _readPos(camp);
+    if (!pos) return null;
+    const radius = Number.isFinite(ev.radius) && ev.radius > 0
+      ? ev.radius
+      : (Number.isFinite(unit?.radius) && unit.radius > 0 ? unit.radius : (MONSTER_DEFAULT_RADIUS[variant] || .9));
+    const unitId = unit?.id ?? ev.unitId ?? ev.monsterId ?? null;
+    return {
+      kind: 'monster_slain',
+      x: pos.x,
+      y: pos.y,
+      radius,
+      variant,
+      team: ev.team || killer?.team || 'neutral',
+      killerId: killer?.id ?? ev.killerId ?? ev.sourceId ?? null,
+      unitId,
+      dedupeKey: unitId != null ? `monster_slain:${unitId}` : null,
+      dedupeWindow: .5,
+      source: ev.type === 'monster_slain' ? 'structured' : 'key',
+    };
+  }
+
+  // 2. buff_gain (structured buff_gain or legacy sim.js type:'buff')
+  if (ev.type === 'buff_gain' || ev.key === 'buff_gain' || ev.type === 'buff') {
+    const buffType = _normBuffType(ev.buffType ?? ev.buff ?? ev.buffId ?? ev.kind ?? ev.variant, ev.text);
+    let unit = findUnit(ev.unitId ?? ev.targetId ?? (typeof ev.heroId === 'number' ? ev.heroId : null));
+    if (!unit && entities.length) {
+      const teamFilter = e => e && e.type === 'hero' && e.alive && (!ev.team || e.team === ev.team);
+      if (typeof ev.text === 'string' && ev.text.length) {
+        unit = entities.find(e => teamFilter(e) && e.name && ev.text.startsWith(e.name)) || null;
+      }
+      if (!unit && (buffType === 'blue' || buffType === 'red')) {
+        const now = Number.isFinite(world?.time) ? world.time : 0;
+        const field = buffType === 'blue' ? '_frostUntil' : '_burnUntil';
+        let bestUntil = now;
+        for (const e of entities) {
+          if (teamFilter(e) && (e[field] || 0) > bestUntil) {
+            bestUntil = e[field];
+            unit = e;
+          }
+        }
+      }
+    }
+    const pos = _readPos(ev) || _readPos(ev.pos) || _readPos(unit);
+    if (!pos) return null;
+    const followId = unit?.id ?? (ev.unitId != null ? ev.unitId : null);
+    const duration = Number.isFinite(ev.duration) && ev.duration > 0 ? ev.duration : 70;
+    return {
+      kind: 'buff_gain',
+      x: pos.x,
+      y: pos.y,
+      buffType,
+      team: ev.team || unit?.team || 'blue',
+      unitId: followId,
+      followId,
+      duration,
+      dedupeKey: `buff_gain:${followId ?? `${Math.round(pos.x)}_${Math.round(pos.y)}`}:${buffType}`,
+      dedupeWindow: .3,
+      source: ev.type === 'buff_gain' ? 'structured' : (ev.key === 'buff_gain' ? 'key' : 'legacy_buff'),
+    };
+  }
+
+  // 3. epicSlain (structured epicSlain / epic_slain or sim.js announce key:'epic_slain')
+  if (ev.type === 'epicSlain' || ev.type === 'epic_slain' || ev.key === 'epicSlain' || ev.key === 'epic_slain') {
+    const unit = findUnit(ev.unitId ?? ev.monsterId ?? ev.targetId);
+    const killer = findUnit(ev.killerId ?? ev.sourceId);
+    const variant = ev.variant || ev.monsterVariant || unit?.variant ||
+      (/巨灵|colossus/i.test(`${ev.monsterName || ''} ${ev.text || ''}`) ? 'star_colossus' : 'abyss_drake');
+    const deadEpic = !unit
+      ? _latestByDeadAt(entities.filter(e => e && e.type === 'monster' && !e.alive && e.variant === variant))
+      : null;
+    const camp = camps.find(c => c && c.variant === variant) || null;
+    const pos = _readPos(ev) || _readPos(ev.pos) || _readPos(unit) || _readPos(deadEpic) || _readPos(camp) || _readPos(killer);
+    if (!pos) return null;
+    const unitId = unit?.id ?? deadEpic?.id ?? ev.unitId ?? ev.monsterId ?? null;
+    const team = (ev.team === 'blue' || ev.team === 'red') ? ev.team : (killer?.team || 'neutral');
+    return {
+      kind: 'epicSlain',
+      x: pos.x,
+      y: pos.y,
+      variant,
+      team,
+      killerId: killer?.id ?? ev.killerId ?? ev.sourceId ?? null,
+      unitId,
+      monsterName: ev.monsterName || unit?.name || deadEpic?.name || '',
+      dedupeKey: `epicSlain:${unitId ?? `${variant}:${Math.round(pos.x)}_${Math.round(pos.y)}`}`,
+      dedupeWindow: 1.0,
+      source: (ev.type === 'epicSlain' || ev.type === 'epic_slain') ? 'structured' : 'announce',
+    };
+  }
+
+  // 4. tower_destroyed (structured tower_destroyed, announce key:'tower_destroyed', or legacy type:'tower')
+  if (ev.type === 'tower_destroyed' || ev.key === 'tower_destroyed' || ev.type === 'tower') {
+    const unit = findUnit(ev.unitId ?? ev.towerId ?? ev.targetId);
+    const hintedTowerTeam = (ev.targetTeam === 'blue' || ev.targetTeam === 'red')
+      ? ev.targetTeam
+      : (ev.towerTeam === 'blue' || ev.towerTeam === 'red')
+        ? ev.towerTeam
+        : (unit?.team === 'blue' || unit?.team === 'red')
+          ? unit.team
+          : _otherTeam(ev.team);
+    let tower = unit;
+    if (!tower && entities.length) {
+      const candidates = entities.filter(e =>
+        e && e.type === 'tower' &&
+        (ev.lane == null || e.lane === ev.lane) &&
+        (!Number.isFinite(ev.tier) || e.tier === ev.tier) &&
+        (!hintedTowerTeam || e.team === hintedTowerTeam)
+      );
+      tower = _latestByDeadAt(candidates.filter(e => !e.alive)) || candidates[0] || null;
+    }
+    const pos = _readPos(ev) || _readPos(ev.pos) || _readPos(tower);
+    if (!pos) return null;
+    const towerTeam = hintedTowerTeam || tower?.team || 'red';
+    const attackerTeam = (ev.team === 'blue' || ev.team === 'red') ? ev.team : (_otherTeam(towerTeam) || 'blue');
+    const lane = ev.lane ?? tower?.lane ?? null;
+    const tier = Number.isFinite(ev.tier) ? ev.tier : (tower?.tier ?? 1);
+    const unitId = tower?.id ?? ev.unitId ?? ev.towerId ?? null;
+    return {
+      kind: 'tower_destroyed',
+      x: pos.x,
+      y: pos.y,
+      lane,
+      tier,
+      team: attackerTeam,
+      towerTeam,
+      killerId: ev.killerId ?? ev.sourceId ?? null,
+      unitId,
+      towerName: ev.towerName || tower?.name || '',
+      dedupeKey: `tower_destroyed:${unitId ?? `${towerTeam}_${lane ?? 'x'}_${tier}_${Math.round(pos.x)}_${Math.round(pos.y)}`}`,
+      dedupeWindow: 1.0,
+      source: ev.type === 'tower_destroyed' ? 'structured' : (ev.key === 'tower_destroyed' ? 'announce' : 'legacy_tower'),
+    };
+  }
+
+  // 5. core_destroyed (structured core_destroyed or legacy sim.js victory / announce victory|defeat)
+  if (ev.type === 'core_destroyed' || ev.key === 'core_destroyed' ||
+      ev.type === 'victory' || (ev.type === 'announce' && (ev.key === 'victory' || ev.key === 'defeat'))) {
+    const unit = findUnit(ev.unitId ?? ev.coreId ?? ev.targetId);
+    const hintedCoreTeam = (ev.targetTeam === 'blue' || ev.targetTeam === 'red')
+      ? ev.targetTeam
+      : (ev.coreTeam === 'blue' || ev.coreTeam === 'red')
+        ? ev.coreTeam
+        : (unit?.team === 'blue' || unit?.team === 'red')
+          ? unit.team
+          : (_otherTeam(ev.winner) || _otherTeam(ev.team));
+    let core = unit;
+    if (!core && entities.length) {
+      const deadCores = entities.filter(e => e && e.type === 'core' && !e.alive);
+      core = deadCores.find(e => !hintedCoreTeam || e.team === hintedCoreTeam)
+        || (hintedCoreTeam ? entities.find(e => e && e.type === 'core' && e.team === hintedCoreTeam) : null)
+        || deadCores[0]
+        || null;
+    }
+    const pos = _readPos(ev) || _readPos(ev.pos) || _readPos(core);
+    if (!pos) return null;
+    const coreTeam = hintedCoreTeam || core?.team || 'red';
+    const winner = (ev.winner === 'blue' || ev.winner === 'red')
+      ? ev.winner
+      : ((ev.team === 'blue' || ev.team === 'red') && ev.team !== coreTeam ? ev.team : (_otherTeam(coreTeam) || 'blue'));
+    const unitId = core?.id ?? ev.unitId ?? ev.coreId ?? null;
+    return {
+      kind: 'core_destroyed',
+      x: pos.x,
+      y: pos.y,
+      team: winner,
+      winner,
+      coreTeam,
+      unitId,
+      dedupeKey: `core_destroyed:${unitId ?? coreTeam}`,
+      dedupeWindow: 2.0,
+      source: ev.type === 'core_destroyed' ? 'structured' : (ev.key === 'core_destroyed' ? 'key' : 'legacy_victory'),
+    };
+  }
+
+  return null;
+}
 
 export class VfxController {
   constructor() {
     this.world = null;
     this.seenFx = 0;
+    this.seenEvent = 0;
+    this.seenEventId = 0;
+    this._seenEventObjs = new Set();
+    this._recentEventKeys = new Map();
+    this._eventSeq = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles = []; // Legacy cast descriptors exposed by the 3D renderer.
     this.decals = [];
@@ -476,7 +773,10 @@ export class VfxController {
     this.particles = [];
     this.ribbons = [];
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
+    this.fallbackBushTracker = new EnvFxTracker();
+    this.externalEnvFx = false;
     this.statusFx = new Map(); // unitId -> Map of active status instances
+    this.shieldAuras = new Map(); // unitId -> pulsing ground decal
     this.shieldState = new Map(); // unitId -> { prevShield, active, angle }
     this.orbitShields = new Map(); // unitId -> { x, y, team, radius, age, plates: 3, angularSpeed: 1.1 }
     this.critAuras = new Map(); // unitId -> { unitId, x, y, team, age, moteAcc }
@@ -535,12 +835,23 @@ export class VfxController {
       envLandDust: 0,
       lastArrowLandings: [],
       attachHits: 0, attachFallbacks: 0,
+      monsterSlain: 0,
+      buffGains: 0,
+      epicSlain: 0,
+      towerDestroyed: 0,
+      coreDestroyed: 0,
     };
   }
 
   reset(world) {
     this.world = world;
     this.seenFx = 0;
+    this.seenEvent = 0;
+    this.seenEventId = 0;
+    this._seenEventObjs.clear();
+    this._recentEventKeys.clear();
+    this._eventSeq = 0;
+    this.seenLevelEvent = 0;
     this.time = 0;
     this.castCircles.length = 0;
     this.decals.length = 0;
@@ -548,7 +859,9 @@ export class VfxController {
     this.particles.length = 0;
     this.ribbons.length = 0;
     this.motions.clear();
+    this.fallbackBushTracker.reset();
     this.statusFx.clear();
+    this.shieldAuras.clear();
     this.shieldState.clear();
     this.orbitShields.clear();
     this.critAuras.clear();
@@ -588,7 +901,15 @@ export class VfxController {
     return quality === 'low' ? 200 : quality === 'medium' ? 320 : 440;
   }
 
+  _setParticleQuality(quality) {
+    this.particleCap = this._cap(quality);
+    this._trimParticles(this.particleCap);
+  }
+
   emitEnvFx(events, quality = 'high') {
+    // WebGL supplies interpolated, visibility-filtered environment snapshots.
+    this.externalEnvFx = true;
+    this._setParticleQuality(quality);
     for (const ev of events) {
       this._envSeq = (this._envSeq || 0) + 1;
       const r = makeRng(((ev.id * 131 + this._envSeq * 17) >>> 0) || 1337);
@@ -605,6 +926,7 @@ export class VfxController {
         }
         this.stats.envDroplets += ev.count;
       } else if (ev.type === 'bush-leaf') {
+        this._spawnBushRipples(ev);
         for (let i = 0; i < ev.count; i++) {
           const a = i / ev.count * TAU + r() * .5, spd = 1.6 + r() * 1.8;
           this._addParticle({ kind: 'grass', x: ev.x, y: .35 + r() * .5, z: ev.y, vx: Math.cos(a) * spd + 1.4 * dirX, vy: 2.0 + r() * 1.6, vz: Math.sin(a) * spd + 1.4 * dirY, gravity: 6.5, life: .55 + r() * .25, size0: .34, size1: .24, rot: r() * TAU, color: VFX_PALETTES.marksman.grass, color2: VFX_PALETTES.marksman.glow }, quality);
@@ -624,6 +946,38 @@ export class VfxController {
         }
         this.stats.envLandDust += ev.count;
       }
+    }
+  }
+
+  _spawnBushRipples(ev) {
+    const enters = ev.bushId >= 0, exits = ev.prevBushId >= 0;
+    if (exits) {
+      this._addDecal({
+        kind: 'ripple', x: enters ? ev.prevX ?? ev.x : ev.x, y: enters ? ev.prevY ?? ev.y : ev.y,
+        radius0: ev.radius * .65, radius: ev.radius + 1, life: .46, color: '#93b768',
+      });
+    }
+    if (enters) {
+      this._addDecal({
+        kind: 'ripple', x: ev.x, y: ev.y,
+        radius0: ev.radius * .4, radius: ev.radius + 1.35, life: .58, color: '#c2dc85',
+      });
+    }
+  }
+
+  _updateFallbackBushRipples(world, playerTeam) {
+    if (this.externalEnvFx) return;
+    const snapshots = [];
+    for (const unit of world.entities || []) {
+      if (unit.type !== 'hero' || !unit.alive || !effectVisible(unit, playerTeam)) continue;
+      const pos = this.visualPos(unit);
+      snapshots.push({
+        id: unit.id, x: pos.x, y: pos.y, radius: unit.radius || .6,
+        bushId: unit.inBush ?? -1, motion: pos.kind ?? null, alive: true, vanished: pos.vanished,
+      });
+    }
+    for (const ev of this.fallbackBushTracker.update(snapshots, 0)) {
+      if (ev.type === 'bush-leaf') this._spawnBushRipples(ev);
     }
   }
 
@@ -661,12 +1015,19 @@ export class VfxController {
     this.ribbons.push({ age: 0, ...r });
   }
 
-  _addParticle(p, quality) {
-    const cap = this._cap(quality);
-    if (this.particles.length >= cap) {
-      this.particles.splice(0, this.particles.length - cap + 1);
+  // Preserve not-yet-visible delayed particles; evict the oldest ready one first.
+  _trimParticles(cap) {
+    while (this.particles.length > cap) {
+      const evictAt = this.particles.findIndex(p => !(Number.isFinite(p.delay) && p.delay > 0));
+      this.particles.splice(evictAt >= 0 ? evictAt : 0, 1);
     }
+  }
+
+  _addParticle(p, quality) {
+    // Delayed callbacks may have captured a different tier at cast time.
+    const cap = this.particleCap ?? this._cap(quality);
     this.particles.push({ age: 0, delay: 0, vx: 0, vy: 0, vz: 0, gravity: 0, ...p });
+    this._trimParticles(cap);
   }
 
   _after(delay, fn) {
@@ -675,8 +1036,8 @@ export class VfxController {
   }
 
   _updateStatuses(world, step) {
-    // Instances only own frame-drawn geometry. Removing the entry releases
-    // everything without leaving emitters or delayed jobs behind.
+    // Frame-drawn geometry and control particles share each status instance.
+    // Deleting the entry invalidates any particles it owns.
     for (const effects of this.statusFx.values()) effects.seen = false;
     for (const e of world.entities || []) {
       if (!e.alive) continue;
@@ -695,6 +1056,7 @@ export class VfxController {
         }
         fx.age += step;
         fx.value = value;
+        fx.unit = e;
       }
       if (effects) effects.seen = true;
     }
@@ -703,11 +1065,58 @@ export class VfxController {
     }
   }
 
+  _emitControlIcons(world, quality, playerTeam) {
+    for (const unit of world.entities || []) {
+      if (!unit.alive || !effectVisible(unit, playerTeam)) continue;
+      for (const fx of this.statusFx.get(unit.id)?.values() || []) {
+        const spec = controlIcons[fx.kind];
+        if (!spec || fx.age < (fx.nextIconAt ?? 0)) continue;
+        fx.nextIconAt = fx.age + spec.interval * (quality === 'low' ? 1.65 : 1);
+        const phase = unit.id * 1.7 + fx.age * 5.2;
+        const size = unit.type === 'hero' ? 1 : clamp((unit.radius || .5) * 1.4, .55, 1.6);
+        const vp = this.visualPos(unit);
+        this._addParticle({
+          kind: spec.kind, x: vp.x + Math.cos(phase) * spec.radius * size,
+          y: vp.lift + spec.height * size, z: vp.y + Math.sin(phase) * spec.radius * size,
+          vy: spec.rise * size,
+          life: .38, size0: spec.size * size, size1: .07 * size, color: spec.color,
+          control: { fx, phase, spec, size },
+        }, quality);
+      }
+    }
+  }
+
+  _updateShieldAuras(world, playerTeam) {
+    const active = new Set();
+    for (const unit of world.entities || []) {
+      if (!unit.alive || unit.type !== 'hero' || !(unit.shield > 0) || !effectVisible(unit, playerTeam)) continue;
+      active.add(unit.id);
+      let decal = this.shieldAuras.get(unit.id);
+      if (!decal || !this.decals.includes(decal)) {
+        const radius = clamp((unit.radius || .6) * 1.85, 1.1, 2.1);
+        decal = this.holdDecal({
+          kind: 'ripple', x: unit.x, y: unit.y, radius, followId: unit.id, life: Infinity,
+          color: SHIELD_BODY_COLORS[unit.team] || SHIELD_BODY_COLORS.blue,
+          pulseRadius: radius, pulseRate: 10,
+        });
+        this.shieldAuras.set(unit.id, decal);
+      }
+      decal.pulseRate = unit.shieldTimer > 0 && unit.shieldTimer <= .8 ? 22 : 10;
+    }
+    for (const [id, decal] of this.shieldAuras) {
+      if (active.has(id)) continue;
+      this.shieldAuras.delete(id);
+      this.releaseDecal(decal, 0);
+    }
+  }
+
   update(world, dt = 1 / 60, quality = 'high', playerTeam = 'blue') {
     if (!world) return;
     if (this.world !== world) this.reset(world);
-    const step = Math.max(0, Number(dt) || 0);
+    const seconds = Number(dt);
+    const step = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     this.time += step;
+    this._setParticleQuality(quality);
     this._updateStatuses(world, step);
     const lowQ = quality === 'low';
     const scaleN = n => Math.max(1, Math.round(lowQ ? n * .55 : n));
@@ -720,6 +1129,10 @@ export class VfxController {
       this._onEffect(fx, world, quality, playerTeam, scaleN);
     }
     this.seenFx = maxSeen;
+
+    // 1b. Ingest fresh structured gameplay events (monster_slain, buff_gain, epicSlain, tower_destroyed, core_destroyed)
+    this._consumeEvents(world, quality, playerTeam, scaleN);
+
     if (this.castCircles.length) {
       this.castCircles = this.castCircles.filter(circle => {
         circle.age += step;
@@ -739,8 +1152,12 @@ export class VfxController {
 
     // 3. Advance render-side motions and consume stepwise dash results
     for (const [uid, m] of this.motions.entries()) {
+      const unit = world.entities?.find(e => e.id === uid);
+      if (m.kind !== 'dash' && !unit?.alive) {
+        this.motions.delete(uid);
+        continue;
+      }
       if (m.kind === 'dash') {
-        const unit = world.entities?.find(e => e.id === uid);
         const cast = m.castFx;
         // Simulation appends only first contacts, in order. Read each entry once.
         if (cast.hitPts) {
@@ -819,13 +1236,7 @@ export class VfxController {
           }, quality);
         }
       }
-      if (m.kind !== 'dash' && m.age >= m.dur) {
-        if (!m.finished) {
-          m.finished = true;
-          m.onArrive?.();
-        }
-        this.motions.delete(uid);
-      }
+      if (m.kind !== 'dash' && m.age >= m.dur) this.motions.delete(uid);
     }
 
     // 4. Maintain Fan Kuai s2 3-orbiting-shield aura & detect shield break
@@ -1032,28 +1443,59 @@ export class VfxController {
     }
 
     // 6. Advance decals, shapes, ribbons, particles
+    this._updateRecallColumns(playerTeam);
+    this._emitRewardEffects(world, quality, playerTeam, scaleN);
+    this._updateShieldAuras(world, playerTeam);
     this.decals = this.decals.filter(d => {
+      if (d.warningOwner != null && !world.entities?.find(e => e.id === d.warningOwner)?.alive) return false;
+      if (d.warningStart != null) {
+        d.age = Math.max(0, world.time - d.warningStart);
+        if (d.age + 1e-8 >= d.life) return false;
+      }
       let follow = null;
       if (d.followId != null) {
         const u = world.entities?.find(e => e.id === d.followId);
-        if (u && u.alive) { const vp = this.visualPos(u); follow = { x: vp.x, y: vp.y }; }
+        if (u?.alive && (!(d.pulseRadius || d.visibleFollow) || effectVisible(u, playerTeam))) {
+          const vp = this.visualPos(u);
+          follow = { x: vp.x, y: vp.y };
+        }
       }
-      const s = advanceDecal(d, step, follow);
+      if ((d.pulseRadius || d.visibleFollow) && d.followId != null && !follow) return false;
+      const s = advanceDecal(d, d.warningStart == null ? step : 0, follow);
+      if (d.pulseRadius) {
+        if (d.mode === 'hold') {
+          s.age += step;
+          s.vis = clamp(s.age / DECAL_HOLD_FADE_IN, 0, 1);
+        }
+        const phase = (d.pulsePhase || 0) + d.pulseRate * step;
+        d.pulsePhase = phase % TAU;
+        const pulse = .5 - .5 * Math.cos(d.pulsePhase);
+        const growth = d.mode === 'hold' ? 1 : lerp(.82, 1.15, clamp(s.age / d.life, 0, 1));
+        d.radius = d.radius0 = d.pulseRadius * growth * lerp(.91, 1.09, pulse);
+        s.vis *= lerp(.58, 1, pulse);
+      }
       d.age = s.age; d.delay = s.delay; d.x = s.x; d.y = s.y; d.mode = s.mode; d.vis = s.vis; d.fadeRate = s.fadeRate;
       return s.alive;
     });
 
     const shapeHooks = [];
     this.shapes = this.shapes.filter(s => {
+      const u = s.followId == null ? null : world.entities?.find(e => e.id === s.followId);
+      if (s.visibleFollow && (!u?.alive || !effectVisible(u, playerTeam))) return false;
+      if (s.recall) {
+        if (this.statusFx.get(u.id)?.get('recall') !== s.recall) return false;
+        const progress = 1 - clamp(s.recall.value / RECALL_CHANNEL, 0, 1);
+        s.height = lerp(4.8, 8, progress);
+        s.radius0 = s.radius1 = lerp(.64, .26, progress);
+      }
       if (s.delay > 0) { s.delay -= step; return true; }
-      s.age += step;
+      if (!s.recall) s.age += step;
       if (s.followId != null) {
-        const u = world.entities?.find(e => e.id === s.followId);
         if (u) {
           const vp = this.visualPos(u);
           s.x = vp.x + (s.offX || 0);
           s.z = vp.y + (s.offZ || 0);
-          s.y = (s.baseY ?? 0) + vp.lift;
+          s.y = (s.baseY ?? 0) + vp.lift + (s.rise || 0) * s.age;
         }
       } else {
         s.x += (s.vx || 0) * step;
@@ -1152,39 +1594,176 @@ export class VfxController {
     });
 
     this.particles = this.particles.filter(p => {
-      if (p.delay > 0) { p.delay -= step; return true; }
-      p.age += step;
-      if (p.orbit) {
+      const anchor = p.unitAnchor && world.entities?.find(e => e.id === p.unitAnchor.id);
+      if (p.unitAnchor && (!anchor?.alive || !effectVisible(anchor, playerTeam))) return false;
+      // Only the part of this frame after the delay advances the particle.
+      const activeStep = Math.max(0, step - p.delay);
+      p.delay = Math.max(0, p.delay - step);
+      if (p.delay > 0) return true;
+      p.age += activeStep;
+      if (!(p.age < p.life)) return false;
+      if (anchor) {
+        const vp = this.visualPos(anchor);
+        p.x = vp.x + p.unitAnchor.dx + p.vx * p.age;
+        p.y = vp.lift + p.unitAnchor.height + p.vy * p.age;
+        p.z = vp.y + p.unitAnchor.dz + p.vz * p.age;
+      } else if (p.control) {
+        const { fx, phase, spec, size } = p.control;
+        const { unit } = fx;
+        if (this.statusFx.get(unit.id)?.get(fx.kind) !== fx || !effectVisible(unit, playerTeam)) return false;
+        const vp = this.visualPos(unit);
+        const a = phase + p.age * 3;
+        p.x = vp.x + Math.cos(a) * spec.radius * size;
+        p.y = vp.lift + (spec.height + spec.rise * p.age) * size;
+        p.z = vp.y + Math.sin(a) * spec.radius * size;
+      } else if (p.orbit) {
         if (p.centerId != null) {
           const cu = world.entities?.find(e => e.id === p.centerId);
           if (cu) { const vp = this.visualPos(cu); p.cx = vp.x; p.cz = vp.y; }
         }
         const t = clamp(p.age / Math.max(.001, p.life), 0, 1);
-        p.ang = (p.ang || 0) + (p.angVel || -6) * step;
+        p.ang = (p.ang || 0) + (p.angVel || -6) * activeStep;
         const rad = lerp(p.r0 ?? 1, p.r1 ?? 4, t);
         const nx = (p.cx ?? 0) + Math.cos(p.ang) * rad;
         const nz = (p.cz ?? 0) + Math.sin(p.ang) * rad;
-        if (step > 1e-5) { p.vx = (nx - p.x) / step; p.vz = (nz - p.z) / step; }
+        if (activeStep > 1e-5) { p.vx = (nx - p.x) / activeStep; p.vz = (nz - p.z) / activeStep; }
         p.x = nx; p.z = nz;
-        p.y += (p.vy || 0) * step;
+        p.y += (p.vy || 0) * activeStep;
       } else {
-        p.x += p.vx * step;
-        p.y += p.vy * step;
-        p.z += p.vz * step;
+        p.x += p.vx * activeStep;
+        p.y += p.vy * activeStep;
+        p.z += p.vz * activeStep;
         if (p.gravity) {
-          p.vy -= p.gravity * step;
+          p.vy -= p.gravity * activeStep;
           if (p.y < .06) { p.y = .06; p.vy *= -.28; p.vx *= .7; p.vz *= .7; }
         }
       }
-      return p.age < p.life;
+      return true;
     });
+    this._emitControlIcons(world, quality, playerTeam);
+    this._updateFallbackBushRipples(world, playerTeam);
+  }
+
+  _updateRecallColumns(playerTeam) {
+    for (const [id, statuses] of this.statusFx) {
+      const recall = statuses.get('recall');
+      if (!recall || !effectVisible(recall.unit, playerTeam) || this.shapes.some(s => s.recall === recall)) continue;
+      this._addShape({
+        kind: 'pillar', followId: id, visibleFollow: true, recall,
+        life: Infinity, color: RECALL_LIGHT, color2: '#367fca',
+      });
+    }
+  }
+
+  _emitRewardEffects(world, quality, playerTeam, scaleN) {
+    const leveled = new Map();
+    let maxSeen = this.seenEvent;
+    let maxSeenLevel = this.seenLevelEvent;
+    for (const ev of world.events || []) {
+      if (!ev || typeof ev !== 'object' || !Number.isFinite(ev.id)) continue;
+      const isNewEvent = ev.id > this.seenEvent;
+      const isNewLevelEvent = ev.id > this.seenLevelEvent;
+      if (!isNewEvent && !isNewLevelEvent) continue;
+      const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
+      if (isNewEvent) {
+        maxSeen = Math.max(maxSeen, ev.id);
+        if (ev.type === 'gold' && ev.isPlayer === true && Object.hasOwn(COMBAT_REWARD_STYLES, ev.reason)
+            && Number.isFinite(ev.amount) && ev.amount > 0 && age < .25) {
+          this._spawnCombatReward(ev, world, quality, scaleN);
+        }
+      }
+      if (isNewLevelEvent) {
+        maxSeenLevel = Math.max(maxSeenLevel, ev.id);
+        if (ev.type === 'level' && age < LEVEL_LIGHT_LIFE) leveled.set(ev.unitId, ev);
+      }
+    }
+    this.seenEvent = maxSeen;
+    this.seenLevelEvent = maxSeenLevel;
+    for (const [id, ev] of leveled) {
+      const unit = world.entities?.find(e => e.id === id);
+      if (!unit?.alive || !effectVisible(unit, playerTeam)) continue;
+      const { x, y } = this.visualPos(unit);
+      const follow = { followId: id, visibleFollow: true };
+      const age = Math.max(0, (world.time ?? 0) - (ev.time ?? 0));
+      this._addDecal({ kind: 'ring', x, y, radius0: .55, radius: 2.2, life: LEVEL_LIGHT_LIFE, age, color: LEVEL_LIGHT, ...follow });
+      for (let i = 0; i < 2; i++) {
+        this._addShape({
+          kind: 'hoop', x, z: y, y: .45 + i * .55, baseY: .45 + i * .55, rise: 2.4,
+          scale0: 1.4, scale1: .75, life: LEVEL_LIGHT_LIFE, age,
+          color: i === 0 ? LEVEL_LIGHT : '#fff2b0', ...follow,
+        });
+      }
+      this._spawnLightColumn(x, y, LEVEL_LIGHT, '#fff2b0', 6.5, quality, follow, age);
+    }
+  }
+
+  _spawnCombatReward(ev, world, quality, scaleN) {
+    const unit = world.entities?.find(e => e.id === ev.unitId);
+    const pos = unit?.alive ? this.visualPos(unit) : { x: ev.x, y: ev.y, lift: 0 };
+    if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return;
+    const style = COMBAT_REWARD_STYLES[ev.reason];
+    const kill = ev.reason === 'kill';
+    const height = kill ? 2.85 : 2.65;
+    if (kill) {
+      this._addParticle({
+        kind: 'flash', x: pos.x, y: height + pos.lift, z: pos.y,
+        unitAnchor: unit?.alive ? { id: unit.id, dx: 0, dz: 0, height } : null, vy: 1.3,
+        life: .26, size0: .48, size1: 1.36, color: style.spark, color2: style.color,
+      }, quality);
+    }
+    const r = makeRng(ev.id * 617 + 41), count = scaleN(style.count);
+    for (let i = 0; i < count; i++) {
+      const angle = i / count * TAU + r() * .36;
+      const dx = Math.cos(angle) * .38, dz = Math.sin(angle) * .38;
+      const speed = kill ? 1.7 : .7;
+      this._addParticle({
+        kind: 'glint', x: pos.x + dx, y: height + pos.lift, z: pos.y + dz,
+        unitAnchor: unit?.alive ? { id: unit.id, dx, dz, height } : null,
+        vx: Math.cos(angle) * speed, vz: Math.sin(angle) * speed, vy: 1.35 + r() * .75,
+        delay: i * .035, life: kill ? .64 : .46, size0: kill ? .33 : .22, size1: .05,
+        color: style.spark, color2: style.color,
+      }, quality);
+    }
+  }
+
+  _spawnLightColumn(x, y, color, hot, height, quality, follow = {}, age = 0) {
+    if (age < .55) this._addShape({
+      kind: 'pillar', x, y: 0, z: y, radius0: .58, radius1: .16, height, life: .55, age,
+      color: hot, color2: color, ...follow,
+    });
+    if (follow.followId == null) {
+      this._addDecal({ kind: 'ripple', x, y, radius0: .35, radius: 1.85, life: .48, color });
+      this._addParticle({ kind: 'flash', x, y: .7, z: y, life: .2, size0: .7, size1: 1.7, color: hot, color2: color }, quality);
+    }
   }
 
   _onEffect(fx, world, quality, playerTeam, scaleN) {
     // Generic hit layer (3 tiers: physical / magic / crit)
     if (fx.kind === 'hit') {
-      this._spawnHit(fx, quality, scaleN);
+      this._spawnHit(fx, world, quality, scaleN);
       return;
+    }
+    if (fx.kind === 'heal') {
+      // The legacy completion marker is emitted for both player and bot recalls.
+      if (fx.color === '#b6e8ff' && fx.radius === 2.2 && fx.maxLife === .6) {
+        this._spawnLightColumn(fx.x, fx.y, RECALL_LIGHT, '#e2fbff', 8, quality);
+      }
+      this._spawnHealPulse(fx, world, playerTeam, quality, scaleN);
+      return;
+    }
+    if (fx.kind === 'death') {
+      this._spawnDeathDissolve(fx, world, playerTeam, quality, scaleN);
+      return;
+    }
+
+    // Legacy flash uses an untagged beam. Skill projectiles and dashes have tags.
+    if (fx.kind === 'beam' && Number.isFinite(fx.toX) && Number.isFinite(fx.toY)) {
+      if (!fx.vfx && fx.radius === .7 && fx.maxLife === .3) {
+        this._spawnLightColumn(fx.x, fx.y, '#d18a40', '#ffda82', 3, quality);
+        this._spawnLightColumn(fx.toX, fx.toY, '#d18a40', '#fff6c8', 5, quality);
+      } else if (fx.vfx === 'assassin_ult_blink') {
+        this._spawnLightColumn(fx.toX, fx.toY, '#8d79cf', '#ccecff', 4.2, quality);
+      }
     }
 
     // Hero-specific cast dispatch (NEVER falls back to western magic circle!)
@@ -1198,7 +1777,7 @@ export class VfxController {
       if (fx.heroId === 'tank') {
         if (fx.slot === 0) this._spawnTankS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnTankS2(fx, quality, scaleN);
-        else if (fx.slot === 2) this._spawnTankUlt(fx, quality, playerTeam, scaleN);
+        else if (fx.slot === 2) this._spawnTankUlt(fx, world, quality, playerTeam, scaleN);
       } else if (fx.heroId === 'fighter') {
         if (fx.slot === 0) this._spawnFighterS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnFighterS2(fx, quality, scaleN);
@@ -1210,7 +1789,7 @@ export class VfxController {
       } else if (fx.heroId === 'assassin') {
         if (fx.slot === 0) this._spawnAssassinS1(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnAssassinS2Cast(fx, quality, scaleN);
-        else if (fx.slot === 2) this._spawnAssassinUltCast(fx, quality, scaleN);
+        else if (fx.slot === 2) this._spawnAssassinUltCast(fx, world, quality, playerTeam);
       } else if (fx.heroId === 'marksman') {
         if (fx.slot === 0) this._spawnMarksmanS1Cast(fx, quality, scaleN);
         else if (fx.slot === 1) this._spawnMarksmanS2Cast(fx, quality, scaleN);
@@ -1225,6 +1804,13 @@ export class VfxController {
       const charge = m?.kind === 'dash' && m.heroId === 'tank' ? m : null;
       if (charge) this.motions.delete(fx.unitId);
       this._spawnTankS1Impact(fx.x, fx.y, fx.facing ?? charge?.yaw ?? 0, fx.radius || 2.6, charge?.castFx.id ?? fx.id, quality, scaleN);
+    } else if (fx.kind === 'ring' && fx.zone === 'tank') {
+      this.motions.delete(fx.unitId);
+      const yaw = Math.atan2(fx.y - (fx.startY ?? fx.y), fx.x - (fx.startX ?? fx.x));
+      this._spawnTankUltLand(fx.x, fx.y, yaw, fx.radius, fx.maxLife, fx.id, quality, scaleN);
+    } else if (fx.vfx === 'assassin_ult_strike') {
+      this.motions.delete(fx.unitId);
+      this._spawnAssassinUltStrike(fx.startX ?? fx.x, fx.startY ?? fx.y, fx.x, fx.y, fx.facing ?? 0, fx.id, quality, scaleN);
     } else if (fx.vfx === 'tank_shield_break') {
       const st = this.shieldState.get(fx.unitId);
       if (st) st.shatteredAt = this.time;
@@ -1250,14 +1836,28 @@ export class VfxController {
     } else if (fx.vfx === 'marksman_ult_wave') {
       this._spawnMarksmanUltWave(fx, quality, scaleN);
     } else if (fx.kind === 'ring' && fx.telegraph && fx.delay > 0) {
-      // Generic delayed zone telegraph (e.g. Wang Zhaojun ult 0.5s pre-storm, or future delayed zones)
-      this._spawnTelegraph(fx.x, fx.y, fx.radius || 4.5, fx.delay, fx.team !== playerTeam);
+      if (fx.zone === 'mage' || fx.zone === 'arrows' || fx.zone === 'spin') {
+        this._spawnUltTelegraph(fx, world, playerTeam, fx.delay, fx.followId);
+      } else {
+        this._spawnTelegraph(fx.x, fx.y, fx.radius || 4.5, fx.delay, fx.team !== playerTeam);
+      }
     }
   }
 
   // ---- Common Base: Telegraph & 3-Tier Hit VFX ------------------------------
 
-  _spawnTelegraph(x, y, radius, dur, hostile) {
+  _spawnUltTelegraph(fx, world, playerTeam, duration, followId) {
+    const elapsed = Math.max(0, (fx.maxLife ?? 0) - (fx.life ?? 0));
+    if (elapsed >= duration) return;
+    const x = fx.targetX ?? fx.toX ?? fx.x, y = fx.targetY ?? fx.toY ?? fx.y;
+    this._spawnTelegraph(x, y, fx.radius || 4.5, duration, fx.team !== playerTeam, {
+      age: elapsed, warningStart: Number.isFinite(world.time) ? world.time - elapsed : undefined,
+      warningOwner: followId != null || fx.heroId === 'tank' ? fx.unitId : undefined,
+      followId, visibleFollow: followId != null,
+    });
+  }
+
+  _spawnTelegraph(x, y, radius, dur, hostile, properties = {}) {
     this.stats.telegraphsSpawned++;
     this._addDecal({
       kind: 'telegraph',
@@ -1266,13 +1866,24 @@ export class VfxController {
       life: dur,
       hostile,
       color: hostile ? VFX_PALETTES.common.teleEnemy : VFX_PALETTES.common.teleAlly,
+      ...properties,
     });
   }
 
-  _spawnHit(fx, quality, scaleN) {
+  _spawnHit(fx, world, quality, scaleN) {
     const r = makeRng((fx.id * 419 + 7) >>> 0);
     const tier = fx.hitType || (fx.critical ? 'crit' : fx.dtype === 'magic' ? 'magic' : 'physical');
-    const a = Number.isFinite(fx.dirAngle) ? fx.dirAngle : r() * TAU;
+    // Sim uses zero as a placeholder on source-less damage.
+    let direction = fx.sourceId === null ? undefined : fx.dirAngle;
+    if (!Number.isFinite(direction) && fx.sourceId != null) {
+      const source = world.entities?.find(e => e.id === fx.sourceId);
+      if (Number.isFinite(source?.x) && Number.isFinite(source?.y) && (source.x !== fx.x || source.y !== fx.y)) {
+        direction = Math.atan2(fx.y - source.y, fx.x - source.x);
+      }
+    }
+    const hasDirection = Number.isFinite(direction);
+    const a = hasDirection ? direction : r() * TAU;
+    const sparkAngle = (spread) => hasDirection ? a + (r() - .5) * spread : r() * TAU;
     const dx = Math.cos(a), dz = Math.sin(a);
     const big = fx.isHeroTarget !== false;
 
@@ -1297,7 +1908,7 @@ export class VfxController {
       });
       const n = scaleN(12);
       for (let i = 0; i < n; i++) {
-        const sp = a + (r() - .5) * 1.9, spd = 5 + r() * 7;
+        const sp = sparkAngle(1.9), spd = 5 + r() * 7;
         this._addParticle({
           kind: 'debris', x: fx.x, y: 1.05, z: fx.y,
           vx: Math.cos(sp) * spd, vy: 1.5 + r() * 4.5, vz: Math.sin(sp) * spd, gravity: 11,
@@ -1318,7 +1929,7 @@ export class VfxController {
       });
       const n = scaleN(big ? 6 : 3);
       for (let i = 0; i < n; i++) {
-        const sp = r() * TAU, spd = 2.4 + r() * 3.8;
+        const sp = sparkAngle(2.2), spd = 2.4 + r() * 3.8;
         this._addParticle({
           kind: 'mote', x: fx.x, y: 1.0 + (r() - .5) * .35, z: fx.y,
           vx: Math.cos(sp) * spd, vy: 1.2 + r() * 2.6, vz: Math.sin(sp) * spd,
@@ -1345,11 +1956,120 @@ export class VfxController {
     }
     const n = scaleN(big ? 7 : 4);
     for (let i = 0; i < n; i++) {
-      const sp = a + (r() - .5) * 1.4, spd = 4 + r() * 5.5;
+      const sp = sparkAngle(1.4), spd = 4 + r() * 5.5;
       this._addParticle({
         kind: 'debris', x: fx.x, y: 1.0, z: fx.y,
         vx: Math.cos(sp) * spd, vy: 1.2 + r() * 3.2, vz: Math.sin(sp) * spd, gravity: 10,
         life: .22 + r() * .12, size0: .2, size1: .05, color: VFX_PALETTES.common.physWarm, color2: VFX_PALETTES.common.physDeep,
+      }, quality);
+    }
+  }
+
+  _spawnHealPulse(fx, world, playerTeam, quality, scaleN) {
+    const followId = fx.followId ?? fx.unitId;
+    const unit = followId == null ? null : world.entities?.find(e => e.id === followId);
+    if (followId != null && (!unit?.alive || !effectVisible(unit, playerTeam))) return;
+    const life = clamp(fx.maxLife ?? fx.life ?? .8, .3, 1.05);
+    const radius = clamp(fx.radius || 1.8, .8, 2.5);
+    const color = fx.color || '#72f2a3';
+    const pos = unit ? this.visualPos(unit) : fx;
+    this._addDecal({
+      kind: 'ripple', x: pos.x, y: pos.y, radius, followId: unit?.id, life, color,
+      pulseRadius: radius * .8, pulseRate: TAU * 2 / life,
+    });
+    const r = makeRng(fx.id * 499 + 31);
+    const count = scaleN(7);
+    for (let i = 0; i < count; i++) {
+      const a = i * TAU / count + r() * .4, rad = radius * (.24 + r() * .2);
+      const dx = Math.cos(a) * rad, dz = Math.sin(a) * rad;
+      this._addParticle({
+        kind: 'glint', x: pos.x + dx, y: .32 + (pos.lift || 0), z: pos.y + dz,
+        vy: 1.7 + r() * 1.1, delay: i / count * life * .45, life: life * .65,
+        size0: .27, size1: .11, color, color2: '#ddffe6',
+        unitAnchor: unit ? { id: unit.id, dx, dz, height: .32 } : null,
+      }, quality);
+    }
+  }
+
+  _spawnDeathDissolve(fx, world, playerTeam, quality, scaleN) {
+    if (fx.team !== 'blue' && fx.team !== 'red') return;
+    const unit = world.entities?.find(e => e.alive === false && e.team === fx.team &&
+      e.x === fx.x && e.y === fx.y && (e.type === 'tower' || e.type === 'core' || e.type === 'hero' || e.type === 'minion'));
+    if (unit?.type === 'tower' || unit?.type === 'core') {
+      this._spawnStructureCollapse(fx, unit, quality, scaleN);
+      return;
+    }
+    if (unit && !effectVisible(unit, playerTeam)) return;
+    const color = fx.color || (fx.team === 'red' ? '#ff9d98' : '#86bdff');
+    const radius = clamp((fx.radius || 1.5) / 3, .28, 1.1);
+    const hero = unit?.type === 'hero';
+    const count = scaleN(hero ? 14 : 7);
+    const r = makeRng(fx.id * 571 + 29);
+    for (let i = 0; i < count; i++) {
+      const a = i / count * TAU + r() * .4;
+      const rad = radius * (.2 + r() * .8);
+      const speed = .35 + r() * 1.15;
+      this._addParticle({
+        kind: i % 3 === 0 ? 'dust' : 'glint',
+        x: fx.x + Math.cos(a) * rad, y: rad + r() * (hero ? 1.5 : .65), z: fx.y + Math.sin(a) * rad,
+        vx: Math.cos(a) * speed, vy: .65 + r() * 1.45, vz: Math.sin(a) * speed,
+        life: .38 + r() * (hero ? .56 : .31), delay: i / count * (hero ? .24 : .12),
+        size0: i % 3 === 0 ? .4 : .25, size1: i % 3 === 0 ? .86 : .045, color,
+      }, quality);
+    }
+  }
+
+  _spawnStructureCollapse(fx, unit, quality, scaleN) {
+    const core = unit.type === 'core';
+    const { x, y: z } = fx;
+    const color = unit.team === 'red' ? '#ff745f' : '#6db5ff';
+    const hot = unit.team === 'red' ? '#ffd5bd' : '#d5f3ff';
+    const radius = unit.radius || (core ? 2.5 : 1.4);
+    const delay = core ? .5 : 0;
+    const r = makeRng(fx.id * 773 + 79);
+    if (core) {
+      this._addDecal({ kind: 'ring', x, y: z, radius0: radius * 2.4, radius: radius * .8, life: delay, color: hot });
+      const count = scaleN(16);
+      for (let i = 0; i < count; i++) {
+        const ang = i / count * TAU + r() * .25;
+        const r0 = radius * (1.35 + r() * .75);
+        this._addParticle({
+          kind: 'glint', orbit: true, cx: x, cz: z, ang, angVel: 4,
+          r0, r1: radius * .14, x: x + Math.cos(ang) * r0, z: z + Math.sin(ang) * r0,
+          y: 1.5 + r() * 3.5, vy: r() * 1.5, delay: r() * .07,
+          life: delay, size0: .42, size1: .18, color: hot, color2: color,
+        }, quality);
+      }
+    }
+    this._addDecal({ kind: 'ripple', x, y: z, radius0: radius * .65, radius: radius * (core ? 4.3 : 3.35), life: core ? .9 : .62, delay, color: hot });
+    this._addDecal({ kind: 'cracks', x, y: z, radius: radius * 2.4, life: core ? 2.4 : 1.65, delay, rot: r() * TAU, color, under: '#383136' });
+    this._addParticle({
+      kind: 'flash', x, y: core ? 3.4 : 2.2, z, delay, life: core ? .42 : .3,
+      size0: radius * .75, size1: radius * 2.3, color: hot, color2: color,
+    }, quality);
+    const fragments = scaleN(core ? 32 : 20);
+    for (let i = 0; i < fragments; i++) {
+      const a = i / fragments * TAU + r() * .48;
+      const dx = Math.cos(a), dz = Math.sin(a);
+      const speed = (core ? 6.5 : 4.5) + r() * 5;
+      const spark = i % 3 === 0;
+      this._addParticle({
+        kind: spark ? (core ? 'streak' : 'ember') : 'debris',
+        x: x + dx * radius * .45, y: radius * (.65 + r()), z: z + dz * radius * .45,
+        vx: dx * speed, vy: (core ? 4 : 2.6) + r() * 4, vz: dz * speed, gravity: spark ? 6 : 14,
+        delay: delay + r() * .12, life: .47 + r() * (core ? 1 : .65),
+        size0: spark ? .28 : .48 + r() * .45, size1: spark ? .04 : .18,
+        color: spark ? hot : core ? color : '#a99682',
+      }, quality);
+    }
+    const dust = scaleN(core ? 15 : 11);
+    for (let i = 0; i < dust; i++) {
+      const a = i / dust * TAU + r() * .4, dx = Math.cos(a), dz = Math.sin(a);
+      this._addParticle({
+        kind: 'dust', x: x + dx * radius * .6, y: .28, z: z + dz * radius * .6,
+        vx: dx * 2.5, vy: .7 + r() * 1.7, vz: dz * 2.5, delay: delay + r() * .32,
+        life: .85 + r() * .75, size0: radius * .55, size1: radius * (1 + r() * .65),
+        color: core ? '#77798a' : '#887664',
       }, quality);
     }
   }
@@ -1866,19 +2586,17 @@ export class VfxController {
     }
   }
 
-  _spawnTankUlt(fx, quality, playerTeam, scaleN) {
+  _spawnTankUlt(fx, world, quality, playerTeam, scaleN) {
     this.stats.tankUltLeaps++;
     const P = VFX_PALETTES.tank;
     const r = makeRng((fx.id * 223 + 19) >>> 0);
     const sx = fx.startX ?? fx.x, sy = fx.startY ?? fx.y;
     const ex = fx.toX ?? fx.x, ey = fx.toY ?? fx.y;
-    const radius = fx.radius || 4.5;
     const leapTime = fx.leapTime || .65;
-    const zoneDur = fx.zoneDur || 3;
     const yaw = Math.hypot(ex - sx, ey - sy) > .01 ? Math.atan2(ey - sy, ex - sx) : (fx.facing || 0);
 
     // 1. Landing telegraph warning circle appears immediately (before landing!)
-    this._spawnTelegraph(ex, ey, radius, leapTime, fx.team !== playerTeam);
+    this._spawnUltTelegraph(fx, world, playerTeam, leapTime);
 
     // 2. Takeoff burst at (sx, sy): flash + ring(2.5) + cracks(1.1s) + dust(11) + debris(6) + 2 rocks
     this._addParticle({ kind: 'flash', x: sx, y: .6, z: sy, life: .16, size0: 1.1, size1: 2.1, color: '#ffffff', color2: P.hot }, quality);
@@ -1897,14 +2615,11 @@ export class VfxController {
     this._addRibbon({ kind: 'energy', x0: sx, y0: .9, z0: sy, x1: sx, y1: .9, z1: sy, followId: fx.unitId, width: 1.3, life: leapTime + .12, color: P.hot, color2: P.deep });
     this._addRibbon({ kind: 'dust', x0: sx, y0: .4, z0: sy, x1: sx, y1: .4, z1: sy, followId: fx.unitId, width: .5, life: leapTime * .65, color: P.dust, color2: P.dustDark });
 
-    const spawnLand = () => this._spawnTankUltLand(ex, ey, yaw, radius, zoneDur, fx.id, quality, scaleN);
     if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'leap', heroId: 'tank', startX: sx, startY: sy, toX: ex, toY: ey,
-        yaw, peakY: 4.2, age: 0, dur: leapTime, rng: r, emitAcc: 0, onArrive: spawnLand,
+        yaw, peakY: 4.2, age: 0, dur: leapTime, rng: r, emitAcc: 0,
       });
-    } else {
-      this._after(leapTime, spawnLand);
     }
   }
 
@@ -2404,7 +3119,7 @@ export class VfxController {
     }
   }
 
-  _spawnAssassinUltCast(fx, quality, scaleN) {
+  _spawnAssassinUltCast(fx, world, quality, playerTeam) {
     this.stats.assassinUltCasts++;
     const P = VFX_PALETTES.assassin;
     const r = makeRng((fx.id * 677 + 29) >>> 0);
@@ -2450,15 +3165,13 @@ export class VfxController {
       }, quality);
     }
 
-    // 4. 0.35s vanish/afterimage transition -> triggers reveal backstab execution burst
-    const onStrike = () => this._spawnAssassinUltStrike(sx, sy, tx, ty, yaw, fx.id, quality, scaleN);
+    // The warning follows the marked unit. The strike event supplies its final position.
+    this._spawnUltTelegraph({ ...fx, radius: 1.35 }, world, playerTeam, vanish, fx.targetId);
     if (fx.unitId != null) {
       this.motions.set(fx.unitId, {
         kind: 'vanish', heroId: 'assassin', startX: sx, startY: sy, toX: ex, toY: ey,
-        yaw, age: 0, dur: vanish, rng: r, onArrive: onStrike,
+        yaw, age: 0, dur: vanish, rng: r,
       });
-    } else {
-      this._after(vanish, onStrike);
     }
   }
 
@@ -2836,11 +3549,11 @@ export class VfxController {
       this.stats.marksmanUltVolleyArrows++;
       this.stats.lastArrowLandings.push({ x: tx, y: tz, wave: fx.wave ?? 0 });
       if (this.stats.lastArrowLandings.length > 120) this.stats.lastArrowLandings.shift();
-      this._spawnRainArrow(tx, tz, sxDir, szDir, stagger, i % 2 === 0, r, quality);
+      this._spawnRainArrow(tx, tz, sxDir, szDir, stagger, i % 2 === 0, r, quality, i % 4 === 0);
     }
   }
 
-  _spawnRainArrow(tx, tz, sxDir, szDir, delay, useGrass, r, quality) {
+  _spawnRainArrow(tx, tz, sxDir, szDir, delay, useGrass, r, quality, impact = false) {
     const P = VFX_PALETTES.marksman;
     const startY = 10.0;
     const slantDist = 3.2;
@@ -2857,6 +3570,10 @@ export class VfxController {
     });
 
     this._after(delay + fallTime, () => {
+      if (impact) {
+        this._addDecal({ kind: 'ring', x: tx, y: tz, radius0: .2, radius: .95, life: .25, color: P.glow });
+        this._addParticle({ kind: 'flash', x: tx, y: .32, z: tz, life: .14, size0: .52, size1: 1.18, color: P.hot, color2: P.glow }, quality);
+      }
       // Touchdown dust + alternating grass or white-cyan chips
       this._addParticle({
         kind: 'dust', x: tx, y: .16, z: tz,
@@ -2874,6 +3591,480 @@ export class VfxController {
           kind: 'debris', x: tx, y: .2, z: tz,
           vx: (r() - .5) * 3.0, vy: 2.0 + r() * 1.8, vz: (r() - .5) * 3.0,
           gravity: 10, life: .32, size0: .2, size1: .06, color: P.hot, color2: P.glow,
+        }, quality);
+      }
+    });
+  }
+
+  // ---- Structured Event Consumption & Dedicated VFX (GAP-394~403) -----------
+
+  _consumeEvents(world, quality, playerTeam, scaleN) {
+    const events = world?.events;
+    if (!Array.isArray(events) || !events.length) return;
+    let maxId = this.seenEventId;
+    for (const ev of events) {
+      if (!ev || typeof ev !== 'object') continue;
+      if (Number.isFinite(ev.id)) {
+        if (ev.id <= this.seenEventId) continue;
+        if (ev.id > maxId) maxId = ev.id;
+      } else {
+        if (this._seenEventObjs.has(ev)) continue;
+        this._seenEventObjs.add(ev);
+      }
+      this._dispatchEvent(ev, world, quality, playerTeam, scaleN);
+    }
+    this.seenEventId = maxId;
+    if (this._recentEventKeys.size > 48) {
+      for (const [k, at] of this._recentEventKeys) {
+        if (this.time - at > 3.0) this._recentEventKeys.delete(k);
+      }
+    }
+  }
+
+  /** Direct defensive trigger for a single structured gameplay event (testable & reusable). */
+  triggerEvent(ev, world = this.world, quality = 'high', playerTeam = 'blue') {
+    const lowQ = quality === 'low';
+    const scaleN = n => Math.max(1, Math.round(lowQ ? n * .55 : n));
+    return this._dispatchEvent(ev, world, quality, playerTeam, scaleN);
+  }
+
+  _dispatchEvent(ev, world, quality, playerTeam, scaleN) {
+    const spec = normalizeVfxEvent(ev, world);
+    if (!spec) return false;
+    if (spec.dedupeKey) {
+      const prevAt = this._recentEventKeys.get(spec.dedupeKey);
+      if (prevAt != null && (this.time - prevAt) < (spec.dedupeWindow ?? .5)) return false;
+      this._recentEventKeys.set(spec.dedupeKey, this.time);
+    }
+    this._eventSeq = (this._eventSeq || 0) + 1;
+    const seed = (((Number.isFinite(ev.id) ? ev.id : this._eventSeq) * 2654435761 + this._eventSeq * 97) >>> 0) || 1337;
+    if (spec.kind === 'monster_slain') this._spawnMonsterSlain(spec, world, seed, quality, scaleN);
+    else if (spec.kind === 'buff_gain') this._spawnBuffGain(spec, seed, quality, scaleN);
+    else if (spec.kind === 'epicSlain') this._spawnEpicSlain(spec, world, seed, quality, scaleN);
+    else if (spec.kind === 'tower_destroyed') this._spawnTowerDestroyed(spec, seed, quality, scaleN);
+    else if (spec.kind === 'core_destroyed') this._spawnCoreDestroyed(spec, seed, quality, scaleN);
+    else return false;
+    return true;
+  }
+
+  _spawnMonsterSlain(spec, world, seed, quality, scaleN) {
+    this.stats.monsterSlain++;
+    const P = VFX_EVENT_PALETTES.monster[spec.variant] || VFX_EVENT_PALETTES.monster.default;
+    const r = makeRng(seed);
+    const { x, y, radius } = spec;
+
+    // 1. Ground dissipation ring + swirling spirit release
+    this._addDecal({
+      kind: 'ring', x, y, radius0: radius * .35, radius: radius * 2.1, life: .52, color: P.glow,
+      tag: 'monster_slain_ring', variant: spec.variant,
+    });
+    this._addDecal({
+      kind: 'swirl', x, y, radius: radius * 1.45, life: .6, spin: 4.5, color: P.glow, under: P.deep,
+      tag: 'monster_slain_swirl', variant: spec.variant,
+    });
+
+    // 2. Rising spirit pillar + core burst flash
+    this._addShape({
+      kind: 'pillar', x, y: 0, z: y,
+      radius0: Math.max(.26, radius * .32), radius1: .08, height: 2.2 + radius * .9, life: .46,
+      color: P.hot, color2: P.glow, tag: 'monster_slain_pillar', variant: spec.variant,
+    });
+    this._addParticle({
+      kind: 'flash', x, y: .75 + radius * .35, z: y,
+      life: .2, size0: .75 + radius * .35, size1: 1.65 + radius * .55,
+      color: P.hot, color2: P.glow, tag: 'monster_slain_flash',
+    }, quality);
+
+    // 3. Rising essence motes & ground settling dust
+    const moteCount = scaleN(10);
+    for (let i = 0; i < moteCount; i++) {
+      const a = (i / moteCount) * TAU + r() * .4, spd = 1.2 + r() * 2.0;
+      this._addParticle({
+        kind: 'mote', x: x + Math.cos(a) * radius * .35, y: .45 + r() * .65, z: y + Math.sin(a) * radius * .35,
+        vx: Math.cos(a) * spd, vy: 2.0 + r() * 2.4, vz: Math.sin(a) * spd,
+        life: .48 + r() * .26, size0: .26, size1: .06, color: P.hot, color2: P.glow,
+        tag: 'monster_slain_mote',
+      }, quality);
+    }
+    const dustCount = scaleN(5);
+    for (let i = 0; i < dustCount; i++) {
+      const a = r() * TAU, spd = 1.4 + r() * 1.6;
+      this._addParticle({
+        kind: 'dust', x: x + Math.cos(a) * radius * .4, y: .18, z: y + Math.sin(a) * radius * .4,
+        vx: Math.cos(a) * spd, vy: .45 + r() * .55, vz: Math.sin(a) * spd,
+        life: .52 + r() * .2, size0: .55, size1: 1.15, color: P.dust, color2: P.dustDark,
+        tag: 'monster_slain_dust',
+      }, quality);
+    }
+
+    // 4. Optional soul-essence tether ribbon toward nearby killer
+    const killer = spec.killerId != null ? world?.entities?.find(e => e && e.id === spec.killerId && e.alive) : null;
+    if (killer && Number.isFinite(killer.x) && Number.isFinite(killer.y)) {
+      const dist = Math.hypot(killer.x - x, killer.y - y);
+      if (dist > .4 && dist <= 18) {
+        this._addRibbon({
+          kind: 'glow', x0: x, y0: .9, z0: y, x1: killer.x, y1: 1.05, z1: killer.y,
+          followId: killer.id, h1: 1.05, width: .28, life: .36, color: P.glow,
+          tag: 'monster_slain_tether',
+        });
+      }
+    }
+  }
+
+  _spawnBuffGain(spec, seed, quality, scaleN) {
+    this.stats.buffGains++;
+    const P = VFX_EVENT_PALETTES.buff[spec.buffType] || VFX_EVENT_PALETTES.buff.generic;
+    const r = makeRng(seed);
+    const { x, y, followId, buffType } = spec;
+    const spinDir = buffType === 'blue' ? -1 : 1;
+
+    // 1. Expanding aura ring + rotating rune swirl under recipient
+    this._addDecal({
+      kind: 'ring', x, y, followId, radius0: .45, radius: 2.25, life: .62, color: P.glow,
+      tag: 'buff_gain_ring', buffType,
+    });
+    this._addDecal({
+      kind: 'swirl', x, y, followId, radius: 1.75, life: .85, spin: 4.5 * spinDir, color: P.glow, under: P.deep,
+      tag: 'buff_gain_swirl', buffType,
+    });
+
+    // 2. Ascension light pillar + dual staggered halo hoops following recipient
+    this._addShape({
+      kind: 'pillar', followId, offX: 0, offZ: 0, baseY: 0,
+      x, y: 0, z: y, radius0: .55, radius1: .16, height: 3.8, life: .65,
+      color: P.hot, color2: P.glow, tag: 'buff_gain_pillar', buffType,
+    });
+    this._addShape({
+      kind: 'hoop', followId, offX: 0, offZ: 0, baseY: .55,
+      x, y: .55, z: y, scale0: .55, scale1: 1.65, life: .48, color: P.glow,
+      tag: 'buff_gain_hoop', buffType,
+    });
+    this._addShape({
+      kind: 'hoop', followId, offX: 0, offZ: 0, baseY: 1.35, delay: .12,
+      x, y: 1.35, z: y, scale0: .45, scale1: 1.5, life: .46, color: P.accent,
+      tag: 'buff_gain_hoop', buffType,
+    });
+
+    // 3. Center glint + inward-spiraling rising motes
+    this._addParticle({
+      kind: 'glint', x, y: 1.4, z: y, life: .36, size0: .7, size1: 1.85,
+      color: P.hot, color2: P.glow, tag: 'buff_gain_glint',
+    }, quality);
+    const moteCount = scaleN(12);
+    for (let i = 0; i < moteCount; i++) {
+      const ang = (i / moteCount) * TAU + r() * .3;
+      const r0 = 1.45 + r() * .35, r1 = .45 + r() * .25;
+      this._addParticle({
+        kind: 'mote', orbit: true, centerId: followId, cx: x, cz: y,
+        x: x + Math.cos(ang) * r0, y: .25 + r() * .4, z: y + Math.sin(ang) * r0,
+        r0, r1, ang, angVel: 6.5 * spinDir, vy: 2.2 + r() * 1.1,
+        life: .62 + r() * .22, size0: .26, size1: .06, color: P.hot, color2: P.glow,
+        tag: 'buff_gain_mote', buffType,
+      }, quality);
+    }
+  }
+
+  _spawnEpicSlain(spec, world, seed, quality, scaleN) {
+    this.stats.epicSlain++;
+    const P = VFX_EVENT_PALETTES.epic[spec.variant] || VFX_EVENT_PALETTES.epic.abyss_drake;
+    const r = makeRng(seed);
+    const { x, y, variant, team } = spec;
+
+    // Stage 1 (t=0): Grand celestial detonation at epic pit
+    this._addDecal({
+      kind: 'cracks', x, y, radius: 4.8, life: 1.5, rot: r() * TAU, color: P.glow, under: P.under,
+      tag: 'epic_slain_cracks', variant,
+    });
+    this._addDecal({
+      kind: 'ring', x, y, radius0: 1.0, radius: 7.5, life: .85, color: P.glow,
+      tag: 'epic_slain_ring', variant,
+    });
+    this._addShape({
+      kind: 'pillar', x, y: 0, z: y, radius0: 1.4, radius1: .35, height: 14.0, life: 1.1,
+      color: P.hot, color2: P.glow, tag: 'epic_slain_pillar', variant,
+    });
+    this._addShape({
+      kind: 'hoop', x, y: 1.2, z: y, scale0: 1.0, scale1: 5.8, life: .75, color: P.hot,
+      tag: 'epic_slain_hoop', variant,
+    });
+    this._addParticle({
+      kind: 'flash', x, y: 1.8, z: y, life: .32, size0: 2.2, size1: 4.8,
+      color: '#ffffff', color2: P.glow, tag: 'epic_slain_flash',
+    }, quality);
+    this._addParticle({
+      kind: 'glint', x, y: 2.0, z: y, life: .45, size0: 1.5, size1: 3.6,
+      color: P.hot, color2: P.accent, tag: 'epic_slain_glint',
+    }, quality);
+
+    const streakCount = scaleN(14);
+    for (let i = 0; i < streakCount; i++) {
+      const a = (i / streakCount) * TAU + (r() - .5) * .25, spd = 7.5 + r() * 5.5;
+      this._addParticle({
+        kind: 'streak', x, y: 1.4 + r() * .8, z: y,
+        vx: Math.cos(a) * spd, vy: 2.8 + r() * 4.2, vz: Math.sin(a) * spd,
+        life: .34 + r() * .16, size0: .32, size1: .08, color: i % 2 === 0 ? P.hot : P.glow, color2: P.deep,
+        tag: 'epic_slain_streak',
+      }, quality);
+    }
+
+    const moteCount = scaleN(18);
+    for (let i = 0; i < moteCount; i++) {
+      const ang = (i / moteCount) * TAU + r() * .3, r0 = 1.1 + r() * 1.2, r1 = 3.6 + r() * 1.8;
+      this._addParticle({
+        kind: 'mote', orbit: true, cx: x, cz: y,
+        x: x + Math.cos(ang) * r0, y: .4 + r() * 1.2, z: y + Math.sin(ang) * r0,
+        r0, r1, ang, angVel: 5.2, vy: 2.4 + r() * 2.0,
+        life: .85 + r() * .35, size0: .32, size1: .08, color: P.hot, color2: P.glow,
+        tag: 'epic_slain_mote',
+      }, quality);
+    }
+
+    // Team-wide blessing pulse on alive slaying teammates + local tether to killer
+    if (team === 'blue' || team === 'red') {
+      for (const h of world?.entities || []) {
+        if (!h || h.type !== 'hero' || !h.alive || h.team !== team) continue;
+        if (!Number.isFinite(h.x) || !Number.isFinite(h.y)) continue;
+        this._addDecal({
+          kind: 'ring', x: h.x, y: h.y, followId: h.id, radius0: .4, radius: 1.9, life: .55, color: P.hot,
+          tag: 'epic_slain_blessing', variant,
+        });
+        if (h.id === spec.killerId) {
+          const dist = Math.hypot(h.x - x, h.y - y);
+          if (dist > .5 && dist <= 24) {
+            this._addRibbon({
+              kind: 'glow', x0: x, y0: 1.6, z0: y, x1: h.x, y1: 1.2, z1: h.y,
+              followId: h.id, h1: 1.2, width: .42, life: .48, color: P.hot,
+              tag: 'epic_slain_tether',
+            });
+          }
+        }
+      }
+    }
+
+    // Stage 2 (t=0.22s): Secondary shockwave ripple + elevated hoop + embers
+    this._after(.22, () => {
+      this._addDecal({
+        kind: 'ripple', x, y, radius0: 1.6, radius: 9.2, life: .95, color: P.accent,
+        tag: 'epic_slain_aftershock', variant,
+      });
+      this._addShape({
+        kind: 'hoop', x, y: 2.6, z: y, scale0: 1.4, scale1: 6.4, life: .7, color: P.glow,
+        tag: 'epic_slain_hoop', variant,
+      });
+      const emberCount = scaleN(10);
+      for (let i = 0; i < emberCount; i++) {
+        const a = r() * TAU, spd = 3.2 + r() * 4.5;
+        this._addParticle({
+          kind: 'ember', x, y: 2.2 + r() * 1.4, z: y,
+          vx: Math.cos(a) * spd, vy: 3.5 + r() * 3.5, vz: Math.sin(a) * spd,
+          gravity: 6.5, life: .65 + r() * .3, size0: .3, size1: .07, color: P.hot, color2: P.deep,
+          tag: 'epic_slain_ember',
+        }, quality);
+      }
+    });
+  }
+
+  _spawnTowerDestroyed(spec, seed, quality, scaleN) {
+    this.stats.towerDestroyed++;
+    const P = VFX_EVENT_PALETTES.tower[spec.towerTeam] || VFX_EVENT_PALETTES.tower.red;
+    const r = makeRng(seed);
+    const { x, y, towerTeam } = spec;
+
+    // Stage 1 (t=0): Spire energy blast + masonry collapse
+    this._addDecal({
+      kind: 'cracks', x, y, radius: 4.4, life: 1.8, rot: r() * TAU, color: P.glow, under: P.under,
+      tag: 'tower_destroyed_cracks', towerTeam,
+    });
+    this._addDecal({
+      kind: 'ring', x, y, radius0: 1.1, radius: 6.2, life: .75, color: P.glow,
+      tag: 'tower_destroyed_ring', towerTeam,
+    });
+    this._addShape({
+      kind: 'pillar', x, y: 0, z: y, radius0: 1.15, radius1: .25, height: 8.5, life: .72,
+      color: P.hot, color2: P.glow, tag: 'tower_destroyed_pillar', towerTeam,
+    });
+    this._addShape({
+      kind: 'hoop', x, y: 1.6, z: y, scale0: .9, scale1: 4.8, life: .58, color: P.hot,
+      tag: 'tower_destroyed_hoop', towerTeam,
+    });
+    this._addParticle({
+      kind: 'flash', x, y: 2.8, z: y, life: .28, size0: 1.8, size1: 4.0,
+      color: '#ffffff', color2: P.glow, tag: 'tower_destroyed_flash',
+    }, quality);
+
+    const debrisCount = scaleN(16);
+    for (let i = 0; i < debrisCount; i++) {
+      const a = (i / debrisCount) * TAU + (r() - .5) * .35, spd = 2.6 + r() * 4.8;
+      this._addParticle({
+        kind: i % 2 === 0 ? 'stone' : 'debris',
+        x: x + Math.cos(a) * (.4 + r() * .9), y: 1.0 + r() * 3.5, z: y + Math.sin(a) * (.4 + r() * .9),
+        vx: Math.cos(a) * spd, vy: 3.5 + r() * 4.0, vz: Math.sin(a) * spd,
+        gravity: 13.5, life: .82 + r() * .38, size0: .42 + r() * .24, size1: .28,
+        color: i % 3 === 0 ? P.stoneDark : P.stone, color2: P.stoneDark,
+        tag: 'tower_destroyed_debris',
+      }, quality);
+    }
+
+    const dustCount = scaleN(12);
+    for (let i = 0; i < dustCount; i++) {
+      const a = r() * TAU, rad = .6 + r() * 1.4, spd = 1.8 + r() * 2.4;
+      this._addParticle({
+        kind: 'dust', x: x + Math.cos(a) * rad, y: .3 + r() * 1.1, z: y + Math.sin(a) * rad,
+        vx: Math.cos(a) * spd, vy: .7 + r() * 1.0, vz: Math.sin(a) * spd,
+        life: 1.0 + r() * .45, size0: 1.0, size1: 2.4, color: P.dust, color2: P.dustDark,
+        tag: 'tower_destroyed_dust',
+      }, quality);
+    }
+
+    const sparkCount = scaleN(10);
+    for (let i = 0; i < sparkCount; i++) {
+      const a = r() * TAU, spd = 3.5 + r() * 4.5;
+      this._addParticle({
+        kind: 'ember', x, y: 2.2 + r() * 2.0, z: y,
+        vx: Math.cos(a) * spd, vy: 2.8 + r() * 3.2, vz: Math.sin(a) * spd,
+        gravity: 7.0, life: .48 + r() * .28, size0: .28, size1: .06, color: P.hot, color2: P.deep,
+        tag: 'tower_destroyed_spark',
+      }, quality);
+    }
+
+    // Stage 2 (t=0.28s): Secondary collapse wave & settling rubble
+    this._after(.28, () => {
+      this._addDecal({
+        kind: 'ripple', x, y, radius0: 1.8, radius: 5.6, life: .68, color: P.glow,
+        tag: 'tower_destroyed_aftershock', towerTeam,
+      });
+      const settleDust = scaleN(8);
+      for (let i = 0; i < settleDust; i++) {
+        const a = r() * TAU, spd = 2.0 + r() * 2.2;
+        this._addParticle({
+          kind: 'dust', x: x + Math.cos(a) * 1.0, y: .25, z: y + Math.sin(a) * 1.0,
+          vx: Math.cos(a) * spd, vy: .55 + r() * .7, vz: Math.sin(a) * spd,
+          life: .95 + r() * .35, size0: 1.1, size1: 2.5, color: P.dust, color2: P.dustDark,
+          tag: 'tower_destroyed_rubble',
+        }, quality);
+      }
+      const settleRock = scaleN(6);
+      for (let i = 0; i < settleRock; i++) {
+        const a = r() * TAU, spd = 1.8 + r() * 3.0;
+        this._addParticle({
+          kind: 'rock', x: x + Math.cos(a) * .7, y: 1.2 + r() * 1.2, z: y + Math.sin(a) * .7,
+          vx: Math.cos(a) * spd, vy: 2.4 + r() * 2.4, vz: Math.sin(a) * spd,
+          gravity: 12.0, life: .75 + r() * .3, size0: .36, size1: .24, color: P.stone, color2: P.stoneDark,
+          tag: 'tower_destroyed_rubble',
+        }, quality);
+      }
+    });
+  }
+
+  _spawnCoreDestroyed(spec, seed, quality, scaleN) {
+    this.stats.coreDestroyed++;
+    const P = VFX_EVENT_PALETTES.core[spec.coreTeam] || VFX_EVENT_PALETTES.core.red;
+    const r = makeRng(seed);
+    const { x, y, coreTeam } = spec;
+
+    // Stage 1 (t=0): Climatic crystal fracture & nexus sky-beam
+    this._addDecal({
+      kind: 'cracks', x, y, radius: 7.5, life: 2.6, rot: r() * TAU, color: P.glow, under: P.under,
+      tag: 'core_destroyed_cracks', coreTeam,
+    });
+    this._addDecal({
+      kind: 'ring', x, y, radius0: 1.5, radius: 10.5, life: 1.0, color: P.glow,
+      tag: 'core_destroyed_ring', coreTeam,
+    });
+    this._addShape({
+      kind: 'pillar', x, y: 0, z: y, radius0: 2.1, radius1: .45, height: 18.0, life: 1.45,
+      color: P.hot, color2: P.glow, tag: 'core_destroyed_pillar', coreTeam,
+    });
+    this._addShape({
+      kind: 'hoop', x, y: 1.5, z: y, scale0: 1.2, scale1: 7.5, life: .95, color: P.glow,
+      tag: 'core_destroyed_hoop', coreTeam,
+    });
+    this._addShape({
+      kind: 'hoop', x, y: 3.4, z: y, vertical: true, yaw: r() * TAU, scale0: 1.2, scale1: 6.5, life: .88, color: P.accent,
+      tag: 'core_destroyed_hoop', coreTeam,
+    });
+    this._addParticle({
+      kind: 'flash', x, y: 3.4, z: y, life: .42, size0: 2.6, size1: 5.8,
+      color: '#ffffff', color2: P.glow, tag: 'core_destroyed_flash',
+    }, quality);
+    this._addParticle({
+      kind: 'glint', x, y: 3.6, z: y, life: .55, size0: 1.9, size1: 4.5,
+      color: P.accent, color2: P.glow, tag: 'core_destroyed_glint',
+    }, quality);
+
+    const streakCount = scaleN(18);
+    for (let i = 0; i < streakCount; i++) {
+      const a = (i / streakCount) * TAU + (r() - .5) * .2, spd = 9.0 + r() * 7.0;
+      this._addParticle({
+        kind: 'streak', x, y: 2.2 + r() * 2.0, z: y,
+        vx: Math.cos(a) * spd, vy: 3.2 + r() * 5.2, vz: Math.sin(a) * spd,
+        life: .4 + r() * .2, size0: .36, size1: .09, color: i % 2 === 0 ? P.hot : P.glow, color2: P.deep,
+        tag: 'core_destroyed_streak',
+      }, quality);
+    }
+
+    const shardCount = scaleN(18);
+    for (let i = 0; i < shardCount; i++) {
+      const a = (i / shardCount) * TAU + (r() - .5) * .3, spd = 3.5 + r() * 6.0;
+      this._addParticle({
+        kind: 'debris', x: x + Math.cos(a) * (1.0 + r() * 1.2), y: 1.2 + r() * 4.0, z: y + Math.sin(a) * (1.0 + r() * 1.2),
+        vx: Math.cos(a) * spd, vy: 4.5 + r() * 5.0, vz: Math.sin(a) * spd,
+        gravity: 12.5, life: 1.05 + r() * .45, size0: .5 + r() * .28, size1: .28,
+        color: i % 3 === 0 ? P.shardDark : P.shard, color2: P.deep,
+        tag: 'core_destroyed_shard',
+      }, quality);
+    }
+
+    // Stage 2 (t=0.30s): Secondary nexus shockwave + billowing smoke
+    this._after(.30, () => {
+      this._addDecal({
+        kind: 'ripple', x, y, radius0: 2.2, radius: 13.0, life: 1.15, color: P.accent,
+        tag: 'core_destroyed_wave', coreTeam,
+      });
+      this._addShape({
+        kind: 'hoop', x, y: 4.0, z: y, scale0: 1.6, scale1: 9.0, life: .85, color: P.hot,
+        tag: 'core_destroyed_hoop', coreTeam,
+      });
+      this._addParticle({
+        kind: 'flash', x, y: 2.6, z: y, life: .34, size0: 2.0, size1: 4.6,
+        color: P.hot, color2: P.accent, tag: 'core_destroyed_wave',
+      }, quality);
+      const dustCount = scaleN(14);
+      for (let i = 0; i < dustCount; i++) {
+        const a = r() * TAU, spd = 2.6 + r() * 3.4;
+        this._addParticle({
+          kind: 'dust', x: x + Math.cos(a) * 1.6, y: .4 + r() * 1.2, z: y + Math.sin(a) * 1.6,
+          vx: Math.cos(a) * spd, vy: .9 + r() * 1.2, vz: Math.sin(a) * spd,
+          life: 1.25 + r() * .45, size0: 1.35, size1: 3.1, color: P.dust, color2: P.dustDark,
+          tag: 'core_destroyed_dust',
+        }, quality);
+      }
+    });
+
+    // Stage 3 (t=0.65s): Cascading crystal fallout finale
+    this._after(.65, () => {
+      this._addDecal({
+        kind: 'ring', x, y, radius0: 3.0, radius: 14.5, life: 1.2, color: P.accent,
+        tag: 'core_destroyed_finale', coreTeam,
+      });
+      const moteCount = scaleN(16);
+      for (let i = 0; i < moteCount; i++) {
+        const a = r() * TAU, rad = 1.0 + r() * 4.5;
+        this._addParticle({
+          kind: 'mote', x: x + Math.cos(a) * rad, y: .5 + r() * 2.5, z: y + Math.sin(a) * rad,
+          vx: Math.cos(a) * (1.2 + r() * 1.6), vy: 2.2 + r() * 2.6, vz: Math.sin(a) * (1.2 + r() * 1.6),
+          life: .95 + r() * .45, size0: .32, size1: .07, color: P.accent, color2: P.glow,
+          tag: 'core_destroyed_fallout',
+        }, quality);
+      }
+      const emberCount = scaleN(10);
+      for (let i = 0; i < emberCount; i++) {
+        const a = r() * TAU, spd = 2.5 + r() * 4.0;
+        this._addParticle({
+          kind: 'ember', x, y: 3.2 + r() * 2.0, z: y,
+          vx: Math.cos(a) * spd, vy: 2.4 + r() * 2.8, vz: Math.sin(a) * spd,
+          gravity: 5.5, life: .85 + r() * .35, size0: .28, size1: .06, color: P.glow, color2: P.deep,
+          tag: 'core_destroyed_fallout',
         }, quality);
       }
     });
