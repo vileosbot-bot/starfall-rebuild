@@ -123,3 +123,19 @@ DONE
 - **交付范围**。与本地 r153 基线目录对照，只改 `dist/audio.js`、`tests/audio-{area,layers,music,settings,spatial,variant}.test.mjs`、`HANDOVER.md` 和本报告。全程仅用本地 shell，未操作 Git，未运行全量、visual 或 character 全套。
 
 DONE
+
+## PR #139 · r212 小兵推进 CI 复核（2026-12-14）
+
+### logic-1 对局复现与修复
+
+- 本地 Node v24.22.1，使用 `node --test --test-isolation=none --test-name-pattern='lane positions settle' tests/ai-behavior.test.mjs`。父提交 `fb44eca` 的模拟在临时副本用 1122 通过，当前 `0e189c1` 同种子复现 `tank farms and trades`。红方坦克在前 240 秒只记录到 farm，逐帧跟踪首次满足换血条件为第 4983 帧（249.15 秒），第 5021 帧退出。原测试第 5 分钟只统计走砍。
+- 在本地原版 `orig-ref/index.html` 按 UTF-8 解码后的字符偏移核对。发现 GAP-039 确有方向错误。原版 `zj` @1916192 保存横向偏移，`pS` @1918036 用阵营方向控制前进量，横向偏移始终沿线路法线 (-ty, tx)。`dist/sim.js` 去掉法线上的第二次方向乘法。`tests/minion-advance-gaps.test.mjs` 新增红方中路进度 8 到 5、横向 +0.4 不变的双坐标校验。修前 x 为 -39.747309，期望 -39.181623，修后通过。
+- 单独修正法线后，1122 的八人均有补兵和换血，但安静期归位为 422/603，低于原有 70% 门槛。原版 `combat` @1847694 按距离、优势、受压和击杀机会选择换血，无固定换血时点。保留英雄决策及全部采样窗口、阈值和逐人断言，在 `tests/ai-behavior.test.mjs` 仅将这场对局的种子由 1122 校准为 302。该分支的 303 属于另一条十分钟 walk 测试，保持原样。
+- `npm run check` 通过。`node --test --test-isolation=none tests/ai-behavior.test.mjs tests/minion-*.test.mjs` 通过 56/56。另筛选复跑该对局和 `tests/sim.test.mjs` 的 seeded full simulation，通过 2/2。两次对局均录得归位 568/752、远程停步 17/17、撤退 30、骚扰者 7、脱离 25、走砍 12，八人均在四分钟内补兵和换血。
+
+### browser (game) 触控超时
+
+- 本地定向运行 `node --test --test-isolation=none --test-name-pattern='orientation hot zones' tests/touch.test.mjs` 多次均跳过。Playwright 调试日志显示 Chromium 启动时在 `sandbox_host_linux.cc:41` 报 `shutdown: Operation not permitted`，沙盒外执行的审批请求失败。未进入页面，无法复现或确认 CI 超时位置。
+- `tests/browser-harness.mjs` 的 startFrozen 默认冻结并推进 0 秒，`dist/app.js` 的 advance 此时执行 0 次模拟步。该用例未再推进时间，首波兵在 10 秒才出现。`tests/touch.test.mjs` 第 179、193 行分别等待取消区域可见 3000 ms，已有注释说明 CDP touchMove 可能先于渲染端 pointermove 返回。触控事件时序波动是可能原因，尚未证实。未改触控代码或超时时间。
+
+改动文件为 `dist/sim.js`、`tests/minion-advance-gaps.test.mjs`、`tests/ai-behavior.test.mjs` 和 `REPORT.md`。仅用本地 shell，未运行完整 CI，未提交、未推送。

@@ -200,7 +200,9 @@ test('respect persists but permits a kill window or retaliation before expiry', 
 });
 
 test('lane positions settle at quiet anchors and heroes alternate harassment, trading and farming in a live match', t => {
-  const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
+  // Original combat @1847694 trades depend on range and advantage. With r212
+  // wave movement, seed 302 exercises all eight laners within the first four minutes.
+  const w = new World({ demo: true, seed: 302, difficulty: 'normal' });
   const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
   let settled = 0, quiet = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;

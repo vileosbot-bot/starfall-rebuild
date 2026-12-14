@@ -89,6 +89,17 @@ test('GAP-038/039: lane advance uses three units and preserves the signed lane n
   close(goal.y, expected.y);
 });
 
+test('GAP-039: red advances backwards along the lane without reversing the lateral offset', () => {
+  const w = world();
+  const position = midPosition(8, .4);
+  const m = spawn(w, 'red', position.x, position.y);
+  m._laneOffset = .4;
+  const goal = captureGoal(w, m, () => w._advanceLane(m, 'mid'));
+  const expected = midPosition(5, .4);
+  close(goal.x, expected.x);
+  close(goal.y, expected.y);
+});
+
 test('GAP-040: a minion more than seven units off lane still advances instead of returning to projection', () => {
   const w = world();
   const position = midPosition(2, 8.5);

@@ -5415,15 +5415,15 @@ export class World {
     if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y); return; }
     const targetProgress = projection.progress + direction * amount;
     const next = lanePoint(lane, targetProgress);
-    // Keep the minion's birth lane offset on the forward target. The normal
-    // is left-facing relative to this team's direction of travel.
+    // Original pS @1918036 applies team direction only to progress.
+    // Both teams measure the signed offset against the same lane normal.
     const points = MAP.lanes[lane];
     let remaining = clamp(targetProgress, 0, projection.total), normal = { x: 0, y: 0 };
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1], b = points[i], dx = b.x - a.x, dy = b.y - a.y;
       const length = Math.hypot(dx, dy);
       if (remaining <= length || i === points.length - 1) {
-        normal = { x: -dy / length * direction, y: dx / length * direction };
+        normal = { x: -dy / length, y: dx / length };
         break;
       }
       remaining -= length;
