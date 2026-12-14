@@ -123,3 +123,21 @@ DONE
 - **交付范围**。与本地 r153 基线目录对照，只改 `dist/audio.js`、`tests/audio-{area,layers,music,settings,spatial,variant}.test.mjs`、`HANDOVER.md` 和本报告。全程仅用本地 shell，未操作 Git，未运行全量、visual 或 character 全套。
 
 DONE
+
+## r211 · PR #137 CI 复核（草稿）
+
+1. 在 polish-r211 的 71ea20e 上排查 run 49327771717。仅执行指定 AI、场景和出生相关测试，视觉按 README 和 visual-scenes 分片处理。
+2. AI 定向运行失败。视觉分片首次只返回文件级 TAP，单测启动探针证实 Chromium 被沙箱拦截，127.0.0.1 监听也报 EPERM，不计为通过。申请沙箱外执行未获批准。
+3. 用 Node 24 的 --test-isolation=none 获取具体错误。ai-behavior.test.mjs:358 在 303 / walk 的 events.advantagePushOrders > 0 失败。开始父版本和固定种子对照。
+4. 核对 GitHub Actions 原始日志。logic-1 (151788236412) 与本地断言一致。visual-scenes (151788359327) 的 spawn 通过（4.286 / 4.42%），river 失败（6.01 / 5.16%，要求 <6 且 <5%）。river 在 1.3 秒、spawn 在 2 秒截图，首波在 10 秒。两处均早于本 PR 改动的执行时点，不据此更新 PNG。
+5. 父版本 fb44eca 的 303/walk 有 285 次优势推进，新版为 0（普通 task_push 仍有 38 次）。GAP-029/030 改变位置，GAP-031 立即索敌，旧随机思考延迟与随机偏移的两次抽样也被移除，固定种子的战局随之改变。新版 302、304、305 分别有 118、266、129 次优势推进。恢复本用例原先的 302，保留全部断言，包括十分钟、推进次数 > 0 和错误指令数为 0。
+6. 父版本 CI run 49317760411 的 spawn 差值完全相同，river 为 5.613 / 4.66%。旧 river.png 含开局提示和购鞋反馈，截图仅等待加载页关闭，需排查墙钟计时。
+7. npm run check 通过。node --test --test-isolation=none tests/ai-behavior.test.mjs tests/minion-spawn-gaps.test.mjs 共 37/37 通过，0 跳过。302/walk 运行 600.05 秒，59 次移动命令、2032 个兵线样本、最大超前 0、错误指令 0。
+8. 视觉分片加 --test-isolation=none 后明确为 0 通过、2 跳过（Chromium 启动失败）。另用 Node 在父版和新版按 seed 1122、1/30 秒步长重放 fighter 60 步、mage 30 步后移至 (-6,-9) 向 (4,-9) 施放 0 技能再走 9 步。两场 _spawnMinion 调用均为 0；time、entities、effects、events、wave、nextWave 的序列化 SHA-256 各自与父版一致。该对照不覆盖浏览器像素。
+9. 用临时探针复核 303/walk 的每次团队决策。中后期仅红方在 594.45 至 600.05 秒的 8 个决策点有两人优势，每次 5 名机器人都处于有效防守期（_defendUntil > w.time，任务均为 defend）。_teamTick 的防守优先级与 auditMatch 的排除规则一致，因而没有可计数的优势推进。判定为固定样本失去覆盖，未发现出生或指令逻辑回归。
+
+### 改动及未验证项
+
+- tests/ai-behavior.test.mjs 仅恢复十分钟用例种子并更新说明。REPORT.md 追加排查记录。未改 dist、视觉测试、阈值或基线。git diff --check 通过。
+- visual-scenes 未能在本地复现到像素断言，仍未修复。沙箱外执行申请返回 approval request failed。加载面板在头像解码后等待 800 ms，开局公告持续 2800 ms，购鞋提示另有独立计时。截图可能落在不同提示状态，尚无失败帧可确认。应在可启动 Chromium 和本地 HTTP 的环境复跑 bash tests/ci-shard.sh visual-scenes 并核对覆盖层。已排除小兵出生位置导致漂移，未运行 UPDATE_VISUAL。
+- 未跑全量，未重新触发 CI，未提交或推送。

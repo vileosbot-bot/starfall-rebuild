@@ -3986,7 +3986,7 @@ export class World {
       lineup.push('ranged');
       if (this.wave % 3 === 0) lineup.push('siege');
       const base = spawn[lane], position = team === 'blue' ? base : { x: base.y, y: base.x };
-      lineup.forEach((variant, i) => this._pending.push({ kind: 'spawn', at: this.time + i * .6, team, lane, variant, x: position.x, y: position.y }));
+      lineup.forEach((variant, i) => this._pending.push({ kind: 'spawn', at: this.time + i * .6, team, lane, variant, index: i, x: position.x, y: position.y }));
     }
   }
   _spawnMinion(job) {
@@ -3994,12 +3994,57 @@ export class World {
     const def = MINIONS[job.variant], minutes = this.time / 60, overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
     const baseMaxHp = (def.hp + minutes * def.hpGrowth) * overtime, baseAd = (def.ad + minutes * def.adGrowth) * overtime;
     const blessed = this._blessing[job.team] > this.time, boost = blessed ? 1.4 : 1;
-    const e = this._unit('minion', job.team, job.x, job.y, def.name);
+    // orig-ref/index.html GAP-029: the six authored wave slots are lateral lane offsets.
+    const N6 = [-.9, .9, 0, -1.7, 1.7, .5];
+    const index = Number.isInteger(job.index) && job.index >= 0 ? job.index : null;
+    const offset = index === null ? 0 : N6[index % N6.length];
+    const lane = MAP.lanes[job.lane] || [];
+    const from = lane[job.team === 'blue' ? 0 : lane.length - 1] || job;
+    const to = lane[job.team === 'blue' ? 1 : lane.length - 2] || from;
+    const dx = to.x - from.x, dy = to.y - from.y, length = Math.hypot(dx, dy);
+    // The left-hand perpendicular follows each team's actual direction of travel.
+    const nx = length > 1e-8 ? -dy / length : 0;
+    const ny = length > 1e-8 ? dx / length : 1;
+    const requested = { x: job.x + nx * offset, y: job.y + ny * offset };
+    const clearance = Math.min(.72, def.radius);
+    const freeAt = (x, y) => {
+      if (!terrainFree(x, y, clearance)) return false;
+      const candidate = { x, y };
+      if (!structuresClear(candidate, candidate, def.radius, this._buildings)) return false;
+      for (const other of this.entities) {
+        if (!hasBody(other)) continue;
+        const contact = (def.radius + other.radius) * BODY_SCALE;
+        if ((other.x - x) ** 2 + (other.y - y) ** 2 < contact * contact - 1e-8) return false;
+      }
+      return true;
+    };
+    let spawn = requested;
+    // orig-ref/index.html GAP-030: nearest free point within the authored 0.8-unit search radius.
+    if (!freeAt(requested.x, requested.y)) {
+      let nearest = null, nearestSq = Infinity;
+      const step = .05, steps = 16;
+      for (let gy = -steps; gy <= steps; gy++) for (let gx = -steps; gx <= steps; gx++) {
+        const ox = gx * step, oy = gy * step, squared = ox * ox + oy * oy;
+        if (squared > .64 + 1e-9 || squared >= nearestSq) continue;
+        const x = requested.x + ox, y = requested.y + oy;
+        if (!freeAt(x, y)) continue;
+        nearest = { x, y }; nearestSq = squared;
+      }
+      // Preserve the wave if the whole search disk is blocked; normal cases take a free candidate.
+      if (nearest) spawn = nearest;
+    }
+    const e = this._unit('minion', job.team, spawn.x, spawn.y, def.name);
     Object.assign(e, { lane: job.lane, variant: job.variant, hp: baseMaxHp * boost,
       maxHp: baseMaxHp * boost, ad: baseAd * boost, _baseMaxHp: baseMaxHp, _baseAd: baseAd, _blessed: blessed,
       armor: def.armor, mr: def.armor, range: def.range, speed: def.speed, attackSpeed: def.attackSpeed, radius: def.radius,
-      _think: this.random() * .15, _laneOffset: (this.random() - .5) * .8 });
+      _think: 0, _laneOffset: offset });
     this.entities.push(e);
+    // GAP-031: reuse the normal minion acquisition branch at spawn, without firing a free first attack.
+    this._buildGrid();
+    const attackTimer = e.attackTimer;
+    e.attackTimer = Math.max(attackTimer, 1);
+    try { this._tickMinion(e, 0); }
+    finally { e.attackTimer = attackTimer; }
   }
   _applyBlessing(team, on) {
     for (const e of this.entities) {
