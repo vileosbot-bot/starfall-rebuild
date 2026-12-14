@@ -543,7 +543,8 @@ test('Wang Zhaojun refreshes marks on skill hits, bursts at three, and respects 
     const epic = w.entities.at(-1);
     epic.mr = 0;
     // Colocate inside the leash, keep combat active, and suppress unrelated attacks.
-    epic._home = { x: 2, y: 0 }; epic.targetId = h.id; epic.attackTimer = Infinity;
+    epic._home = { x: 2, y: 0 }; epic._campHome = { ...epic._home };
+    epic.targetId = h.id; epic.attackTimer = Infinity;
     for (const expected of [base, base, base + 300]) {
       w.time += 1;
       assert.equal(spell(epic), expected);
