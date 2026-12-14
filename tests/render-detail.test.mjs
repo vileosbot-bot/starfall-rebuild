@@ -77,6 +77,15 @@ function scene() {
   return { renderer, player, world, draw };
 }
 
+test('2D river motion skips unbaked caches on partial renderer instances', () => {
+  const { ctx } = recordingContext();
+  for (const cache of [{}, { riverFlow: [] }, { riverMarks: [] }]) {
+    const renderer = Object.assign(Object.create(Renderer.prototype), cache);
+    assert.doesNotThrow(() => renderer._drawRiverMotion(ctx));
+    assert.equal(ctx.globalAlpha, 1);
+  }
+});
+
 test('2D foreground grass reveals the living player and restores opacity after leaving', () => {
   const { renderer, player, world, draw } = scene();
   renderer.decorations = [

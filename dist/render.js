@@ -651,7 +651,7 @@ export class Renderer {
 
   _drawRiverMotion(c) {
     c.save();
-    for (const { x, y, ux, uy, travel, size, phase, speed } of this.riverFlow) {
+    for (const { x, y, ux, uy, travel, size, phase, speed } of this.riverFlow || []) {
       const progress = (phase + this.time * speed / (2 * travel)) % 1;
       const drift = (2 * progress - 1) * travel;
       const cx = x + ux * drift, cy = y + uy * drift;
@@ -660,7 +660,7 @@ export class Renderer {
       line(c, [[cx - ux * size, cy - uy * size], [cx - uy * .12, cy + ux * .12],
         [cx + ux * size, cy + uy * size]], '#d9fff0', .075);
     }
-    for (const mark of this.riverMarks) {
+    for (const mark of this.riverMarks || []) {
       const { x, y, ux, uy, side, angle, size, phase } = mark;
       c.beginPath();
       if (side) {
