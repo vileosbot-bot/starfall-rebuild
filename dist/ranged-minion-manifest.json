@@ -1,0 +1,75 @@
+{
+  "asset": "rangedMinion",
+  "category": "field-unit",
+  "variants": {
+    "blue": {
+      "key": "rangedMinion",
+      "primaryColor": [
+        0.16,
+        0.36,
+        0.82
+      ],
+      "triangles": 646,
+      "exportedVertices": 1340
+    },
+    "red": {
+      "key": "rangedMinionRed",
+      "primaryColor": [
+        0.78,
+        0.16,
+        0.12
+      ],
+      "triangles": 646,
+      "exportedVertices": 1340
+    }
+  },
+  "seed": 210,
+  "coordinateSystem": {
+    "authoring": "Blender Z-up",
+    "runtime": "Y-up",
+    "facing": "+Z",
+    "conversion": "(x, y, z) -> (x, z, -y)",
+    "unitScale": "1 Blender unit = 1 meter"
+  },
+  "origin": "bottom-center of the complete asset bounds at (0, 0, 0)",
+  "dimensionsRuntimeXYZ": [
+    1.0881,
+    1.6,
+    0.6967
+  ],
+  "heightMeters": 1.6,
+  "vertexColors": {
+    "attribute": "COLOR_0",
+    "domain": "CORNER"
+  },
+  "textures": 0,
+  "materials": 1,
+  "trianglesPerInstance": 646,
+  "budget": 750,
+  "maxTrianglesPerVariant": 750,
+  "oneWaveInstances": 6,
+  "oneWaveSceneTriangles": 3876,
+  "instances": 12,
+  "instanceTriangles": 7752,
+  "sceneTrianglesAtInstanceBudget": 7752,
+  "exportedVariantGeometryTriangles": 1292,
+  "exportBytes": 159375,
+  "replacementMode": "asset-export-only",
+  "pendingRender3dWire": true,
+  "loaderTemplateUsed": false,
+  "replacedTriangles": null,
+  "netInstanceDelta": null,
+  "nanCount": 0,
+  "previewFiles": {
+    "rangedMinionBlue": [
+      "ranged-minion-preview.png"
+    ],
+    "rangedMinionRed": [
+      "ranged-minion-preview.png"
+    ]
+  },
+  "outputs": [
+    "ranged-minion-assets.json",
+    "ranged-minion-manifest.json"
+  ]
+}

@@ -123,3 +123,15 @@ DONE
 - **交付范围**。与本地 r153 基线目录对照，只改 `dist/audio.js`、`tests/audio-{area,layers,music,settings,spatial,variant}.test.mjs`、`HANDOVER.md` 和本报告。全程仅用本地 shell，未操作 Git，未运行全量、visual 或 character 全套。
 
 DONE
+
+## r214 远程小兵 Blender 接入（starfall-polish-r214-20261214）
+
+- 基线核对。当前分支 polish-r214-ranged-minion 的 HEAD 和 origin/main 均为 fb44eca，本地 main 指向 ef34a72。两处均未收录近战 assets / manifest JSON。沿用 fb44eca 的做法，保留生成脚本与打包结果，dist/ranged-minion-assets.json 和 dist/ranged-minion-manifest.json 仅在本地作为未跟踪输入保留。
+- 基准测量。调用 buildFieldUnit('minion', 'ranged', 'blue') 得到 height 2.56，各组 count / 3 合计 770 三角面。fieldUnitScale 返回 0.79，程序化世界高度为 2.56 × 0.79 = 2.0224 米，源资产高 1.6 米，故等比缩放为 2.0224 / 1.6 = 1.264。
+- 首次打包。两色源文件各 1,340 个顶点的法线全部为零，近战脚本的单位法线校验在第 0 个顶点拒绝打包。保留校验与源文件，针对全零法线重建平面法线。
+- 打包完成。tools/blender/repack_ranged_minion.py 复用近战脚本的编码、校验、读取注册表逻辑。只对全零法线按绕序叉乘并拆分面角，重建后再次校验。dist/blender-assets-extra.js 含 rangedMinionBlue / rangedMinionRed，各 646 / 750 三角面，编码各 39,960 / 200,000 字节，共 79,920 字节，含加载器共 89,274 字节。按互斥队色计算，12 个实例共 7,752 面，减少 1,488 面。
+- 渲染接入。dist/render3d.js 保留近战入口，新增 _rangedMinionAsset，二者共用 _minionAsset，避免重复缓存与加载失败处理。缓存按兵种和队色隔离，load 抛错时缓存 null 并静默走程序化模型。rigid-minion 按 model.variant 调用 fieldUnitPose，远程使用 ranged 的 lift，沿用刚体起伏和攻击前倾。
+- 新增 tests/ranged-minion.test.mjs，覆盖真实资产解码、双色与预算、模拟 WebGL 绘制与缩放、异常回退缓存、全零法线输入和保留近战键的重复打包。
+- 文件清单。新增 `tools/blender/repack_ranged_minion.py`、`tests/ranged-minion.test.mjs`，更新 `dist/blender-assets-extra.js`、`dist/render3d.js`、`REPORT.md`。已有未跟踪的 `tools/blender/gen_ranged_minion.py` 保持原样，建议随接入代码收录。生成器默认写到脚本旁，重新生成时可通过 --assets 和 --manifest 指定输入，打包器默认读取 dist 下的沙盒导出。
+- 验证。Node v24.22.1 下 `npm run check` 退出 0。`node --test --test-isolation=none tests/ranged-minion.test.mjs tests/melee-minion.test.mjs` 远程 4 项、近战 6 项，全部通过，0 失败、0 跳过。测试在 VM 中加载合并后的注册表并核对法线方向与已有键的解码数据。实际资产二次打包 SHA-256 一致。未改 dist/sim.js 或既有测试，未提交、未推送。
+- 未验证项。未在本地重跑 Blender、全量测试或浏览器视觉对比。重建的平面法线可能影响明暗与棱面表现，游戏内光照、动作与视觉基线以 CI 为准。
