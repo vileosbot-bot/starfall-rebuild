@@ -2773,7 +2773,8 @@ const BOT = {
   novice: { lastHitError: .22, lastHitSkip: .3, orbwalk: false, focus: 0, flashKill: 0, aimLead: 0, idleRate: .07, idleMin: 1, idleMax: 2.5, think: .4, reaction: .9, aggression: .72, harass: .1, dive: false, escapeSense: .75, teamwork: .25, gankCooldown: 100, aimError: .3, dodge: .05, awareness: 0, comboGap: .9 },
   easy: { lastHitError: .22, lastHitSkip: .3, orbwalk: false, focus: 0, flashKill: 0, aimLead: 0, idleRate: .035, idleMin: .7, idleMax: 1.8, think: .3, reaction: .6, aggression: .8, harass: .2, dive: false, escapeSense: .75, teamwork: .4, gankCooldown: 70, aimError: .2, dodge: .15, awareness: 0, comboGap: .6 },
   normal: { lastHitError: .1, lastHitSkip: .1, orbwalk: true, focus: .6, flashKill: .45, aimLead: .8, idleRate: 0, idleMin: 0, idleMax: 0, think: .16, reaction: .28, aggression: 1, harass: .55, dive: true, escapeSense: 1, teamwork: .7, gankCooldown: 34, aimError: .09, dodge: .6, awareness: .4, comboGap: .22 },
-  hard: { lastHitError: .04, lastHitSkip: 0, orbwalk: true, focus: 1, flashKill: .9, aimLead: 1, idleRate: 0, idleMin: 0, idleMax: 0, think: .1, reaction: .12, aggression: 1.06, harass: .75, dive: true, escapeSense: 1.1, teamwork: 1, gankCooldown: 30, aimError: .03, dodge: .85, awareness: .7, comboGap: .08 }
+  // GAP-209: .9 is the confirmed emergency threshold; exact original hard profile is unverified.
+  hard: { lastHitError: .04, lastHitSkip: 0, orbwalk: true, focus: 1, flashKill: .9, aimLead: 1, idleRate: 0, idleMin: 0, idleMax: 0, think: .1, reaction: .12, aggression: 1.06, harass: .75, dive: true, escapeSense: 1.1, teamwork: 1, gankCooldown: 30, aimError: .03, dodge: .9, awareness: .7, comboGap: .08 }
 };
 const STYLE = {
   tank: { flee: .22, recall: .33, engage: .9, backline: .2, initiator: true },
@@ -3566,6 +3567,7 @@ export class World {
           sourceId: h.id, targetId: e.id, amount: damage, dtype: 'magic',
           line: { x1: h.x, y1: h.y, x2: end.x, y2: end.y, width: def.width } });
         const travel = def.range / (v('speed') || 26);
+        this._trackProjectileDodge(h, end, def.width, v('speed') || 26, .08);
         this._effect('beam', h, { toX: end.x, toY: end.y, radius: def.width, color: '#8cc4ff', life: travel, vfx: 'mage_s1_wave', heroId: 'mage', slot: 0, unitId: h.id, facing: h.facing, speed: v('speed'), hitPts: hits.map(e => ({ x: e.x, y: e.y, d: distance(h, e) })) });
       } else if (slot === 1) {
         castFx.delay = v('delay');
@@ -3591,6 +3593,7 @@ export class World {
         }
         const stopPt = stopHero ? { x: stopHero.x, y: stopHero.y } : end;
         const speed = v('speed') || 32, travelDist = Math.max(.5, distance(h, stopPt));
+        this._trackProjectileDodge(h, end, def.width, speed, .12, distance(h, stopPt));
         castFx.toX = stopPt.x; castFx.toY = stopPt.y; castFx.speed = speed; castFx.stoppedOnHero = !!stopHero;
         this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, color: '#edecb2', radius: .65, life: Math.max(.08, travelDist / speed), vfx: 'marksman_s1_arrow', heroId: 'marksman', slot: 0, unitId: h.id, team: h.team, facing: h.facing, speed, stoppedOnHero: !!stopHero, hitPts });
       } else if (slot === 1) {
@@ -3624,6 +3627,7 @@ export class World {
           }
           const stopPt = e ? { x: e.x, y: e.y } : end;
           const travelDist = Math.max(.4, distance(h, stopPt));
+          this._trackProjectileDodge(h, end, def.width, speed, .06, distance(h, stopPt));
           this._effect('beam', h, { toX: stopPt.x, toY: stopPt.y, radius: .35, color: '#ccacff', life: Math.max(.06, travelDist / speed), vfx: 'assassin_s2_dagger', heroId: 'assassin', slot: 1, unitId: h.id, team: h.team, facing: a, speed, bladeIdx: bladeIdx++, hitTarget: !!e, targetId: e?.id ?? null });
         }
       } else {
@@ -5079,13 +5083,21 @@ export class World {
     if (!hazard.dodges.has(h.id)) hazard.dodges.set(h.id,this.random()<profile.dodge);
     return hazard.dodges.get(h.id);
   }
-  // skill_hit currently stores only per-target hits. A free projectile also
-  // needs its speed and elapsed flight time before this calculation can run.
+  // GAP-208: AI-only free-flight hazard; never enqueue a damage job or depend on VFX life.
+  _trackProjectileDodge(h, end, width, speed, delay, travel = distance(h, end)) {
+    const length = distance(h, end), reach = Math.min(length, travel);
+    if (!(speed > 0 && reach > 0)) return;
+    const k = reach / length, started = this.time + delay;
+    (this._aiProjectiles ??= []).push({ kind: 'ai_projectile', sourceId: h.id, speed, started,
+      at: started + reach / speed, line: { x1: h.x, y1: h.y,
+        x2: h.x + (end.x-h.x)*k, y2: h.y + (end.y-h.y)*k, width } });
+  }
+  // orig-ref/index.html dodge @1840363: free-flight, reaction and perpendicular clearance.
   _projectileDodge(h, job, speed, elapsed, profile) {
-    if (job.kind !== 'skill_hit' || !job.line || job.targetId != null ||
+    if ((job.kind !== 'skill_hit' && job.kind !== 'ai_projectile') || !job.line || job.targetId != null ||
         !(speed > 0) || !(elapsed >= profile.reaction*.5)) return null;
     const source = this.getEntity(job.sourceId);
-    if (!source || source.team === h.team) return null;
+    if (!source?.alive || source.team === h.team) return null;
     const { x1, y1, x2, y2, width } = job.line;
     const length = Math.hypot(x2-x1, y2-y1);
     if (!length) return null;
@@ -5134,6 +5146,11 @@ export class World {
       if (Math.abs(angle)>Math.PI/6 || !willing(job)) continue;
       const side = angle>=0 ? 1 : -1;
       dx -= 2*Math.sin(job.facing)*side; dy += 2*Math.cos(job.facing)*side;
+    }
+    for (const shot of this._aiProjectiles ?? []) {
+      if (shot.at <= this.time) continue;
+      const dir = this._projectileDodge(h, shot, shot.speed, this.time-shot.started, profile);
+      if (dir) { dx += dir.x; dy += dir.y; }
     }
     if (!dx && !dy) return false;
     dx += .3*(base.x-h.x)/home; dy += .3*(base.y-h.y)/home;
@@ -5768,6 +5785,7 @@ export class World {
       for (const camp of this._camps) if (!camp.members.length && this.time + 1e-8 >= camp.spawnAt) this._spawnCamp(camp);
     }
     this._processPending(); this._advanceZones();
+    if (this._aiProjectiles) this._aiProjectiles = this._aiProjectiles.filter(p => p.at > this.time && this.getEntity(p.sourceId)?.alive);
     if (!this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
     const prevPos = new Map(this.entities.filter(e => e.type === 'hero').map(e => [e, { x: e.x, y: e.y }]));
     const length = this.entities.length;
