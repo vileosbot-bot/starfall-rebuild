@@ -236,9 +236,9 @@
 .hc-xp{height:2.5px;background:rgba(4,7,13,.58);border-radius:2px;overflow:hidden}.hc-xp i{display:block;height:100%;background:#e7bd55}
 .hc-side{flex:none;display:flex;flex-direction:column;gap:3px;align-items:flex-end}
 .hc-side .inventory{display:grid;grid-template-columns:repeat(3,auto);gap:2px}
-.hc-side .inventory button{display:grid;place-items:center;line-height:0;width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
+.hc-side .inventory button{display:grid;place-items:center;grid-template:minmax(0,1fr)/minmax(0,1fr);line-height:0;width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
 .hc-side .inventory button.filled{border-color:#c9a65a99;background:linear-gradient(150deg,rgba(52,61,88,.72),rgba(16,27,48,.76));box-shadow:inset 0 1px #ffe9a838,0 1px 3px rgba(0,0,0,.45)}
-.hc-side .inventory button svg{display:block;width:100%;height:100%}
+.hc-side .inventory button svg{display:block;min-width:0;min-height:0;place-self:center;width:100%;height:100%}
 .hc-gold{display:flex;align-items:center;gap:4px;padding:1px 8px;border-radius:10px;border:1px solid rgba(226,182,78,.56);background:rgba(26,20,5,.6);color:#ffdb7a;font-weight:800;font-size:11.5px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .buffs{position:absolute;left:50%;bottom:calc(max(6px,env(safe-area-inset-bottom)) + 66px);transform:translateX(-50%);z-index:5;display:flex;gap:4px;pointer-events:none}
 .buff{position:relative;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(10,16,32,.72);border:1px solid rgba(140,220,160,.65);color:#d8f5df;pointer-events:auto;cursor:default}
@@ -267,10 +267,8 @@
   .vstick:hover,.vstick.active{opacity:.95}
 }
 
-/* skill cluster (bottom right) */
-.skill-cluster{position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));display:flex;align-items:flex-end;gap:calc(var(--sk) * .2)}
-.sc-col{display:flex;flex-direction:column;gap:calc(var(--sk) * .08);align-items:center}
-.sc-main{display:flex;flex-direction:column;gap:calc(var(--sk) * .12);align-items:center}
+/* skill cluster (bottom right); polar geometry is defined in r105 below */
+.skill-cluster{position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom))}
 .sk{position:relative;display:flex;flex-direction:column;align-items:center;gap:1px;padding:0;border:0;background:none;color:#f4ecd2;-webkit-user-select:none;user-select:none}
 .sk:hover{filter:none}
 .sk-face{position:relative;width:var(--sk);aspect-ratio:1;border-radius:50%;display:grid;place-items:center;border:2.5px solid #e2b64e;box-shadow:0 0 0 1.5px rgba(92,61,12,.78),0 4px 10px rgba(0,0,0,.48),inset 0 0 10px rgba(0,0,0,.38);background:radial-gradient(circle at 38% 28%,rgba(43,58,94,.7),rgba(13,21,40,.74));overflow:hidden}
@@ -373,9 +371,8 @@
 
 .fps{position:fixed;color:#73ef9c;pointer-events:none;white-space:nowrap;left:auto;right:max(10px,env(safe-area-inset-right));top:auto;bottom:calc(max(12px,env(safe-area-inset-bottom)) + var(--sk) * 5.6)}
 
-/* short landscape phones: fold the side column into two columns, slimmer chrome */
+/* short landscape phones: slimmer chrome */
 @media(max-height:530px){
-  .sc-col{display:grid;grid-template-rows:repeat(3,auto);grid-auto-flow:column;column-gap:calc(var(--sk) * .16);align-items:end}
   .hero-card-hud{bottom:max(4px,env(safe-area-inset-bottom));width:min(40vw,360px,calc(100vw - 2 * max(14px,env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)) - var(--sk) * 7.64 - 28px));min-width:0;padding:4px 7px 4px 5px;gap:6px}
   .hc-portrait{width:36px}.hc-portrait>b{right:-4px;bottom:-4px;min-width:15px;height:15px;font-size:9.5px}
   .hc-main{gap:2px}.hc-bar{height:12px}.hc-bar.mp{height:11px}.hc-bar span{font-size:9px}.hc-xp{height:2px}
@@ -469,13 +466,6 @@
 @media(prefers-reduced-motion:reduce){.start-options .start-button:after{animation:none;opacity:0}}
 #ios-hint{display:block;margin-top:6px;text-align:center;color:#d2d9e8}
 
-/* The two wrappers preserve input bindings. Named cells keep the attack thumb free. */
-.skill-cluster{display:grid;grid-template-areas:". . flash" "heal ultimate move" "recall burst attack";grid-template-columns:var(--sk) calc(var(--sk)*1.2) calc(var(--sk)*1.62);align-items:end;justify-items:center;gap:4px 6px;pointer-events:none}
-.sc-col,.sc-main{display:contents}
-.skill-cluster button{pointer-events:auto}
-.sk-flash{grid-area:flash}.sk-heal{grid-area:heal}.sk-recall{grid-area:recall}
-.sk-e{grid-area:move}.sk-q{grid-area:burst}.sk-r{grid-area:ultimate}.sk-attack{grid-area:attack}
-.sk-flash .sk-face,.sk-heal .sk-face,.sk-recall .sk-face{width:calc(var(--sk)*.84)}
 .hud-top-right .kda{display:flex;flex-direction:row;align-items:center;gap:7px;padding:4px 7px;white-space:nowrap;letter-spacing:0;font-variant-numeric:tabular-nums}
 .kda span{display:inline-flex;gap:3px;align-items:center}
 .kda svg{width:1em;height:1em;color:#e2b861}
@@ -491,7 +481,7 @@
   .hud{--sk:clamp(30px,6.6vw,42px);--vs:clamp(76px,17vw,112px)}
   .vstick{left:max(10px,env(safe-area-inset-left,0px));bottom:max(12px,env(safe-area-inset-bottom,0px));width:var(--vs)}
   .jt.e{transform:translateX(calc(var(--vs) * .4)) rotate(90deg)}.jt.w{transform:translateX(calc(var(--vs) * -.4)) rotate(90deg)}
-  .skill-cluster{right:max(8px,env(safe-area-inset-right,0px));bottom:max(10px,env(safe-area-inset-bottom,0px));gap:3px 4px}
+  .skill-cluster{right:max(8px,env(safe-area-inset-right,0px));bottom:max(10px,env(safe-area-inset-bottom,0px))}
   .hero-card-hud{left:calc(max(10px,env(safe-area-inset-left,0px)) + var(--vs) + 8px);right:calc(max(8px,env(safe-area-inset-right,0px)) + var(--sk) * 3.82 + 16px);width:auto;max-width:340px;margin-inline:auto;min-width:0;transform:none;padding:4px 6px;gap:5px}
   .hc-portrait{width:34px}.hc-portrait>b{right:-4px;bottom:-4px;min-width:16px;height:16px;font-size:10px}
   .hc-stats{gap:1px 5px;font-size:9.5px;flex-wrap:wrap;overflow:visible}.hc-stats strong{flex-basis:100%;font-size:11px}
@@ -536,7 +526,7 @@
   .hero-card-hud{width:min(95vw,490px);min-width:0;bottom:max(4px,env(safe-area-inset-bottom));gap:7px;padding:4px 7px}
   .hc-portrait{width:35px}.hc-stats{font-size:9px;gap:4px}.hc-stats strong{font-size:11px}.hc-side{gap:2px}.hc-side .inventory button{width:15px;height:15px}.hc-gold{font-size:10px}
   .vstick{width:clamp(80px,24vw,140px);left:max(8px,env(safe-area-inset-left));bottom:var(--above-card)}
-  .skill-cluster{right:var(--edge);bottom:var(--above-card);gap:3px 4px}
+  .skill-cluster{right:var(--edge);bottom:var(--above-card)}
 }
 .hc-gold,.hc-gold *{pointer-events:none}
 
@@ -583,13 +573,13 @@
   .hc-side{gap:3px}.hc-side .inventory button{width:18px;height:18px}.hc-gold{font-size:11px;padding:1px 7px}
   .vstick{width:clamp(108px,20vmin,156px);left:max(16px,env(safe-area-inset-left));bottom:calc(max(6px,env(safe-area-inset-bottom)) + 78px)}
   .jt.e{transform:translateX(calc(clamp(108px,20vmin,156px) * .4)) rotate(90deg)}.jt.w{transform:translateX(calc(clamp(108px,20vmin,156px) * -.4)) rotate(90deg)}
-  .skill-cluster{right:max(12px,env(safe-area-inset-right));bottom:calc(max(6px,env(safe-area-inset-bottom)) + 78px);gap:4px 5px}
+  .skill-cluster{right:max(12px,env(safe-area-inset-right));bottom:calc(max(6px,env(safe-area-inset-bottom)) + 78px)}
   .toast{top:auto;bottom:calc(max(8px,env(safe-area-inset-bottom)) + 236px)}
 }
 @media(min-aspect-ratio:1001/1000) and (max-aspect-ratio:122/100){
   .vstick{width:clamp(106px,19vmin,152px);left:max(14px,env(safe-area-inset-left));bottom:max(14px,env(safe-area-inset-bottom))}
   .jt.e{transform:translateX(calc(clamp(106px,19vmin,152px) * .4)) rotate(90deg)}.jt.w{transform:translateX(calc(clamp(106px,19vmin,152px) * -.4)) rotate(90deg)}
-  .skill-cluster{right:max(10px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom));gap:3px 5px}
+  .skill-cluster{right:max(10px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom))}
   .hero-card-hud{width:min(44vw,370px,calc(100vw - 2 * 14px - var(--sk) * 7.64 - 24px));min-width:230px;padding:5px 8px 5px 6px;gap:6px}
   .hc-portrait{width:38px}.hc-stats{font-size:9.5px;gap:4px}.hc-stats strong{font-size:11.5px}
   .hc-side .inventory button{width:17px;height:17px}.hc-gold{font-size:10.5px;padding:1px 6px}
@@ -939,11 +929,11 @@
   right:calc(var(--sk) * (var(--sk-x) - var(--sk-d,1) * .5));
   bottom:calc(var(--sk) * (var(--sk-y) - var(--sk-d,1) * .5));
   width:calc(var(--sk) * var(--sk-d,1));height:calc(var(--sk) * var(--sk-d,1));
-  display:grid;place-items:center;gap:0;
+  display:grid;place-items:center;grid-template:minmax(0,1fr)/minmax(0,1fr);gap:0;
   border-radius:50%;overflow:visible;pointer-events:auto;
 }
 .skill-cluster .sk:active{transform:none}
-.skill-cluster .sk .sk-face{width:100%;height:100%}
+.skill-cluster .sk .sk-face{width:100%;height:100%;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 .skill-cluster .sk-attack{--sk-d:1.62;--sk-x:.86;--sk-y:.86}
 .skill-cluster .sk-q{--sk-d:1;--sk-x:2.368670;--sk-y:.674759}
 .skill-cluster .sk-e{--sk-d:1;--sk-x:1.998413;--sk-y:1.867182}
@@ -951,7 +941,8 @@
 .skill-cluster .sk-flash{--sk-d:.84;--sk-x:3.314081;--sk-y:1.777543}
 .skill-cluster .sk-heal{--sk-d:.84;--sk-x:2.822264;--sk-y:2.596064}
 .skill-cluster .sk-recall{--sk-d:.84;--sk-x:2.069781;--sk-y:3.183968}
-.skill-cluster .sk-skill .skill-art{width:58%;height:58%;transform:translateY(-6%)}
+/* GAP-161: cancel style.css's 7px absolute inset; center art, retaining the pip clearance. */
+.skill-cluster .sk-skill .skill-art{inset:0;margin:auto;width:58%;height:58%;grid-template:minmax(0,1fr)/minmax(0,1fr);transform:translateY(-6%)}
 .skill-cluster .sf-hud__sk-pips{bottom:16%}
 .skill-cluster .sk small{
   position:absolute;left:50%;bottom:calc(var(--sk) * -.09);transform:translateX(-50%);
