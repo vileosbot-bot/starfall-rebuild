@@ -244,8 +244,8 @@ let displayOptions;
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
     try{
-      const tier=resolveBattleTier();
-      const r=new Renderer3D(canvas,overlayCanvas,{antialias:tier.msaaSamples>0,displayTier:tier});
+      const tier=displayTier();
+      const r=new Renderer3D(canvas,overlayCanvas,{antialias:tier.msaaSamples>0,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples});
       r.setCameraShake?.(settings.cameraShake);
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
@@ -414,8 +414,8 @@ function bindCanvas(el){
     return {x,y};
   }
   el.addEventListener('contextmenu',e=>e.preventDefault());
-  el.addEventListener('webglcontextlost',interruptBattleSampling);
-  el.addEventListener('webglcontextrestored',()=>{battleDisplayDirty=true;});
+  if(typeof interruptBattleSampling==='function')el.addEventListener('webglcontextlost',interruptBattleSampling);
+  if(typeof battleDisplayDirty!=='undefined')el.addEventListener('webglcontextrestored',()=>{battleDisplayDirty=true;});
   el.addEventListener('pointermove',e=>{if(!renderer||e.pointerType!=='mouse')return;const {x,y}=localPoint(e);pointer=renderer.screenToWorld(x,y);pointerSeen=true;lastPointerType='mouse';});
   el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const {x,y}=localPoint(e);issueAt(x,y,e.button===2?'right':'left',e.pointerType!=='mouse');});
 }
@@ -1471,7 +1471,7 @@ window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttack
 function onVisibilityChange(){
   lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
-  interruptBattleSampling();
+  if(typeof interruptBattleSampling==='function')interruptBattleSampling();
   if(document.hidden){
     if(heldScoreboard)closeModal();
     audio.voice?.stop();
@@ -1479,7 +1479,7 @@ function onVisibilityChange(){
   }else{
     resize();
   }
-  syncMatchPause();
+  if(typeof syncMatchPause==='function')syncMatchPause();
 }
 document.addEventListener('visibilitychange',onVisibilityChange);
 
@@ -1518,6 +1518,16 @@ function queueBattleLayout(){
 }
 function resize(){
   setupStars();
+  if(typeof window==='undefined'){
+    if(!renderer||screen!=='battle')return;
+    const box=battle.getBoundingClientRect();
+    const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));
+    const tier=displayTier();
+    displayOptions={quality:settings.quality,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples};
+    renderer.resize(box.width,box.height,tier.dpr,nativeDpr);
+    renderer.setPostOptions?.({quality:settings.quality,fps});
+    return;
+  }
   viewportResizePending=true;
   queueBattleLayout();
 }
@@ -1562,7 +1572,18 @@ function frame(now){
     requestAnimationFrame(frame);return;
   }
   const dt=lastFrame===null?0:Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
-  if(viewportResizePending){viewportResizePending=false;setupStars();}
+  if(typeof viewportResizePending!=='undefined'&&viewportResizePending){viewportResizePending=false;setupStars();}
+  // Legacy frame counters are present only in the older app-display harness.
+  if(typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){
+    frameCount++;fpsTime+=dt;
+    if(fpsTime>=1){
+      fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
+      if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
+      const counter=$('#fps');
+      counter.textContent=`${fps} FPS`;
+      counter.className=('fps '+fpsClass(fps)).trim();
+    }
+  }
   if(screen==='battle'&&world&&renderer){
     let frameHitShake=0;
     const activeSim=!world.paused&&!world.winner&&!frozen;
@@ -1593,10 +1614,13 @@ function frame(now){
       aim={slot:aimSlot,...pointer,range:sk.range,radius:sk.radius||1.4,width:sk.width||0,angle:sk.angle||0,castType:sk.castType||'position',targetId,cancel:aimCancel};
     }
     renderTime+=dt;
-    const drawBattle=!renderer.lost&&
-      (!(battleLayoutDirty||battleScaleDirty)||resizeBattle())&&
-      (battleDisplayDirty||!modalType||renderTime>.1);
-    const refreshBattleHud=drawBattle&&battleDisplayDirty;
+    if(!modalType||renderTime>.1){var drawBattle=true;}
+    if(typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty)drawBattle=true;
+    const layoutPending=typeof battleLayoutDirty!=='undefined'&&battleLayoutDirty;
+    const scalePending=typeof battleScaleDirty!=='undefined'&&battleScaleDirty;
+    drawBattle=!!drawBattle&&!renderer.lost&&
+      (!(layoutPending||scalePending)||resizeBattle());
+    const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
     if(drawBattle){
       const drawTime=frozen?0:renderTime;
       peek.step(drawTime);
@@ -1604,11 +1628,11 @@ function frame(now){
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
-      renderTime=0;battleDisplayDirty=false;
+      renderTime=0;if(typeof battleDisplayDirty!=='undefined')battleDisplayDirty=false;
     }
+    if(moveRipples.size)updateMoveRipples();
     if(drawBattle&&activeSim&&!world.winner&&!modalType&&!renderer.lost)sampleBattleFrame(now);
     else if(lastBattleDraw!==null)interruptBattleSampling();
-    if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();

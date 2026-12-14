@@ -3075,11 +3075,12 @@ ${fine.trimEnd()}
 );
 
 export class Renderer3D extends GLBase {
-  constructor(canvas, overlay, { antialias = true, displayTier } = {}) {
+  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
     super(canvas, { alpha: true, antialias: false });
-    this.displayTier = displayTier ?? resolveDisplayTier('high', window.devicePixelRatio, {
-      msaaSamples: antialias ? undefined : 0,
+    const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
+    this.displayTier = displayTier ?? resolveDisplayTier(initialQuality, window.devicePixelRatio, {
+      msaaSamples: msaaSamples ?? (antialias ? undefined : 0),
     });
     this._msaaTarget = null;
     this._antialias = !!antialias;
@@ -3388,8 +3389,9 @@ export class Renderer3D extends GLBase {
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
   }
-  _drawGround(cloudShadow) {
-    const gl = this.gl, { p, u } = this.groundP, detail = this.displayTier.groundDetail;
+  _drawGround(env) {
+    if (typeof env === 'number') env = { cloudShadow: env };
+    const gl = this.gl, G = this.groundP, { p, u } = G, detail = this.displayTier.groundDetail;
     gl.useProgram(p);
     gl.uniformMatrix4fv(u.uVP, false, this.vp);
     gl.uniform1f(u.uTime, this.clock);
@@ -3397,9 +3399,9 @@ export class Renderer3D extends GLBase {
     gl.uniform3fv(u.uEye, this.eye);
     gl.uniform1f(u.uExtent, EXTENT);
     gl.uniform1i(u.uDetail, detail);
-    gl.uniform1f(u.uCloudShadow, cloudShadow);
-    if (u.uAtmo !== undefined) gl.uniform4fv(u.uAtmo, this._atmoVec);
-    if (u.uMapDetail !== undefined) gl.uniform4fv(u.uMapDetail, this._detailVec);
+    gl.uniform1f(u.uCloudShadow, env.cloudShadow);
+    if (G.u.uAtmo !== undefined) gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+    if (G.u.uMapDetail !== undefined) gl.uniform4fv(G.u.uMapDetail, this._detailVec);
     this._bindShadowUniforms(u);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(u.uMaskA, 0);
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(u.uMaskB, 1);
@@ -3964,7 +3966,7 @@ export class Renderer3D extends GLBase {
     this._detailVec[1] = profile.grassLayer;
     this._detailVec[2] = profile.jungleDecal;
     this._detailVec[3] = profile.baseDecor;
-    this._drawGround(env.cloudShadow);
+    this._drawGround(env);
     this._drawCloudSea(env.cloudLayers);
     // static scenery
     this._useMesh(0); const I = IDENT; calls += 2;
