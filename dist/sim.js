@@ -5408,23 +5408,36 @@ export class World {
     }
     return true;
   }
-  _advanceLane(e, lane, amount = 6) {
+  _advanceLane(e, lane, amount = 3) {
     const projection = laneProjection(e, lane), direction = sign(e.team);
-    const completed = direction > 0 ? projection.progress >= projection.total - 2 : projection.progress <= 2;
+    const completed = direction > 0 ? projection.progress >= projection.total - 1 : projection.progress <= 1;
     const enemyCore = this.entities.find(u => u.type === 'core' && u.team === OTHER[e.team]);
-    if (completed && enemyCore && this.isStructureVulnerable(enemyCore)) { this._setGoal(e, enemyCore.x, enemyCore.y); return; }
-    let next;
-    if (projection.distance > 7) next = projection.point;
-    else next = lanePoint(lane, projection.progress + direction * amount);
-    this._setGoal(e, next.x, next.y);
+    if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y); return; }
+    const targetProgress = projection.progress + direction * amount;
+    const next = lanePoint(lane, targetProgress);
+    // Keep the minion's birth lane offset on the forward target. The normal
+    // is left-facing relative to this team's direction of travel.
+    const points = MAP.lanes[lane];
+    let remaining = clamp(targetProgress, 0, projection.total), normal = { x: 0, y: 0 };
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i], dx = b.x - a.x, dy = b.y - a.y;
+      const length = Math.hypot(dx, dy);
+      if (remaining <= length || i === points.length - 1) {
+        normal = { x: -dy / length * direction, y: dx / length * direction };
+        break;
+      }
+      remaining -= length;
+    }
+    const offset = Number.isFinite(e._laneOffset) ? e._laneOffset : 0;
+    this._setGoal(e, next.x + normal.x * offset, next.y + normal.y * offset);
   }
   _tickMinion(e, dt) {
     e._think -= dt;
-    let target = this.getEntity(e.targetId);
-    if (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target)) {
-      target = null; e.targetId = null;
-    }
     if (e.stunTimer > 0) return;
+    let target = this.getEntity(e.targetId);
+    if (e.targetId != null && (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target))) {
+      target = null; e.targetId = null; e._think = 0;
+    }
     if (e._think <= 0) {
       e._think = .25;
       const allowHero = laneProjection(e, e.lane).distance <= 9;
@@ -5456,7 +5469,7 @@ export class World {
       e.targetId = target?.id || null;
       if (target) {
         if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
-      } else this._advanceLane(e, e.lane, 6);
+      } else this._advanceLane(e, e.lane, 3);
     }
     if (target?.alive && distance(e, target) <= e.range + target.radius) { this._basicAttack(e, target); this._stop(e); }
     if (e.stunTimer <= 0) this._move(e, dt);
