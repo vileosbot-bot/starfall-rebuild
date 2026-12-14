@@ -20,10 +20,12 @@ function startSettings(localStorage) {
     if(!controls.has(id)) controls.set(id,{
       handlers:new Map(),
       classList:{toggle(){}},
+      prepend(node){this.prepended=node;},
       addEventListener(type,listener){this.handlers.set(type,listener);}
     });
     return controls.get(id);
   };
+  const document={createElement(){return {addEventListener(){}};}};
   const audio=runInNewContext([
     appSection('const clamp =','const fmt ='),
     appSection('const storage =','let musicReturnTimer='),
@@ -31,7 +33,7 @@ function startSettings(localStorage) {
     appSection('function openSettings()','function showQuit()'),
     'openSettings(); audio;'
   ].join('\n'),{
-    $,localStorage,GameAudio,screen:'home',world:null,renderer:null,
+    $,localStorage,document,GameAudio,screen:'home',world:null,renderer:null,
     showModal(type,html){
       for(const [,id,attrs] of html.matchAll(/<input id="(setting-[^"]+)"([^>]*)>/g)) {
         const control=$('#'+id);

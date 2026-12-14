@@ -204,6 +204,11 @@ class FakeCtx {
     this.nodes.push(node);
     return node;
   }
+  createBiquadFilter() {
+    const node={...makeNode(),frequency:makeParam()};
+    this.nodes.push(node);
+    return node;
+  }
   createDynamicsCompressor() {
     const node={...makeNode(),threshold:makeParam(),knee:makeParam(),ratio:makeParam(),attack:makeParam(),release:makeParam()};
     this.nodes.push(node);
@@ -271,7 +276,8 @@ test('unlock wires buses through pre gain, compressor, post gain, trim, shaper a
     const {threshold,knee,ratio,attack,release}=audio.combatCompressor;
     assert.deepEqual([threshold.value,knee.value,ratio.value,attack.value,release.value],[-18,6,8,.003,.16]);
     assert.equal(audio.routineGain.gain.value,1);
-    assert.equal(audio.musicGain.connections[0],audio.master);
+    assert.deepEqual(audio.musicGain.connections,[audio.musicLowpass]);
+    assert.deepEqual(audio.musicLowpass.connections,[audio.master]);
     const limiter=audio.master.connections[0];
     assert.deepEqual([limiter.threshold.value,limiter.knee.value,limiter.ratio.value,limiter.attack.value,limiter.release.value],[-9,6,8,.003,.2]);
     assert.equal(limiter.connections[0],audio.postGain);

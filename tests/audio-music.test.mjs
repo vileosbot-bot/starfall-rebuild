@@ -301,13 +301,16 @@ test('major SFX duck the music mix and recover; spatial delay and track crossfad
 
     // Dry and wet signals both pass through the music slider gain.
     assert.equal(audio.musicMix.connections[0], audio.musicGain);
-    assert.equal(audio.musicGain.connections[0], audio.master);
+    // The feedback delay and dry music share the music-only output filter.
+    assert.equal(audio.musicGain.connections[0], audio.musicLowpass);
+    assert.deepEqual(audio.musicLowpass.connections, [audio.master]);
     assert.equal(created.delays.length, 1, 'creates feedback delay node');
     assert.ok(Math.abs(audio.musicDelay.delayTime.value - (60 / 66) * .75) < 1e-6, 'menu delayTime = dotted eighth at 66 BPM');
     assert.equal(audio.musicDelayLp.type, 'lowpass');
     assert.equal(audio.musicDelayLp.frequency.value, 2600);
-    assert.ok(audio.musicMix.connections.includes(audio.musicDelay), 'music mix feeds spatial delay');
-    assert.ok(audio.musicDelayWet.connections.includes(audio.musicGain), 'music slider controls the delayed return');
+    assert.deepEqual(audio.musicMix.connections, [audio.musicGain], 'duck mix feeds the music slider');
+    assert.deepEqual(audio.musicGain.connections, [audio.musicLowpass, audio.musicDelay], 'music slider feeds dry output and spatial delay');
+    assert.deepEqual(audio.musicDelayWet.connections, [audio.musicGain], 'music slider gates the delayed return');
 
     // Start menu music so active music voices exist
     audio.update();

@@ -79,7 +79,7 @@ test('camp timers are exposed read-only for the minimap (1:56 / 4:26 at 4 second
   camps[0].x = 999; assert.notEqual(w.camps[0].x, 999);
 });
 
-test('unrotated minimap keeps a 3-unit margin and round-trips all map corners', () => {
+test('unrotated minimap keeps a 3-unit margin around the clamped map corners', () => {
   const size = 200, halfWidth = MAP.bound + 3, inset = 3 * size / (2 * halfWidth);
   const edges = [[-MAP.bound, inset], [MAP.bound, size - inset]];
   for (const [x, px] of edges) {
@@ -92,7 +92,7 @@ test('unrotated minimap keeps a 3-unit margin and round-trips all map corners', 
   }
   const blue = mapToMini(MAP.cores.blue.x, MAP.cores.blue.y, 200); assert.ok(blue.x < 40 && blue.y > 160, 'blue base bottom-left');
   const back = miniToMap(blue.x, blue.y, 200); assert.ok(Math.abs(back.x - MAP.cores.blue.x) < 1e-9 && Math.abs(back.y - MAP.cores.blue.y) < 1e-9);
-  assert.deepEqual(miniToMap(-50, 9999, 200), { x: -halfWidth, y: halfWidth });
+  assert.deepEqual(miniToMap(-50, 9999, 200), { x: -MAP.bound, y: MAP.bound });
 });
 
 test('pacing: all-AI and idle-player matches end by crystal destruction within the seed 1122 pacing bounds', () => {
@@ -252,7 +252,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.ok(Math.abs(audio.sfxGain.gain.value - .6) < 1e-9, 'sfx bus gain equals sfxVolume');
     assert.ok(Math.abs(audio.musicGain.gain.value - .4) < 1e-9, 'music bus gain equals musicVolume');
     assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
-    assert.equal(audio.musicGain.connections[0], audio.master, 'music bus routes into master gain');
+    assert.equal(audio.musicGain.connections[0], audio.musicLowpass, 'music bus routes into music lowpass');
+    assert.equal(audio.musicLowpass.connections[0], audio.master, 'music lowpass routes into master gain');
     assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
     assert.equal(created.compressors[0].connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
 
@@ -260,8 +261,8 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     audio.play('attack');
     assert.equal(created.oscillators.length, 1, 'attack creates SFX oscillator');
     assert.equal(created.sources.length, 1, 'attack creates SFX noise');
-    assert.equal(created.oscillators[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
-    assert.equal(created.sources[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
+    assert.equal(created.oscillators[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
+    assert.equal(created.sources[0].connections[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
 
     // Background music routes through musicGain
     audio.setMusic(true);

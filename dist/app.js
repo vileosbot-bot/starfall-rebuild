@@ -1,5 +1,6 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
-import { canFullscreen, enterLandscape } from './display.js';
+import { SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
+import { canFullscreen, enterLandscape, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap, createMinimapPeek } from './minimap.js';
@@ -60,6 +61,8 @@ let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new S
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
 let frameCount=0,fpsTime=0,fps=60, lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
 let shopCategory='全部',shopItemId=ITEMS[0]?.id, lastShopBalance=-1, announceTimer, bannerTimer, announceBannerTimer=null, announceBannerOutTimer=null, activeAnnounce=null, peek=null, frozen=false;
+const delayedShakes = [];
+let shakeTime = 0;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
 let portraits3DAttempted = false;
 function ensurePortraits3D(){
@@ -130,16 +133,16 @@ function syncBattleState(){
   battle.classList.toggle('is-over',isOver);
   battle.classList.toggle('is-locked',locked);
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncBattleState();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle')resize();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
-  if(pauseForModal){world.paused=true;syncBattleState();}
+  if(pauseForModal){world.paused=true;renderTime=0;syncBattleState();}
   $('#modal').className=`modal ${wide}`;$('#modal').setAttribute('aria-label',title||'游戏对话框');
   $('#modal').innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
   $('#overlay').hidden=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
   $('#modal').querySelector('button,select,input')?.focus({preventScroll:true});
 }
-function closeModal(){if(pauseForModal&&world){world.paused=false;syncBattleState();}pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
+function closeModal(){if(pauseForModal&&world){world.paused=false;renderTime=0;syncBattleState();}pauseForModal=false;modalType=null;heldScoreboard=false;$('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();if(screen==='battle')canvas.focus({preventScroll:true});}
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
 function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
@@ -210,31 +213,63 @@ $$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficult
 $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
 
 // WebGL2 first; the original Canvas2D renderer remains the fallback (or ?renderer=2d).
+function displayTier(){
+  return resolveDisplayTier(settings.quality,devicePixelRatio,{msaaSamples:query.get('aa')==='0'?0:undefined});
+}
+let displayOptions;
 function makeRenderer(){
   if(query.get('renderer')!=='2d'&&webgl2Available()){
-    try{const r=new Renderer3D(canvas,overlayCanvas,{antialias:settings.quality!=='low'&&query.get('aa')!=='0'});r.setCameraShake?.(settings.cameraShake);overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;}
+    try{
+      const {groundDetail,msaaSamples}=displayTier();
+      const r=new Renderer3D(canvas,overlayCanvas,{antialias:msaaSamples>0,groundDetail,msaaSamples});
+      r.setCameraShake?.(settings.cameraShake);
+      overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
+    }
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
   }
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new Renderer(canvas);r.setCameraShake?.(settings.cameraShake);return r;
 }
 async function startMatch(options={}){
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
-  await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
+  const resumed=options.resume;
+  if(!resumed)await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
   try{
-    if(options.heroId)selectedHero=options.heroId;
     audio.syncAreaSounds(null);
-    world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
-    world.command({type:'autoBuy',enabled:settings.autoBuy});
+      resetDelayedShakes();renderTime=0;
+      if(resumed){
+        world=resumed.world;
+        world.paused=false;world.input={x:0,y:0};
+        selectedHero=world.player.heroId;difficulty=world.options.difficulty;
+        $$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.difficulty===difficulty)));
+      $('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];
+        Object.assign(settings,resumed.settings);saveSettings();
+      }else{
+        if(options.heroId)selectedHero=options.heroId;
+        world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
+        world.command({type:'autoBuy',enabled:settings.autoBuy});
+      }
     renderer??=makeRenderer();
     peek??=createMinimapPeek(renderer);
-    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);lastEventId=0;lastSoundEffect=0;resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
+    lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
+    resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;resetTutorial();
+    if(resumed){
+      tutorialStep=resumed.tutorial.step;tutorialStart=resumed.tutorial.start||tutorialStart;
+      healthTrail=healthTrailAt=null;hudPrevLevel=hudPrevItems=null;buffSig=null;deathRingTotal=0;
+      $('#respawn').hidden=true;battle.dataset.deathBanner='0';recommendationWindow=null;lastBoard=0;
+      clearTimeout(bannerTimer);clearTimeout(announceTimer);clearTimeout(levelUpTimer);
+      $('#hero-card').classList.remove('is-up');
+      for(const timer of newItemTimers.values())clearTimeout(timer);
+      newItemTimers.clear();
+    }
     for(const ripple of moveRipples.keys())ripple.remove();
     moveRipples.clear();
-    showOpeningTips();
+    if(resumed){clearTimeout(tipsTimer);openingTips.hidden=true;}else showOpeningTips();
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
-    if(settings.tutorial&&options.tutorial!==false)showTutorial();else $('#tutorial').hidden=true;
-    audio.play('start');audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
+    if(settings.tutorial&&(resumed?resumed.tutorial.visible:options.tutorial!==false))showTutorial();else $('#tutorial').hidden=true;
+    if(!resumed)audio.play('start');
+    audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
   }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。','warn');changeScreen('selection');}
   finally{$('#loading').hidden=true;}
 }
@@ -383,17 +418,20 @@ joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystic
 const minimap=$('#minimap');
 function minimapPoint(e){
   const rect=minimap.getBoundingClientRect();
-  return miniToMap(e.clientX-rect.left,e.clientY-rect.top,rect.width);
+  if(!(rect.width>0&&rect.height>0))return null;
+  return miniToMap((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,1);
 }
 minimap.addEventListener('contextmenu',e=>e.preventDefault());
 minimap.addEventListener('pointerdown',e=>{
-  if(!world||!peek||peek.pointerId!==null)return;
+  if(!world||e.button===1)return;
   e.preventDefault();
-  if(e.button===2){
+  if(e.pointerType==='mouse'&&e.button===2){
     const cmd=minimapMoveCommand(e,minimap.getBoundingClientRect(),miniToMap);
     if(cmd&&!modalType&&!battleState().inputBlocked&&command(cmd,{quiet:true}).ok)showMoveRipple(cmd);
     return;
   }
+  if(!peek||peek.pointerId!==null)return;
+  if(e.pointerType==='mouse'&&e.button!==0)return;
   if(!peek.begin(e.pointerId,minimapPoint(e)))return;
   try{minimap.setPointerCapture(e.pointerId);}catch{}
 });
@@ -704,9 +742,31 @@ function showAnnounceBanner(e,pairedKill=null){
 }
 function shakeStrengthForPos(pos,nearAmount,farFloor=0){
   if(!pos||!renderer?.camera)return nearAmount;
-  const dist=Math.hypot(pos.x-renderer.camera.x,pos.y-renderer.camera.y);
+  const {camera,targetX,targetZ,groundOffset=0}=renderer;
+  // WebGL raises its look-at along the view ray. Use the corresponding ground focus.
+  const x=targetX??camera.x,y=targetZ==null?camera.y:targetZ-groundOffset;
+  const dist=Math.hypot(pos.x-x,pos.y-y);
   const atten=dist<=12?1:dist>=32?0:1-(dist-12)/20;
   return farFloor+(nearAmount-farFloor)*atten;
+}
+function resetDelayedShakes(){
+  delayedShakes.length=0;
+  shakeTime=0;
+}
+function queueShake(pos,amount,delay){
+  delayedShakes.push({pos,amount,at:shakeTime+delay});
+}
+function stepDelayedShakes(dt){
+  if(dt<=0)return;
+  shakeTime+=dt;
+  let pending=0;
+  for(const shake of delayedShakes){
+    if(shake.at<=shakeTime+1e-9){
+      const strength=shakeStrengthForPos(shake.pos,shake.amount);
+      if(strength>0)renderer.shake(strength);
+    }else delayedShakes[pending++]=shake;
+  }
+  delayedShakes.length=pending;
 }
 function hitShakeAmount(hit,playerId){
   if(!hit)return 0;
@@ -741,6 +801,33 @@ function consumeHitShakes(){
   if(best>0)renderer?.shake?.(best);
   return best;
 }
+// Keep the projected direction, but move an edge marker clear of the actual HUD boxes.
+function fitEdgeGuide(el,m){
+  const parts=[el.querySelector('.ga-arrow'),$('#guide-label')].map(e=>e.getBoundingClientRect());
+  const box={left:Math.min(...parts.map(r=>r.left)),right:Math.max(...parts.map(r=>r.right)),
+    top:Math.min(...parts.map(r=>r.top)),bottom:Math.max(...parts.map(r=>r.bottom))};
+  const frame=battle.getBoundingClientRect(),gap=4;
+  const blockers=['#minimap','.mini-tools','#scorebar','#wave-time','#objective','.hud-top-right',
+    '#hero-card','#joystick','#skill-controls','#hud-autobuy','#quick-buy']
+    .map(s=>$(s).getBoundingClientRect()).filter(r=>r.width>0&&r.height>0);
+  const clear=(dx,dy)=>box.left+dx>=frame.left+gap&&box.right+dx<=frame.right-gap&&
+    box.top+dy>=frame.top+gap&&box.bottom+dy<=frame.bottom-gap&&
+    blockers.every(r=>box.right+dx<=r.left-gap||box.left+dx>=r.right+gap||
+      box.bottom+dy<=r.top-gap||box.top+dy>=r.bottom+gap);
+  if(clear(0,0))return;
+  const xs=[0,frame.left+gap-box.left,frame.right-gap-box.right],
+    ys=[0,frame.top+gap-box.top,frame.bottom-gap-box.bottom];
+  for(const r of blockers){
+    xs.push(r.left-gap-box.right,r.right+gap-box.left);
+    ys.push(r.top-gap-box.bottom,r.bottom+gap-box.top);
+  }
+  let best=null,distance=Infinity;
+  for(const dx of xs)for(const dy of ys){
+    const d=dx*dx+dy*dy;
+    if(d<distance&&clear(dx,dy)){best={dx,dy};distance=d;}
+  }
+  if(best)el.style.transform=`translate(${m.x+best.dx}px,${m.y+best.dy}px)`;
+}
 function updateGuideArrow(){
   const el=$('#guide-arrow');
   const target=world&&renderer&&settings.objectiveHints?objectiveTarget(world):null;
@@ -753,7 +840,11 @@ function updateGuideArrow(){
   el.classList.toggle('is-edge',m.mode==='edge');el.classList.toggle('is-on',m.mode==='on');
   el.style.transform=`translate(${m.x}px,${m.y}px)`;
   el.style.setProperty('--ga-angle',`${m.angleDeg}deg`);
-  if(m.mode==='edge')$('#guide-label').textContent=`${target.label} ${Math.round(Math.hypot(target.x-world.player.x,target.y-world.player.y))}`;
+  if(m.mode==='edge'){
+    const label=$('#guide-label'),text=`${target.label} ${Math.round(Math.hypot(target.x-world.player.x,target.y-world.player.y))}`;
+    if(label.textContent!==text)label.textContent=text;
+    fitEdgeGuide(el,m);
+  }
 }
 function syncAimCancel(){
   const s=aimCancelState(aimDragging,aimSlot,aimCancel),el=$('#aim-cancel');
@@ -807,7 +898,18 @@ autoBuyButton.addEventListener('click',()=>{
   openShop();
 });
 
-function updateAutoBuy(model){
+// Manual recommendations are display-only; actual auto-purchase toasts keep their own lifetime.
+let recommendationWindow=null;
+function updateAutoBuy(model,now=performance.now()){
+  if(model?.warn){
+    const key=`${model.item.id}:${model.price}`;
+    if(recommendationWindow?.world!==world||recommendationWindow?.key!==key)
+      recommendationWindow={world,key,since:null};
+    // The fountain quick-buy button takes precedence; start counting only when shown.
+    if(!quickButton.hidden){autoBuyButton.hidden=true;return;}
+    recommendationWindow.since??=now;
+    if(now-recommendationWindow.since>=10000)model=null;
+  }else recommendationWindow=null;
   autoBuyButton.hidden=!model;
   if(!model)return;
   const {item,price,warn,tag}=model;
@@ -850,6 +952,7 @@ function updateHUD(){
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
   const shopState=updateShopbar(p);
+  if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   updateAutoBuy(autoBuyModel(shopState));
   renderCombatRecord(p, $('#kda'), $('#cs'));
   $('#gold').textContent=gold;$('#card-gold').textContent=gold;
@@ -920,7 +1023,6 @@ function updateHUD(){
     $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
   }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
-  if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   if(modalType==='shop'){
     if(p.items.join()!==shopInventoryKey)renderShop();
     else if(Math.floor(p.gold)!==lastShopBalance)updateShopMoney();
@@ -963,10 +1065,10 @@ function updateHUD(){
     if(e.type==='announce'){
       if(e.key==='epic_slain'){
         const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
-        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.4:.3,0)),variant==='star_colossus'?1000:1800);
+        if(camp)queueShake(camp,variant==='star_colossus'?.4:.3,variant==='star_colossus'?1:1.8);
       }else if(e.key==='epic_spawn'){
         const variant=epicVariantKey(e),camp=MAP.camps?.find(c=>c.variant===variant);
-        if(camp)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(camp,variant==='star_colossus'?.3:.2,0)),variant==='star_colossus'?1100:1700);
+        if(camp)queueShake(camp,variant==='star_colossus'?.3:.2,variant==='star_colossus'?1.1:1.7);
       }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
         const prio=ANNOUNCE_PRIORITY[e.key]??0;
@@ -985,8 +1087,8 @@ function updateHUD(){
     if(e.type==='victory'){
       const core=world.entities.find(u=>u.type==='core'&&u.team!==e.team)||null;
       renderer?.shake?.(shakeStrengthForPos(core,.25,0));
-      setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.5,0)),500);
-      for(let i=1;i<=7;i++)setTimeout(()=>renderer?.shake?.(shakeStrengthForPos(core,.15,0)),500+i*270);
+      queueShake(core,.5,.5);
+      for(let i=1;i<=7;i++)queueShake(core,.15,.5+i*.27);
     }
     if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
     if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
@@ -1013,12 +1115,86 @@ function advanceTutorial(key){if(!settings.tutorial||$('#tutorial').hidden)retur
 $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();});$('#close-tutorial').addEventListener('click',()=>$('#tutorial').hidden=true);
 
 
+function validateSavedSettings(values){
+  const clean={};
+  for(const [key,def] of Object.entries(DEFAULT_SETTINGS)){
+    const value=values[key];
+    if(typeof value!==typeof def||(typeof def==='number'&&(!Number.isFinite(value)||value<0||value>1))||
+      (key==='quality'&&!['high','medium','low'].includes(value)))throw new Error('存档设置数据损坏');
+    clean[key]=value;
+  }
+  return clean;
+}
+function openSaveSlots(message=''){
+  const inMatch=screen==='battle'&&!!world&&!world.winner;
+  let store=null;
+  try{store=window.localStorage;}catch{}
+  const rows=SAVE_SLOTS.map(slot=>({slot,...readSaveSlot(store,slot)}));
+  const rowHTML=rows.map(({slot,status,meta,message:problem})=>{
+    const valid=status==='valid',empty=status==='empty',available=status!=='unavailable';
+    const info=valid
+      ? `<strong>${escape(getHero(meta.heroId).name)} · Lv.${meta.level}</strong><span>局内 ${fmt(meta.time)} · K/D/A ${meta.kills}/${meta.deaths}/${meta.assists}</span><small>保存于 ${escape(new Date(meta.savedAt).toLocaleString('zh-CN',{hour12:false}))}</small>`
+      : `<strong>${empty?'空档位':escape(problem||'存档不可用')}</strong>`;
+    const button=(action,label,enabled)=>`<button type="button" class="secondary" data-save-op="${action}" data-save-slot="${slot}" ${enabled?'':'disabled'}>${label}</button>`;
+    return `<div class="save-slot"><span class="save-slot-num">档位 ${slot}</span><div class="save-slot-meta">${info}</div><div class="save-slot-actions">${inMatch?button('save',empty?'存档':'覆盖',available):''}${button('load','读档',valid)}${button('delete','删档',available&&!empty)}</div></div>`;
+  }).join('');
+  showModal('saves',`<div class="save-slot-list">${rowHTML}</div>`,{
+    title:inMatch?'存档 / 读档':'继续对局 · 存档管理',wide:'save-modal',pause:inMatch,
+    footer:'<div id="save-confirm-box" class="save-confirm-box" hidden><span id="save-confirm-text"></span><button type="button" class="primary" id="save-confirm">确认</button><button type="button" class="secondary" id="save-cancel">取消</button></div><p id="save-status" class="save-status" role="status"></p><button type="button" class="secondary" id="save-back">返回</button>'
+  });
+  const statusEl=$('#save-status'),confirmBox=$('#save-confirm-box');
+  statusEl.textContent=message||(rows.some(r=>r.status==='unavailable')?'无法访问浏览器本地存储。':'存档仅保存在当前浏览器，共 5 个档位。');
+  let pending=null;
+  const cancel=()=>{pending=null;confirmBox.hidden=true;};
+  $('#save-back').addEventListener('click',()=>{if(inMatch)openSettings();else closeModal();});
+  $('#save-cancel').addEventListener('click',cancel);
+  $$('#modal [data-save-op]').forEach(button=>button.addEventListener('click',()=>{
+    const slot=Number(button.dataset.saveSlot),action=button.dataset.saveOp;
+    const current=readSaveSlot(store,slot);
+    if(current.status==='unavailable'){statusEl.textContent=current.message;cancel();return;}
+    if(action==='load'&&current.status!=='valid'){openSaveSlots(current.message||'该档位为空');return;}
+    if(action==='delete'&&current.status==='empty'){openSaveSlots('该档位为空');return;}
+    pending={slot,action};
+    $('#save-confirm-text').textContent=action==='save'
+      ? (current.status==='empty'?`保存当前对局到档位 ${slot}？`:`覆盖档位 ${slot} 的原存档？`)
+      : action==='load'?`读取档位 ${slot}？${inMatch?'当前未保存的进度将丢失。':''}`:`删除档位 ${slot}？此操作不可撤销。`;
+    confirmBox.hidden=false;$('#save-confirm').focus({preventScroll:true});
+  }));
+  $('#save-confirm').addEventListener('click',()=>{
+    if(!pending)return;
+    const {slot,action}=pending;cancel();
+    try{
+      if(action==='save'){
+        if(!inMatch||!world?.paused||world.winner)throw new Error('请先暂停进行中的对局');
+        writeSaveSlot(store,slot,world,settings,{step:tutorialStep,start:tutorialStart,visible:!$('#tutorial').hidden});
+        openSaveSlots(`档位 ${slot} 保存成功`);
+      }else if(action==='delete'){
+        deleteSaveSlot(store,slot);openSaveSlots(`档位 ${slot} 已删除`);
+      }else{
+        // Complete validation before touching the current match or its settings.
+        const loaded=loadSaveSlot(store,slot);
+        loaded.settings=validateSavedSettings(loaded.settings);
+        if(loaded.tutorial.step>tutorialSteps.length)throw new Error('存档引导数据损坏');
+        startMatch({resume:loaded});
+      }
+    }catch(err){
+      const quota=err?.name==='QuotaExceededError'||err?.name==='NS_ERROR_DOM_QUOTA_REACHED';
+      statusEl.textContent=quota?'存储空间不足，原存档未改变。请先删除不用的档位。':`操作失败：${err?.message||'本地存储不可用'}`;
+    }
+  });
+}
+
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
   const pct=v=>String(Math.round(v*100));
   showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}<div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div><div class="setting-row"><div><strong>画面质量</strong><small>降低质量可减轻手机的运行负担</small></div><select id="setting-quality" aria-label="画面质量"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
+  const saveEntry=document.createElement('button');
+  saveEntry.type='button';saveEntry.className='secondary save-menu-entry';
+  saveEntry.textContent=inMatch?'存档 / 读档':'读档 / 管理存档';
+  saveEntry.addEventListener('click',()=>openSaveSlots());
+  $('#modal .modal-body').prepend(saveEntry);
   const syncAutoBuyNote=()=>{
     const note=autoBuyNote(settings.autoBuy,inMatch?world.player:null);
     const hint=$('#autobuy-note');
@@ -1077,7 +1253,7 @@ function openJournal(){
   clickSound();const records=storage.read('sf-rebuild-history',[]);const rows=Array.isArray(records)?records.slice(0,20):[];
   showModal('journal',rows.length?rows.map(r=>`<div class="history-row ${r.won?'win':'loss'}"><strong>${r.won?'胜利':'失败'}</strong><span>${escape(r.hero)}<br><small>${escape(r.kda)} · ${escape(r.duration)}</small></span><span class="history-meta">${escape(r.date)}<br>${escape(r.difficulty)}</span></div>`).join(''):'<div class="history-empty"><span style="font-size:40px;color:#c3a65d">✦</span><strong>你的传奇，由此开始</strong>完成一场对局后，可在这里查看结果与战绩。</div>',{title:'对战记录'});
 }
-$$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal}[btn.dataset.action])()));
+$$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal,saves:()=>openSaveSlots()}[btn.dataset.action])()));
 $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
   try{
@@ -1278,7 +1454,7 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
-document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;pressed.clear();joystick?.reset();if(document.hidden){audio.voice?.stop();audio.syncAreaSounds(null);}});
+document.addEventListener('visibilitychange',()=>{lastFrame=performance.now();accumulator=0;renderTime=0;pressed.clear();joystick?.reset();if(document.hidden){audio.voice?.stop();audio.syncAreaSounds(null);}});
 
 const starCanvas=$('#stars'),starContext=starCanvas.getContext('2d');let stars=[],meteors=[],starWidth=0,starHeight=0;
 function setupStars(){starWidth=window.innerWidth;starHeight=window.innerHeight;const dpr=Math.min(devicePixelRatio||1,1.5);starCanvas.width=starWidth*dpr;starCanvas.height=starHeight*dpr;starContext.setTransform(dpr,0,0,dpr,0,0);let s=4181;const rand=()=>{s=(Math.imul(1664525,s)+1013904223)>>>0;return s/4294967296;};stars=Array.from({length:Math.min(390,Math.round(starWidth*starHeight/3400))},()=>({x:rand()*starWidth,y:rand()*starHeight,r:rand()<.06?1.5:rand()*.9+.2,a:rand(),phase:rand()*6.28}));meteors=[{x:.13,y:.65,len:.27,speed:.02,phase:0},{x:.88,y:.72,len:.18,speed:.012,phase:.4}];}
@@ -1289,7 +1465,16 @@ function drawStars(t){
   for(const m of meteors){const phase=(t*m.speed+m.phase)%1;const x=(.95-phase)*w,y=(.03+phase*.7)*h;const len=w*m.len;const g=ctx.createLinearGradient(x,y,x+len,y-len*.57);g.addColorStop(0,'#deeee6b0');g.addColorStop(.15,'#b9e2df50');g.addColorStop(1,'#9fbcbe00');ctx.strokeStyle=g;ctx.lineWidth=1.3;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+len,y-len*.57);ctx.stroke();ctx.fillStyle='#e1f2ed';ctx.beginPath();ctx.arc(x,y,1.4,0,Math.PI*2);ctx.fill();}
   for(let i=0;i<18;i++){const x=(i*113.77+t*6)%w,y=(i*i*19.31-t*12+h*4)%h;ctx.strokeStyle=`rgba(225,192,116,${.08+(i%4)*.035})`;ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(x+2,y-9,x+7,y-17);ctx.stroke();}
 }
-function resize(){setupStars();if(renderer&&screen==='battle'){const box=battle.getBoundingClientRect();const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));renderer.resize(box.width,box.height,Math.min(devicePixelRatio||1,settings.quality==='low'?1:settings.quality==='medium'?1.35:1.75),nativeDpr);}}
+function resize(){
+  setupStars();
+  if(!renderer||screen!=='battle')return;
+  const box=battle.getBoundingClientRect();
+  const nativeDpr=Math.min(2,Math.max(1,devicePixelRatio||1));
+  const {dpr,groundDetail,msaaSamples}=displayTier();
+  displayOptions={quality:settings.quality,groundDetail,msaaSamples};
+  renderer.resize(box.width,box.height,dpr,nativeDpr);
+  renderer.setPostOptions?.({quality:settings.quality,fps});
+}
 window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);resize();
 function fpsClass(value){
   return value>=50?'':value>=30?'is-mid':'is-low';
@@ -1298,6 +1483,7 @@ function fpsClass(value){
 function frame(now){
   const dt=Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
   frameCount++;fpsTime+=dt;if(fpsTime>=1){fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
+    if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
     const counter=$('#fps');
     counter.textContent=`${fps} FPS`;
     counter.className=('fps '+fpsClass(fps)).trim();
@@ -1333,17 +1519,19 @@ function frame(now){
     }
     renderTime+=dt;
     if(!modalType||renderTime>.1){
-      const drawTime=frozen?0:renderTime;
+      const drawTime=frozen?0:Math.min(renderTime,.1);
       peek.step(drawTime);
       const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
-      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,quality:settings.quality,dt:drawTime,alpha,showRanges:aimSlot!==null});
+        renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
+        if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
       renderTime=0;
     }
     if(moveRipples.size)updateMoveRipples();
     updateGuideArrow();
-    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});hudTime=0;}
+    hudTime+=dt;if(hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
+    drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
@@ -1355,8 +1543,8 @@ window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.messa
 window.__starfall={
   get world(){return world;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
-  freeze(value=true){frozen=!!value;},
-  /** Advance the simulation deterministically (frame loop frozen), then redraw once with a fixed clock. */
-  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{quality:settings.quality,dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{quality:settings.quality,dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
+  freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;},
+  /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
+  advance(seconds=0,clock=null){frozen=true;for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
   hud:()=>updateHUD()
 };

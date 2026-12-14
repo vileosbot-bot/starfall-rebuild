@@ -160,3 +160,26 @@ test('mage idle pipa geometry does not enter the face cylinder', () => {
     }
   }
 });
+
+test('r112 resting palms meet the pipa fretboard, strings and recessed shield handle', () => {
+  for (const id of ['mage','tank']) {
+    const m = HERO_BUILDERS[id]('blue'), {sample} = rig(m);
+    const mount = id === 'mage'
+      ? M.chain(M.translate(.07,1.02,.30), M.rotY(-8*DEG), M.rotX(-14*DEG), M.rotZ(52*DEG), M.scale(1.12))
+      : M.chain(M.translate(-.54,.98,.56), M.rotY(-24*DEG), M.rotX(-6*DEG));
+    for (const t of [0,.5,2,3]) {
+      const draw = sample(t);
+      const local = M.invert(M.mul(draw.get(m.groups.torso),mount));
+      const palm = side => M.project(M.mul(local,draw.get(m.groups['fore'+side])),
+        (side==='L' ? -1 : 1)*m.spec.shoulderX, m.spec.handY-(id==='mage' ? .01 : 0), .02);
+      const [x,y,z] = palm('L');
+      if (id==='tank') {
+        assert.ok(Math.hypot(x,z+.15)<.035 && Math.abs(y-.04)<.08, 'hand surrounds shield grip');
+      } else {
+        assert.ok(Math.hypot(x,y-.36,z-.03)<.04, 'left hand on fourth fret');
+        const [u,v,w] = palm('R');
+        assert.ok(Math.abs(u)<.045 && v>-.16 && v<.08 && Math.abs(w-.06)<.05, 'right hand at strings');
+      }
+    }
+  }
+});

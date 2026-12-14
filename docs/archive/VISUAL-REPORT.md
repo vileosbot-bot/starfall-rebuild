@@ -119,7 +119,7 @@ request-id：`starfall-claude-fable-01` ｜ 日期：2026-11-22
 （退出码 0）
 ```
 
-`npm test`（`node --test --test-concurrency=1 tests/*.test.mjs`，完整逐条输出存于 `docs/test-output.txt`）：
+`npm test`（`node --test --test-concurrency=1 tests/*.test.mjs`，完整逐条输出存于 `docs/archive/test-output.txt`）：
 
 ```text
 ℹ tests 42
@@ -191,4 +191,4 @@ request-id：`starfall-claude-fable-01` ｜ 日期：2026-11-22
 
 The camera target is now 1/10 rather than 1/6. The five existing `tests/visual-baseline/*.png` files have **not** been regenerated and still correspond to the old 1/6 view. HUD changes include toast separation, compact landscape controls, portrait reflow, and touch-specific tutorial copy. Procedural detail was added to hero/minion armor, tower pilasters, baked stone texture, and spell-circle runes.
 
-No new acceptance screenshots were captured. The supplied environment lacks the Node Playwright module and managed Chromium blocks navigation and fullscreen (`URLBlocklist: ["*"]`, `FullscreenAllowed: false`). Therefore none of the new layout, animation, fullscreen, or visual-detail changes are marked visually verified. See `docs/GPT6PRO-ITERATION.md` for the full evidence and limitations.
+No new acceptance screenshots were captured. The supplied environment lacks the Node Playwright module and managed Chromium blocks navigation and fullscreen (`URLBlocklist: ["*"]`, `FullscreenAllowed: false`). Therefore none of the new layout, animation, fullscreen, or visual-detail changes are marked visually verified. See `docs/archive/GPT6PRO-ITERATION.md` for the full evidence and limitations.

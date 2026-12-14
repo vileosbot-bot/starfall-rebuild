@@ -2,6 +2,7 @@ import { RADAR_AXES, heroRadarValues } from "./portraits.js";
 import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
 import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
+import { drawMinimap as drawSharedMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
 
 // Original, dependency-free 2.5D renderer. Ground coordinates match the simulation.
@@ -9,6 +10,12 @@ const DEPTH = Math.sin(46 * Math.PI / 180);
 const HEIGHT = Math.cos(46 * Math.PI / 180);
 const TAU = Math.PI * 2;
 const SHAKE_DECAY = 2.4;
+export const MAX_FRAME_DT = 0.1;
+export const CAMERA_FOLLOW_OFFSET_Y = -1.65;
+export function clampFrameDt(dt = 1 / 60) {
+  const n = Number(dt);
+  return Number.isNaN(n) ? 0 : Math.max(0, Math.min(MAX_FRAME_DT, n));
+}
 const PALETTE = {
   blue: { light: '#bcf6ff', main: '#43bded', dark: '#185d90', glow: '#7fe7ff', stone: '#ced6d8', trim: '#e5c577' },
   red: { light: '#ffcfaf', main: '#f17261', dark: '#9b3943', glow: '#ff9b73', stone: '#70636b', trim: '#deb07d' },
@@ -44,6 +51,10 @@ function ellipse(ctx, x, y, rx, ry, fill, stroke, width = .04) {
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
   if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
 }
+function unitShadow(ctx, x, y, rx, ry, lift, opacity) {
+  const scale = 1 / (1 + Math.max(0, lift) * .35);
+  ellipse(ctx, x, y, rx * scale, ry * scale, `rgba(29, 52, 57, ${opacity * scale})`);
+}
 function ringPoints(radius, sides = 8, phase = Math.PI / 8) { return Array.from({ length: sides }, (_, i) => [Math.cos(i * TAU / sides + phase) * radius, Math.sin(i * TAU / sides + phase) * radius]); }
 function prism(ctx, pts, height, top = '#b7b6a1', front = '#858a80', right = '#687c77', base = 0) {
   const p0 = pts.map(([x, y]) => [x, y * DEPTH - base * HEIGHT]);
@@ -63,6 +74,36 @@ function insidePolygon(x, y, pts) {
   let yes = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j]; if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y || 1) + a.x) yes = !yes; }
   return yes;
+}
+function bushObscuresPlayer(bush, player) {
+  const dx = player.x - bush.x, dy = player.y - bush.y;
+  const inside = bush.pts ? insidePolygon(player.x, player.y, bush.pts)
+    : (dx / bush.size) ** 2 + (dy / (bush.size * .85)) ** 2 < 1;
+  // Foreground blades can also cross the player's feet just outside the bush.
+  return inside || (dy < 0 && Math.abs(dx) < bush.size * .9 + .2
+    && dy * DEPTH - (player.lift || 0) * HEIGHT > -bush.size * .375 - .95);
+}
+function bushBlades(bush) {
+  const { x, y, size, pts, seed } = bush;
+  const xs = pts?.map(p => p.x) || [x - size, x + size];
+  const ys = pts?.map(p => p.y) || [y - size * .85, y + size * .85];
+  const left = Math.min(...xs), top = Math.min(...ys);
+  const width = Math.max(...xs) - left, depth = Math.max(...ys) - top;
+  const r = random(seed), blades = [];
+  for (let gy = top; gy < top + depth; gy += .44) {
+    for (let gx = left; gx < left + width; gx += .44) {
+      const px = gx + r() * .44, py = gy + r() * .44;
+      if (!(pts ? insidePolygon(px, py, pts) : ((px - x) / size) ** 2 + ((py - y) / (size * .85)) ** 2 < 1)) continue;
+      const edge = pts ? Math.min(...pts.map((p, i) => segmentDistance(px, py, p, pts[(i + 1) % pts.length])))
+        : size * (1 - Math.hypot((px - x) / size, (py - y) / (size * .85)));
+      blades.push({
+        x: px - x, y: py - y, height: .35 + r() * .48 + clamp(edge, 0, 1) * .32,
+        lean: (r() - .5) * .48, phase: r() * TAU,
+        color: edge < .25 ? '#3f6b34' : ['#4f7c3e', '#668c43', '#789c50', '#9ab466'][Math.floor(r() * 4)],
+      });
+    }
+  }
+  return blades.sort((a, b) => a.y - b.y);
 }
 function lanePaths() {
   const paths = MAP.lanes || {};
@@ -121,7 +162,7 @@ function fieldSprite(model, yaw, pose) {
     }
   }
   ctx.putImageData(pixels,0,0);
-  return {canvas,left,top};
+  return {canvas,left,top,lift:pose.lift || 0};
 }
 
 export class Renderer {
@@ -129,8 +170,9 @@ export class Renderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 28;
-    this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false;
+    this.camera = { x: -47, y: 47 }; this.rig = { focus: this.camera }; this.manualTime = 0; this.hasCamera = false;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
+    this.delayedShakes = []; this.minimap = null; this.minimapFrame = 0;
     this.time = 0; this.frame = 0; this.decorations = []; this.previous = new Map();
     this.fieldModels = new Map();
     this.vfx = new VfxController(); this.lastAimType = null;
@@ -154,25 +196,97 @@ export class Renderer {
     if (!this.cameraShake.enabled) this.clearShake();
   }
   getCameraShake() { return this.cameraShake.enabled; }
-  clearShake() { this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; }
+  clearShake() {
+    if (this.cameraShake) {
+      this.cameraShake.trauma = 0;
+      this.cameraShake.time = 0;
+      this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
+    }
+    if (this.delayedShakes) this.delayedShakes.length = 0;
+  }
   getCameraShakeOffset() { const o = this.cameraShake.offset; return { x: o.x, y: o.y, roll: o.roll }; }
-  shake(amount, x = null, y = null) {
+  _syncRigFocus() {
+    if (!this.camera) return;
+    if (!this.rig) this.rig = { focus: this.camera };
+    else if (!this.rig.focus) this.rig.focus = this.camera;
+    else if (this.rig.focus !== this.camera) {
+      this.rig.focus.x = this.camera.x;
+      if (Number.isFinite(this.rig.focus.z)) this.rig.focus.z = this.camera.y;
+      else this.rig.focus.y = this.camera.y;
+    }
+  }
+  _shakeFocus() {
+    const focus = this.rig?.focus;
+    if (focus && Number.isFinite(focus.x)) {
+      const fy = Number.isFinite(focus.z) ? focus.z : focus.y;
+      if (Number.isFinite(fy)) return { x: focus.x, y: fy };
+    }
+    if (this.camera && Number.isFinite(this.camera.x) && Number.isFinite(this.camera.y)) {
+      return { x: this.camera.x, y: this.camera.y };
+    }
+    return null;
+  }
+  shakeAttenuation(x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 1;
+    const focus = this._shakeFocus();
+    if (!focus) return 1;
+    const dist = Math.hypot(x - focus.x, y - focus.y);
+    return dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
+  }
+  scheduleShake(delay, amount, x = null, y = null) {
+    if (!this.cameraShake?.enabled) return false;
+    const strength = Number(amount);
+    if (!Number.isFinite(strength) || strength <= 0) return false;
+    const wait = Number(delay);
+    if (!Number.isFinite(wait) || wait <= 0) return this.shake(strength, x, y);
+    (this.delayedShakes ??= []).push({
+      remaining: wait,
+      amount: strength,
+      x: Number.isFinite(x) ? x : null,
+      y: Number.isFinite(y) ? y : null,
+    });
+    return true;
+  }
+  _stepDelayedShakes(dt = 0) {
+    const list = this.delayedShakes;
+    if (!Array.isArray(list) || !list.length) return 0;
+    if (!this.cameraShake?.enabled) { list.length = 0; return 0; }
+    const step = clampFrameDt(dt);
+    if (step <= 0) return 0;
+    let fired = 0;
+    for (let i = 0; i < list.length; ) {
+      const item = list[i];
+      item.remaining -= step;
+      if (item.remaining <= 1e-9) {
+        list.splice(i, 1);
+        if (this.shake(item.amount, item.x, item.y)) fired++;
+      } else {
+        i++;
+      }
+    }
+    return fired;
+  }
+  shake(amount, x = null, y = null, delay = 0) {
+    if (Number(delay) > 0) return this.scheduleShake(delay, amount, x, y);
     if (!this.cameraShake.enabled) return false;
     const strength = Number(amount);
     if (!Number.isFinite(strength) || strength <= 0) return false;
-    let scale = 1;
-    if (Number.isFinite(x) && Number.isFinite(y)) {
-      const dist = Math.hypot(x - this.camera.x, y - this.camera.y);
-      scale = dist <= 12 ? 1 : dist >= 32 ? 0 : 1 - (dist - 12) / 20;
-    }
+    const scale = this.shakeAttenuation(x, y);
     if (scale <= 0) return false;
     this.cameraShake.trauma = Math.min(1, this.cameraShake.trauma + strength * scale);
     return true;
   }
-  _stepShake(dt) {
+  _stepShake(dt = 0) {
     const s = this.cameraShake;
-    if (!s.enabled || !(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
-    const step = Math.max(0, Number(dt) || 0);
+    const step = clampFrameDt(dt);
+    if (!s.enabled) {
+      s.trauma = 0;
+      s.offset = { x: 0, y: 0, roll: 0 };
+      if (this.delayedShakes) this.delayedShakes.length = 0;
+      return s.offset;
+    }
+    if (step > 0 && this.delayedShakes?.length) this._stepDelayedShakes(step);
+    if (!(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
     s.time += step;
     const t = s.time, d = s.trauma * s.trauma, unit = .945 * Math.min(1, this.width / Math.max(1, this.height));
     const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
@@ -183,11 +297,54 @@ export class Renderer {
     return s.offset;
   }
 
+  setMinimap(target, drawFn = null) {
+    if (!target) { this.minimap = null; return null; }
+    if (typeof target === 'function') {
+      this.minimap = { canvas: null, draw: target, markers: undefined };
+    } else if (typeof target === 'object' && ('canvas' in target || typeof target.draw === 'function')) {
+      this.minimap = {
+        canvas: target.canvas ?? null,
+        draw: typeof target.draw === 'function' ? target.draw : (typeof drawFn === 'function' ? drawFn : null),
+        markers: target.markers,
+      };
+    } else {
+      this.minimap = {
+        canvas: target,
+        draw: typeof drawFn === 'function' ? drawFn : null,
+        markers: undefined,
+      };
+    }
+    return this.minimap;
+  }
+  refreshMinimap(world, markers = undefined, override = undefined) {
+    if (!world || override === false || override === null) return false;
+    let target = this.minimap;
+    if (override !== undefined) {
+      if (typeof override === 'function') target = { canvas: null, draw: override, markers: undefined };
+      else if (typeof override === 'object' && ('canvas' in override || typeof override.draw === 'function')) target = override;
+      else target = { canvas: override, draw: null, markers: undefined };
+    }
+    if (!target) return false;
+    const effectiveMarkers = markers !== undefined
+      ? markers
+      : (target.markers !== undefined ? target.markers : { now: world.time || 0, ping: world.ping, alerts: world.alerts });
+    if (typeof target.draw === 'function') {
+      if (target.canvas) target.draw(target.canvas, world, this, effectiveMarkers);
+      else target.draw(world, this, effectiveMarkers);
+    } else if (target.canvas) {
+      this.drawMinimap(target.canvas, world, effectiveMarkers);
+    } else {
+      return false;
+    }
+    this.minimapFrame = (this.minimapFrame || 0) + 1;
+    return true;
+  }
+
   screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
   viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
   worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y - 1.5; } this.hasCamera = true; this.manualTime = 0; this.clearShake(); }
-  panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; }
+  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_OFFSET_Y; } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
+  panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._syncRigFocus(); }
   follow() { this.manualTime = 0; }
 
   _makeTerrain() {
@@ -207,29 +364,67 @@ export class Renderer {
       const pts = trail.map(p => [p.x,p.y]);
       line(c,pts,'#9b935955',2.8); line(c,pts,'#b69b6b88',1.6);
     }
-    // Soft organic river banks, then clear cyan water and a light caustic texture.
-    const river = (MAP.river?.path || MAP.river || [[-57,-57],[0,0],[57,57]]);
-    const riverPoints = (Array.isArray(river) ? river : [[-57,-57],[0,0],[57,57]]).map(p => { const q = point(p); return [q.x,q.y]; });
-    line(c, riverPoints, '#7f9872', Number(MAP.riverWidth || 10.6) + 4);
-    line(c, riverPoints, '#b3b687', Number(MAP.riverWidth || 10.6) + 2);
-    line(c, riverPoints, '#6fb7b8', Number(MAP.riverWidth || 10.6) + .8);
-    line(c, riverPoints, '#3b9ba6', Number(MAP.riverWidth || 10.6));
-    const width = Number(MAP.riverWidth || 10.6);
-    const water = c.createLinearGradient(-width*.35355,width*.35355,width*.35355,-width*.35355);
-    for (const [stop, tint] of [[0,'#8dcec0'],[.13,'#429fa5'],[.38,'#277f93'],[.55,'#216f87'],[.82,'#39969e'],[1,'#85c9ba']]) water.addColorStop(stop,tint);
-    line(c, riverPoints, water, width);
+    const riverPath = MAP.river?.path || MAP.river;
+    const river = (Array.isArray(riverPath) && riverPath.length > 1
+      ? riverPath : [[-57, -57], [0, 0], [57, 57]]).map(point);
+    const riverWidth = Number(MAP.riverWidth || 10.6), halfRiver = riverWidth / 2;
+    const riverPoints = river.map(p => [p.x, p.y]);
+    for (const [extraWidth, color] of [
+      [3.6, '#748c69'], [1.9, '#a5a27a'], [0, '#80c3b3'],
+      [-1.1, '#58b1b1'], [-2.7, '#3c9da9'], [-5.1, '#308b9f'], [-7.9, '#2a8096'],
+    ]) line(c, riverPoints, color, Math.max(.1, riverWidth + extraWidth));
+    // Cache water details along the map's centerline. Roads are baked over the
+    // static details, and animated marks are omitted at road crossings.
+    const foamRnd = random(4451), lilyRnd = random(9959);
+    this.riverMarks = [];
+    const riverSegments = river.slice(1).map((b, i) => {
+      const a = river[i], length = Math.hypot(b.x - a.x, b.y - a.y);
+      return { a, b, length, ux: (b.x - a.x) / length, uy: (b.y - a.y) / length };
+    });
+    const sampleRiver = ({ a, ux, uy }, along, across) => ({
+      x: a.x + ux * along - uy * across,
+      y: a.y + uy * along + ux * across,
+    });
+    let totalLength = 0;
+    for (const segment of riverSegments) totalLength += segment.length;
     for (let i = 0; i < 650; i++) {
-      const v = rnd() * 118 - 59, off = rnd() * 5.5 - 2.75, fl = .45 + rnd() * .9;
-      line(c, [[v + off, v - off], [v + off + fl, v - off + fl]], rnd() > .4 ? '#70c7c7' : '#44aab2', .025 + rnd() * .04);
+      let along = rnd() * totalLength, j = 0;
+      while (j < riverSegments.length - 1 && along >= riverSegments[j].length) along -= riverSegments[j++].length;
+      const segment = riverSegments[j];
+      const across = (rnd() < .5 ? -1 : 1) * (halfRiver - .45 - rnd() * 2.55);
+      const length = .35 + rnd() * 1.05, stroke = .025 + rnd() * .04;
+      const a = sampleRiver(segment, along, across);
+      const b = sampleRiver(segment, Math.min(segment.length, along + length), across);
+      line(c, [[a.x, a.y], [b.x, b.y]], i % 3 ? '#b9ece343' : '#d2f4db7a', stroke);
     }
-    // Foam dashes hug both banks (shore band), broken up so the edge never reads as a straight line.
-    const foamRnd = random(4451);
-    for (let i = 0; i < 420; i++) {
-      const v = foamRnd() * 104 - 52, side = i % 2 ? 1 : -1, off = side * (4.55 + foamRnd() * .75), fl = .35 + foamRnd() * .8;
-      const x = v + off * .7071, y = v - off * .7071;
-      ellipse(c,x+side*.45,y-side*.45,.12+fl*.16,.10,i%3?'#56785166':'#d6cb9899');
-      line(c, [[x, y], [x + fl * .7071, y + fl * .7071]], foamRnd() > .35 ? '#eefbf2' : '#cfeee4', .05 + foamRnd() * .07);
+    for (const segment of riverSegments) {
+      const { length, ux, uy } = segment;
+      const angle = Math.atan2(uy, ux);
+      for (const side of [-1, 1]) {
+        for (let along = 1.2; along < length - 1; along += 1 + foamRnd() * 1.3) {
+          const foam = sampleRiver(segment, along, side * (halfRiver - .3 - foamRnd() * .35));
+          const size = .22 + foamRnd() * .56;
+          c.beginPath(); c.ellipse(foam.x, foam.y, size, .09, angle, 0, Math.PI);
+          c.strokeStyle = '#eefbf277'; c.lineWidth = .055; c.stroke();
+          if (distanceToLane(foam.x, foam.y) > 4.2 && foamRnd() > .58) {
+            this.riverMarks.push({ ...foam, ux, uy, angle, size, side, phase: foamRnd() * TAU });
+          }
+        }
+        for (let along = 3 + lilyRnd() * 5; along < length - 2; along += 3 + lilyRnd() * 6) {
+          const pad = sampleRiver(segment, along, side * halfRiver * (.58 + lilyRnd() * .17));
+          if (distanceToLane(pad.x, pad.y) <= 4.2) continue;
+          const radius = .18 + lilyRnd() * .22, turn = lilyRnd() * TAU;
+          c.beginPath(); c.moveTo(pad.x, pad.y); c.arc(pad.x, pad.y, radius, turn + .35, turn + TAU - .35); c.closePath();
+          c.fillStyle = '#548759'; c.strokeStyle = '#315e55'; c.lineWidth = .045; c.fill(); c.stroke();
+          this.riverMarks.push({ ...pad, angle, size: radius, phase: lilyRnd() * TAU });
+        }
+      }
     }
+    const distanceToRiver = (x, y) => {
+      let distance = Infinity;
+      for (const { a, b } of riverSegments) distance = Math.min(distance, segmentDistance(x, y, a, b));
+      return distance;
+    };
     // The roads follow the exact three lane paths from the simulation.
     const wear = random(8203);
     for (const path of paths) {
@@ -246,7 +441,7 @@ export class Renderer {
             const chip = .05 + wear()*.22;
             line(c,[[xx-.65,yy-.66],[xx-.65,yy+.68-chip],[xx-.65+chip,yy+.68]],'#eee4c699',.07);
             line(c,[[xx+.64,yy-.65],[xx+.69,yy+.68]],'#766f5b88',j%2?.06:.12);
-            if(Math.abs(x-y)*.7071<5.3) ellipse(c,xx,yy,.72,.71,'#286a7926');
+            if(distanceToRiver(x,y)<halfRiver) ellipse(c,xx,yy,.72,.71,'#286a7926');
             if(row){
               const verge = row*(3.28+wear()*.42);
               ellipse(c,xx,verge,.2+wear()*.46,.12+wear()*.16,'#71844999');
@@ -309,11 +504,13 @@ export class Renderer {
       for(let i=0;i<110;i++){const x=rnd()*102-51,y=rnd()*102-51;if(distanceToLane(x,y)>7&&Math.abs(x-y)>10&&Math.hypot(x+47,y-47)>14&&Math.hypot(x-47,y+47)>14)this.decorations.push({kind:i%5?'tree':'rock',x,y,height:2.4+rnd()*2,size:.8+rnd(),seed:i});}
     }
     for(let i=0;i<(MAP.bushes||[]).length;i++){
-      const bush=MAP.bushes[i];let p,size;
+      const bush=MAP.bushes[i];let p,size,pts;
       if(Array.isArray(bush)&&bush.length&&typeof bush[0]==='object'){
-        const pts=bush.map(point);p={x:pts.reduce((n,v)=>n+v.x,0)/pts.length,y:pts.reduce((n,v)=>n+v.y,0)/pts.length};size=Math.max(...pts.map(v=>Math.hypot(v.x-p.x,v.y-p.y)))*.7;polygon(c,pts.map(v=>[v.x,v.y]),'#698a47','#3d5c33',.3);polygon(c,pts.map(v=>[p.x+(v.x-p.x)*.82,p.y+(v.y-p.y)*.82]),'#7a9a4f');
+        pts=bush.map(point);p={x:pts.reduce((n,v)=>n+v.x,0)/pts.length,y:pts.reduce((n,v)=>n+v.y,0)/pts.length};size=Math.max(...pts.map(v=>Math.hypot(v.x-p.x,v.y-p.y)))*.7;polygon(c,pts.map(v=>[v.x,v.y]),'#698a47','#3d5c33',.3);polygon(c,pts.map(v=>[p.x+(v.x-p.x)*.82,p.y+(v.y-p.y)*.82]),'#7a9a4f');
       }else{p=point(bush.center||bush);size=bush.radius||bush.r||2;ellipse(c,p.x,p.y,size,size*.85,'#698a47','#3d5c33',.3);ellipse(c,p.x,p.y,size*.82,size*.7,'#7a9a4f');}
-      this.decorations.push({kind:'bush',x:p.x,y:p.y,size,height:.75,seed:4000+i});
+      const patch = {kind:'bush',x:p.x,y:p.y,size,pts,seed:4000+i};
+      patch.blades = bushBlades(patch);
+      this.decorations.push(patch);
     }
     // Camps have recognizable circular earthen clearings.
     const soil = random(8202);
@@ -337,39 +534,37 @@ export class Renderer {
       c.restore();
     });
     this.decorations.sort((a,b)=>a.y-b.y);
-    this.miniTerrain = canvasOf(256,256); const mc=this.miniTerrain.getContext('2d');const margin=(E-this.bound)*r;mc.drawImage(this.terrain,margin,margin,this.bound*2*r,this.bound*2*r,0,0,256,256);
   }
 
   draw(world, options = {}) {
     if(!world)return;
-    const {aim=null,pointer=null,showRanges=false,quality='high',dt=1/60}=options;
+    const {aim=null,pointer=null,showRanges=false,quality='high',dt:rawDt=1/60,minimap=undefined,minimapMarkers=undefined}=options;
+    const dt=clampFrameDt(rawDt);
     const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){const dx=p.x-this.camera.x,dy=p.y-1.65-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=p.y-1.65;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    else if(p){const targetY=p.y+CAMERA_FOLLOW_OFFSET_Y,dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    this._syncRigFocus();
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);
+    const playerPos=p?.alive ? this.vfx.visualPos(p) : null;
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
-    // Moving highlights are intentionally sparse; texture is cached.
-    ctx.globalAlpha=.16;ctx.strokeStyle='#d6fff0';ctx.lineWidth=.04;
-    for(let i=0;i<32;i++){
-      const v=(i*3+this.time*.48)%96-48, off=2.3*Math.sin(i*4.3);
-      if(Math.abs(v)<4.5)continue;
-      ctx.globalAlpha=.06+.16*Math.pow(Math.sin(this.time*1.2+i),4);
-      ctx.beginPath();ctx.ellipse(v+off,v-off,.65+.55*Math.sin(i*7),.14,Math.PI/4,0,Math.PI);ctx.stroke();
-    }
-    ctx.strokeStyle='#eefbf2';ctx.lineWidth=.06;
-    for(let i=0;i<18;i++){const v=i*7.3-62,side=i%2?1:-1,off=side*(4.7+.25*Math.sin(this.time*1.795+i*1.7));if(Math.abs(v)<4||Math.abs(v)>44)continue;ctx.globalAlpha=.10+.08*(.5+.5*Math.sin(this.time*1.795+i*1.7));ctx.beginPath();ctx.ellipse(v+off*.7071,v-off*.7071,.9,.22,Math.PI/4,0,Math.PI);ctx.stroke();}
-    ctx.globalAlpha=1;
+    this._drawRiverMotion(ctx);
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
       const f=point(fountain), pal=PALETTE[team]||PALETTE.blue;ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
     }
     if(p&&p.alive){
+      if(showRanges){
+        const range=p.range||6;
+        ctx.save();
+        ctx.setLineDash([.24,.16]);
+        ellipse(ctx,playerPos.x,playerPos.y,range,range,null,'#c3e6e292',.055);
+        ctx.restore();
+      }
       if(aim)this._drawAim(ctx,p,world,aim);
-      else if(showRanges){ellipse(ctx,p.x,p.y,p.range||6,p.range||6,'#e6f9c00c','#d5eab86a',.07);}
       if(p.recallTimer>0){const progress=clamp(1-p.recallTimer/5,0,1);ellipse(ctx,p.x,p.y,1.65,1.65,'#75ceff25','#a6efff',.09);ctx.beginPath();ctx.arc(p.x,p.y,1.82,-Math.PI/2,-Math.PI/2+TAU*progress);ctx.strokeStyle='#f3e4ac';ctx.lineWidth=.15;ctx.stroke();}
     }
     this._drawVfxGround(ctx,world,playerTeam);
@@ -386,7 +581,11 @@ export class Renderer {
       const e=entry.item;
       const vp=!entry.isDecoration&&e.type==='hero'?this.vfx.visualPos(e):{x:e.x,y:e.y,lift:0};
       const s=this.worldToScreen(vp.x,vp.y);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
-      if(entry.isDecoration){if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;this._decoration(ctx,e,quality);}
+      if(entry.isDecoration){
+        if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;
+        const reveal=e.kind==='bush'&&playerPos&&bushObscuresPlayer(e,playerPos) ? playerPos : null;
+        this._decoration(ctx,e,quality,reveal);
+      }
       else {if(vp.vanished)ctx.globalAlpha=vp.alpha||.22;else if(e.invisibleTimer>0)ctx.globalAlpha=.42;this._entity(ctx,e,e===p,dt,vp.lift||0);}
       ctx.restore();
     }
@@ -399,9 +598,33 @@ export class Renderer {
     // A subtle peripheral shade helps the HUD and battlefield share one visual frame.
     const vignette=ctx.createRadialGradient(this.width*.5,this.height*.5,Math.min(this.width,this.height)*.22,this.width*.5,this.height*.5,Math.max(this.width,this.height)*.7);vignette.addColorStop(0,'rgba(9,20,25,0)');vignette.addColorStop(1,'rgba(9,20,25,.22)');ctx.fillStyle=vignette;ctx.fillRect(0,0,this.width,this.height);
     if(this.frame%120===0){const ids=new Set((world.entities||[]).map(e=>e.id));for(const id of this.previous.keys())if(!ids.has(id))this.previous.delete(id);}
+    if(minimap!==false&&minimap!==null&&(minimap!==undefined||this.minimap)){this.refreshMinimap(world,minimapMarkers,minimap);}
   }
 
-  _decoration(c,d,quality){
+  _drawRiverMotion(c) {
+    c.save();
+    for (const mark of this.riverMarks) {
+      const { x, y, ux, uy, side, angle, size, phase } = mark;
+      c.beginPath();
+      if (side) {
+        const wave = Math.sin(this.time * TAU / 3.5 + phase);
+        const lap = side * wave * .125;
+        c.globalAlpha = .16 + wave * .09;
+        c.strokeStyle = '#eefbf2'; c.lineWidth = .06;
+        c.ellipse(x - uy * lap, y + ux * lap, size, .12, angle, 0, Math.PI);
+      } else {
+        const progress = (this.time * .43 + phase / TAU) % 1;
+        c.globalAlpha = .29 * (1 - progress);
+        c.strokeStyle = '#c7f6eb'; c.lineWidth = .045;
+        const radius = size + progress * .55;
+        c.ellipse(x, y, radius * 1.35, radius, angle, 0, TAU);
+      }
+      c.stroke();
+    }
+    c.restore();
+  }
+
+  _decoration(c,d,quality,reveal){
     if(d.kind==='wall'){
       ellipse(c,.4,.55,Math.max(1,...d.pts.map(p=>Math.abs(p[0]))),1.3,'#263c3b30');
       prism(c,d.pts,d.height,'#a3ad8c','#7c8b79','#65786e');
@@ -413,8 +636,19 @@ export class Renderer {
       ellipse(c,.3,.35,d.size*1.1,d.size*.5,'#21382d40');prism(c,ringPoints(d.size,6,d.seed),d.height*.55,'#b1b5a0','#8b9a8e','#65786b');return;
     }
     if(d.kind==='bush'){
-      const r=random(d.seed),size=d.size;ellipse(c,0,0,size,size*.55,'#426e473a');
-      for(let i=0;i<22;i++){const x=(r()-.5)*size*1.8,y=(r()-.5)*size*.75,edge=Math.min(1,Math.abs(x)/(size*.9)),h=(.3+r()*.65)*(1-.35*edge);polygon(c,[[x-.08,y],[x-.2,y-h*.75],[x+.02,y-h],[x+.12,y-h*.5],[x+.11,y]],edge>.72?'#3f6b34':['#668c43','#789c50','#9ab466','#4f7c3e'][i%4]);}
+      const blades = d.blades ??= bushBlades(d);
+      const wind = this.time * 1.8, alpha = c.globalAlpha;
+      for (const blade of blades) {
+        const { x, y: groundY, height, lean, phase, color } = blade;
+        const y = groundY * DEPTH;
+        const distance = reveal ? Math.hypot(d.x + x - reveal.x, d.y + groundY - reveal.y) : Infinity;
+        const press = clamp((3.4 - distance) / 1.9, 0, 1);
+        const h = height * (1 - .65 * press);
+        const tip = x + lean + Math.sin(wind + phase) * .11;
+        c.globalAlpha = alpha * (1 - .58 * press);
+        polygon(c, [[x-.13,y],[x-.07,y-h*.63],[tip,y-h],[tip+.04,y-h*.48],[x+.13,y]], color);
+      }
+      c.globalAlpha = alpha;
       return;
     }
     if(d.kind==='tree'){
@@ -435,9 +669,11 @@ export class Renderer {
     if(e.alive===false)return;
     const pal=PALETTE[e.team]||PALETTE.neutral;
     if(e.type==='hero'){
-      const shadowScale=lift>0?clamp(1-lift*.08,.55,1):1;
-      ellipse(c,.25,.15,.66*shadowScale,.27*shadowScale,'#20383e70');
-      if(isPlayer){ellipse(c,0,0,.93,.93*DEPTH,'#e9e8a31b','#f9e7a7',.05);ellipse(c,0,0,1.05,1.05*DEPTH,null,'#f5eab65c',.035);}
+      unitShadow(c,.25,.15,.66,.27,lift,.44);
+      if(isPlayer){
+        ellipse(c,0,0,.98,.98*DEPTH,'#e9e8a322','#172d35da',.18);
+        ellipse(c,0,0,.98,.98*DEPTH,null,'#ffe9a9',.09);
+      }
       else ellipse(c,0,0,.65,.65*DEPTH,null,pal.main+'bb',.04);
       const old=this.previous.get(e.id),moving=e.moving||(old&&Math.hypot(e.x-old.x,e.y-old.y)>.001);
       this.previous.set(e.id,{x:e.x,y:e.y});const bob=moving?Math.sin(this.time*11+hash(e.id))*.05:Math.sin(this.time*2.3)*.018;
@@ -672,10 +908,10 @@ export class Renderer {
       sprite=fieldSprite(entry.model,facing*TAU/8,pose);
       entry.sprites.set(poseKey,sprite);
     }
-    const scale=fieldUnitScale(e.type,e.variant)/SPRITE_DENSITY;
+    const worldScale=fieldUnitScale(e.type,e.variant),scale=worldScale/SPRITE_DENSITY;
     this.previous.set(e.id,{x:e.x,y:e.y,barHeight:.18-sprite.top*scale});
     const radius=e.radius || .6;
-    ellipse(c,0,0,radius*.86,radius*.42,'#21383b55');
+    unitShadow(c,0,0,radius*.86,radius*.42,sprite.lift*worldScale,.33);
     if (e.type==='minion' && e.alive)
       ellipse(c,0,0,radius*1.15,radius*1.15*DEPTH,null,TEAM[e.team],.085);
     c.drawImage(sprite.canvas,sprite.left*scale,sprite.top*scale,
@@ -1058,42 +1294,62 @@ export class Renderer {
     c.restore();
   }
 
-  _healthbar(c,e,isPlayer){
-    if(e.type==='minion'&&e.hp>=e.maxHp)return;
-    const s=this.worldToScreen(e.x,e.y),p=PALETTE[e.team]||PALETTE.neutral;
-    const hero=e.type==='hero',structure=e.type==='tower'||e.type==='core';
-    const raise=e.type==='core'?5.4:e.type==='tower'?4.25:hero?2.7:(this.previous.get(e.id)?.barHeight ?? 2.2);
-    const w=Math.round(hero?clamp(this.scale*1.75,48,78):structure?clamp(this.scale*2,60,92):clamp(this.scale*1.2,27,50)),h=hero?6:4,sx=Math.round(s.x),x=Math.round(sx-w/2),y=Math.round(s.y-this.scale*raise);
-    c.fillStyle='#172b30df';c.fillRect(x-1,y-1,w+2,h+2);c.fillStyle=isPlayer?'#b5dc6c':p.main;c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),h);
-    c.fillStyle='#ffffff25';c.fillRect(x,y,Math.round(w*clamp(e.hp/e.maxHp,0,1)),Math.max(1,Math.round(h/3)));
-    if(hero){
-      const mp=clamp((e.mp||0)/(e.maxMp||1),0,1);c.fillStyle='#203449';c.fillRect(x,y+h+2,w,2);c.fillStyle='#76bce7';c.fillRect(x,y+h+2,Math.round(w*mp),2);
-      c.font=`600 ${Math.round(clamp(this.scale*.3,11,14))}px "Microsoft YaHei","PingFang SC",sans-serif`;c.textAlign='center';c.textBaseline='bottom';c.lineWidth=2.5;c.strokeStyle='#243b38';c.strokeText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);c.fillStyle=isPlayer?'#fff4bb':'#f0f4dc';c.fillText(e.name||HEROES.find(h=>h.id===e.heroId)?.name||'',sx,y-5);
-      const r=8;c.fillStyle='#182f36';c.fillRect(x-Math.round(r*1.8),y-2,Math.round(r*1.5),12);c.fillStyle='#e8dfa7';c.font='bold 10px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText(String(e.level||1),x-Math.round(r*1.05),y+4);
+  _healthbar(c, e, isPlayer) {
+    if (e.type === 'minion' && e.hp >= e.maxHp) return;
+    const hero = e.type === 'hero', structure = e.type === 'tower' || e.type === 'core';
+    const pos = hero ? this.vfx.visualPos(e) : e;
+    const screen = this.worldToScreen(pos.x, pos.y), palette = PALETTE[e.team] || PALETTE.neutral;
+    const raise = e.type === 'core' ? 5.4 : e.type === 'tower' ? 4.25 : hero ? 2.7 : (this.previous.get(e.id)?.barHeight ?? 2.2);
+    const w = Math.round(hero ? clamp(this.scale * 1.75, 48, 78)
+      : structure ? clamp(this.scale * 2, 60, 92) : clamp(this.scale * 1.2, 27, 50));
+    const h = hero ? 6 : 4, sx = Math.round(screen.x), x = Math.round(sx - w / 2);
+    const y = Math.round(screen.y - this.scale * (raise + (pos.lift || 0) * HEIGHT));
+    const hpWidth = Math.round(w * clamp(e.hp / e.maxHp, 0, 1));
+
+    c.save();
+    c.fillStyle = '#26343e'; c.fillRect(x, y, w, h);
+    c.fillStyle = isPlayer ? '#b5dc6c' : palette.main; c.fillRect(x, y, hpWidth, h);
+    c.fillStyle = '#ffffff25'; c.fillRect(x, y, hpWidth, Math.max(1, Math.round(h / 3)));
+    c.strokeStyle = '#080f18'; c.lineWidth = 1; c.strokeRect(x - .5, y - .5, w + 1, h + 1);
+    c.textAlign = 'center';
+    c.lineJoin = 'round';
+    if (hero) {
+      const mp = clamp((e.mp || 0) / (e.maxMp || 1), 0, 1);
+      c.fillStyle = '#203449'; c.fillRect(x, y + h + 2, w, 2);
+      c.fillStyle = '#76bce7'; c.fillRect(x, y + h + 2, Math.round(w * mp), 2);
+      c.strokeRect(x - .5, y + h + 1.5, w + 1, 3);
+
+      const name = e.name || HEROES.find(h => h.id === e.heroId)?.name;
+      if (name) {
+        c.font = `${isPlayer ? 800 : 700} ${Math.round(clamp(this.scale * .3, 12, 15))}px "Microsoft YaHei","PingFang SC",sans-serif`;
+        c.textBaseline = 'bottom'; c.lineWidth = 3;
+        c.strokeText(name, sx, y - 5);
+        c.fillStyle = isPlayer ? '#fff4bb' : '#fffdf3'; c.fillText(name, sx, y - 5);
+      }
+      c.fillStyle = '#182f36'; c.fillRect(x - 14, y - 2, 12, 12);
+      c.fillStyle = '#fff4cf'; c.font = 'bold 10px sans-serif'; c.textBaseline = 'middle';
+      c.lineWidth = 2;
+      const level = String(e.level || 1);
+      c.strokeText(level, x - 8, y + 4);
+      c.fillText(level, x - 8, y + 4);
     }
-    if(structure&&e.protected){c.font='12px sans-serif';c.fillStyle='#e6f0dd';c.textAlign='center';c.fillText('◆',s.x,y-6);}
+    if (structure && e.protected) {
+      c.font = '12px sans-serif'; c.textBaseline = 'bottom'; c.lineWidth = 2.5;
+      c.strokeText('◆', sx, y - 5);
+      c.fillStyle = '#e6f0dd'; c.fillText('◆', sx, y - 5);
+    }
+    c.restore();
   }
 
-  drawMinimap(canvas,world){
-    const c=canvas.getContext('2d'),w=canvas.width,h=canvas.height,b=this.bound;const sx=x=>(x+b)/(b*2)*w,sy=y=>(y+b)/(b*2)*h;
-    c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,w,h);c.drawImage(this.miniTerrain,0,0,w,h);c.fillStyle='#071c2f50';c.fillRect(0,0,w,h);
-    for(const e of world.entities||[]){
-      if(e.alive===false||(e.team!==world.player?.team&&e.team!=='neutral'&&(e.visibleTo?.[world.player?.team||'blue']===false||e.invisibleTimer>0)))continue;const x=sx(e.x),y=sy(e.y),p=PALETTE[e.team]||PALETTE.neutral;
-      if(e.type==='hero'){
-        const is=e===world.player,r=is?5.1:3.8;c.beginPath();c.arc(x,y,r,0,TAU);c.fillStyle=is?'#fff1ae':p.main;c.fill();c.strokeStyle=is?'#fff8dd':'#14323e';c.lineWidth=is?1.5:1;c.stroke();
-        if(is){c.beginPath();c.moveTo(x,y-8);c.lineTo(x-2.5,y-4.8);c.lineTo(x+2.5,y-4.8);c.closePath();c.fill();}
-      }else if(e.type==='tower'){const r=2.4;polygon(c,[[x,y-r],[x+r,y],[x,y+r],[x-r,y]],p.main,'#0b2531',1);}
-      else if(e.type==='core'){polygon(c,[[x,y-4],[x+3.5,y],[x,y+4],[x-3.5,y]],p.light,p.dark,1);}
-      else if(e.type==='monster'){ellipse(c,x,y,1.5,1.5,p.main);}
-      else{c.fillStyle=p.main;c.fillRect(x-1,y-1,2,2);}
-    }
-    const halfX=this.width/this.scale/2,halfY=this.height/(this.scale*DEPTH)/2;
-    c.strokeStyle='#f4ebc7a0';c.lineWidth=1;c.strokeRect(sx(this.camera.x-halfX),sy(this.camera.y-halfY),halfX*2/(2*b)*w,halfY*2/(2*b)*h);
-    c.strokeStyle='#c3b789';c.lineWidth=2;c.strokeRect(1,1,w-2,h-2);
+  drawMinimap(canvas, world, markers) {
+    if (!canvas || !world) return false;
+    return drawSharedMinimap(canvas, world, this, markers);
   }
 }
 
-export function drawMinimap(canvas,world,renderer){if(renderer)renderer.drawMinimap(canvas,world);}
+export function drawMinimap(canvas, world, renderer, markers) {
+  return renderer ? renderer.drawMinimap(canvas, world, markers) : false;
+}
 
 export function drawHeroPortrait(canvas, heroId, team = 'blue') {
   const c = canvas.getContext('2d'), w = canvas.width, h = canvas.height;

@@ -163,8 +163,13 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
   const vortex = vfx.shapes.find(s => s.kind === 'inkVortex');
   assert.ok(vortex && vortex.spin === 11 && vortex.life === .38, 'origin spawns 11 rad/s spinning ink vortex for 0.38s');
 
-  // Advance past 0.35s vanish -> reveal strike!
-  for (let i = 0; i < 24; i++) vfx.update(world, 1 / 60, 'high', 'blue');
+  // Resolve the simulation strike after the 0.35s vanish.
+  let ultShake;
+  for (let i = 0; i < 8; i++) {
+    world.step(.05);
+    ultShake ||= world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'assassin');
+  }
+  vfx.update(world, 1 / 60, 'high', 'blue');
   assert.equal(vfx.stats.assassinUltStrikes, 1, 'reveal strike fires after 0.35s vanish');
   const vSlash = vfx.shapes.find(s => s.kind === 'vertSlash');
   assert.ok(vSlash, 'reveal spawns vertical cold-steel dagger arc');
@@ -185,11 +190,6 @@ test('Jing Ke (assassin): s1 ink stroke & 10+ ink dots + refund, s2 3 flying dag
   assert.ok(bigStain && bigStain.radius >= 2.0, 'ult strike leaves 2.2s large ground ink stain');
   assert.equal(vfx.stats.magicCirclesSpawned, 0, 'Jing Ke spawns zero magic circles');
 
-  let ultShake;
-  for (let i = 0; i < 8; i++) {
-    world.step(.05);
-    ultShake ||= world.hitShakes.find(h => h.kind === 'ult' && h.heroId === 'assassin');
-  }
   assert.ok(ultShake, 'assassin ult emits high-tier ult hitShake entry');
 });
 
@@ -368,10 +368,6 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const ultVanished = r.vfx.visualPos(p).vanished;
           const ultHasScroll = r.vfx.decals.some(d => d.kind === 'scroll' && d.color === '#cdbf88');
-          for (let i = 0; i < 24; i++) r.draw(w, { quality: 'high', dt: 1 / 60 });
-          const ultInkStrokes = r.vfx.decals.filter(d => d.kind === 'inkStroke' && d.length === 1.9).length;
-          const ultCinnabar = r.vfx.particles.filter(pt => pt.kind === 'inkDot' && pt.cinnabar && pt.color === '#c8322a').length;
-          const ultSilk = r.vfx.particles.filter(pt => pt.kind === 'silk').length;
           let ultTrauma = 0;
           for (let i = 0; i < 8; i++) {
             w.step(.05);
@@ -380,6 +376,10 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
               ultTrauma = r.cameraShake.trauma;
             }
           }
+          r.draw(w, { quality: 'high', dt: 1 / 60 });
+          const ultInkStrokes = r.vfx.decals.filter(d => d.kind === 'inkStroke' && d.length === 1.9).length;
+          const ultCinnabar = r.vfx.particles.filter(pt => pt.kind === 'inkDot' && pt.cinnabar && pt.color === '#c8322a').length;
+          const ultSilk = r.vfx.particles.filter(pt => pt.kind === 'silk').length;
 
           return {
             is3D: !!r.is3D,
