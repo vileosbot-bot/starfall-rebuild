@@ -3051,17 +3051,36 @@ export class World {
     this._navGrids.set(radius, grid);
     return grid;
   }
-  _setGoal(e, x, y, force = false) {
+  _setGoal(e, x, y, force = false, laneSlide = false) {
     x = clamp(x, -56.6, 56.6); y = clamp(y, -56.6, 56.6);
-    if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
-    if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
+    const minion = e.type === 'minion';
+    if (minion) {
+      const wasSliding = e._laneSliding;
+      e._laneSliding = laneSlide;
+      e._dodgeDir = null;
+      // GAP-041/043 (Uj @1918088, Gm @1902269, dy @1871843): always
+      // refresh the requested endpoint; on-lane advance uses collision slide only.
+      e.moveTarget = { x, y };
+      if (laneSlide) {
+        e._path = [e.moveTarget]; e._pathIndex = 0;
+        return;
+      }
+      // Reuse an active navigation path for .25s, but not a lane-slide waypoint.
+      if (!force && !wasSliding && this.time + 1e-8 < e._navAt && e._pathIndex < e._path.length) return;
+    } else {
+      if (!force && e.moveTarget && Math.hypot(e.moveTarget.x - x, e.moveTarget.y - y) < 1.3 && e._pathIndex < e._path.length) return;
+      if (!force && this.time < e._navAt && e._pathIndex < e._path.length) return;
+    }
     e._dodgeDir = null;
     e.moveTarget = { x, y };
-    e._navAt = this.time + .45; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
+    e._navAt = this.time + (minion ? .25 : .45); e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
     if (!e._path.length) e._path = [{ x, y }];
     e._pathIndex = 0;
   }
-  _stop(e) { e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false; }
+  _stop(e) {
+    e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false;
+    if (e.type === 'minion') e._laneSliding = false;
+  }
   _moveSpeed(e) {
     const shieldSlow = e._shieldSlowUntil > this.time ? HERO_BY_ID.get('tank').passive.values.slow : 0;
     const slow = e._spinUntil > this.time ? 0 : Math.max(shieldSlow, e.slowTimer > 0 ? e.slowAmount : 0);
@@ -3168,7 +3187,8 @@ export class World {
     const arrived = this._walk(e, next.x-e.x, next.y-e.y);
     if (Math.hypot(e.x-startX, e.y-startY) > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
     e.moving = e.x !== startX || e.y !== startY;
-    if (!arrived && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
+    // GAP-041: a blocked lane-slide step stays a slide; it cannot enter A*.
+    if (!arrived && !e._laneSliding && this.time >= e._navAt) this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
     if (arrived && dist <= step + .08) {
       e._pathIndex++; if (e._pathIndex >= e._path.length) this._stop(e);
     }
@@ -3716,6 +3736,11 @@ export class World {
       const kind = skillHit ? 'skill' : source.type === 'tower' ? 'tower' : 'basic';
       this.hitShakes.push({ x: target.x, y: target.y, kind, critical: kind === 'basic' && critical, sourceId: source.id, targetId: target.id });
     }
+    // GAP-070 (NW @1888290): keep hero reward attribution separate from the aggro attacker.
+    if (target.type === 'monster') {
+      const lastHero = source?.type === 'hero' ? source : this.getEntity(target._lastAttackerId);
+      if (lastHero?.type === 'hero') target._lastHeroAttackerId = lastHero.id;
+    }
     target.lastHitTime = this.time; target._lastAttackerId = source?.id;
     if (target.type === 'hero') {
       this._cancelRecall(target);
@@ -3858,24 +3883,35 @@ export class World {
     } else if (target.type === 'monster') {
       const camp = this._camps.find(c => c.id === target.campId);
       if (camp) { camp.members = camp.members.filter(id => id !== target.id); if (!camp.members.length) camp.spawnAt = this.time + camp.respawn; }
-      if (source?.type === 'hero') {
+      // GAP-077 (orig-ref Jk): cancel queued breath damage and its telegraph on death.
+      if (target.variant === 'abyss_drake') {
+        target._breathUntil = 0;
+        this._pending = this._pending.filter(job => job.kind !== 'breath' || job.sourceId !== target.id);
+        this.effects = this.effects.filter(fx => !(fx.cone && fx.sourceId === target.id));
+      }
+      // GAP-070/071 (NW @1888290): the direct hero, or the last hero attacker, gets credit.
+      const lastAttacker = this.getEntity(target._lastHeroAttackerId ?? target._lastAttackerId);
+      const killer = source?.type === 'hero' ? source : lastAttacker?.type === 'hero' ? lastAttacker : null;
+      if (killer) {
+        killer.cs++;
         const def = MONSTERS[target.variant];
-        this._earnGold(source, def.gold, 'monster');
-        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === source.team && h !== source);
-        recipients.push(source);
+        this._earnGold(killer, def.gold, 'monster');
+        const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === killer.team && h !== killer);
+        recipients.push(killer);
         const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
         for (const h of recipients) this._gainXp(h, xp);
-        if (target.variant === 'frost_golem') { source._frostUntil = this.time + 70; this._recalculate(source); this._event('buff', `${source.name} 获得蓝色增益`, source.team); }
-        if (target.variant === 'ember_golem') { source._burnUntil = this.time + 70; this._event('buff', `${source.name} 获得红色增益`, source.team); }
+        // GAP-072 (NW @1888290): dead heroes retain gold/XP, but cannot receive buffs.
+        if (killer.alive && target.variant === 'frost_golem') { killer._frostUntil = this.time + 70; this._recalculate(killer); this._event('buff', `${killer.name} 获得蓝色增益`, killer.team); }
+        if (killer.alive && target.variant === 'ember_golem') { killer._burnUntil = this.time + 70; this._event('buff', `${killer.name} 获得红色增益`, killer.team); }
         if (target.variant === 'abyss_drake' || target.variant === 'star_colossus') {
-          for (const h of this.entities) if (h.type === 'hero' && h.team === source.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120, 'epic'); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
+          for (const h of this.entities) if (h.type === 'hero' && h.team === killer.team) { this._earnGold(h, target.variant === 'abyss_drake' ? 90 : 120, 'epic'); if (target.variant === 'abyss_drake') this._gainXp(h, 160); }
           if (target.variant === 'star_colossus') {
-            this._blessing[source.team] = this.time + 80;
-            this._applyBlessing(source.team, true);
+            this._blessing[killer.team] = this.time + 80;
+            this._applyBlessing(killer.team, true);
           }
-          this._event('monster', `${source.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, source.team);
-          this._event('announce', `${source.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, source.team, {
-            key: 'epic_slain', killerId: source.id, monsterName: def.name, variant: target.variant
+          this._event('monster', `${killer.team === 'blue' ? '我方' : '敌方'}击败${target.name}`, killer.team);
+          this._event('announce', `${killer.team === 'blue' ? '我方击败' : '敌方夺得'}${def.name}`, killer.team, {
+            key: 'epic_slain', killerId: killer.id, monsterName: def.name, variant: target.variant
           });
         }
       }
@@ -3883,6 +3919,7 @@ export class World {
   }
 
   _basicAttack(source, target) {
+    if (source.type === 'minion' && (!source.alive || source._minionWindup)) return false;
     if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time + 1e-8 || !this._validTarget(source, target)) return false;
     if (distance(source, target) > source.range + target.radius + .12) return false;
     let attackSpeed = source.attackSpeed;
@@ -3896,6 +3933,16 @@ export class World {
     source.attackTimer = 1 / Math.min(2.5, Math.max(.1, attackSpeed)); source.attackFlash = .24;
     source.facing = Math.atan2(target.y - source.y, target.x - source.x); source._revealedUntil = this.time + 1.5;
     if (source.type === 'hero') this._cancelRecall(source);
+    if (source.type === 'minion') {
+      // GAP-044: orig-ref ij @1899475 / ZV @1869481. All four base
+      // minion attack speeds give min(period, .7) * .35 = .245 seconds.
+      source._minionWindup = { at: this.time + Math.min(source.attackTimer, .7) * .35, targetId: target.id };
+      this._stop(source);
+      return true;
+    }
+    return this._releaseBasic(source, target);
+  }
+  _releaseBasic(source, target, launchAt = this.time) {
     let raw = source.ad, dtype = HERO_BY_ID.get(source.heroId)?.damageType || 'physical', critical = false;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
@@ -3909,7 +3956,7 @@ export class World {
     if (ranged) {
       const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : source.type === 'minion' && source.variant === 'siege' ? 14 : 18;
       const travel = Math.max(.05, distance(source, target) / speed);
-      this._pending.push({ kind: 'basic', at: this.time + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical });
+      this._pending.push({ kind: 'basic', at: launchAt + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical });
       this._effect('projectile', source, { toX: target.x, toY: target.y, life: travel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
     } else {
       this._applyBasic(source, target, raw, dtype, critical);
@@ -3961,11 +4008,12 @@ export class World {
     }
     if (!target.alive) return;
     if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
+    // GAP-073/074 (orig-ref/index.html @1901377, QW): four half-second ticks, one-second slow.
     if (!structure && source._burnUntil > this.time) {
       if (!this._controlImmune(target)) {
-        target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1.5);
+        target.slowAmount = Math.max(target.slowAmount, .15); target.slowTimer = Math.max(target.slowTimer, 1);
       }
-      target._burn = { sourceId: source.id, until: this.time + 3, next: this.time + 1, damage: 14 + source.level * 3 };
+      target._burn = { sourceId: source.id, until: this.time + 2, next: this.time + .5, damage: 14 + source.level * 3 };
     }
   }
   _spawnWave() {
@@ -4066,6 +4114,8 @@ export class World {
       const offset = camp.count > 1 ? (formation[i] || [0, 0]) : [0, 0];
       const x = camp.x + offset[0] * quadrantX, y = camp.y + offset[1] * quadrantY;
       const e = this._unit('monster', 'neutral', x, y, def.name);
+      // GAP-078 (orig-ref/index.html tW @1870944): face the map center at birth.
+      e.facing = Math.atan2(-y, -x);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
         ad: def.ad + minutes * def.adGrowth, armor: def.armor, mr: def.mr, attackSpeed: def.attackSpeed, range: def.range, speed: def.speed,
         // GAP-049: each member returns to its own spawn; leash checks use the shared camp center.
@@ -4123,6 +4173,7 @@ export class World {
         this._effect('slash', target, { team: source.team, radius: 2.5, life: .55, color: '#e8b7ff', facing: source.facing, vfx: 'assassin_ult_strike', heroId: 'assassin', slot: 2, unitId: source.id, startX: job.startX, startY: job.startY, vanish: job.vanish });
       }
       if (job.kind === 'breath') {
+        if (!source.alive) continue; // GAP-077: a dead drake cannot resolve a queued hit.
         // GAP-068/069: orig-ref/index.html IW @1885926: heroes and minions, with target-radius angular padding.
         for (const e of this._near(job.x, job.y, 8.5)) if ((e.type === 'hero' || e.type === 'minion') && e.team !== 'neutral' && e.alive) {
           const d = distance(e, job);
@@ -4133,7 +4184,8 @@ export class World {
         }
       }
     }
-    this._pending = remaining;
+    // A drake can die in this loop after an earlier future breath was retained.
+    this._pending = remaining.filter(job => job.kind !== 'breath' || this.getEntity(job.sourceId)?.alive);
   }
   _advanceZones() {
     const live = [];
@@ -4165,10 +4217,15 @@ export class World {
     if (e.invulnerableTimer < 1e-8) e.invulnerableTimer = 0;
     if (e._shields?.length) this._syncShield(e);
     else if (e.shieldTimer > 0) { e.shieldTimer -= dt; if (e.shieldTimer <= 0) e.shield = 0; }
-    if (e._burn && e._burn.until >= this.time && e._burn.next <= this.time) {
-      e._burn.next += 1; const source = this.getEntity(e._burn.sourceId); this._damage(source, e, e._burn.damage, 'true', 'burn');
+    // GAP-073 (orig-ref/index.html @1901377): include the tick at expiry despite float drift.
+    const burn = e._burn;
+    if (burn) {
+      while (e.alive && burn.next <= burn.until + 1e-8 && burn.next <= this.time + 1e-8) {
+        burn.next += .5;
+        this._damage(this.getEntity(burn.sourceId), e, burn.damage, 'true', 'burn');
+      }
+      if (!e.alive || burn.next > burn.until + 1e-8 || burn.until < this.time) e._burn = null;
     }
-    if (e._burn?.until < this.time) e._burn = null;
     if (e._marks) for (const [id, mark] of e._marks) if (mark.until <= this.time) e._marks.delete(id);
   }
   _tickHero(h, dt) {
@@ -5463,11 +5520,14 @@ export class World {
     }
     return true;
   }
-  _advanceLane(e, lane, amount = 3) {
-    const projection = laneProjection(e, lane), direction = sign(e.team);
+  _advanceLane(e, lane, amount = 3, projection = laneProjection(e, lane)) {
+    const direction = sign(e.team);
+    // GAP-041: Uj @1918088 uses dy off lane and Kk on lane.
+    if (e.type === 'minion') e.offLane = projection.distance > 4;
+    const laneSlide = e.type === 'minion' && !e.offLane;
     const completed = direction > 0 ? projection.progress >= projection.total - 1 : projection.progress <= 1;
     const enemyCore = this.entities.find(u => u.type === 'core' && u.team === OTHER[e.team]);
-    if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y); return; }
+    if (completed && enemyCore) { this._setGoal(e, enemyCore.x, enemyCore.y, false, laneSlide); return; }
     const targetProgress = projection.progress + direction * amount;
     const next = lanePoint(lane, targetProgress);
     // Original pS @1918036 applies team direction only to progress.
@@ -5484,18 +5544,41 @@ export class World {
       remaining -= length;
     }
     const offset = Number.isFinite(e._laneOffset) ? e._laneOffset : 0;
-    this._setGoal(e, next.x + normal.x * offset, next.y + normal.y * offset);
+    this._setGoal(e, next.x + normal.x * offset, next.y + normal.y * offset, false, laneSlide);
   }
   _tickMinion(e, dt) {
     e._think -= dt;
-    if (e.stunTimer > 0) return;
+    if (e.stunTimer > 0) {
+      e._minionWindup = null;
+      return;
+    }
+    const projection = laneProjection(e, e.lane);
+    e.offLane = projection.distance > 4;
+    // GAP-044: hold still and retain the attack's target until release.
+    // Preserve the existing control and target-validity gates at release.
+    if (e._minionWindup) {
+      const windup = e._minionWindup, locked = this.getEntity(windup.targetId);
+      if (!e.alive || e._castingUntil > this.time || e._disarmUntil > this.time + 1e-8 ||
+          !this._validTarget(e, locked) || distance(e, locked) > e.range + locked.radius + .12) {
+        e._minionWindup = null;
+      } else {
+        this._stop(e);
+        if (this.time + 1e-8 >= windup.at) {
+          e._minionWindup = null;
+          // Use the authored release deadline, not the quantized frame time,
+          // for flight timing. The effect/hit is still processed on a real tick.
+          this._releaseBasic(e, locked, windup.at);
+        }
+        return;
+      }
+    }
     let target = this.getEntity(e.targetId);
     if (e.targetId != null && (!target?.alive || target.team === 'neutral' || !this._validTarget(e, target))) {
       target = null; e.targetId = null; e._think = 0;
     }
     if (e._think <= 0) {
       e._think = .25;
-      const allowHero = laneProjection(e, e.lane).distance <= 9;
+      const allowHero = projection.distance <= 9;
       // Cover the largest live enemy radius, including structures.
       const maxRadius = this.entities.reduce((r, t) => t.alive && t.team === OTHER[e.team] ? Math.max(r, t.radius) : r, 2);
       // orig-ref/index.html pS @1917110: compare edges for acquisition, centers for retention.
@@ -5522,11 +5605,16 @@ export class World {
       if (!keep || helping !== !!e._helping) target = attacker ?? best;
       e._helping = helping;
       e.targetId = target?.id || null;
-      if (target) {
-        if (distance(e, target) > e.range + target.radius) this._setGoal(e, target.x, target.y); else this._stop(e);
-      } else this._advanceLane(e, e.lane, 3);
     }
-    if (target?.alive && distance(e, target) <= e.range + target.radius) { this._basicAttack(e, target); this._stop(e); }
+    // GAP-043: thinking selects the target; action tracks its position each tick.
+    if (target?.alive) {
+      if (distance(e, target) <= e.range + target.radius) {
+        this._basicAttack(e, target);
+        this._stop(e);
+        return;
+      }
+      this._setGoal(e, target.x, target.y);
+    } else this._advanceLane(e, e.lane, 3, projection);
     if (e.stunTimer <= 0) this._move(e, dt);
   }
   _tickStructure(e, dt) {
@@ -5600,7 +5688,8 @@ export class World {
       if (e.variant === 'abyss_drake') e._specialAt = -1;
       // GAP-057/058: return healing is 25% max HP/sec; arrival is independent of full health.
       e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .25 * dt); this._setGoal(e, home.x, home.y);
-      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; }
+      // GAP-078 (orig-ref/index.html zW @1887000): restore the home-to-center facing on return.
+      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; e.facing = Math.atan2(-home.y, -home.x); }
       this._move(e, dt); return;
     }
     // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
@@ -5622,7 +5711,7 @@ export class World {
       // orig-ref/index.html PW @1886399: lock the direction for .9 + .8 seconds, including this tick.
       e._breathUntil = this.time + 1.7; e._breathFacing = facing; e.facing = facing;
       this._stop(e);
-      this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true });
+      this._effect('cast', e, { life: .9, radius: 7.5, facing, color: '#ff9e5b', cone: true, sourceId: e.id });
       for (let i = 0; i < 4; i++) this._pending.push({ kind: 'breath', at: this.time + .9 + i * .2, sourceId: e.id, x: e.x, y: e.y, facing, damage: e.ad * 3 / 4 });
       return;
     }
