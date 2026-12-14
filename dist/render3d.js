@@ -2427,9 +2427,14 @@ class GLBase {
     return m;
   }
   _meleeMinionAsset(team) {
+    if (!(this.models instanceof Map)) this.models = new Map();
     const faction = team === 'red' ? 'red' : 'blue';
     const key = `minion:melee:blender:${faction}`;
     if (this.models.has(key)) return this.models.get(key);
+    if (!this.gl || typeof this.gl.createVertexArray !== 'function') {
+      this.models.set(key, null);
+      return null;
+    }
     const assets = globalThis.BlenderAssetsExtra;
     if (!assets?.load) { this.models.set(key, null); return null; }
     let data;
