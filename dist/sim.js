@@ -3986,7 +3986,7 @@ export class World {
       lineup.push('ranged');
       if (this.wave % 3 === 0) lineup.push('siege');
       const base = spawn[lane], position = team === 'blue' ? base : { x: base.y, y: base.x };
-      lineup.forEach((variant, i) => this._pending.push({ kind: 'spawn', at: this.time + i * .6, team, lane, variant, x: position.x, y: position.y }));
+      lineup.forEach((variant, i) => this._pending.push({ kind: 'spawn', at: this.time + i * .6, team, lane, variant, index: i, x: position.x, y: position.y }));
     }
   }
   _spawnMinion(job) {
@@ -3994,12 +3994,57 @@ export class World {
     const def = MINIONS[job.variant], minutes = this.time / 60, overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
     const baseMaxHp = (def.hp + minutes * def.hpGrowth) * overtime, baseAd = (def.ad + minutes * def.adGrowth) * overtime;
     const blessed = this._blessing[job.team] > this.time, boost = blessed ? 1.4 : 1;
-    const e = this._unit('minion', job.team, job.x, job.y, def.name);
+    // orig-ref/index.html GAP-029: the six authored wave slots are lateral lane offsets.
+    const N6 = [-.9, .9, 0, -1.7, 1.7, .5];
+    const index = Number.isInteger(job.index) && job.index >= 0 ? job.index : null;
+    const offset = index === null ? 0 : N6[index % N6.length];
+    const lane = MAP.lanes[job.lane] || [];
+    const from = lane[job.team === 'blue' ? 0 : lane.length - 1] || job;
+    const to = lane[job.team === 'blue' ? 1 : lane.length - 2] || from;
+    const dx = to.x - from.x, dy = to.y - from.y, length = Math.hypot(dx, dy);
+    // The left-hand perpendicular follows each team's actual direction of travel.
+    const nx = length > 1e-8 ? -dy / length : 0;
+    const ny = length > 1e-8 ? dx / length : 1;
+    const requested = { x: job.x + nx * offset, y: job.y + ny * offset };
+    const clearance = Math.min(.72, def.radius);
+    const freeAt = (x, y) => {
+      if (!terrainFree(x, y, clearance)) return false;
+      const candidate = { x, y };
+      if (!structuresClear(candidate, candidate, def.radius, this._buildings)) return false;
+      for (const other of this.entities) {
+        if (!hasBody(other)) continue;
+        const contact = (def.radius + other.radius) * BODY_SCALE;
+        if ((other.x - x) ** 2 + (other.y - y) ** 2 < contact * contact - 1e-8) return false;
+      }
+      return true;
+    };
+    let spawn = requested;
+    // orig-ref/index.html GAP-030: nearest free point within the authored 0.8-unit search radius.
+    if (!freeAt(requested.x, requested.y)) {
+      let nearest = null, nearestSq = Infinity;
+      const step = .05, steps = 16;
+      for (let gy = -steps; gy <= steps; gy++) for (let gx = -steps; gx <= steps; gx++) {
+        const ox = gx * step, oy = gy * step, squared = ox * ox + oy * oy;
+        if (squared > .64 + 1e-9 || squared >= nearestSq) continue;
+        const x = requested.x + ox, y = requested.y + oy;
+        if (!freeAt(x, y)) continue;
+        nearest = { x, y }; nearestSq = squared;
+      }
+      // Preserve the wave if the whole search disk is blocked; normal cases take a free candidate.
+      if (nearest) spawn = nearest;
+    }
+    const e = this._unit('minion', job.team, spawn.x, spawn.y, def.name);
     Object.assign(e, { lane: job.lane, variant: job.variant, hp: baseMaxHp * boost,
       maxHp: baseMaxHp * boost, ad: baseAd * boost, _baseMaxHp: baseMaxHp, _baseAd: baseAd, _blessed: blessed,
       armor: def.armor, mr: def.armor, range: def.range, speed: def.speed, attackSpeed: def.attackSpeed, radius: def.radius,
-      _think: this.random() * .15, _laneOffset: (this.random() - .5) * .8 });
+      _think: 0, _laneOffset: offset });
     this.entities.push(e);
+    // GAP-031: reuse the normal minion acquisition branch at spawn, without firing a free first attack.
+    this._buildGrid();
+    const attackTimer = e.attackTimer;
+    e.attackTimer = Math.max(attackTimer, 1);
+    try { this._tickMinion(e, 0); }
+    finally { e.attackTimer = attackTimer; }
   }
   _applyBlessing(team, on) {
     for (const e of this.entities) {
@@ -4014,12 +4059,18 @@ export class World {
   }
   _spawnCamp(camp) {
     const def = MONSTERS[camp.variant], minutes = this.time / 60;
+    // GAP-048: mirror the original two-member formation by the camp-center quadrant.
+    const quadrantX = camp.x < 0 ? -1 : 1, quadrantY = camp.y < 0 ? -1 : 1;
+    const formation = [[-1, -.2], [1, .3]];
     for (let i = 0; i < camp.count; i++) {
-      const e = this._unit('monster', 'neutral', camp.x + (camp.count > 1 ? (i ? 1 : -1) : 0), camp.y, def.name);
+      const offset = camp.count > 1 ? (formation[i] || [0, 0]) : [0, 0];
+      const x = camp.x + offset[0] * quadrantX, y = camp.y + offset[1] * quadrantY;
+      const e = this._unit('monster', 'neutral', x, y, def.name);
       Object.assign(e, { variant: camp.variant, campId: camp.id, hp: def.hp + minutes * def.hpGrowth, maxHp: def.hp + minutes * def.hpGrowth,
         ad: def.ad + minutes * def.adGrowth, armor: def.armor, mr: def.mr, attackSpeed: def.attackSpeed, range: def.range, speed: def.speed,
+        // GAP-049: each member returns to its own spawn; leash checks use the shared camp center.
         // orig-ref/index.html zW @1887000: special timing begins in combat, not at spawn.
-        radius: def.radius, _home: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
+        radius: def.radius, _home: { x, y }, _campHome: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
       camp.members.push(e.id); this.entities.push(e);
     }
     if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') {
@@ -5497,7 +5548,8 @@ export class World {
       if (!m?.alive || m._returning) continue;
       const current = m.targetId == null ? null : this.getEntity(m.targetId);
       if (m === target) m._aggroAt = this.time;
-      if (current?.alive && (distance(current, m._home) <= 11 || distance(source, m._home) > 11)) continue;
+      // _tickMonster checks the camp leash and recent attacker before switching live targets.
+      if (current?.alive) continue;
       m.targetId = source.id;
       m._aggroAt = this.time;
       // A hit can arrive between monster ticks. Later hits must not postpone the cast.
@@ -5507,20 +5559,37 @@ export class World {
   _tickMonster(e, dt) {
     // orig-ref/index.html PW @1886399 and zW @1887000: breath owns the tick until it ends.
     if (e._breathUntil > this.time + 1e-8) { e.facing = e._breathFacing; return; }
+    const home = e._home || e._campHome;
+    const campHome = e._campHome || home;
     let target = this.getEntity(e.targetId);
-    if (e.targetId != null && (!target?.alive || distance(target, e._home) > 11 || distance(e, e._home) > 9)) { target = null; e.targetId = null; e._returning = true; }
+    // GAP-054/056: validate the current target every tick; leash is camp 9 + target width 3.
+    if (e.targetId != null && (!this._validTarget(e, target) || distance(target, campHome) > 12 || distance(e, campHome) > 9)) {
+      target = null; e.targetId = null;
+      // GAP-053: a recent valid non-neutral attacker can take over before the camp resets.
+      const attacker = this.getEntity(e._lastAttackerId);
+      const recentHit = Number.isFinite(e.lastHitTime) && e.lastHitTime >= this.time - 2.5 - 1e-8;
+      if (distance(e, campHome) <= 9 && recentHit && attacker?.team !== 'neutral' &&
+          this._validTarget(e, attacker) && distance(attacker, campHome) <= 9) {
+        target = attacker; e.targetId = attacker.id; e._returning = false;
+      } else e._returning = true;
+    }
     if (e._returning) {
       // orig-ref/index.html zW @1887000: leaving combat resets the drake's first-breath timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .2 * dt); this._setGoal(e, e._home.x, e._home.y);
-      if (distance(e, e._home) < .7 && e.hp >= e.maxHp) { this._stop(e); e._returning = false; }
+      // GAP-057/058: return healing is 25% max HP/sec; arrival is independent of full health.
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .25 * dt); this._setGoal(e, home.x, home.y);
+      if (distance(e, home) <= .3) { this._stop(e); e._returning = false; }
       this._move(e, dt); return;
     }
     // orig-ref/index.html zW @1887000: idle monsters heal; proximity alone never wakes them.
-    if (!target || !target.alive) {
+    if (!target) {
       // orig-ref/index.html zW @1887000: idle drakes have no active special timer.
       if (e.variant === 'abyss_drake') e._specialAt = -1;
-      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .025 * dt); return;
+      // GAP-059/060: idle healing is 5% max HP/sec and displaced monsters walk home.
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * .05 * dt);
+      if (distance(e, home) > .6) { this._setGoal(e, home.x, home.y); this._move(e, dt); }
+      else this._stop(e);
+      return;
     }
     // orig-ref/index.html zW @1887000: start the four-second timer on the first combat tick.
     if (e.variant === 'abyss_drake' && e._specialAt < 0) e._specialAt = this.time + 4;

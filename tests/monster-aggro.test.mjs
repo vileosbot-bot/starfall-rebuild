@@ -20,11 +20,11 @@ function scene(variant = 'glimwing') {
   return { w, a, b, pack, home };
 }
 
-test('GAP-050: idle camp heals 2.5% per second beside heroes and ignores zero damage', () => {
+test('GAP-050: idle camp heals 5% per second beside heroes and ignores zero damage', () => {
   const { w, a, pack } = scene();
   w._damage(a, pack[0], 0);
   for (const m of pack) {
-    m.hp = m.maxHp * .99;
+    m.hp = m.maxHp * .985;
     const { x, y } = m;
     w._tickMonster(m, .2);
     assert.ok(Math.abs(m.hp - m.maxHp * .995) < 1e-8);
@@ -58,7 +58,7 @@ test('GAP-052: both members keep a live target and replace a dead one on the nex
   assert.deepEqual(pack.map(m => m.targetId), [b.id, b.id]);
 });
 
-test('GAP-052/064: leash is inclusive at 11 and 9, return blocks hits and resets the clock', () => {
+test('GAP-052/064: leash is inclusive at 12 and 9, return blocks hits and resets the clock', () => {
   const { w, a, b, pack: [d], home } = scene('abyss_drake');
   w.time = 130;
   w._damage(a, d, 10);
@@ -66,13 +66,18 @@ test('GAP-052/064: leash is inclusive at 11 and 9, return blocks hits and resets
   w.time = 132;
   w._damage(b, d, 10);
   assert.equal(d._specialAt, 134);
-  a.x = home.x + 11;
+  a.x = home.x + 12;
   d.x = home.x + 9;
   w._tickMonster(d, 0);
   assert.equal(d.targetId, a.id);
   a.x += .001;
   w._tickMonster(d, 0);
+  // GAP-053: the recent attacker takes over without restarting the breath timer.
+  assert.deepEqual([d.targetId, d._returning, d._specialAt], [b.id, false, 134]);
+  b.x = home.x + 12.001;
+  w._tickMonster(d, 0);
   assert.deepEqual([d.targetId, d._returning, d._specialAt], [null, true, -1]);
+  b.x = home.x - 3;
   w._damage(b, d, 1);
   assert.deepEqual([d.targetId, d._specialAt], [null, -1]);
   Object.assign(d, home);
