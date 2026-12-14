@@ -102,12 +102,15 @@
   </main>
   <noscript><p>游戏需要启用 JavaScript。请使用支持 JavaScript 的现代浏览器。</p></noscript>
   <script src="./blender-assets.js"></script>
+  <script src="./blender-assets-towers.js"></script>
+  <script type="module" src="./defense-tower-render.js"></script>
   <script type="module">
     import { installMatchHud } from './hud.js';
     import { portraitURL } from './portraits.js';
 
     installMatchHud(document, () => window.__starfall, portraitURL);
   </script>
+  <script src="./blender-assets-extra.js"></script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>
