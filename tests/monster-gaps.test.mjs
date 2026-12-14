@@ -149,6 +149,16 @@ test('GAP-056: target at 11.5 from camp center stays aggroed even when farther f
   assert.equal(monster._returning, false);
 });
 
+test('GAP-052/056: a second hit keeps both members on a target at the camp leash boundary', () => {
+  const { w, hero, heroB, camp, monsters } = scene('glimwing');
+  const sx = camp.x < 0 ? -1 : 1;
+  Object.assign(hero, { x: camp.x - sx * 12, y: camp.y });
+  Object.assign(heroB, { x: camp.x + 2, y: camp.y });
+  w._damage(hero, monsters[0], 10);
+  w._damage(heroB, monsters[1], 10);
+  assert.deepEqual(monsters.map(m => m.targetId), [hero.id, hero.id]);
+});
+
 test('GAP-056: target at 12.5 from camp center triggers leash return', () => {
   const { w, hero, camp, monsters: [monster] } = scene('mossback');
   Object.assign(monster, { x: camp.x + 1, y: camp.y });

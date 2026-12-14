@@ -5503,7 +5503,8 @@ export class World {
       if (!m?.alive || m._returning) continue;
       const current = m.targetId == null ? null : this.getEntity(m.targetId);
       if (m === target) m._aggroAt = this.time;
-      if (current?.alive && (distance(current, m._home) <= 11 || distance(source, m._home) > 11)) continue;
+      // _tickMonster checks the camp leash and recent attacker before switching live targets.
+      if (current?.alive) continue;
       m.targetId = source.id;
       m._aggroAt = this.time;
       // A hit can arrive between monster ticks. Later hits must not postpone the cast.

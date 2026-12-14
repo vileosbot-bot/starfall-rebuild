@@ -123,3 +123,13 @@ DONE
 - **交付范围**。与本地 r153 基线目录对照，只改 `dist/audio.js`、`tests/audio-{area,layers,music,settings,spatial,variant}.test.mjs`、`HANDOVER.md` 和本报告。全程仅用本地 shell，未操作 Git，未运行全量、visual 或 character 全套。
 
 DONE
+
+## r213 · PR #138 CI 修复（run 49327790714）
+
+1. 核对分支 `polish-r213`，起点 `aa07259`，工作区干净。定位到 monster-aggro 两例及 sim 中王昭君一例。默认隔离运行仅返回文件级失败，改用同进程定向复现。
+2. Node v24.22.1 使用 `node --test --test-isolation=none --test-name-pattern='GAP-050|GAP-052/064|Wang Zhaojun refreshes' tests/{monster-aggro,sim}.test.mjs`，3 例均失败。分别为第 30 行回血比例、第 75 行 [1,false,134] 与 [null,true,-1] 不符、sim 第 549 行史诗怪净伤害 165.25 与 280 不符。
+3. 只读核对本地 `/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html`。原版 `yn.leash=9`，`SW=.05,TW=3,EW=2.5`；`DW` 只唤醒空闲成员，`zW` 按营地中心判断怪物 ≤9、目标 ≤12，失效后才检查最近攻击者。旧用例中 B 在 132 秒刚命中，A 越界时 B 仍可接管，需单独验证接管与回营。王昭君夹具仅移动了出生点，营地中心仍在旧坐标，触发脱战回血。
+4. 在 `tests/monster-gaps.test.mjs` 加入双怪受击回归用例。目标距营地中心恰好 12，第二名英雄命中后实测 [2,2]，应为 [1,1]。确认 `_wakeCamp` 沿用个体出生点和旧半径 11，会在 tick 校验前错误换仇恨。
+5. 修改 `dist/sim.js`，受击时保留存活目标，交由 tick 统一判断距离与接管，保留死亡目标被下一击替换的既有行为。`tests/monster-aggro.test.mjs` 将初始血量设为 98.5%，0.2 秒后仍精确检查 99.5% 并检查后续封顶；增加 12.001 处 B 接管、B 再越界回营的连续断言，保留 9/9.001 与吐息计时检查。`tests/sim.test.mjs` 同步移动单怪营地中心，伤害、印记、眩晕断言均不变。
+6. `npm run check` 退出 0。`node --test --test-isolation=none tests/monster-*.test.mjs` 34/34 通过。`node --test --test-isolation=none --test-name-pattern='monster|drake|colossus|epic|camp' tests/sim.test.mjs` 3/3 通过，包括王昭君。复核时将 B 移回营地内再攻击回营中的龙，排除因攻击者距离太远而未唤醒的干扰。
+7. 最终复跑野怪三份文件 34/34 通过，连同 sim 定向共 37 项，0 失败、0 跳过。`git diff --check` 通过。改动限于上述源码、三份测试与本报告。未运行全量测试、完整 browser/game 分片或远端 CI，未提交、未推送。
