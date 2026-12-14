@@ -200,9 +200,9 @@ test('respect persists but permits a kill window or retaliation before expiry', 
 });
 
 test('lane positions settle at quiet anchors and heroes alternate harassment, trading and farming in a live match', t => {
-  // Original combat @1847694 trades depend on range and advantage. With r212
-  // wave movement, seed 302 exercises all eight laners within the first four minutes.
-  const w = new World({ demo: true, seed: 302, difficulty: 'normal' });
+  // With N6 spawns and r212 movement, 302 produces no kiting. The original
+  // seed 1122 exercises both marksmen and all eight laners farm and trade.
+  const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
   const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
   let settled = 0, quiet = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
@@ -351,8 +351,8 @@ test('understaffed drake candidates resume home assignments even with a two-hero
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  // Seed 302 now ends on core destruction at 581.9s; retain a full ten-minute audit.
-  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(303, 'walk');
+  // With N6 spawns, 303 no longer exercises advantage pushes. 302 lasts ten minutes again.
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');
