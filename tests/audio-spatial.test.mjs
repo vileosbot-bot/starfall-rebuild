@@ -282,3 +282,84 @@ test('cast reach does not limit audible range',()=>{
   const [tone]=audio.active;
   assert.equal(tone.next.next.gain.value,locate(13,0,24).gain);
 });
+
+test('skill casts and impacts apply their listening ranges and preserve an event override',()=>{
+  for(const [key,range] of [
+    ['cast_mage_s2',20],['cast_mage_ult',24],['cast_xingli_2',24],
+    ['fx_mage_s2_burst',22],['fx_mage_ult_meteor',28]
+  ]) {
+    const audio=fixture();
+    const source=offset=>({x:listener.x+offset,y:listener.y});
+    assert.equal(soundRange(key),range);
+    audio.play(key,'red',source(range),listener);
+    assert.equal(audio.active.size,0,key);
+
+    audio.play(key,'red',source(-11),listener);
+    const tone=[...audio.active].find(node=>node.frequency);
+    const input=tone.next.next;
+    const mix=locate(-11,0,range);
+    assert.equal(input.gain.value,mix.gain,key);
+    assert.equal(input.next.frequency.value,mix.lp,key);
+    assert.equal(input.next.next.pan.value,mix.pan,key);
+
+    const previous=new Set(audio.active);
+    audio.play(key,'red',{...source(range),soundRange:range+8},listener);
+    const newTone=[...audio.active].find(node=>!previous.has(node)&&node.frequency);
+    assert.equal(newTone.next.next.gain.value,locate(range,0,range+8).gain,key);
+  }
+});
+
+test('nearby duplicate skills merge by audible onset and separated cues still play',()=>{
+  const audio=fixture(), origin={x:4,y:5};
+  const play=(key,offset,delay=0,team='red')=>{
+    const before=audio.active.size;
+    audio.play(key,team,{x:origin.x+offset,y:origin.y},origin,undefined,null,1,delay);
+    return audio.active.size>before;
+  };
+  assert.equal(play('cast_panyue_s1',0),true);
+  assert.equal(play('cast_tank_s1',5,0,'blue'),false);
+  assert.equal(play('cast_tank_s1',-6),true);
+  assert.equal(play('fx_tank_s1_impact',0,.06),true);
+  audio.ctx.currentTime=1.05;
+  assert.equal(play('fx_tank_s1_impact',4),false);
+  audio.ctx.currentTime=1.12;
+  assert.equal(play('cast_tank_s1',0),true);
+  assert.equal(play('fx_tank_s1_impact',0),false);
+  audio.ctx.currentTime=1+.06+.12;
+  assert.equal(play('fx_tank_s1_impact',0),true);
+  audio.stop();
+  assert.equal(play('cast_tank_s1',0),true);
+});
+
+test('a remote cast cannot suppress the local unpositioned command cue',()=>{
+  const audio=fixture();
+  audio.play('cast_tank_s1','red',{x:10,y:5},listener);
+  const count=audio.active.size;
+  audio.play('cast_tank_s1','blue');
+  assert.ok(audio.active.size>count);
+});
+
+test('spatial rejection leaves the cast budget free and each fixture owns its audio clock',()=>{
+  const crowded=fixture(), independent=fixture();
+  const play=(audio,offset)=>{
+    const count=audio.active.size;
+    audio.play('cast_mage_s2','red',{x:listener.x+offset,y:listener.y},listener);
+    return audio.active.size>count;
+  };
+
+  assert.equal(play(crowded,0),true);
+  assert.equal(play(crowded,5),false);
+  assert.equal(play(crowded,20),false);
+  assert.equal(play(crowded,6),true);
+  assert.equal(play(crowded,-6),true);
+  assert.equal(play(crowded,12),false);
+
+  crowded.ctx.currentTime+=.04;
+  assert.equal(independent.ctx.currentTime,1);
+  assert.equal(play(independent,0),true);
+  assert.equal(play(crowded,0),false);
+
+  crowded.ctx.currentTime=1.12;
+  assert.equal(play(crowded,0),true);
+  assert.equal(play(independent,0),false);
+});
