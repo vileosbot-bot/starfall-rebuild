@@ -386,7 +386,12 @@ test('strum counts per owner, includes three seconds, resets on timeout and rewi
   assert.equal(audio.strum(a,9.001),0);
   assert.equal(audio.strum(a,10),1);
   assert.equal(audio.strum(a,9),0);
-  assert.deepEqual(STRUM_NOTES.map((_,i)=>strumNote(i+STRUM_NOTES.length)), STRUM_NOTES);
+  const phrase=[76,79,81,83,86,83,81,79];
+  assert.deepEqual(STRUM_NOTES,phrase);
+  for(const [i,note] of phrase.entries()) {
+    assert.equal(strumNote(i),midiToFreq(note));
+    assert.equal(strumNote(i+phrase.length),midiToFreq(note));
+  }
 });
 
 test('each mage basic launch plays one successive pluck, even alongside another ranged attacker', () => {
@@ -408,9 +413,17 @@ test('each mage basic launch plays one successive pluck, even alongside another 
   assert.ok(world._basicAttack(ally,enemy));
   audio.playMageBasics(world);
   audio.playMageBasics(world);
-  assert.deepEqual(notes,[587.33]);
+  assert.deepEqual(notes,[midiToFreq(76)]);
   mage.attackTimer = 0;
+  audio.ctx.currentTime += .15;
   world.step(1/30);
   audio.playMageBasics(world);
-  assert.deepEqual(notes,[587.33,659.25]);
+  assert.deepEqual(notes,[midiToFreq(76),midiToFreq(79)]);
+  for(let i=2;i<=8;i++) {
+    mage.attackTimer = 0;
+    audio.ctx.currentTime += .15;
+    world.step(1/30);
+    audio.playMageBasics(world);
+  }
+  assert.deepEqual(notes,[76,79,81,83,86,83,81,79,76].map(midiToFreq));
 });
