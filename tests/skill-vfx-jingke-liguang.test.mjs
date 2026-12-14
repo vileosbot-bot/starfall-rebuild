@@ -320,7 +320,7 @@ test('Li Guang (marksman): s1 heavy arrow flight + hero hit truncation + 12 ston
   assert.equal(vfx.stats.magicCirclesSpawned, 0, 'Li Guang spawns zero magic circles');
 });
 
-test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, truncation, crit window, and 0.40 ult shake render cleanly on both backends', async t => {
+test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, truncation, crit window, and 0.52 accumulated ult shake render cleanly on both backends', async t => {
   const launched = await launch();
   if (launched.skip) return t.skip(launched.skip);
   const server = await serveDist();
@@ -361,7 +361,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           const s2Hits = r.vfx.stats.assassinS2Hits;
           const s2Stuck = r.vfx.stats.assassinS2Stuck;
 
-          // ult: 0.40 shake + scroll + vanish -> 5 ink strokes + 5 cinnabar dots + 5 silk
+          // ult: strike and damage shake + scroll + vanish -> 5 ink strokes + 5 cinnabar dots + 5 silk
           p.cooldowns[2] = 0; p._castingUntil = 0; p.x = 0; p.y = 0; enemy.x = 6; enemy.y = 0;
           w._buildGrid(); r.resetCamera(p); r.clearShake(); w.hitShakes.splice(0);
           w.command({ type: 'cast', slot: 2, x: 6, y: 0 });
@@ -372,7 +372,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
           for (let i = 0; i < 8; i++) {
             w.step(.05);
             if (w.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'assassin' && h.sourceId === p.id)) {
-              window.__starfall.hud(); // drains delayed strike hitShake
+              window.__starfall.hud(); // drains delayed strike and damage hitShakes
               ultTrauma = r.cameraShake.trauma;
             }
           }
@@ -409,7 +409,8 @@ test('3D WebGL2 & 2D Canvas2D e2e: Jing Ke & Li Guang 6 skills, target lock, tru
         assert.equal(jingkeRes.s2Truncated, true, `${mode.name}: Jing Ke s2 hit dagger truncated`);
         assert.equal(jingkeRes.s2Hits, 1, `${mode.name}: Jing Ke s2 hit burst`);
         assert.equal(jingkeRes.s2Stuck, 2, `${mode.name}: Jing Ke s2 2 missed daggers stick in ground`);
-        assert.ok(Math.abs(jingkeRes.ultTrauma - .4) < .02, `${mode.name}: Jing Ke ult trauma=0.40 (got ${jingkeRes.ultTrauma})`);
+        // GAP-124: sum ult strike (0.40) and skill damage to the enemy (0.12) = 0.52.
+        assert.ok(Math.abs(jingkeRes.ultTrauma - .52) < .02, `${mode.name}: Jing Ke ult trauma=0.52 (got ${jingkeRes.ultTrauma})`);
         assert.equal(jingkeRes.ultVanished, true, `${mode.name}: Jing Ke ult 0.35s vanish phase visible`);
         assert.equal(jingkeRes.ultHasScroll, true, `${mode.name}: Jing Ke ult Dukang Map scroll`);
         assert.equal(jingkeRes.ultInkStrokes, 5, `${mode.name}: Jing Ke ult 5 radiating ink strokes`);

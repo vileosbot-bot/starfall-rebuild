@@ -139,7 +139,7 @@ function browserTest(name, run) {
   });
 }
 
-browserTest('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, drain, and cameraShake gating (3D + 2D)',
+browserTest('hitShakes channel e2e: tiers, 12..32 attenuation, sum-per-frame, drain, and cameraShake gating (3D + 2D)',
   async (t, browser, server) => {
     for (const mode of [{ name: 'webgl2', query: '' }, { name: 'canvas2d', query: '?renderer=2d' }]) {
       const context = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, hasTouch: false, isMobile: false });
@@ -232,10 +232,11 @@ browserTest('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, dr
       near(res.distFar40.trauma, 0, 'dist=40 zero');
       assert.equal(res.distFar32.firstMag, 0, `${mode.name}: dist=32 produces zero offset`);
       assert.equal(res.distFar40.firstMag, 0, `${mode.name}: dist=40 produces zero offset`);
-      // Max-per-frame (never stacked)
-      near(res.maxPerFrame.trauma, .12, 'same-frame max takes 0.12 without stacking');
+      // GAP-124: sum the individually attenuated entries, not their maximum (0.12 + 0 + 0.10 + 0.12 = 0.34).
+      near(res.maxPerFrame.trauma, .34, 'same-frame sum takes 0.34');
       assert.equal(res.maxPerFrame.remaining, 0, `${mode.name}/maxPerFrame: drained`);
-      near(res.maxAfterAtten.trauma, .1, 'max computed after distance attenuation (0.10 > 0.06)');
+      // GAP-124: attenuate each hit before summing (0.12 * 0.5 + 0.10 = 0.16).
+      near(res.maxAfterAtten.trauma, .16, 'sum after distance attenuation (0.06 + 0.10)');
 
       // Toggle cameraShake OFF via UI -> hitShakes must drain yet produce strictly zero offset & no delayed shake on re-enable
       await page.click('#pause-button');
@@ -291,7 +292,7 @@ browserTest('hitShakes channel e2e: tiers, 12..32 attenuation, max-per-frame, dr
       assert.ok(reOn.freshMag > 0, `${mode.name}/re-enable: fresh hitShake triggers non-zero offset`);
       assert.deepEqual(reOn.finalOff, { x: 0, y: 0, roll: 0 }, `${mode.name}/re-enable: decays back to zero`);
 
-      t.diagnostic(`${mode.name}: hitShakes tiers verified (skillP=0.12 skillO=0.06 critP=0.12 basicP=0 critNonP=0 towerP=0.10, mid22=0.06, far32=0, max=0.12)`);
+      t.diagnostic(`${mode.name}: hitShakes tiers verified (skillP=0.12 skillO=0.06 critP=0.12 basicP=0 critNonP=0 towerP=0.10, mid22=0.06, far32=0, sameFrameSum=0.34, attenuatedSum=0.16)`);
       assert.deepEqual(errors, [], `${mode.name}: no page errors`);
       await context.close();
     }
