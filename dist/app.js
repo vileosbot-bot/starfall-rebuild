@@ -161,7 +161,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer)resizeBattle();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
 function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
   if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
   if(pauseForModal){renderTime=0;syncMatchPause();}
@@ -1580,7 +1580,7 @@ function updateBattleFps(fps){
   counter.className=('fps '+fpsClass(fps)).trim();
 }
 function interruptBattleSampling(){
-  displayPerformance?.resetSamples();
+  if(typeof displayPerformance!=='undefined')displayPerformance?.resetSamples();
   lastBattleDraw=null;
 }
 function resetBattlePerformance(){
