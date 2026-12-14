@@ -34,8 +34,8 @@ test('GAP-266/267/268: kill has no extra shake; victory and respawn have dedicat
   const victory = app.match(/if\(e\.type==='victory'\)\s*\{([\s\S]*?)\n\s*\}/)?.[1];
   assert.ok(victory);
   assert.match(victory, /shakeStrengthForPos\(core,\s*\.25,\s*0\)/);
-  assert.match(victory, /setTimeout\([^\n]*shakeStrengthForPos\(core,\s*\.5,\s*0\)[^\n]*,\s*500\)/);
-  assert.match(victory, /for\([^\n]*<=\s*7[^\n]*setTimeout\([^\n]*shakeStrengthForPos\(core,\s*\.15,\s*0\)[^\n]*500\s*\+\s*i\s*\*\s*270\)/);
+  assert.match(victory, /queueShake\(core,\s*\.5,\s*\.5\)/);
+  assert.match(victory, /for\([^\n]*<=\s*7[^\n]*queueShake\(core,\s*\.15,\s*\.5\s*\+\s*i\s*\*\s*\.27\)/);
   assert.match(app, /if\(e\.type==='respawn'\)\s*\{[^}]*shakeStrengthForPos\(p,\s*\.1,\s*0\)/);
 });
 
@@ -44,8 +44,8 @@ test('GAP-270/271: epic slain and spawn shakes use variant delays', () => {
   const spawn = app.match(/if\(e\.key==='epic_spawn'\)\s*\{([\s\S]*?)\n\s*\}/)?.[1];
   assert.ok(slain);
   assert.ok(spawn);
-  assert.match(slain, /if\(camp\)\s*setTimeout\([^\n]*1000\s*:\s*1800/);
-  assert.match(spawn, /if\(camp\)\s*setTimeout\([^\n]*1100\s*:\s*1700/);
+  assert.match(slain, /if\(camp\)\s*queueShake\(camp,variant==='star_colossus'\?\.4:\.3,variant==='star_colossus'\?1:1\.8\)/);
+  assert.match(spawn, /if\(camp\)\s*queueShake\(camp,variant==='star_colossus'\?\.3:\.2,variant==='star_colossus'\?1\.1:1\.7\)/);
 });
 
 const audio = fs.readFileSync(new URL('../dist/audio.js', import.meta.url), 'utf8');
