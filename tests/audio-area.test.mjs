@@ -380,3 +380,12 @@ test('ambient loops handle volume, missing buffers, battle lifecycle and stop th
   assert.equal(audio.areaVoices.size,0);
   assert.equal(audio.active.size,0);
 });
+
+test('sustained skill sounds share combat compression while ambient beds feed SFX directly',()=>{
+  const audio=fixture();
+  audio.combatCompressor=audio.ctx.createGain();
+  assert.ok(audio.areaStart('skill','area_fighter_ult'));
+  assert.ok(audio.areaStart('river','ambient_river'));
+  assert.equal(audio.areaVoices.get('skill').panner.next,audio.combatCompressor);
+  assert.equal(audio.areaVoices.get('river').panner.next,audio.sfxGain);
+});

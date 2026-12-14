@@ -254,8 +254,11 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.equal(audio.sfxGain.connections[0], audio.master, 'sfx bus routes into master gain');
     assert.equal(audio.musicGain.connections[0], audio.musicLowpass, 'music bus routes into music lowpass');
     assert.equal(audio.musicLowpass.connections[0], audio.master, 'music lowpass routes into master gain');
-    assert.equal(audio.master.connections[0], created.compressors[0], 'master routes into limiter');
-    assert.equal(created.compressors[0].connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
+    assert.equal(created.compressors.length, 2, 'creates separate combat and output compressors');
+    const limiter = audio.master.connections[0];
+    assert.ok(created.compressors.includes(limiter), 'master routes into an output compressor');
+    assert.notEqual(limiter, audio.combatCompressor, 'output limiter is separate from combat compressor');
+    assert.equal(limiter.connections[0], audio.postGain, 'limiter routes to post gain (GAP-278)'); assert.equal(audio.outputGain.connections[0], audio.ctx.destination, 'output gain routes to destination');
 
     // SFX routes through sfxGain (both tone and noise)
     audio.play('attack');
@@ -264,13 +267,17 @@ test('GameAudio wires master, sfx and music channels independently with zero-cha
     assert.equal(created.oscillators[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX tone routes to sfxGain');
     assert.equal(created.sources[0].connections[0].connections[0].connections[0].connections[0], audio.sfxGain, 'SFX noise routes to sfxGain');
 
-    // Background music routes through musicGain
+    // Background music routes through the ducking mix and then the music slider gain.
     audio.setMusic(true);
     audio.update();
     assert.ok(created.oscillators.length > 1, 'music step creates oscillators');
     for (let i = 1; i < created.oscillators.length; i++) {
-      assert.equal(created.oscillators[i].connections[0].connections[0], audio.musicGain, `music tone ${i} routes to musicGain`);
+      const oscillator = created.oscillators[i];
+      assert.equal(oscillator.connections.length, 1, `music tone ${i} connects to one envelope`);
+      const envelope = oscillator.connections[0];
+      assert.deepEqual(envelope.connections, [audio.musicMix], `music tone ${i} envelope routes to musicMix`);
     }
+    assert.deepEqual(audio.musicMix.connections, [audio.musicGain], 'musicMix routes to musicGain');
 
     // sfxVolume = 0 silences SFX without killing music
     audio.setVolumes({ sfx: 0 });

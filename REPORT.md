@@ -107,3 +107,19 @@ DONE
 - 交付 `dist/vfx.js`、`tests/vfx-detail2.test.mjs`、`tests/render-xray-decal.test.mjs`、`tests/skill-vfx-fanwang.test.mjs`、`tests/skill-vfx-jingke-liguang.test.mjs`、`HANDOVER.md`、`REPORT.md`。仅本地 shell，未操作 Git、未提交、未推送。
 
 DONE
+
+## r159 音频细节第四批（starfall-polish-r159-audio-detail4-20261213）
+
+- 已接手，基线为 `polish-r153-audio-detail3`。交接与报告中未见本轮半成品。
+- 已用本地同名基线目录逐文件核对，除沙盒元数据目录外未见半成品。已核对 `app.js` 的玩家指令、HUD 位置音效和设置入口。发现音乐延迟回声直接进入主总线，且公告 duck 的回升与滑杆共用自动化参数，可能在设置改动后回到旧值。
+- 第一版实现已落盘。短技能、普通技能落点和大招采用分档听距，复用距离增益、声像、低通及事件范围覆盖。定位技能以同音效、5 世界单位、120 ms 为去重条件，通过判定且实际播放才登记。战斗压缩器接入常规战斗声、技能与持续技能声部，音乐和环境声走原有独立路径。
+- 音乐滑杆与公告 duck 分用独立增益。干声和延迟回声汇总后通过受滑杆与背景音乐开关控制的统一输出增益。
+- **原版依据**。在本地目标档案 `/home/hatch/workspace/goals/1-1/tracks/visual-refine-01/orig-ref/index.html` 按 UTF-8 解码后从零计的字符偏移只读核对。技能定义 `At` @20469、`GS` @56994，定位曲线 `locate/at` @121281/@121579，技能施放与特效入口 `skillCast` @123934、`onFx` @127943。原版 `Ny.play` @94893 按 `group/gap/poly` 约束密集播放，`Kf/Ny` @93375、@93972 设置主混音压缩器。原版 `Ny.setVolumes/duck` @97164/@97597 独立处理音量和配乐衰减，设置默认值及滑杆见 `dk/wH` @1487185/@1489889。
+- **本地参数**。普通施法 20、终极施法 24、普通技能落点 22、终极技能落点 28 世界单位。保留现有的玩家指令直出和非玩家/落点定位入口。去重采用声源世界坐标相距不超过 5 个单位、起音相隔小于 120 ms 的判定，同名同区第一声优先。距离静音和去重先于已有分组预算。团战总线在常规普攻、一般技能和持续技能声部汇合后进行自动压缩（阈值 −18 dB、软拐点 6 dB、8:1、起压 3 ms、释放 160 ms）。优先提示仍可压低常规攻击总线，既有主限幅继续覆盖最终混音。听距分档、空间去重半径及新增总线的压缩参数为本轮本地调参。
+- **续跑首轮复核**。已沿用半成品。以本地 r153 目录逐文件对照，差异只在音频模块、六份音频测试及交接文档。Node v24.22.1 下 `npm run check` 通过，九份相关单文件测试首轮共 104 项通过。
+- **续跑补齐**。复核确认原版文件在本机可读，已重查上列段名与偏移。补齐数字槽位别名（例如 `cast_xingli_2`）的终极施法听距。空间测试补查超距与重复声不占分组名额、同一组第 4 声限流，以及两个音频夹具的时钟、去重和预算各自独立。
+- **设置验收**。复用 `dist/app.js` 的设置渲染、输入监听和持久化入口，覆盖静音中拖动三个滑杆、预览静音、解除静音、音乐关闭时更新保存值、重载和恢复默认。混音测试验证公告 duck 回升期间，音乐滑杆归零和背景音乐开关可同时控制干声与回声，重新开启后读取最新音量。
+- **最终验证**。Node v24.22.1 的 `npm run check` 退出 0。逐文件执行 `node --test --test-isolation=none`，audio-area 17、audio-layers 4、audio-music 9、audio-settings 3、audio-spatial 25、audio-variant 14、audio-detail 7、audio-announce-tts 18、feedback-align 8，共 105 项通过，0 失败、0 跳过。压缩器按 Web Audio 节点接线和参数进行自动化验证，未做浏览器试听。
+- **交付范围**。与本地 r153 基线目录对照，只改 `dist/audio.js`、`tests/audio-{area,layers,music,settings,spatial,variant}.test.mjs`、`HANDOVER.md` 和本报告。全程仅用本地 shell，未操作 Git，未运行全量、visual 或 character 全套。
+
+DONE
