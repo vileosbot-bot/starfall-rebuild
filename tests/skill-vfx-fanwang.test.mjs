@@ -323,7 +323,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
     for (const mode of [{ name: '3d', query: '' }, { name: '2d', query: '?renderer=2d' }]) {
       const { context, page, errors } = await openGame(launched.browser, server.url, { width: 1280, height: 720, query: mode.query });
       try {
-        // 1. Fan Kuai in 3D/2D + 5 aim indicator types + ult 0.45 camera shake
+        // 1. Fan Kuai in 3D/2D + 5 aim indicator types + ult landing and hit shake
         const tankRes = await page.evaluate(async () => {
           await window.__starfall.start({ heroId: 'tank', seed: 1122 });
           window.__starfall.freeze(true);
@@ -363,7 +363,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
           r.draw(w, { quality: 'high', dt: 1 / 60 });
           const s2Broken = r.vfx.stats.tankShieldBreaks;
 
-          // Fan Kuai ult telegraph before land + leap + landing + 0.45 shake check
+          // Fan Kuai ult telegraph before land + leap + landing + accumulated shake check
           p.cooldowns[2] = 0; p._castingUntil = 0; p.x = 0; p.y = 0; enemy.x = 7; enemy.y = 0;
           w._buildGrid(); r.resetCamera(p); r.clearShake();
           w.hitShakes.splice(0);
@@ -374,7 +374,7 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
           for (let i = 0; i < 14; i++) {
             w.step(.05);
             if (w.hitShakes.some(h => h.kind === 'ult' && h.heroId === 'tank' && h.sourceId === p.id)) {
-              window.__starfall.hud(); // drains delayed landing hitShake and calls renderer.shake(0.45)
+              window.__starfall.hud(); // drains landing and damage hitShakes together
               ultTrauma = r.cameraShake.trauma;
             }
           }
@@ -402,7 +402,8 @@ test('3D WebGL2 & 2D Canvas2D e2e: common base, Fan Kuai & Wang Zhaojun VFX rend
         assert.equal(tankRes.s1ImpactCracks, true, `${mode.name}: Fan Kuai s1 impact cracks`);
         assert.equal(tankRes.s2Plates, 3, `${mode.name}: Fan Kuai s2 3 orbiting shields`);
         assert.ok(tankRes.s2Broken >= 1, `${mode.name}: Fan Kuai s2 shield shatter`);
-        assert.ok(Math.abs(tankRes.ultTrauma - .45) < .02, `${mode.name}: Fan Kuai ult shake trauma=0.45 (got ${tankRes.ultTrauma})`);
+        // GAP-124: sum ult landing (0.45) and skill damage to the enemy (0.12) = 0.57.
+        assert.ok(Math.abs(tankRes.ultTrauma - .57) < .02, `${mode.name}: Fan Kuai ult shake trauma=0.57 (got ${tankRes.ultTrauma})`);
         assert.equal(tankRes.ultTelegraphBeforeLand, true, `${mode.name}: Fan Kuai ult telegraph precedes landing`);
         assert.equal(tankRes.ultLanded, true, `${mode.name}: Fan Kuai ult landing shield mark`);
 

@@ -212,7 +212,7 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
   const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
   const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
-  let settled = 0, quiet = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
+  let settled = 0, quiet = 0, traveling = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
   const pokers = new Set();
   for (let frame = 1; frame <= 6000; frame++) {
     w.step(.05);
@@ -249,21 +249,27 @@ test('lane positions settle at quiet anchors and heroes alternate harassment, tr
       }
       if (target?.type === 'minion') r.actions.add('farm');
       if (target?.type === 'hero' && h._trading && !h._anchor) r.actions.add('trade');
-      // Allow travel from spawn and after a lane reassignment. Measure the hero's actual
-      // position after a quiet anchor has stayed within a two-unit area for three seconds.
+      // Measure after a quiet anchor has stayed within a two-unit area for three seconds.
       if (!h._anchor || h.targetId || w.time-h._lastCombat < 3 || dist(h, MAP.fountains[h.team]) < 15) {
         r.quiet = 0; continue;
       }
       if (!r.quiet || dist(h._anchor,r.center)>2) { r.center = h._anchor; r.quiet = 1; }
       else r.quiet++;
       if (r.quiet >= 15) {
-        quiet++;
-        if (dist(h,h._anchor)<=3) settled++;
+        const gap = dist(h,h._anchor);
+        // Original E1 @1816384 uses travel beyond 17. Exclude only actual progress
+        // toward the current anchor. Stalls and movement away still count as misses.
+        if (gap > 17 && gap < dist(r.previous,h._anchor)) traveling++;
+        else {
+          quiet++;
+          if (gap <= 3) settled++;
+        }
       }
+      r.previous = { x: h.x, y: h.y };
     }
   }
   const styles = heroes.map(h => [h.team,h.heroId,[...records.get(h).actions].sort().join('/')]);
-  t.diagnostic(JSON.stringify({ seconds: w.time, quiet, settled, rangedApproaches, rangedStops, retreats, pokers: pokers.size, releases, kites, styles }));
+  t.diagnostic(JSON.stringify({ seconds: w.time, quiet, settled, traveling, rangedApproaches, rangedStops, retreats, pokers: pokers.size, releases, kites, styles }));
   assert.ok(w.time >= 300);
   assert.ok(quiet >= 50 && settled / quiet > .7, 'heroes return to settled anchors between fights');
   assert.ok(rangedApproaches >= 5 && rangedStops/rangedApproaches > .75, 'ranged farmers stop at attack range');
@@ -358,8 +364,8 @@ test('understaffed drake candidates resume home assignments even with a two-hero
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  // With N6 spawns, 303 no longer exercises advantage pushes. 302 lasts ten minutes again.
-  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
+  // After r232–r235, 302 ends early. 301 lasts ten minutes and exercises advantage pushes and drake fights.
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(301, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');

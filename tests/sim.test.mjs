@@ -644,6 +644,8 @@ test('tower bolts switch to a recent attacker unless the current hero is still a
     const before = shot.hp, safeHp = spared.hp;
     w.time = age;
     w._tickStructure(t, .1);
+    w.time += .21;
+    w._tickStructure(t, 0);
     w.time += .2;
     w._processPending();
     assert.ok(shot.hp < before, 'expected hero takes the bolt at age ' + age);
@@ -666,6 +668,8 @@ test('tower reacquires after a tenth of a second and its bolt hits the newly agg
   t.attackTimer = 0;
   w._tickStructure(t, .1);
   const before = hero.hp;
+  w.time += .21;
+  w._tickStructure(t, 0);
   w.time += .1;
   w._processPending();
   assert.ok(hero.hp < before);
@@ -687,6 +691,8 @@ test('tower focus survives target swaps and counts each tower separately from im
     source.attackTimer = 0;
     const before = target.hp;
     assert.ok(w._basicAttack(source, target));
+    w.time += .21;
+    w._tickStructure(source, 0);
     w.time += .1;
     w._processPending();
     return before - target.hp;
@@ -704,6 +710,8 @@ test('tower focus survives target swaps and counts each tower separately from im
   t.attackTimer = 0;
   assert.ok(w._basicAttack(t, a));
   const before = a.hp;
+  w.time += .21;
+  w._tickStructure(t, 0);
   w.time += .32;
   w._processPending();
   assert.equal(before - a.hp, t.ad);
@@ -718,13 +726,17 @@ test('a tower with no current target picks a siege minion over infantry and igno
   building.x = t.x + 2; building.y = t.y;
   w._buildGrid();
   w._tickStructure(t, .1);
-  w.time = .2;
+  w.time = .21;
+  w._tickStructure(t, 0);
+  w.time += .2;
   w._processPending();
   assert.equal(siege.alive, false);
   assert.equal(infantry.alive, true);
   infantry.alive = false;
   t.attackTimer = 0;
   w._tickStructure(t, .2);
+  w.time += .21;
+  w._tickStructure(t, 0);
   w.time += .2;
   w._processPending();
   assert.equal(building.hp, building.maxHp);

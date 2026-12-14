@@ -98,7 +98,7 @@ test('GAP-041: an actual friendly structure collision slides tangentially withou
   assert.ok(distance(m, obstacle) >= m.radius + obstacle.radius - 1e-8, 'no structure penetration');
 });
 
-test('GAP-043: every action tick refreshes the chase endpoint, while A* uses a .25s throttle', () => {
+test('GAP-043: every action tick refreshes the chase endpoint, while A* uses a .25s throttle and .6 displacement threshold', () => {
   const { w, m, target } = combat('melee', 6);
   const nav = countNav(w), move = w._move;
   w._move = () => {}; // Separate endpoint refresh from physical movement.
@@ -116,7 +116,8 @@ test('GAP-043: every action tick refreshes the chase endpoint, while A* uses a .
     w._tickMinion(m, .01);
     assert.ok(m._think > 0);
     assert.deepEqual(m.moveTarget, { x: 6.2, y: .2 });
-    assert.equal(m._path, path, 'only the requested destination changes before the deadline');
+    assert.equal(m._path, path, 'the direct path array is reused before the deadline');
+    assert.deepEqual(m._path[0], m.moveTarget, 'GAP-090 refreshes the single direct waypoint');
     assert.equal(nav(), 1);
 
     Object.assign(target, { x: 6.4, y: .3 });
@@ -128,15 +129,23 @@ test('GAP-043: every action tick refreshes the chase endpoint, while A* uses a .
     w.time = 1.25;
     w._tickMinion(m, .01);
     assert.ok(m._think > 0);
-    assert.equal(nav(), 2, 'small target motion must not suppress the .25s replan');
+    assert.equal(nav(), 1, 'GAP-088: .5 displacement does not trigger a replan');
+    assert.equal(m._path, path);
+    assert.deepEqual(m._path[0], m.moveTarget);
+    close(m._navAt, 1.25);
+
+    Object.assign(target, { x: 6.7, y: .3 });
+    w.time = 1.26;
+    w._tickMinion(m, .01);
+    assert.equal(nav(), 2, 'displacement from the last plan exceeds .6');
     assert.notEqual(m._path, path);
-    close(m._navAt, 1.5);
+    close(m._navAt, 1.51);
 
     m.stunTimer = .5;
     target.x = 7;
     w.time = 1.3;
     w._tickMinion(m, .01);
-    assert.deepEqual(m.moveTarget, { x: 6.4, y: .3 });
+    assert.deepEqual(m.moveTarget, { x: 6.7, y: .3 });
     assert.equal(nav(), 2);
     assert.equal(m.targetId, target.id);
   } finally { w._move = move; }
@@ -267,7 +276,7 @@ test('GAP-044/046: stun or an invalid locked target cancels an unreleased windup
   }
 });
 
-test('r221 isolation: non-minions retain immediate attacks and .45s navigation; fighter speed is 6.3', () => {
+test('r221 isolation: non-minions retain immediate attacks and use .25s navigation; fighter speed is 6.3', () => {
   const { w, target } = combat('melee', 6);
   const h = w.player;
   Object.assign(h, { x: 5, y: 0, attackTimer: 0 });
@@ -276,6 +285,6 @@ test('r221 isolation: non-minions retain immediate attacks and .45s navigation; 
   assert.ok(target.hp < hp, 'tank basic attack still settles synchronously');
   assert.equal(h._minionWindup, undefined);
   w._setGoal(h, 0, 0, true);
-  close(h._navAt, w.time + .45);
+  close(h._navAt, w.time + .25);
   assert.equal(HEROES.find(def => def.id === 'fighter').stats.speed, 6.3);
 });

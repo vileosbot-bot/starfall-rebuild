@@ -57,7 +57,7 @@ window.addEventListener('keydown',unlockAudio,{passive:true,capture:true});
 const query = new URLSearchParams(location.search);
 const battleMsaaOverride = query.get('aa') === '0' ? 0 : undefined;
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
-let modalType=null, pauseForModal=false, heldScoreboard=false, aimSlot=null, aimCancel=false, flashAim=false;
+let modalType=null, pauseForModal=false, heldScoreboard=false, scoreboardPinned=false, aimSlot=null, aimCancel=false, flashAim=false;
 let pausedMatch=null, guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
 let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
@@ -172,7 +172,7 @@ function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
 }
 function closeModal(){
   const wasPausing=pauseForModal;
-  pauseForModal=false;modalType=null;heldScoreboard=false;
+  pauseForModal=false;modalType=null;heldScoreboard=false;scoreboardPinned=false;
   if(wasPausing){renderTime=0;syncMatchPause();}
   $('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();
   if(screen==='battle'&&!document.hidden)canvas.focus({preventScroll:true});
@@ -822,21 +822,23 @@ function drainHitShakes(){
   const list=world?.hitShakes;
   if(!Array.isArray(list)||!list.length)return 0;
   const pid=world.player?.id;
-  let best=0;
+  // GAP-124: orig-ref/index.html shake @879816 / WL.shake @671065.
+  // Attenuate each impact before summing; the renderer caps existing trauma.
+  let total=0;
   for(const h of list){
     const base=hitShakeAmount(h,pid);
     if(base<=0)continue;
     const pos=Number.isFinite(h.x)&&Number.isFinite(h.y)?h:null;
     const strength=shakeStrengthForPos(pos,base,0);
-    if(strength>best)best=strength;
+    if(strength>0)total+=strength;
   }
   list.splice(0);
-  return best;
+  return Math.min(1,total);
 }
 function consumeHitShakes(){
-  const best=drainHitShakes();
-  if(best>0)renderer?.shake?.(best);
-  return best;
+  const total=drainHitShakes();
+  if(total>0)renderer?.shake?.(total);
+  return total;
 }
 // Keep the projected direction, but move an edge marker clear of the actual HUD boxes.
 function fitEdgeGuide(el,m){
@@ -980,6 +982,17 @@ function updateShopbar(player){
   return state;
 }
 
+// GAP-137: orig-ref/index.html @125700 (visibility and killer gate).
+// Keep personal cues immediate; other deaths use the victim's available team sight
+// and position. The event has no death-time visibility/position snapshot.
+function playKillSound(e,p){
+  if(e.victimId===p.id){audio.play('death');return;}
+  if(e.killerId===p.id){audio.play('kill');return;}
+  const victim=world.getEntity(e.victimId);
+  if(!victim)return;
+  if(victim.team!==p.team&&(victim.visibleTo?.[p.team]!==true||victim.invisibleTimer>0))return;
+  audio.play('kill',e.team,victim,p);
+}
 function updateHUD(){
   syncBattleState();
   if(!world)return;const p=world.player;
@@ -1097,7 +1110,7 @@ function updateHUD(){
   let pendingBanner=null,recentKill=null,pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
-    if(e.type==='kill'){recentKill=e;audio.play(e.victimId===p.id?'death':'kill');
+    if(e.type==='kill'){recentKill=e;playKillSound(e,p);
       if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}
       else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}}
     if(e.type==='announce'){
@@ -1128,7 +1141,8 @@ function updateHUD(){
       queueShake(core,.5,.5);
       for(let i=1;i<=7;i++)queueShake(core,.15,.5+i*.27);
     }
-    if(e.type==='level'&&e.isPlayer){audio.play('purchase');announce(e.text);}
+    // GAP-156: orig-ref/index.html fx_level_up @76042; use the existing dedicated local cue.
+    if(e.type==='level'&&e.isPlayer){audio.play('level_up');announce(e.text);}
     if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
     if(e.type==='buff'&&e.team===p.team)notify(e.text,'good');
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
@@ -1448,9 +1462,26 @@ function resultBoardHTML(match){
       </tr>`).join('')}</tbody>`).join('')}
   </table>`;
 }
-function openScoreboard(){if(!world||world.winner)return;showModal('scoreboard','<div id="board-content"></div>',{title:'双方战况',wide:'scoreboard-modal'});updateScoreboard();}
+// GAP-174: orig-ref/index.html @1627390/@1627660; hold and pin are separate.
+function openScoreboard({pinned=false}={}){
+  if(!world||world.winner)return;
+  showModal('scoreboard','<div id="board-content"></div>',{title:'双方战况',wide:'scoreboard-modal',footer:'<button type="button" class="secondary" id="scoreboard-pin" aria-pressed="false">固定战况</button>'});
+  scoreboardPinned=pinned;
+  const pin=$('#scoreboard-pin');
+  const syncPin=()=>{
+    pin.setAttribute('aria-pressed',String(scoreboardPinned));
+    pin.textContent=scoreboardPinned?'取消固定':'固定战况';
+  };
+  syncPin();
+  pin.addEventListener('click',()=>{
+    scoreboardPinned=!scoreboardPinned;
+    syncPin();
+    if(!scoreboardPinned&&!heldScoreboard)closeModal();
+  });
+  updateScoreboard();
+}
 function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
-$('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard();});
+$('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard({pinned:true});});
 function showResult(){
   if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
@@ -1481,7 +1512,11 @@ window.addEventListener('keydown',e=>{
     if(modalType){if(modalType!=='result')closeModal();return;}
     if(screen==='battle'&&!world?.winner)openSettings();else if(screen==='selection')changeScreen('home');return;
   }
-  if(modalType){if(key==='p'&&modalType==='shop')closeModal();return;}
+  if(modalType){
+    if(key==='p'&&modalType==='shop')closeModal();
+    else if(key==='tab'&&modalType==='scoreboard')heldScoreboard=true;
+    return;
+  }
   if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();$('#start').click();return;}
   if(screen==='selection'){
     if(key==='enter'){startMatch();return;}
@@ -1499,14 +1534,23 @@ window.addEventListener('keydown',e=>{
   else if(key==='tab'){openScoreboard();heldScoreboard=true;}
   else if(key==='c')followHero();
 });
-window.addEventListener('keyup',e=>{pressed.delete(e.key.toLowerCase());if(e.key==='Tab'&&heldScoreboard)closeModal();});
+window.addEventListener('keyup',e=>{
+  pressed.delete(e.key.toLowerCase());
+  if(e.key==='Tab'&&heldScoreboard){
+    heldScoreboard=false;
+    if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
+  }
+});
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
 function onVisibilityChange(){
   lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
   if(typeof interruptBattleSampling==='function')interruptBattleSampling();
   if(document.hidden){
-    if(heldScoreboard)closeModal();
+    if(heldScoreboard){
+      heldScoreboard=false;
+      if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
+    }
     audio.voice?.stop();
     audio.syncAreaSounds(null);
   }else{
@@ -1622,12 +1666,12 @@ function frame(now){
     const activeSim=!world.paused&&!world.winner&&!frozen;
     if(activeSim){
       const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
-      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.max(frameHitShake,drainHitShakes());accumulator-=1/30;steps++;}
+      accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.min(1,frameHitShake+drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
       if(steps&&battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
       if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
     }
-    if(!frozen)frameHitShake=Math.max(frameHitShake,drainHitShakes());
+    if(!frozen)frameHitShake=Math.min(1,frameHitShake+drainHitShakes());
     if(frameHitShake>0)renderer?.shake?.(frameHitShake);
     const alpha=activeSim?clamp(accumulator*30,0,1):1;
     const h=getHero(world.player.heroId);

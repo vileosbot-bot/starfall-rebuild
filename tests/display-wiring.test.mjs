@@ -59,7 +59,7 @@ test('in-match settings explain each quality and preserve the paused match when 
   };
   const ctx = {
     $, DisplayPerformance, resolveDisplayTier, world, renderer, canvas, screen: 'battle', battleMsaaOverride: undefined,
-    modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false, pressed: new Set(),
+    modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false, scoreboardPinned: false, pressed: new Set(),
     document: {
       hidden: false,
       createElement: () => ({
@@ -178,7 +178,7 @@ function battleFrameHarness() {
     },
     setupStars: () => setupStarsCalls.push(true),
     syncFullscreenButton() { fullscreenUpdates++; },
-    frozen: false, modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false,
+    frozen: false, modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false, scoreboardPinned: false,
     aimSlot: null, aimDragging: false, aimCancel: false, flashAim: false, pointerSeen: false,
     syncAimCancel() {}, joystick: { reset() { joystickResets++; } },
     skillPresses: [{ btn: skillButton, press: { pointerId: 3 } }],
