@@ -200,6 +200,8 @@ test('respect persists but permits a kill window or retaliation before expiry', 
 });
 
 test('lane positions settle at quiet anchors and heroes alternate harassment, trading and farming in a live match', t => {
+  // With N6 spawns and r212 movement, 302 produces no kiting. The original
+  // seed 1122 exercises both marksmen and all eight laners farm and trade.
   const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
   const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
