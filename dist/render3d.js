@@ -3,6 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
+import { resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
@@ -3061,9 +3062,27 @@ function maskCanvases(trees) {
   return [soften(ca), soften(cb)];
 }
 
+// Preserve the existing high-detail ground and trim its grass layers on lower tiers.
+const BATTLE_GROUND_FS = GROUND_FS.replace(
+  /^(  col \*= 0\.90[^\n]*\n)(  float speck = [^\n]*\n  col = [^\n]*\n  col = [^\n]*\n)/m,
+  (_, coarse, fine) => `  if (uDetail >= 1) {
+${coarse.trimEnd()}
+  }
+  if (uDetail >= 2) {
+${fine.trimEnd()}
+  }
+`,
+);
+
 export class Renderer3D extends GLBase {
-  constructor(canvas, overlay, { antialias = true } = {}) {
-    super(canvas, { antialias });
+  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
+    // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
+    super(canvas, { alpha: true, antialias: false });
+    const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
+    this.displayTier = displayTier ?? resolveDisplayTier(initialQuality, window.devicePixelRatio, {
+      msaaSamples: msaaSamples ?? (antialias ? undefined : 0),
+    });
+    this._msaaTarget = null;
     this._antialias = !!antialias;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
@@ -3096,12 +3115,16 @@ export class Renderer3D extends GLBase {
       this.dummyShadowTex = createDummyShadowTex(this.gl);
       this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
       this._init();
-      this._prewarmed = false; this.lost = false; this.prewarm();
+      this._msaaTarget = null;
+      this.lost = false;
+      this._syncMsaaTarget();
+      this._prewarmed = false;
+      this.prewarm();
       const focus = this.fxWorld?.player;
       this.resetCamera(focus);
       if (!focus) this.hasCamera = false;
     });
-    this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
+    this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, this.displayTier.dpr);
     this.prewarm();
   }
   _init() {
@@ -3306,6 +3329,91 @@ export class Renderer3D extends GLBase {
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
     return 6;
   }
+  _syncMsaaTarget() {
+    if (this.lost) return;
+    const gl = this.gl, width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+    const requested = this.displayTier.msaaSamples;
+    const prev = this._msaaTarget;
+    if (prev?.width === width && prev.height === height && prev.requested === requested) return;
+    if (prev?.framebuffer) {
+      gl.deleteFramebuffer(prev.framebuffer);
+      gl.deleteRenderbuffer(prev.color);
+      gl.deleteRenderbuffer(prev.depth);
+    }
+
+    const target = this._msaaTarget = { width, height, requested, framebuffer: null, samples: 0 };
+    if (!requested || !width || !height) return;
+    const depthCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, gl.SAMPLES) ?? [];
+    const colorCounts = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES) ?? [];
+    // WebGL may expose only 4x. Never round a medium request up to high.
+    for (const samples of colorCounts) {
+      if (samples < 2 || samples > requested || !depthCounts.includes(samples)) continue;
+      const framebuffer = gl.createFramebuffer(), color = gl.createRenderbuffer(), depth = gl.createRenderbuffer();
+      if (framebuffer && color && depth) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, width, height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (complete) {
+          Object.assign(target, { framebuffer, color, depth, samples });
+          return;
+        }
+      }
+      gl.deleteFramebuffer(framebuffer);
+      gl.deleteRenderbuffer(color);
+      gl.deleteRenderbuffer(depth);
+    }
+  }
+  _beginBattlePass() {
+    const gl = this.gl;
+    const { framebuffer, width, height } = this._msaaTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(...ENV_COLORS.horizon, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.colorMask(true, true, true, false);
+  }
+  _presentBattlePass() {
+    const gl = this.gl;
+    gl.colorMask(true, true, true, true);
+    const { framebuffer, width, height } = this._msaaTarget;
+    if (!framebuffer) return;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+  }
+  _drawGround(env) {
+    if (typeof env === 'number') env = { cloudShadow: env };
+    const gl = this.gl, G = this.groundP, { p, u } = G, detail = this.displayTier.groundDetail;
+    gl.useProgram(p);
+    gl.uniformMatrix4fv(u.uVP, false, this.vp);
+    gl.uniform1f(u.uTime, this.clock);
+    gl.uniform2f(u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    gl.uniform3fv(u.uEye, this.eye);
+    gl.uniform1f(u.uExtent, EXTENT);
+    gl.uniform1i(u.uDetail, detail);
+    gl.uniform1f(u.uCloudShadow, env.cloudShadow);
+    if (G.u.uAtmo !== undefined) gl.uniform4fv(G.u.uAtmo, this._atmoVec);
+    if (G.u.uMapDetail !== undefined) gl.uniform4fv(G.u.uMapDetail, this._detailVec);
+    this._bindShadowUniforms(u);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(u.uMaskA, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(u.uMaskB, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    if (!this.stoneTex && detail > 0) {
+      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
+      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
+    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+  }
   // Draw after opaque terrain so covered pixels fail depth before sampling fbm.
   // The ground pass already has the procedural noise bound on texture unit 2.
   _drawCloudSea(layers) {
@@ -3333,21 +3441,11 @@ export class Renderer3D extends GLBase {
     const gl = this.gl;
     try {
       for (let frame = 0; frame < plan.frames; frame++) {
-        gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-        gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        this._beginBattlePass();
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-        // ground program (same uniforms/textures as draw())
-        const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, this.clock); gl.uniform2f(G.u.uViewport, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye, this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, 1);
         this._atmoVec.fill(0);
-        gl.uniform4fv(G.u.uAtmo, this._atmoVec);
         this._detailVec.fill(0);
-        gl.uniform4fv(G.u.uMapDetail, this._detailVec);
-        this._bindShadowUniforms(G.u);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0);
-        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
-        gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+        this._drawGround(0);
         this._drawCloudSea(ENV_QUALITY.high.cloudLayers);
         // mesh program, both modes, bypassing near() culling
         this._useMesh(0); if (this.chunks[0]) this._draw(this.chunks[0].mesh, IDENT);
@@ -3368,6 +3466,8 @@ export class Renderer3D extends GLBase {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.colorMask(true, true, true, true);
       gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
     this._prewarmed = true;
@@ -3525,15 +3625,25 @@ export class Renderer3D extends GLBase {
     return trees;
   }
   // ---- camera ---------------------------------------------------------------
-  resize(width, height, dpr = 1, overlayDpr = null) {
-    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, .5, 2);
+  resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier) {
+    this.displayTier = displayTier;
+    width = Math.max(1, width); height = Math.max(1, height);
+    const layoutChanged = !this.proj || this.width !== width || this.height !== height;
+    this.width = width; this.height = height; this.dpr = clamp(dpr, .5, 2);
     const nativeDpr = Math.min(2, Math.max(1, typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1));
     this.overlayDpr = clamp(overlayDpr ?? Math.max(this.dpr, nativeDpr), 1, 2);
     const w = Math.round(this.width * this.dpr), h = Math.round(this.height * this.dpr);
-    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
-    if (this.overlay && (this.overlay.width !== ow || this.overlay.height !== oh)) { this.overlay.width = ow; this.overlay.height = oh; }
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
+    if (this.overlay) {
+      const ow = Math.round(this.width * this.overlayDpr), oh = Math.round(this.height * this.overlayDpr);
+      if (this.overlay.width !== ow) this.overlay.width = ow;
+      if (this.overlay.height !== oh) this.overlay.height = oh;
+    }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
+    if (displayTier) this._syncMsaaTarget();
+    // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
+    if (!layoutChanged) return;
     const aspect = this.width / this.height;
     // Interpolate between landscape and portrait framing. Keep the square
     // viewport's base horizontal span on phones, bounded for extreme ratios.
@@ -3839,8 +3949,12 @@ export class Renderer3D extends GLBase {
 
     // Optional offscreen target for lightweight bloom (GAP-189: high tier on, medium/low off)
     const postTarget = profile.bloom ? this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight, profile.bloomScale) : null;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget ? (postTarget.msaa ? postTarget.msaa.fbo : postTarget.scene.fbo) : null);
-    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (postTarget) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, postTarget.msaa ? postTarget.msaa.fbo : postTarget.scene.fbo);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.clearColor(...ENV_COLORS.horizon, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    } else {
+      this._beginBattlePass();
+    }
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
 
     // ground
@@ -3852,19 +3966,7 @@ export class Renderer3D extends GLBase {
     this._detailVec[1] = profile.grassLayer;
     this._detailVec[2] = profile.jungleDecal;
     this._detailVec[3] = profile.baseDecor;
-    const G = this.groundP; gl.useProgram(G.p); gl.uniformMatrix4fv(G.u.uVP, false, this.vp); gl.uniform1f(G.u.uTime, T); gl.uniform2f(G.u.uViewport,gl.drawingBufferWidth,gl.drawingBufferHeight); gl.uniform3fv(G.u.uEye,this.eye); gl.uniform1f(G.u.uExtent, EXTENT); gl.uniform1i(G.u.uDetail, quality === 'low' ? 0 : 1);
-    gl.uniform1f(G.u.uCloudShadow, env.cloudShadow);
-    gl.uniform4fv(G.u.uAtmo, this._atmoVec);
-    gl.uniform4fv(G.u.uMapDetail, this._detailVec);
-    this._bindShadowUniforms(G.u);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.maskA); gl.uniform1i(G.u.uMaskA, 0); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.maskB); gl.uniform1i(G.u.uMaskB, 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(G.u.uNoise, 2); gl.activeTexture(gl.TEXTURE3);
-    if (!this.stoneTex && quality !== 'low') {
-      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
-    }
-    gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(G.u.uStone, 3);
-    gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
+    this._drawGround(env);
     this._drawCloudSea(env.cloudLayers);
     // static scenery
     this._useMesh(0); const I = IDENT; calls += 2;
@@ -3944,7 +4046,7 @@ export class Renderer3D extends GLBase {
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
-      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color) });
+      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3) });
     }
     if (this.fx.xray.n) {
       gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
@@ -3957,7 +4059,7 @@ export class Renderer3D extends GLBase {
     this._flush(fa, true); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
     if (postTarget) calls += this._applyBloomPass(postTarget, profile);
-
+    else this._presentBattlePass();
     this._overlay(world, units, p, team);
     if ((this._gc = (this._gc || 0) + 1) % 180 === 0) { const ids = new Set((world.entities || []).map(e => e.id)); for (const id of this.state.keys()) if (!ids.has(id)) this.state.delete(id); }
     this.stats.drawCalls = calls; this.stats.frameMs = performance.now() - t0; this.stats.units = units.length;
