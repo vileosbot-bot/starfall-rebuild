@@ -66,12 +66,17 @@ test('GAP-062: six monster variants wind up for .245s, then hit or launch exactl
       assert.equal(shots(w, m).length, 1);
       assert.equal(shot.targetId, h.id);
       close(shot.at, start + .245 + 1.5 / 18);
+      assert.equal(shot.flight.speed, 18);
       assert.equal(h.hp, hp);
-      w.time = shot.at - .001;
+      // GAP-251: static contact is earlier than the initial center ETA.
+      const hitAt = start + .245 + (1.5 - h.radius * .5) / 18;
+      w.time = hitAt - .001;
       w._processPending();
       assert.equal(h.hp, hp);
-      w.time = shot.at;
+      assert.deepEqual(shots(w, m), [shot]);
+      w.time = hitAt;
       w._processPending();
+      assert.equal(shots(w, m).length, 0);
     } else {
       assert.equal(shots(w, m).length, 0);
     }
@@ -244,7 +249,7 @@ test('GAP-103: tier 2, tier 3 and core use only backdoor and the 660s ramp', () 
 
 // GAP-104: QV/JV, ij. Both structures launch at .21 and use projectile speed 26.
 for (const type of ['tower', 'core']) {
-  test(`GAP-104: ${type} holds .21s and distance 8 arrives at .21 + 8/26`, () => {
+  test(`GAP-104/251: ${type} holds .21s and hits on half-radius contact at speed 26`, () => {
     const { w, e, a } = structureScene(type);
     const start = w.time, hp = a.hp, effects = w.effects.length;
     w._tickStructure(e, 0);
@@ -265,10 +270,14 @@ for (const type of ['tower', 'core']) {
     assert.equal(shots(w, e).length, 1);
     const [shot] = shots(w, e);
     close(shot.at, start + .21 + 8 / 26);
-    w.time = shot.at - .001;
+    assert.equal(shot.flight.speed, 26);
+    // GAP-251: preserve .21s release and speed; check actual contact, not ETA.
+    const hitAt = start + .21 + (8 - a.radius * .5) / 26;
+    w.time = hitAt - .001;
     w._processPending();
     assert.equal(a.hp, hp);
-    w.time = shot.at;
+    assert.deepEqual(shots(w, e), [shot]);
+    w.time = hitAt;
     w._processPending();
     close(hp - a.hp, e.ad);
     assert.equal(shots(w, e).length, 0);

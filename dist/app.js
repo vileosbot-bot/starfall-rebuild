@@ -190,21 +190,60 @@ function syncMatchPause(){
   if(!stateSynced)syncBattleState();
 }
 function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
-function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
-  if(modalType)closeModal();modalType=type;pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
-  if(pauseForModal){renderTime=0;syncMatchPause();}
-  $('#modal').className=`modal ${wide}`;$('#modal').setAttribute('aria-label',title||'游戏对话框');
-  $('#modal').innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
-  $('#overlay').hidden=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
-  $('#modal').querySelector('button,select,input')?.focus({preventScroll:true});
+// GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
+let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
+function modalTabStops(modal){
+  return [...modal.querySelectorAll('button,input,select,textarea,a[href],[tabindex],[contenteditable="true"]')]
+    .filter(el=>el.tabIndex>=0&&!el.matches(':disabled')&&!el.closest('[hidden],[inert]')&&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible');
 }
-function closeModal(){
+function trapModalTab(e){
+  const modal=$('#modal'),stops=modalTabStops(modal),active=document.activeElement;
+  const index=stops.indexOf(active);
+  if(!stops.length||index<0||(e.shiftKey?index===0:index===stops.length-1)){
+    e.preventDefault();(stops[e.shiftKey?stops.length-1:0]||modal).focus({preventScroll:true});
+  }
+}
+function showModal(type,body,{title='',wide='',footer='',pause=false}={}){
+  const replacing=!!modalType||modalLeavingTimer!==null;
+  if(!replacing){const active=document.activeElement;modalReturnFocus=active?.matches?.(':focus-visible')?active:null;}
+  clearTimeout(modalLeavingTimer);modalLeavingTimer=null;
+  modalLeavingAnimation?.cancel();modalLeavingAnimation=null;
   const wasPausing=pauseForModal;
+  modalType=type;heldScoreboard=false;scoreboardPinned=false;
+  pauseForModal=!!(pause&&world&&!world.winner&&screen==='battle');
+  if(wasPausing||pauseForModal){renderTime=0;syncMatchPause();}
+  const modal=$('#modal'),overlay=$('#overlay');
+  modal.className=`modal ${wide}`;modal.setAttribute('aria-label',title||'游戏对话框');modal.tabIndex=-1;
+  modal.innerHTML=`${title?`<header class="modal-header"><h2>${escape(title)}</h2>${type==='shop'?'<span class="shop-balance" id="shop-balance"></span>':''}<button class="modal-close" aria-label="关闭" data-close>×</button></header>`:''}<div class="modal-body">${body}</div>${footer?`<footer class="modal-footer">${footer}</footer>`:''}`;
+  overlay.hidden=false;overlay.inert=false;$('#modal [data-close]')?.addEventListener('click',closeModal);
+  pressed.clear();modal.focus({preventScroll:true});
+}
+function closeModal({immediate=false}={}){
+  if(!modalType&&modalLeavingTimer===null)return;
+  if(!modalType&&!immediate)return;
+  const wasPausing=pauseForModal,closingScreen=screen;
   pauseForModal=false;modalType=null;heldScoreboard=false;scoreboardPinned=false;
   if(wasPausing){renderTime=0;syncMatchPause();}
-  $('#overlay').hidden=true;$('#modal').innerHTML='';pressed.clear();
-  if(screen==='battle'&&!document.hidden)canvas.focus({preventScroll:true});
+  pressed.clear();
+  const modal=$('#modal'),overlay=$('#overlay');
+  const finish=()=>{
+    modalLeavingTimer=null;modalLeavingAnimation?.cancel();modalLeavingAnimation=null;
+    overlay.hidden=true;overlay.inert=false;modal.classList.remove('is-leaving');modal.innerHTML='';
+    const restore=modalReturnFocus;modalReturnFocus=null;
+    if(document.hidden||screen!==closingScreen)return;
+    if(restore?.isConnected&&!restore.matches(':disabled')&&!restore.closest('[hidden],[inert]')&&restore.getClientRects().length)restore.focus({preventScroll:true});
+    else if(screen==='battle'&&!world?.winner)canvas.focus({preventScroll:true});
+  };
+  clearTimeout(modalLeavingTimer);modalLeavingAnimation?.cancel();modalLeavingAnimation=null;
+  if(immediate){finish();return;}
+  overlay.inert=true;modal.classList.add('is-leaving');
+  modalLeavingAnimation=modal.animate?.([{opacity:1},{opacity:0}],{duration:180,fill:'forwards'})||null;
+  modalLeavingTimer=setTimeout(finish,180);
 }
+document.addEventListener('focusin',e=>{
+  const modal=$('#modal');
+  if(modalType&&!modal.contains(e.target))modal.focus({preventScroll:true});
+});
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
 function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
@@ -554,6 +593,7 @@ function buildFeedRow(e){
 }
 function showKillBanner(e,sticky=false){
   const b=killBanner(world,e);if(!b)return;const el=$('#kill-banner');
+  el.dataset.killEventId=String(e.id??'');
   el.className=`kill-banner ${b.tone}${b.first?' first':''}`;$('#kb-text').textContent=b.text;$('#kb-first').hidden=!b.first;
   $('#kb-killer').innerHTML=b.killerHeroId?portrait(b.killerHeroId):'';$('#kb-victim').innerHTML=b.victimHeroId?portrait(b.victimHeroId):'';
   setKillBannerVisible(true);clearTimeout(bannerTimer);if(!sticky)bannerTimer=setTimeout(()=>{setKillBannerVisible(false);},3800);
@@ -762,8 +802,9 @@ function ensureAnnounceBannerWrap(){
   return wrap;
 }
 let announceSlots=[];const announceQueueTimers=new Set();
-function playAnnounceBatch(batch,pendingBanner){
-  if(pendingBanner)showAnnounceBanner(pendingBanner.event,pendingBanner.pairedKill);
+function playAnnounceBatch(batch){
+  // GAP-552: orig-ref banner @1638214. Visual backlog is independent of voice/SFX.
+  for(const {event,pairedKill} of [...batch].sort((a,b)=>b.prio-a.prio))showAnnounceBanner(event,pairedKill);
   const entries=batch.map(({event,pairedKill,prio})=>({key:event.key,priority:prio,event,pairedKill}));
   // 本地 play 不接收延迟，使用 performance.now 与 setTimeout 配合调度。
   const nowSec=performance.now()/1000;
@@ -784,11 +825,56 @@ function clearAnnounceAudio(){
   for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();announceSlots=[];
   audio.voice?.stop();
 }
+const ANNOUNCE_PENDING_MAX=4;
+let pendingVisualAnnounces=[],seenVisualAnnounces=new Set();
+function announceIsTerminal(b){return b.key==='victory'||b.key==='defeat';}
+// GAP-551: orig-ref @1638214/@1641500. Only pair kill-related announces, never an objective/ace.
+function pairedAnnounceKill(match,e){
+  if(!['first_blood','double_kill','triple_kill','quadra_kill','penta_kill','killing_spree','unstoppable','legendary','shutdown'].includes(e.key))return null;
+  const actor=extractActorName(e.text),killerId=e.killerId??e.unitId;
+  if(killerId==null&&!actor)return null;
+  // World emits kill before its announce at the same simulation time (sim.js:3938-3944).
+  // The earlier event may have been consumed in a previous HUD tick.
+  for(let i=match.events.length-1;i>=0;i--){
+    const k=match.events[i];
+    if(k.id>=e.id)continue;
+    if(k.time!==e.time)break;
+    if(k.type!=='kill')continue;
+    if(k.team!==e.team||k.killerId==null||k.victimId==null)return null;
+    if(killerId!=null&&k.killerId!==killerId)return null;
+    if(e.victimId!=null&&k.victimId!==e.victimId)return null;
+    if(actor&&match.getEntity(k.killerId)?.name!==actor)return null;
+    if(e.key==='first_blood'&&!k.firstBlood)return null;
+    return k;
+  }
+  return null;
+}
+function visualAnnounceIdentity(e,pairedKill){
+  if(pairedKill)return JSON.stringify([e.key,pairedKill.id,pairedKill.killerId,pairedKill.victimId,pairedKill.time]);
+  return JSON.stringify([e.key,e.team,e.time??e.id,e.killerId??e.unitId??null,
+    e.victimId??null,e.lane,e.tier,e.variant,e.streak,e.text]);
+}
+function queueVisualAnnounce(b){
+  pendingVisualAnnounces.push(b);
+  if(pendingVisualAnnounces.length>ANNOUNCE_PENDING_MAX){
+    let weakest=0;
+    for(let i=1;i<pendingVisualAnnounces.length;i++){
+      const a=pendingVisualAnnounces[i],w=pendingVisualAnnounces[weakest];
+      if(a.tier<w.tier||(a.tier===w.tier&&a.priority<w.priority))weakest=i;
+    }
+    pendingVisualAnnounces.splice(weakest,1);
+  }
+}
+function nextVisualAnnounce(){
+  let best=0;
+  for(let i=1;i<pendingVisualAnnounces.length;i++)if(pendingVisualAnnounces[i].priority>pendingVisualAnnounces[best].priority)best=i;
+  return pendingVisualAnnounces.splice(best,1)[0];
+}
 function clearAnnounceBanner(){
   clearAnnounceAudio();
   clearTimeout(announceBannerTimer);announceBannerTimer=null;
   clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
-  activeAnnounce=null;
+  activeAnnounce=null;pendingVisualAnnounces=[];seenVisualAnnounces.clear();
   const wrap=$('#announce-banner-wrap');
   if(wrap){wrap.innerHTML='';wrap.hidden=true;}
   $('#hud')?.classList.remove('has-announce-banner');
@@ -796,10 +882,26 @@ function clearAnnounceBanner(){
 function showAnnounceBanner(e,pairedKill=null){
   const b=buildAnnounceBannerSpec(e,pairedKill);
   if(!b)return false;
-  if(activeAnnounce&&b.priority<activeAnnounce.priority)return false;
+  // GAP-551: absorb identical visual announcements, without dropping the audio input.
+  const identity=visualAnnounceIdentity(e,pairedKill);
+  if(seenVisualAnnounces.has(identity))return false;
+  seenVisualAnnounces.add(identity);
+  if(seenVisualAnnounces.size>64)seenVisualAnnounces.delete(seenVisualAnnounces.values().next().value);
+  if(activeAnnounce&&announceIsTerminal(activeAnnounce))return false;
+  if(pairedKill&&pairedKill.victimId===world?.player?.id&&battle.dataset.deathBanner==='1'&&$('#kill-banner').dataset.killEventId===String(pairedKill.id)&&!$('#kill-banner').hidden){
+    const text=$('#kb-text');
+    if(b.key!=='first_blood')text.textContent+=` · ${b.title}`;
+    return true;
+  }
+  // Endgame has priority over all pending notices. Keep existing high-priority interruption.
+  if(announceIsTerminal(b)){pendingVisualAnnounces=[];return renderVisualAnnounce(b);}
+  if(activeAnnounce&&b.priority<=activeAnnounce.priority){queueVisualAnnounce(b);return true;}
+  return renderVisualAnnounce(b);
+}
+function renderVisualAnnounce(b){
   clearTimeout(announceBannerTimer);announceBannerTimer=null;
   clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
-  const wrap=ensureAnnounceBannerWrap();
+  const wrap=ensureAnnounceBannerWrap(),match=world;
   const rays=b.tier>=3?'<i class="ab-rays" aria-hidden="true"></i>':'';
   const sparks=b.tier>=4?'<i class="ab-spark" aria-hidden="true"></i>'.repeat(4):'';
   wrap.innerHTML=`<div id="announce-banner" class="announce-banner is-${b.tone} is-t${b.tier}" data-key="${escape(b.key)}" data-tone="${b.tone}" data-tier="${b.tier}" data-duration="${b.duration}" data-priority="${b.priority}">${rays}${sparks}<div class="ab-text"><div class="ab-title" id="ab-title">${escape(b.title)}</div>${b.subHTML?`<div class="ab-sub" id="ab-sub">${b.subHTML}</div>`:''}</div></div>`;
@@ -808,11 +910,12 @@ function showAnnounceBanner(e,pairedKill=null){
   activeAnnounce={...b,endAt:performance.now()+b.duration+ANNOUNCE_OUT_MS};
   announceBannerTimer=setTimeout(()=>{
     announceBannerTimer=null;
-    activeAnnounce=null;
     const el=wrap.querySelector('#announce-banner');
     if(el)el.classList.add('is-out');
     announceBannerOutTimer=setTimeout(()=>{
-      announceBannerOutTimer=null;
+      announceBannerOutTimer=null;activeAnnounce=null;
+      if(screen==='battle'&&world===match&&!world?.winner&&!announceIsTerminal(b)&&pendingVisualAnnounces.length){renderVisualAnnounce(nextVisualAnnounce());return;}
+      pendingVisualAnnounces=[];
       wrap.innerHTML='';wrap.hidden=true;
       $('#hud')?.classList.remove('has-announce-banner');
     },ANNOUNCE_OUT_MS);
@@ -1149,10 +1252,10 @@ function updateHUD(){
     else if(fx.vfx==='fighter_s1_slash'||fx.vfx==='assassin_ult_strike'){}
     else if(fx.kind==='projectile'||fx.kind==='slash')audio.play('attack',fx.team,fx,p);
   }
-  let pendingBanner=null,recentKill=null,pendingAnnounces=[];
+  let pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
-    if(e.type==='kill'){recentKill=e;playKillSound(e,p);
+    if(e.type==='kill'){playKillSound(e,p);
       if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}
       else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}}
     if(e.type==='announce'){
@@ -1165,9 +1268,7 @@ function updateHUD(){
       }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
         const prio=ANNOUNCE_PRIORITY[e.key]??0;
-        const actor=extractActorName(e.text);
-        const paired=recentKill&&recentKill.team===e.team&&recentKill.time===e.time&&(!actor||world.getEntity(recentKill.killerId)?.name===actor)?recentKill:null;
-        if(!pendingBanner||prio>=pendingBanner.prio)pendingBanner={event:e,pairedKill:paired,prio};
+        const paired=pairedAnnounceKill(world,e);
         pendingAnnounces.push({event:e,pairedKill:paired,prio});
       }else if(e.text){announce(e.text);}
     }
@@ -1190,7 +1291,7 @@ function updateHUD(){
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
-  if(pendingAnnounces.length)playAnnounceBatch(pendingAnnounces,pendingBanner);
+  if(pendingAnnounces.length)playAnnounceBatch(pendingAnnounces);
 }
 
 const tutorialSteps=[
@@ -1393,24 +1494,57 @@ quickButton.addEventListener('click',()=>{
   if(result.ok){notify(result.message,'good');updateHUD();}
 });
 
-let shopInventoryKey='';
+let shopInventoryKey='',shopSellSelection=null;
 const shopCategories=[['全部','全部'],['推荐','推荐'],['attack','攻击'],['magic','法术'],['defense','防御'],['boots','移动']];
 function openShop(){
-  if(!world||world.winner)return;clickSound();aimSlot=null;showModal('shop','<div id="shop-prog" class="sf-hud__shop-prog"></div><div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
+  if(!world||world.winner)return;clickSound();aimSlot=null;shopSellSelection=null;showModal('shop','<div id="shop-prog" class="sf-hud__shop-prog"></div><div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
+}
+// GAP-499: orig-ref @1745400/@1749513/@1750336. A slot selection never sells by itself.
+function selectedShopSale(player){
+  const selection=shopSellSelection;
+  if(!selection||player.items[selection.slot]!==selection.id)return null;
+  const item=getItem(selection.id);
+  return item?{...selection,item,value:Math.floor(item.price*.6),warn:!!player.autoBuy&&getHero(player.heroId).build.includes(item.id)}:null;
+}
+function selectShopSale(slot){
+  const id=world?.player?.items[slot];
+  if(modalType!=='shop'||!Number.isInteger(slot)||slot<0||slot>=6||!getItem(id))return false;
+  shopSellSelection={slot,id};renderShop();return true;
+}
+function sellSelectedShopItem(){
+  if(modalType!=='shop'||!world||world.paused||world.winner)return false;
+  const sale=selectedShopSale(world.player);
+  if(!sale){shopSellSelection=null;renderShop();return false;}
+  const r=command({type:'sell',slot:sale.slot});
+  if(!r.ok)return false;
+  shopSellSelection=null;settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message,'good');renderShop();updateHUD();return true;
+}
+// GAP-500: orig-ref @1755776. Mouse and keyboard use the same guarded purchase.
+function purchaseSelectedShopItem(){
+  if(modalType!=='shop'||!world||world.paused||world.winner||shopSellSelection)return false;
+  const item=getItem(shopItemId);
+  if(!item||shopOffer(world.player,item).reason)return false;
+  const r=command({type:'purchase',itemId:shopItemId});
+  if(!r.ok)return false;
+  notify(r.message,'good');renderShop();updateHUD();return true;
 }
 function renderShopCard(item,steps){
   const card=shopCard(world.player,item,steps);
   const number=card.number?`<b class="item-number">${card.number}</b>`:'';
   const shoes=card.shoeTier?`<span class="shoe-stage" aria-label="${card.shoeTier}阶鞋">${card.shoeTier===1?'●○':'●●'}</span>`:'';
-  return `<button class="item-card ${card.owned?'owned':''} ${item.id===shopItemId?'selected':''}" data-item="${item.id}">
+  return `<button class="item-card ${card.owned?'owned':''} ${!shopSellSelection&&item.id===shopItemId?'selected':''}" data-item="${item.id}">
     <span class="item-meta">${number}${shoes}<span class="item-status">${card.status}</span></span>
     <span class="item-art">${iconSVG(item.id,{color:item.color})}</span><strong>${escape(item.name)}</strong>
     <span class="item-use">${escape(card.use)}</span><small>◈ ${card.price}</small></button>`;
 }
 function renderShop(){
   if(modalType!=='shop'||!world)return;
+  const focused=document.activeElement;
+  const restoreFocus=focused&&$('#modal').contains(focused);
   $('#shop-categories').innerHTML=shopCategories.map(([id,label])=>`<button data-category="${id}" class="${id===shopCategory?'active':''}">${label}</button>`).join('');
   const player=world.player, steps=buildSteps(player), next=steps.find(s=>s.next);
+  const sale=selectedShopSale(player);
+  if(!sale)shopSellSelection=null;
   shopInventoryKey=player.items.join();
   const done=steps.filter(s=>s.done).length;
   const hint=next?`下一件 · ${next.item.name} ◈ ${shopOffer(player,next.item).price}`:done===steps.length?'出装完成':'装备栏已满';
@@ -1419,25 +1553,41 @@ function renderShop(){
   const items=shopCategory==='推荐'?steps.map(s=>s.item):ITEMS.filter(i=>shopCategory==='全部'||i.category===shopCategory);
   if(!items.some(i=>i.id===shopItemId))shopItemId=items[0]?.id||ITEMS[0].id;
   $('#shop-grid').innerHTML=items.map(i=>renderShopCard(i,steps)).join('');
-  const item=getItem(shopItemId);
-  $('#item-detail').innerHTML=`<span class="item-art">${iconSVG(item.id,{color:item.color||'#ead58e'})}</span><h3>${escape(item.name)}</h3><p>${escape(item.description)}${item.passive?`<br><br><span style="color:#c3cfe2">${escape(item.passive.name||'装备效果')}</span>`:''}</p><div class="item-price" id="item-price"></div><progress class="dt-save" aria-label="攒钱进度" max="1"></progress><button class="primary" id="buy-item">购买装备</button>`;
-  $('#shop-inventory').innerHTML='<span>当前装备</span>'+Array.from({length:6},(_,i)=>{const item=getItem(world.player.items[i]);return `<button data-sell="${i}" ${item?'':'disabled'} title="${item?escape(`出售 ${item.name}，返还 ${Math.floor(item.price*.6)} 金币`):'空装备栏'}" aria-label="${item?escape(`出售 ${item.name}`):'空装备栏'}">${item?iconSVG(item.id,{color:item.color||'#ecd79c'})+'<small>出售</small>':''}</button>`;}).join('');
-  $$('[data-category]').forEach(b=>b.addEventListener('click',()=>{shopCategory=b.dataset.category;if(shopCategory==='推荐'&&next)shopItemId=next.item.id;renderShop();}));
-  $$('#shop-grid [data-item]').forEach(b=>b.addEventListener('click',()=>{shopItemId=b.dataset.item;audio.play('ui');renderShop();}));
-  $('#buy-item').addEventListener('click',()=>{const r=command({type:'purchase',itemId:shopItemId});if(r.ok){notify(r.message,'good');renderShop();updateHUD();}});
-  $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>{const r=command({type:'sell',slot:Number(b.dataset.sell)});if(r.ok){settings.autoBuy=world.player.autoBuy;saveSettings();notify(r.message,'good');renderShop();updateHUD();}}));
+  const item=sale?.item||getItem(shopItemId);
+  const action=sale?`<p class="setting-note is-warn" id="sell-warning" style="color:#ffb475" ${sale.warn?'':'hidden'}>出售推荐装备后将关闭自动出装</p><button class="secondary danger" id="sell-item" style="color:#ffb4a8;border-color:#a64b42">出售 +${sale.value}</button>`:'<progress class="dt-save" aria-label="攒钱进度" max="1"></progress><button class="primary" id="buy-item" aria-keyshortcuts="Enter">购买装备 <kbd>回车</kbd></button>';
+  $('#item-detail').innerHTML=`<span class="item-art">${iconSVG(item.id,{color:item.color||'#ead58e'})}</span><h3>${escape(item.name)}</h3><p>${escape(item.description)}${item.passive?`<br><br><span style="color:#c3cfe2">${escape(item.passive.name||'装备效果')}</span>`:''}</p><div class="item-price" id="item-price"></div>${action}`;
+  $('#shop-inventory').innerHTML='<span>当前装备</span>'+Array.from({length:6},(_,i)=>{const item=getItem(player.items[i]),selected=sale?.slot===i;return `<button data-sell="${i}" ${item?'':'disabled'} aria-pressed="${selected}" ${selected?'class="selected" style="outline:2px solid #e8cf90"':''} title="${item?escape(`选择 ${item.name}，返还 ${Math.floor(item.price*.6)} 金币`):'空装备栏'}" aria-label="${item?escape(`选择 ${item.name}`):'空装备栏'}">${item?iconSVG(item.id,{color:item.color||'#ecd79c'})+'<small>选择</small>':''}</button>`;}).join('');
+  $$('[data-category]').forEach(b=>b.addEventListener('click',()=>{shopSellSelection=null;shopCategory=b.dataset.category;if(shopCategory==='推荐'&&next)shopItemId=next.item.id;renderShop();}));
+  $$('#shop-grid [data-item]').forEach(b=>b.addEventListener('click',()=>{shopSellSelection=null;shopItemId=b.dataset.item;audio.play('ui');renderShop();}));
+  $('#buy-item')?.addEventListener('click',purchaseSelectedShopItem);
+  $('#sell-item')?.addEventListener('click',sellSelectedShopItem);
+  $$('[data-sell]').forEach(b=>b.addEventListener('click',()=>selectShopSale(Number(b.dataset.sell))));
   lastShopBalance=-1;updateShopMoney();
+  // Re-rendered controls must not strand keyboard focus on the document body.
+  if(restoreFocus&&!focused.isConnected){
+    const target=$$('#modal button').find(b=>!b.disabled&&(focused.id?b.id===focused.id:
+      ['category','item','sell'].some(key=>focused.dataset[key]!==undefined&&b.dataset[key]===focused.dataset[key])));
+    (target||$('#modal')).focus({preventScroll:true});
+  }
 }
 function updateShopMoney(){
   if(modalType!=='shop'||!world)return;
   const player=world.player, steps=buildSteps(player);
   lastShopBalance=Math.floor(player.gold);
   $('#shop-balance').textContent=`◈ ${lastShopBalance}`;
-  const {price,ratio,reason}=shopOffer(player,getItem(shopItemId));
-  $('#item-price').textContent=`◈ ${price}`;
-  $('.dt-save').value=ratio;
-  $('#buy-item').disabled=!!reason;
-  $('#buy-item').textContent=reason||'购买装备';
+  if(shopSellSelection){
+    const sale=selectedShopSale(player);
+    if(!sale){shopSellSelection=null;renderShop();return;}
+    $('#item-price').textContent=`◈ +${sale.value}`;
+    $('#sell-warning').hidden=!sale.warn;
+    $('#sell-item').disabled=!!(world.paused||world.winner);
+  }else{
+    const {price,ratio,reason}=shopOffer(player,getItem(shopItemId));
+    $('#item-price').textContent=`◈ ${price}`;
+    $('.dt-save').value=ratio;
+    $('#buy-item').disabled=!!reason||!!(world.paused||world.winner);
+    $('#buy-item').innerHTML=reason?escape(reason):'购买装备 <kbd>回车</kbd>';
+  }
   $$('#shop-grid [data-item]').forEach(button=>{
     const label=button.querySelector('.item-status');
     const {status}=shopCard(player,getItem(button.dataset.item),steps);
@@ -1535,7 +1685,7 @@ function showResult(){
 }
 function scheduleResult(){
   if(resultShown||resultTimer||!world?.winner)return;
-  if(modalType&&modalType!=='result')closeModal();
+  if((modalType&&modalType!=='result')||modalLeavingTimer!==null)closeModal({immediate:true});
   if(activeAnnounce&&(activeAnnounce.key==='victory'||activeAnnounce.key==='defeat')){
     const delay=Math.max(0,Math.ceil(activeAnnounce.endAt-performance.now()));
     resultTimer=setTimeout(()=>{resultTimer=null;if(world?.winner&&screen==='battle'){clearAnnounceBanner();showResult();}},delay);
@@ -1545,20 +1695,52 @@ function scheduleResult(){
 }
 
 window.addEventListener('keydown',e=>{
-  if(e.target.matches('input,textarea,select'))return;
-  const key=e.key.toLowerCase();
+  const key=e.key.toLowerCase(),enter=key==='enter'||e.code==='NumpadEnter';
   if(key==='escape'&&document.fullscreenElement)return;
+  // Modal keyboard navigation takes precedence over gameplay shortcuts.
+  if(modalType){
+    if(key==='tab'){
+      if(modalType==='scoreboard'&&heldScoreboard&&!scoreboardPinned)e.preventDefault();
+      else trapModalTab(e);
+      return;
+    }
+    // GAP-496: orig-ref @1577710. Let a keyboard-focused button activate itself.
+    if(modalType==='result'){
+      if(key==='escape'){e.preventDefault();if(!e.repeat)$('#result-home').click();return;}
+      if(enter){
+        if(e.repeat){e.preventDefault();return;}
+        if(!e.target.closest?.('button:focus-visible')){e.preventDefault();$('#result-replay').click();}
+      }
+      return;
+    }
+    if(key==='escape'){
+      e.preventDefault();if(e.repeat)return;
+      // Preserve the existing aim-cancel-before-modal-close contract (GAP-174).
+      if(aimSlot!==null||flashAim){aimSlot=null;flashAim=false;return;}
+      closeModal();return;
+    }
+    if(e.target.matches('input,textarea,select,[contenteditable="true"]'))return;
+    if(modalType==='shop'){
+      if(key==='p'){e.preventDefault();if(!e.repeat)closeModal();return;}
+      if(enter){
+        if(e.repeat){e.preventDefault();return;}
+        if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey){if(e.target.closest?.('#buy-item'))e.preventDefault();return;}
+        const focusedButton=e.target.closest?.('button:focus-visible');
+        if(focusedButton&&focusedButton.id!=='buy-item')return;
+        if(!shopSellSelection){e.preventDefault();purchaseSelectedShopItem();}
+      }
+    }
+    return;
+  }
+  // The inert overlay is the closing-state source of truth; gameplay input does not
+  // depend on the modal timer binding (including controls.js forwarded key events).
+  if(document.getElementById?.('overlay')?.inert===true){if(['tab',' ','arrowup','arrowdown','arrowleft','arrowright','escape','enter'].includes(key))e.preventDefault();return;}
+  if(e.target.matches('input,textarea,select'))return;
   if(['tab',' ','arrowup','arrowdown','arrowleft','arrowright'].includes(key))e.preventDefault();
   if(e.repeat&&key!==' ')return;
   if(key==='escape'){
     e.preventDefault();if(aimSlot!==null||flashAim){aimSlot=null;flashAim=false;return;}
-    if(modalType){if(modalType!=='result')closeModal();return;}
     if(screen==='battle'&&!world?.winner)openSettings();else if(screen==='selection')changeScreen('home');return;
-  }
-  if(modalType){
-    if(key==='p'&&modalType==='shop')closeModal();
-    else if(key==='tab'&&modalType==='scoreboard')heldScoreboard=true;
-    return;
   }
   if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();$('#start').click();return;}
   if(screen==='selection'){

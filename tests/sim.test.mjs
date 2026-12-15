@@ -346,15 +346,27 @@ for (const hero of HEROES) {
   });
 }
 
-test('flash uses a legal landing beside a blocked endpoint and preserves cooldown at a sealed boundary', () => {
+test('flash corrects a blocked endpoint and map edge, preserving cooldown when no legal landing exists', () => {
   for (const hero of HEROES) {
     const w = fixture({ heroId: hero.id }), h = w.player;
     h.x = -41.45; h.y = 35; w.input.x = -1;
+    assert.equal(w._offset({ ...h, x: -46.45, y: 35 }, 0, 0), false, 'requested endpoint is blocked');
     assert.ok(w.command({ type: 'flash' }).ok);
-    assert.ok(h.x < -45.5 && h.y > 35.7);
-    assert.ok(Math.hypot(h.x + 41.45, h.y - 35) <= 5);
+    // GAP-100/234: nearestFree corrects the requested endpoint, not the travel distance.
+    assert.deepEqual([h.x, h.y], hero.id === 'tank' ? [-46.45, 35.75] : [-46.95, 35.5]);
+    assert.ok(w._offset({ ...h }, 0, 0), 'corrected endpoint clears terrain and structures');
+    assert.equal(h.flashCooldown, 110);
     h.x = -MAP.bound + Math.min(.7, h.radius); h.y = h.flashCooldown = 0;
+    assert.equal(w.command({ type: 'flash' }).ok, true);
+    assert.equal(h.x, -MAP.bound + Math.min(.8, h.radius));
+    assert.ok(Math.abs(h.y) < 1e-8);
+    assert.ok(w._offset({ ...h }, 0, 0), 'projected boundary is legal');
+    assert.equal(h.flashCooldown, 110);
+    // Synthetic sealed search: the blocker covers every candidate within the 24-unit search.
+    h.x = h.y = h.flashCooldown = 0;
+    w._buildings = [{ alive: true, x: 0, y: 0, radius: 30 }];
     assert.equal(w.command({ type: 'flash' }).ok, false);
+    assert.deepEqual([h.x, h.y], [0, 0]);
     assert.equal(h.flashCooldown, 0);
   }
 });

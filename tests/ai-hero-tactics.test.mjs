@@ -30,13 +30,18 @@ test('tank chooses group leap or single charge at 9.6 and respects .35 control',
   held.expect(null);
 });
 
-test('tank leap checks dive permission and excludes exactly 3', () => {
+test('tank leap forbids tower-covered landings regardless of dive permission and excludes exactly 3', () => {
   for (const dive of [true, false]) {
     const s = scene('tank', 13);
     s.w._covering = () => ({ type: 'tower' });
     s.w._diveOk = () => dive;
-    s.expect(dive ? 2 : null, 1.5);
+    // GAP-317: orig-ref/index.html nV @1805633. Tower cover vetoes the leap itself.
+    s.expect(null, 1.5);
   }
+  const safe = scene('tank', 13);
+  safe.w._covering = () => undefined;
+  safe.w._diveOk = () => false;
+  safe.expect(2, 1.5);
   scene('tank', 3).expect(0, 1.5);
 });
 
@@ -118,16 +123,18 @@ test('marksman evades nearest melee off target during combo gap and retries unsa
   assert.ok(ends[0].y < -4.99 && ends[1].x > 2 && ends[2].x < -2);
 });
 
-test('marksman gap exemption requires nearest melee, learned and affordable ready roll', () => {
-  for (const reason of ['ranged', 'level', 'mana', 'cd', 'ready']) {
+test('marksman gap exemption requires a nearby melee threat and a learned, affordable ready roll', () => {
+  for (const reason of ['ranged', 'ranged-only', 'level', 'mana', 'cd', 'ready']) {
     const s = scene('marksman', 2);
     s.h._nextCastAt = 1;
     s.h.mp = 40;
+    // GAP-320: orig-ref/index.html nV @1805633. A closer ranged foe cannot mask melee.
     if (reason === 'ranged') s.add(1).range = 7;
+    if (reason === 'ranged-only') s.t.range = 7;
     if (reason === 'level') s.h.skillLevels[1] = 0;
     if (reason === 'mana') s.h.mp = 39;
     if (reason === 'cd') s.h.cooldowns[1] = 1;
-    s.expect(reason === 'ready' ? 1 : null);
+    s.expect(['ranged', 'ready'].includes(reason) ? 1 : null);
   }
 });
 

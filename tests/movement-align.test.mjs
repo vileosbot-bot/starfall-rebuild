@@ -113,7 +113,11 @@ test('GAP-355: flash keeps its aim when the landing shifts sideways', () => {
   Object.assign(h, { x: -41.45, y: 35, facing: 0 });
   const { x, y } = h;
   assert.ok(w.command({ type: 'flash', x: x - 5, y }).ok);
-  assert.ok(h.x < x && h.y > y + .7);
+  // GAP-100: nearestFree is centered on the intended endpoint, not the caster.
+  // The nearest legal .25-grid point here is .5 west and .5 south of that endpoint.
+  assert.ok(h.x < x && h.y > y);
+  near(h.x, x - 5.5);
+  near(h.y, y + .5);
   near(h.facing, Math.PI);
 });
 
