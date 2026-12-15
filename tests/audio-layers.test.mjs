@@ -70,7 +70,10 @@ test('menu bypasses the layer gains and both battle layers share one sequencer a
   assert.deepEqual(explorationGain.connections, [musicMix]);
   assert.deepEqual(battleLayerGain.connections, [musicMix]);
   assert.deepEqual(musicMix.connections, [musicGain]);
-  assert.deepEqual(musicGain.connections, [audio.musicLowpass, audio.musicDelay]);
+  // GAP-433: dry and ping-pong return share the duck/slider/filter path;
+  // the slider is not itself a feedback send.
+  assert.deepEqual(musicGain.connections, [audio.musicLowpass]);
+  assert.deepEqual(audio.musicDelayWet.connections, [musicMix]);
 
   audio.update();
   assert.ok(ctx.oscillators.length > 0);
@@ -84,11 +87,21 @@ test('menu bypasses the layer gains and both battle layers share one sequencer a
   const tones = ctx.oscillators;
   const kick = tones.find(tone => tone.frequency.value === 150);
   assert.ok(kick);
-  assert.equal(kick.connections[0].connections[0], battleLayerGain);
+  // The mono fixture lacks StereoPanner: channel-specific sends keep the
+  // same direct layer destination even when the pan node is unavailable.
+  const { cDrum, cHat, ePad, eBass } = audio.musicChannels;
+  assert.equal(kick.connections[0].connections[0], cDrum);
+  assert.ok(cDrum.connections.includes(battleLayerGain));
   assert.ok(tones.length > 1);
-  assert.ok(tones.filter(tone => tone !== kick).every(tone => tone.connections[0].connections[0] === explorationGain));
+  const melodic = tones.filter(tone => tone !== kick);
+  assert.ok(melodic.every(tone => [ePad, eBass].includes(tone.connections[0].connections[0])));
+  assert.equal(melodic.filter(tone => tone.connections[0].connections[0] === ePad).length, 4);
+  assert.equal(melodic.filter(tone => tone.connections[0].connections[0] === eBass).length, 1);
+  assert.ok(ePad.connections.includes(explorationGain));
+  assert.ok(eBass.connections.includes(explorationGain));
   assert.equal(ctx.buffers.length, 1);
-  assert.equal(ctx.buffers[0].connections[0].connections[0].connections[0], battleLayerGain);
+  assert.equal(ctx.buffers[0].connections[0].connections[0].connections[0], cHat);
+  assert.ok(cHat.connections.includes(battleLayerGain));
 
   const nextStep = audio.musicStep;
   const nextTime = audio.nextMusic;
@@ -99,6 +112,8 @@ test('menu bypasses the layer gains and both battle layers share one sequencer a
   assert.equal(audio.nextMusic, nextTime);
   assert.deepEqual(explorationGain.gain.targets, [[.3, ctx.currentTime, .03]]);
   assert.deepEqual(battleLayerGain.gain.targets, [[1, ctx.currentTime, .03]]);
+  assert.deepEqual(audio.musicLayerSends.exploration.dly.gain.targets, explorationGain.gain.targets);
+  assert.deepEqual(audio.musicLayerSends.battle.dly.gain.targets, battleLayerGain.gain.targets);
 });
 
 test('mix inputs clamp at both ends, ignore invalid samples and reset with a new battle track', async () => {
@@ -168,7 +183,9 @@ test('each eligible queued announcement schedules one shared duck and each resul
 test('slider zero and music off gate the delayed return during a pending duck recovery', async () => {
   const audio=await unlock();
   const {ctx,musicGain,musicMix}=audio;
-  assert.deepEqual(audio.musicDelayWet.connections,[musicGain]);
+  assert.deepEqual(audio.musicDelayWet.connections,[musicMix]);
+  assert.deepEqual(musicMix.connections,[musicGain]);
+  assert.deepEqual(musicGain.connections,[audio.musicLowpass]);
   audio.duck(.5,1);
   ctx.currentTime+=.1;
   audio.setVolumes({music:0});
@@ -289,8 +306,9 @@ test('player death muffles dry and delayed music, then restores cutoff on respaw
   const filter = audio.musicLowpass;
   assert.equal(filter.type, 'lowpass');
   assert.equal(filter.frequency.value, 700, 'death before unlock applies at graph creation');
-  assert.deepEqual(audio.musicGain.connections, [filter, audio.musicDelay]);
-  assert.deepEqual(audio.musicDelayWet.connections, [audio.musicGain]);
+  assert.deepEqual(audio.musicDelayWet.connections, [audio.musicMix]);
+  assert.deepEqual(audio.musicMix.connections, [audio.musicGain]);
+  assert.deepEqual(audio.musicGain.connections, [filter]);
   assert.deepEqual(filter.connections, [audio.master]);
   assert.deepEqual(audio.sfxGain.connections, [audio.master]);
 

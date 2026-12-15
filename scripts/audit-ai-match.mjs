@@ -33,7 +33,11 @@ export function auditMatch(seed, mode) {
       if (w.command({ type: 'move', x, y }).ok) orders++;
     }
     w.step(.05);
+    const updated = brain => Number.isFinite(brain.lastUpdate) && brain.lastUpdate === w.time;
     for (const brain of Object.values(w._teams)) {
+      // A team's first bot think may not have happened yet.
+      if (!updated(brain) || !brain.lanes) continue;
+      assert.equal(brain.nextUpdate, brain.lastUpdate + .8);
       phases[brain.phase] ??= Math.round(w.time);
       const previous = teams.get(brain) ?? {};
       teams.set(brain, previous);
@@ -44,8 +48,8 @@ export function auditMatch(seed, mode) {
       }
     }
     for (const h of waitingForWave) {
-      const lane = w._teams[h.team].lanes[h.lane];
-      if (!Number.isFinite(lane.allyFront)) continue;
+      const lane = w._teams[h.team].lanes?.[h.lane];
+      if (!lane || !Number.isFinite(lane.allyFront)) continue;
       if (lane.allyFront >= lane.ownP) { waitingForWave.delete(h); continue; }
       // Project both hero and live wave onto the first lane segment; the team
       // snapshot may be 0.8 seconds old, so use it only to end observations.
@@ -64,7 +68,8 @@ export function auditMatch(seed, mode) {
       // Inspect orders on the team decision tick, before another decision can
       // replace them. Held defense and epic assignments have higher priority.
       const brain = w._teams[h.team];
-      if (h.alive && w._teamAt === w.time+.8 && !(h._defendUntil > w.time) && h._task !== 'epic') {
+      if (!Number.isFinite(brain.lastUpdate) || !brain.lanes) continue;
+      if (h.alive && updated(brain) && !(h._defendUntil > w.time) && h._task !== 'epic') {
         if (brain.turtle && brain.phase === 'late') {
           count('turtleDefenderOrders');
           if (h._task !== 'defend' || h._taskLane !== brain.defend) count('wrongTeamOrder');
