@@ -4018,7 +4018,8 @@ export class Renderer3D extends GLBase {
     // Ground distance from viewport center to its bottom edge.
     const groundDistance = this.distance + CAMERA_TARGET_HEIGHT / Math.sin(this.pitch);
     this.nearGroundSpan = groundDistance * halfSpan / (Math.sin(this.pitch) + halfSpan * Math.cos(this.pitch));
-    this.proj = M.perspective(this.fov, aspect, 1, 160);
+    // GAP-114: orig-ref/index.html applyLens @670900 (normal battle lens).
+    this.proj = M.perspective(this.fov, aspect, 2, 900);
     this.projY = this.proj[5];
     this.viewSpan = this.distance * 2 * halfSpan;
     this.scale = this.height / this.viewSpan;
@@ -4146,8 +4147,19 @@ export class Renderer3D extends GLBase {
   /** Fraction of the viewport height covered by a hero standing at the camera target. */
   heroScreenFraction() { const a = this.project(this.camera.x, 0, this.camera.y), b = this.project(this.camera.x, HERO_HEIGHT, this.camera.y); return Math.abs(a.y - b.y) / this.height; }
   get pitchDegrees() { const dy = this.eye[1] - CAMERA_TARGET_HEIGHT, dz = this.eye[2] - this.targetZ; return Math.atan2(dy, Math.hypot(dz, this.eye[0] - this.targetX)) * 180 / Math.PI; }
-  project(x, y, z) { const c = M.project(this.vp, x, y, z), w = c[3] || 1e-6; return { x: (c[0] / w * .5 + .5) * this.width, y: (1 - (c[1] / w * .5 + .5)) * this.height, w: c[3] }; }
-  worldToScreen(x, y) { const p = this.project(x, groundY(x, y), y); return { x: p.x, y: p.y, behind: p.w <= 0 }; }
+  project(x, y, z, withVisibility = false) {
+    const c = M.project(this.vp, x, y, z), w = c[3] || 1e-6;
+    const nx = c[0] / w, ny = c[1] / w;
+    const p = { x: (nx * .5 + .5) * this.width, y: (1 - (ny * .5 + .5)) * this.height, w: c[3] };
+    // GAP-428: orig-ref/index.html worldToScreen @711184. Camera-space z < 0
+    // is clip w > 0 here. Keep CSS-local coordinates for the existing app API.
+    if (withVisibility) p.visible = c[3] > 0 && Math.abs(nx) <= 1.05 && Math.abs(ny) <= 1.05;
+    return p;
+  }
+  worldToScreen(x, y) {
+    const p = this.project(x, groundY(x, y), y, true);
+    return { x: p.x, y: p.y, behind: p.w <= 0, visible: p.visible };
+  }
   screenToWorld(px, py) {
     const nx = px / this.width * 2 - 1, ny = 1 - py / this.height * 2, a = M.project(this.ivp, nx, ny, -1), b = M.project(this.ivp, nx, ny, 1);
     const p0 = [a[0] / a[3], a[1] / a[3], a[2] / a[3]], p1 = [b[0] / b[3], b[1] / b[3], b[2] / b[3]], dy = p1[1] - p0[1];
@@ -5425,12 +5437,16 @@ export class Renderer3D extends GLBase {
       if (sw > 0) { c.fillStyle = '#f4f1dc'; c.fillRect(bx + fillW, by, sw, bh); }
       if (flash > 0 && fillW > 0) { c.fillStyle = `rgba(255,255,255,${.75 * flash})`; c.fillRect(bx, by, fillW, bh); }
     };
-    const ticks = (x, y, w, h, maxHp, denom, step) => {
+    const ticks = (x, y, w, h, maxHp, denom, step, hero = false) => {
       const left = Math.round(x - w / 2);
-      c.strokeStyle = 'rgba(8,12,22,.5)'; c.lineWidth = 1;
+      c.strokeStyle = 'rgba(8,12,22,.5)';
       for (let v = step; v < maxHp; v += step) {
-        const tx = Math.round(left + w * v / denom) + .5;
-        c.beginPath(); c.moveTo(tx, y); c.lineTo(tx, y + Math.round(h * .6)); c.stroke();
+        // GAP-456: orig-ref/index.html yz.hero @916487. Major hero ticks at
+        // 5000 HP multiples; do not alter structure tick spacing or styling.
+        const major = hero && v % 5000 === 0;
+        c.lineWidth = major ? 2 : 1;
+        const tx = Math.round(left + w * v / denom) + (major ? 0 : .5);
+        c.beginPath(); c.moveTo(tx, y); c.lineTo(tx, y + Math.round(h * (major ? 1 : .6))); c.stroke();
       }
     };
     // GAP-451: yz.statusRow @916487. Read only existing sim/render state;
@@ -5545,10 +5561,11 @@ export class Renderer3D extends GLBase {
         sy = Math.round(sy);
         const w = Math.round(66 * k), h = Math.max(4, Math.round(7 * k)), left = Math.round(sx - w / 2);
         bar(sx, sy, w, h, frac, color, health);
-        ticks(sx, sy, w, h, b.max, denom, 1000);
+        ticks(sx, sy, w, h, b.max, denom, 1000, true);
         if (e.maxMp > 0) bar(sx, sy + h + 2, w, Math.max(2, Math.round(2.5 * k)), e.mp / e.maxMp, '#4aa3ff');
         const badgeX = Math.round(left - 9 * k), badgeY = Math.round(sy + h * .6);
-        c.fillStyle = 'rgba(8,12,22,.9)'; c.beginPath(); c.arc(badgeX, badgeY, 8.5 * k, 0, TAU); c.fill(); c.strokeStyle = color; c.lineWidth = 1.5; c.stroke();
+        // GAP-454 (partial): yz.hero @916487, self/other badge outline, not team color.
+        c.fillStyle = 'rgba(8,12,22,.9)'; c.beginPath(); c.arc(badgeX, badgeY, 8.5 * k, 0, TAU); c.fill(); c.strokeStyle = e === p ? '#d8ff7a' : '#f0c860'; c.lineWidth = 1.5; c.stroke();
         c.font = `700 ${Math.round(10.5 * k)}px system-ui,sans-serif`; c.fillStyle = '#fff'; c.fillText(String(e.level || 1), badgeX, badgeY + .5);
         const fontSize = Math.round(12.5 * k), fill = e === p ? '#ffe9a6' : ally ? '#cfe6ff' : '#ffd0cb';
         const sprite = this._nameSprite(e.name, fontSize, fill), nameTop = Math.round(sy - 10 * k - sprite.h / 2);
@@ -5966,6 +5983,7 @@ export function compositePortrait2D(ctx, srcCanvas, cam, size = 192, srcSize = M
 export class HeroStage extends GLBase {
   constructor(canvas) {
     super(canvas, { alpha: true, premultipliedAlpha: false });
+    this.disposed = false;
     const g = new Geo(), gold = '#d9ae54';
     g.color('#1b2442').cyl(1.95, 1.75, .3, 40).color(gold).cyl(1.8, 1.78, .12, 40, 0, .3, 0).color('#28355e').ring(0, 1.72, 40, 0, .425, 0).color('#1b2442').ring(1.1, 1.45, 40, 0, .43, 0)
       .color(hex(gold, .7)).ring(1.5, 1.6, 40, 0, .435, 0).star(.9, 5, .07, 0, .44, 0).color(hex('#fff0b8', .9)).star(.42, 5, .05, 0, .445, 0);
@@ -5988,6 +6006,7 @@ export class HeroStage extends GLBase {
     this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
   }
   setHero(id) {
+    if (this.disposed) return;
     if (id !== this.heroId) {
       this.heroId = id;
       this.accent = hex(HERO_COLOR[id] || HERO_COLOR.fighter, 1);
@@ -6003,6 +6022,7 @@ export class HeroStage extends GLBase {
   }
   // GAP-504 (orig cB @1347657): trigger hero-specific skill/attack animation with duration, attack variant increment, and auto-return to idle.
   play(action) {
+    if (this.disposed) return null;
     if (action == null || action === 'idle') {
       this.activePlay = null;
       this._lastPlayEndClock = this.clock || 0;
@@ -6022,6 +6042,7 @@ export class HeroStage extends GLBase {
   }
   // GAP-503 (orig gB k() @1352105): compute/cache skinned bounds and adaptive camera for current hero + aspect.
   fitCamera(aspect) {
+    if (this.disposed) return null;
     const safeAspect = Math.max(0.2, Number.isFinite(aspect) && aspect > 0 ? aspect : 1);
     const id = this.heroId || 'fighter';
     if (!this._boundsCache) this._boundsCache = new Map();
@@ -6037,6 +6058,7 @@ export class HeroStage extends GLBase {
     return this.stageCamera;
   }
   resize(width, height) {
+    if (this.disposed) return null;
     const w = Math.max(1, Math.round(width || 1)), h = Math.max(1, Math.round(height || 1));
     if (this.canvas && (this.canvas.width !== w || this.canvas.height !== h)) {
       this.canvas.width = w;
@@ -6088,6 +6110,7 @@ export class HeroStage extends GLBase {
     return { preset, actSpec, inAction, fromPlay: false, actProg, leapY: 0, poseSt, yaw, yawVel };
   }
   draw(dt = 1 / 60) {
+    if (this.disposed) return;
     const gl = this.gl, c = this.canvas, w = Math.max(1, Math.round(c.clientWidth * Math.min(devicePixelRatio || 1, 2))), h = Math.max(1, Math.round(c.clientHeight * Math.min(devicePixelRatio || 1, 2)));
     const aspect = w / h;
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
@@ -6118,6 +6141,55 @@ export class HeroStage extends GLBase {
     if (this.stageBlend.blendT < 1) this.stageBlend.blendT = Math.min(1, this.stageBlend.blendT + dt / Math.max(0.05, this.stageBlend.blendDur));
     this._drawModel(model, M.chain(M.translate(0, .43 + (sh.leapY || 0), 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, cloth: this.stageCape, clothDt: dt, phase: .3, blendState: this.stageBlend });
     gl.bindVertexArray(null);
+  }
+  // GAP-509: orig-ref/index.html gB.dispose @1352105. This stage is driven
+  // by app.js's shared frame loop, not an owned animation-frame callback.
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    const gl = this.gl;
+    try {
+      if (gl) {
+        const meshes = new Set([this.pedestal, this.innerRing, this.footShadow]);
+        for (const model of this.models?.values() || []) {
+          if (!model) continue;
+          meshes.add(model.mesh);
+          for (const m of Object.values(model.meshes || {})) meshes.add(m);
+          for (const m of Object.values(model.extraMeshes || {})) meshes.add(m);
+        }
+        const vaos = new Set(), buffers = new Set();
+        for (const m of meshes) {
+          if (!m) continue;
+          for (const buf of [m.buf, m.outBuf, m.patBuf]) if (buf) buffers.add(buf);
+          if (m.vao && !vaos.has(m.vao)) {
+            vaos.add(m.vao);
+            // glkit.mesh() binds cloth weights to attribute 5 but does not
+            // expose that buffer in the mesh record. Retrieve it before deletion.
+            gl.bindVertexArray(m.vao);
+            const cloth = gl.getVertexAttrib?.(5, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
+            if (cloth) buffers.add(cloth);
+          }
+        }
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        gl.useProgram(null);
+        for (const vao of vaos) gl.deleteVertexArray(vao);
+        for (const buf of buffers) gl.deleteBuffer(buf);
+        for (const prog of new Set([this.meshP?.p, this.outlineP?.p])) if (prog) gl.deleteProgram(prog);
+        if (this.dummyShadowTex) gl.deleteTexture(this.dummyShadowTex);
+      }
+    } finally {
+      try {
+        gl?.getExtension?.('WEBGL_lose_context')?.loseContext();
+      } finally {
+        this.models?.clear();
+        this._boundsCache?.clear();
+        this.activePlay = this.stageBlend = this.stageCape = this.stageCamera = null;
+        this.pedestal = this.innerRing = this.footShadow = null;
+        this.meshP = this.outlineP = this.dummyShadowTex = this._shadowState = null;
+        this.gl = this.canvas = null;
+      }
+    }
   }
 }
 

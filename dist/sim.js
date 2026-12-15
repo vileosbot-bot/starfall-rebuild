@@ -2913,7 +2913,7 @@ function decodeSaveGraph(nodes) {
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
-    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.hitShakes = []; this.winner = null;
+    this.time = 0; this.entities = []; this.effects = []; this.events = []; this.hitShakes = []; this.winner = null; this.endTime = null;
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
     this._superAnnounced = new Set();
@@ -2992,6 +2992,8 @@ export class World {
     if (!state.entities.includes(state.player) || state.player.type !== 'hero' || !state.player.isPlayer ||
         state.player.heroId !== state.options.heroId || state.entities.filter(e => e.isPlayer).length !== 1 ||
         !state._buildings.every(e => state.entities.includes(e) && ['tower', 'core'].includes(e.type))) bad();
+    // GAP-403: old saves already freeze time when a winner exists.
+    if (state.endTime === undefined) state.endTime = state.winner ? state.time : null;
     return Object.setPrototypeOf(state, World.prototype);
   }
 
@@ -3974,11 +3976,12 @@ export class World {
     this._effect('ring', center, { team: h.team, radius, life: duration, color: h.color, zone: style, followId: follow ? h.id : undefined, delay, telegraph: delay > 0, heroId: h.heroId, unitId: h.id, ...(extra || {}) });
     if (this._zones.length > 64) this._zones.shift();
   }
-  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false) {
+  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false, bonusMagic = 0) {
     // GAP-533: orig-ref/index.html Bo @1896100: over blocks all unit damage.
     if (this.winner) return 0;
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
     const structure = target.type === 'tower' || target.type === 'core';
+    const baseAmount = amount;
     if (source) {
       if (!structure && source.heroId === 'assassin') {
         const v = HERO_BY_ID.get('assassin').passive.values;
@@ -3995,10 +3998,15 @@ export class World {
       if (this.time > PACING.structureRampStart) amount *= 1 + (this.time - PACING.structureRampStart) / 60 * PACING.structureRampPerMin;
     }
     if (target.reductionTimer > 0) amount *= Math.max(.2, 1 - target.reduction);
+    // GAP-413 (orig-ref/index.html modifyBasicAttack @1934951): apply common
+    // modifiers to both components, then their own resistance before one settlement.
+    const magic = !structure && bonusMagic > 0
+      ? bonusMagic * (amount / baseAmount) * 600 / (600 + Math.max(0, target.mr * (1 - (source?.magicPen || 0)))) : 0;
     if (dtype !== 'true') {
       const resist = dtype === 'magic' ? target.mr : target.armor, pen = source ? (dtype === 'magic' ? source.magicPen || 0 : source.armorPen || 0) : 0;
       amount *= 600 / (600 + Math.max(0, resist * (1 - pen)));
     }
+    amount += magic;
     if (target._shields?.length) this._syncShield(target);
     const prevShield = target.shield;
     const shield = Math.min(target.shield, amount);
@@ -4085,7 +4093,7 @@ export class World {
     h.gold += value; h.goldEarned += value;
     if (value > 0 && reason) {
       this._event('gold', '', h.team, { unitId: h.id, amount: value, reason, x: pos?.x ?? h.x, y: pos?.y ?? h.y, isPlayer: !!h.isPlayer });
-      if (h.isPlayer) this._effect('text', h, { life: .9, text: '+' + value, amount: value, color: '#ffd866', radius: .1, critical: false, dtype: 'gold', sourceId: null, targetId: h.id, createdAt: this.time });
+      if (h.isPlayer) this._effect('text', pos ?? h, { team: h.team, life: .9, text: '+' + value, amount: value, color: '#ffd866', radius: .1, critical: false, dtype: 'gold', sourceId: null, targetId: h.id, createdAt: this.time });
     }
   }
   _gainXp(h, amount) {
@@ -4107,6 +4115,10 @@ export class World {
     this._effect('death', target, { life: 1, radius: target.radius * 3, color: target.team === 'blue' ? '#86bdff' : target.team === 'red' ? '#ff9d98' : '#dcd094' });
     if (target.type === 'hero') {
       target._starBlessed = false; // GAP-257: death removes the personal status, not the team timer.
+      // GAP-255 (orig-ref/index.html dj @1898612): clear buffs at death, not respawn.
+      const hadFrost = target._frostUntil > 0;
+      target._frostUntil = target._burnUntil = 0;
+      if (hadFrost) this._recalculate(target);
       if (target._dash) this._finishDash(target, 'interrupted');
       target._dash = null;
       if (target._roll) this._finishRoll(target, 'interrupted');
@@ -4127,9 +4139,9 @@ export class World {
       if (killer) {
         bounty = clamp(220 + 60 * target._streak - 40 * target._deathStreak, 110, 520);
         first = !this._firstBlood; if (first) { this._firstBlood = true; bounty += 100; }
-        killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty, 'kill');
+        killer.kills++; killer._streak++; killer._deathStreak = 0; this.score[killer.team]++; this._earnGold(killer, bounty, 'kill', target);
         killer._multiKill = this.time - killer._lastKill <= 10 ? killer._multiKill + 1 : 1; killer._lastKill = this.time;
-        for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length, 'assist'); }
+        for (const h of assists) { h.assists++; h._deathStreak = 0; this._earnGold(h, bounty * .8 / assists.length, 'assist', target); }
       }
       // GAP-385: orig-ref/index.html wW @1881880: assists join the XP pool independently of killer.
       const xpHeroes = [...new Set([...(killer ? [killer] : []), ...assists, ...this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && (killer ? h.team === killer.team : h.team !== target.team))])];
@@ -4158,14 +4170,17 @@ export class World {
       }
       target._streak = 0; target._deathStreak++; target._damagers.clear();
     } else if (target.type === 'minion') {
-      const def = MINIONS[target.variant], killer = source?.type === 'hero' ? source : null;
-      if (killer) { killer.cs++; this._earnGold(killer, def.gold, 'lastHit'); }
+      // GAP-386 (orig-ref/index.html MW @1883400): no friendly last-hit credit.
+      const def = MINIONS[target.variant], killer = source?.type === 'hero' && source.team !== target.team ? source : null;
+      if (killer) { killer.cs++; this._earnGold(killer, def.gold, 'lastHit', target); }
       const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team !== target.team && h.team !== 'neutral');
       if (killer && !recipients.includes(killer)) recipients.push(killer);
-      for (const h of recipients) { if (h !== killer) this._earnGold(h, def.gold * .35, 'share'); this._gainXp(h, def.xp * XP_SHARES[Math.min(5, recipients.length) - 1]); }
+      for (const h of recipients) { if (h !== killer) this._earnGold(h, def.gold * .35, 'share', target); this._gainXp(h, def.xp * XP_SHARES[Math.min(5, recipients.length) - 1]); }
     } else if (target.type === 'tower') {
       const team = OTHER[target.team], rewards = [120, 140, 160][target.tier - 1];
-      for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0), 'tower');
+      for (const h of this.entities) if (h.type === 'hero' && h.team === team) this._earnGold(h, rewards + (h === source ? 100 : 0), 'tower', target);
+      // GAP-401 (orig-ref/index.html qW @1894666): team identifies the fallen tower.
+      this._event('towerDestroyed', '', target.team, { unitId: target.id, lane: target.lane, tier: target.tier, pos: { x: target.x, y: target.y }, x: target.x, y: target.y });
       this._event('tower', `${team === 'blue' ? '我方' : '敌方'}摧毁${target.name}`, team, { lane: target.lane, tier: target.tier });
       this._event('announce', '摧毁防御塔', team, {
         key: 'tower_destroyed', killerId: source?.type === 'hero' ? source.id : null,
@@ -4174,6 +4189,9 @@ export class World {
       for (const e of this.entities) if (e.type === 'tower' || e.type === 'core') e.protected = !this.isStructureVulnerable(e);
     } else if (target.type === 'core') {
       this.winner = OTHER[target.team];
+      // GAP-403 (orig-ref/index.html XW @1895233): record the frozen finish time.
+      this.endTime = this.time;
+      this._event('gameOver', '', this.winner, { winner: this.winner });
       const key = this.winner === 'blue' ? 'victory' : 'defeat';
       const text = key === 'victory' ? '胜利 · 敌方水晶已摧毁' : '失败 · 我方水晶已摧毁';
       this._event('victory', text, this.winner);
@@ -4194,7 +4212,7 @@ export class World {
       if (killer) {
         killer.cs++;
         const def = MONSTERS[target.variant];
-        this._earnGold(killer, def.gold, 'monster');
+        this._earnGold(killer, def.gold, 'monster', target);
         const recipients = this._near(target.x, target.y, 12).filter(h => h.type === 'hero' && h.alive && h.team === killer.team && h !== killer);
         recipients.push(killer);
         const xp = def.xp * XP_SHARES[Math.min(recipients.length, XP_SHARES.length) - 1];
@@ -4376,7 +4394,8 @@ export class World {
     // Capture the third hit's damage before a last hit can level the attacker or thorns can kill it.
     const shieldDamage = shield && source._passiveHits === shield.hits - 1 ? source.maxHp * shield.hpRatio : 0;
     if (heavyAxe) raw += heavyAxe.damage + source.ad * heavyAxe.adRatio;
-    this._damage(source, target, raw, dtype, 'attack', false, critical);
+    const bonusMagic = !structure && source.items?.includes('sunchaser_bow') ? 45 : 0;
+    this._damage(source, target, raw, dtype, 'attack', false, critical, bonusMagic);
     if (shieldDamage) this._damage(source, target, shieldDamage, 'magic', 'passive');
     if (heavyAxe && source.alive) {
       source._empoweredUntil = 0;
@@ -4393,7 +4412,6 @@ export class World {
       this._effect('ring', target, { radius: 1.6, life: .35, color: '#e3bf75' });
     }
     if (!target.alive) return;
-    if (!structure && source.items?.includes('sunchaser_bow')) this._damage(source, target, 45, 'magic', 'passive');
     // GAP-073/074 (orig-ref/index.html @1901377, QW): four half-second ticks, one-second slow.
     if (!structure && source._burnUntil > this.time) {
       if (!this._controlImmune(target)) {
@@ -4424,7 +4442,7 @@ export class World {
     }
   }
   _spawnMinion(job) {
-    if (this.entities.filter(e => e.type === 'minion' && e.alive).length >= 420) return;
+    // GAP-249 (orig-ref/index.html zj @1915949 / addUnit @1939999): never truncate a wave by live count.
     const def = MINIONS[job.variant], minutes = this.time / 60, overtime = 1 + Math.max(0, this.time - PACING.minionOvertimeStart) / 60 * PACING.minionOvertimePerMin;
     const baseMaxHp = (def.hp + minutes * def.hpGrowth) * overtime, baseAd = (def.ad + minutes * def.adGrowth) * overtime;
     const blessed = this._blessing[job.team] > this.time, boost = blessed ? 1.4 : 1;
@@ -4468,6 +4486,8 @@ export class World {
       if (nearest) spawn = nearest;
     }
     const e = this._unit('minion', job.team, spawn.x, spawn.y, def.name);
+    // GAP-253 (orig-ref/index.html zj @1915949): initial route tangent in team direction.
+    if (length > 1e-8) e.facing = Math.atan2(dy, dx);
     Object.assign(e, { lane: job.lane, variant: job.variant, hp: baseMaxHp * boost,
       maxHp: baseMaxHp * boost, ad: baseAd * boost, _baseMaxHp: baseMaxHp, _baseAd: baseAd, _blessed: blessed,
       armor: def.armor, mr: def.armor, range: def.range, speed: def.speed, attackSpeed: def.attackSpeed, radius: def.radius,
@@ -4514,6 +4534,8 @@ export class World {
         radius: def.radius, _home: { x, y }, _campHome: { x: camp.x, y: camp.y }, _aggroAt: -100, _specialAt: -1, _returning: false });
       camp.members.push(e.id); this.entities.push(e);
     }
+    // GAP-254 (orig-ref/index.html CW/RW @1884772): one structured event per camp refresh.
+    this._event('monsterSpawn', '', 'neutral', { campId: camp.id, monsterType: camp.variant, pos: { x: camp.x, y: camp.y }, x: camp.x, y: camp.y });
     if (camp.variant === 'abyss_drake' || camp.variant === 'star_colossus') {
       this._event('spawn', `${def.name} 已出现在河道`, 'neutral');
       this._event('announce', `${def.name}已刷新`, 'neutral', {
@@ -4642,7 +4664,14 @@ export class World {
     }
     if (e._marks) for (const [id, mark] of e._marks) if (mark.until <= this.time) e._marks.delete(id);
   }
+  _expireFrost(h) {
+    // GAP-256 (orig-ref/index.html hj/_o @1905643/@1878530): expire and recalculate once.
+    if (h._frostUntil > 0 && h._frostUntil <= this.time + 1e-8) {
+      h._frostUntil = 0; this._recalculate(h);
+    }
+  }
   _tickHero(h, dt) {
+    this._expireFrost(h);
     if (this.time >= 10) {
       h._goldFraction += 3.9 * dt;
       const payout = Math.floor(h._goldFraction);
@@ -4660,7 +4689,9 @@ export class World {
       h.respawnTimer = Math.max(0, h.respawnTimer - dt);
       if (h.respawnTimer <= 0) {
         const spawn = h.spawn || MAP.fountains[h.team]; h.x = spawn.x; h.y = spawn.y; h.alive = true; h.hp = h.maxHp; h.mp = h.maxMp;
-        h.invulnerableTimer = 2; h.stunTimer = 0; this._syncSlow(h, []); h._retreating = false; h._burn = null; h._frostUntil = 0; h._burnUntil = 0;
+        h.invulnerableTimer = 2; h.stunTimer = 0; this._syncSlow(h, []); h._retreating = false; h._burn = null;
+        const hadFrost = h._frostUntil > 0; h._frostUntil = h._burnUntil = 0;
+        if (hadFrost) this._recalculate(h); // Legacy-save fallback.
         h._starBlessed = this._blessing[h.team] > this.time; // GAP-257: reattach only remaining team blessing.
         h.facing = h.team === 'blue' ? -Math.PI/4 : Math.PI*3/4;
         this._stop(h); h.targetId = null; h._attackOrder = false;
@@ -4854,7 +4885,8 @@ export class World {
       }
       // Base assignments cover the roster so a respawn between team ticks has a lane.
       for (const h of roster) {
-        if (h._defendUntil > this.time && !brain.lanes[h._defendLane].threat) h._defendUntil = 0;
+        // GAP-466: orig-ref/index.html assign @1827600 retains a dead hero's hold.
+        if (h.alive && h._defendUntil > this.time && !brain.lanes[h._defendLane].threat) h._defendUntil = 0;
         const home = h.lane === 'jungle' ? 'mid' : h.lane;
         const squad = brain.squad && (h.lane === 'jungle' || h.lane === 'mid');
         const group = brain.phase === 'late' || brain.phase !== 'lane' && advantage >= 2;
@@ -4965,8 +4997,8 @@ export class World {
     return { tankers: minions.length, tankHp, unsafe: tankHp < 450 || tower.targetId === h.id };
   }
   _covering(h, point, margin = 0) {
-    // Cores come last in the roster and take precedence in overlapping ranges.
-    return this._buildings.findLast(b => b.alive && b.team !== h.team && distance(b, point) <= b.range + margin);
+    // GAP-215: orig-ref/index.html enemyStructureCovering @1863894 uses roster order.
+    return this._buildings.find(b => b.alive && b.team !== h.team && distance(b, point) <= b.range + margin);
   }
   _observeBots(team) {
     const brain = this._teams[team];
@@ -5049,7 +5081,10 @@ export class World {
           hp += ghosts*(count ? hp/count : selfEffectiveHp/Math.max(.3,h.hp/h.maxHp));
           output += ghosts*(count ? output/count : h.ad*h.attackSpeed*8);
         }
-        const tower = this._buildings.find(b => b.alive && b.team === side && distance(point,b)<=b.range);
+        // GAP-215: advantageAt @1837238 includes a .5 margin for enemy cover.
+        const tower = side === h.team
+          ? this._buildings.find(b => b.alive && b.team === side && distance(point,b)<=b.range)
+          : this._covering(h, point, .5);
         if (tower) output += 7*tower.ad*tower.attackSpeed;
         for (const e of wave) if (distance(e,point)<=8) output += e.ad*e.attackSpeed*5*(side===h.team ? .35 : .6);
         return hp*output;
@@ -5223,6 +5258,9 @@ export class World {
     const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
     const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
     const sense = this._sense(h, profile), { foes, adv, danger } = sense;
+    // GAP-211/380: orig-ref/index.html idle @1839811 has its own six-unit gate.
+    const idleInterrupted = h._dmgRate > 0 || foes.some(e => distance(e, h) < 6);
+    if (this.time < h._idleUntil && idleInterrupted) h._idleUntil = 0;
     if (actionLocked) return;
     const tower = sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range+.4 ? sense.foeStruct : null;
     const threatened = foes.some(e => distance(e, h) < 12);
@@ -5231,8 +5269,8 @@ export class World {
     const underAttack = heroesOnMe > 0 && foes.some(e => distance(e,h) < 9);
     const disengage = () => { h.targetId = null; h._attackOrder = false; };
     h._kite = false; h._anchor = null; h._forceFight = null;
-    if (profile.idleRate && !threatened && !tower && !h._dmgRate) {
-      if (this.time < h._idleUntil) return;
+    if (this.time < h._idleUntil) return;
+    if (profile.idleRate && !idleInterrupted && !tower) {
       if (this.random()<profile.idleRate*profile.think) {
         h._idleUntil = this.time+profile.idleMin+this.random()*(profile.idleMax-profile.idleMin);
         disengage(); this._stop(h); return;
@@ -5299,8 +5337,12 @@ export class World {
       disengage(); this._setGoal(h,base.x,base.y); return;
     }
     this._finish(h,sense,difficulty,dive);
+    // GAP-463: orig-ref/index.html sustain @1844900 halts only inside radius - .5.
     if (distance(h, base) <= MAP.fountainRadius && (hp < .92 || mp < .8)) {
-      disengage(); this._stop(h); return;
+      disengage();
+      if (distance(h, base) <= MAP.fountainRadius - .5) this._stop(h);
+      else this._setGoal(h, base.x, base.y);
+      return;
     }
     if (hp >= .92 && mp >= .8 && distance(h, base) <= MAP.fountainRadius) h._retreating = false;
     // GAP-213: sustain @1844787, CV=5 @1851433; tower safety only gates casting.
@@ -5355,8 +5397,11 @@ export class World {
     if (!this._teams[h.team].lanes) this._teamTick();
     const brain = this._teams[h.team];
     if (this._supportFight(h, sense, brain, profile)) return;
-    if (h._task === 'epic' && brain.epic?.alive) {
-      const e = brain.epic, goal = this._epicGoal(h, e, base, sense.friends, brain.epicNeed);
+    if (h._task === 'epic') {
+      // GAP-229: orig-ref/index.html doTask @1834025 / hV @1820334: epic:none.
+      const e = brain.epic, camp = e && this._camps.find(c => c.id === e.campId);
+      if (!e?.alive || !camp?.members.includes(e.id)) { this._stop(h); return; }
+      const goal = this._epicGoal(h, e, base, sense.friends, brain.epicNeed);
       if (goal.action === 'attack') {
         h.targetId = e.id; h._attackOrder = true;
         if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
@@ -5392,10 +5437,10 @@ export class World {
     const building = state.foe;
     const siege = sense.foeStruct === building && distance(h,building)-building.radius <= h.range+6 && this._validTarget(h,building) &&
       !this._towerCover(h,building).unsafe && (!sense.foes.length || adv >= .95);
-    // GAP-218: E1 @1814858; defending takes precedence over a local siege.
+    // GAP-218/220: orig-ref/index.html E1 @1814858: return to anchor before siege.
     if (gap > 17) {
       if (mode === 'defend' && gap > 60 && distance(MAP.fountains[h.team],anchor) < gap - 35 && this._recallNow(h,sense)) return;
-      if (!siege || mode === 'defend') { this._setGoal(h,anchor.x,anchor.y); return; }
+      this._setGoal(h,anchor.x,anchor.y); return;
     }
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
     for (const e of sense.minions) {
@@ -5420,7 +5465,8 @@ export class World {
       }
     }
     if (kill && this.random() < profile.lastHitSkip) kill = null;
-    if (!kill && sense.foes.length && !this._covering(h,h,h.radius) && adv >= .85) {
+    // GAP-464: orig-ref/index.html oV @1813897 / sense @1834528.
+    if (!kill && sense.foes.length && !this._covering(h,h,.4) && adv >= .85) {
       if (!(h._harassUntil > this.time)) {
         h._harassUntil = this.time+2.5; h._harass = this.random() < profile.harass+(mode === 'lane' ? 0 : .3);
       }
@@ -5429,7 +5475,7 @@ export class World {
         a.hp/a.maxHp-b.hp/b.maxHp + .03*(distance(h,a)-distance(h,b)))[0];
       if (poke && h._harass) {
         this._aiSkills(h,poke,true,difficulty,adv,this._pokeSlots(h),true);
-        if (!this._unsafeApproach(h,poke,diving) && (!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
+        if (!this._covering(h,h,h.radius) && !this._unsafeApproach(h,poke,diving) && (!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
           (h.range >= 4 ? h.attackTimer <= .25 : adv >= 1)) {
           h.targetId = poke.id; h._attackOrder = true; this._stop(h); return;
         }
@@ -5556,24 +5602,31 @@ export class World {
     for (const slot of slots) {
       if (!h.skillLevels[slot] || h.cooldowns[slot] > 0) continue;
       const def = HERO_BY_ID.get(h.heroId).skills[slot];
-      const reach = def.range / (distance(h, safe) || 1);
-      let end = { x: h.x + (safe.x-h.x)*reach, y: h.y + (safe.y-h.y)*reach };
-      if (h.heroId === 'tank' && slot === 2) {
-        end = this._nearestWalkable(h, end);
-        if (!end) continue;
-      }
-      if (danger) {
-        // A tank charge stops on the first enemy hero, before the aimed point.
-        if (h.heroId === 'tank' && slot === 0 &&
-            this._lineTargets(h, h, end, def.width).some(e => e.type === 'hero')) continue;
-        const landing = this._dashEnd(h, end.x, end.y, def.range, h.heroId === 'tank' && slot === 2);
-        if (danger(landing) || this._unsafeApproach(h, landing) ||
-            !terrainFree(landing.x, landing.y, h.radius) || this._covering(h, landing)) continue;
-      }
-      if (terrainFree(end.x, end.y, h.radius) && structuresClear(end, end, h.radius, this._buildings) &&
-          !this._covering(h, end) && this._cast(h, slot, end.x, end.y).ok) {
-        h._nextCastAt = this.time + profile.comboGap;
-        return true;
+      // GAP-216: orig-ref/index.html a6 @1811680 / Kd @1811409.
+      const leap = h.heroId === 'tank' && slot === 2;
+      const angle = Math.atan2(safe.y-h.y, safe.x-h.x);
+      const reach = leap ? 9.5 : def.range;
+      for (const offset of leap ? [0] : [0,.5,-.5,1,-1]) {
+        let end = { x: h.x + reach*Math.cos(angle+offset), y: h.y + reach*Math.sin(angle+offset) };
+        if (leap) end = this._nearestWalkable(h, end);
+        if (!end || !terrainFree(end.x, end.y, h.radius) ||
+            !structuresClear(end, end, h.radius, this._buildings) || this._covering(h, end)) continue;
+        if (!leap && !clearLine(h, end, Math.min(h.radius, .72), this._buildings, h.radius)) continue;
+        if (danger || leap) {
+          // A tank charge stops on the first enemy hero, before the aimed point.
+          if (danger && h.heroId === 'tank' && slot === 0 &&
+              this._lineTargets(h, h, end, def.width).some(e => e.type === 'hero')) continue;
+          const landing = this._dashEnd(h, end.x, end.y, def.range, leap);
+          if (danger && (danger(landing) || this._unsafeApproach(h, landing)) ||
+              !terrainFree(landing.x, landing.y, h.radius) ||
+              !structuresClear(landing, landing, h.radius, this._buildings) || this._covering(h, landing)) continue;
+        }
+        if (this._cast(h, slot, end.x, end.y).ok) {
+          h._nextCastAt = this.time + profile.comboGap;
+          return true;
+        }
+        // Mana, stun and other cast-level rejection cannot be fixed by changing angle.
+        break;
       }
     }
     return false;
@@ -6114,13 +6167,15 @@ export class World {
     if (!camp || !camp.members.length && camp.spawnAt-this.time>6) {
       let best = Infinity;
       camp = null;
+      // GAP-381: orig-ref/index.html cV @1817344 / stats.moveSpeed @1880049.
+      const speed = Math.max(1, this._moveSpeed(h));
       for (const c of this._camps) {
         if (c.side !== h.team || ['abyss_drake','star_colossus'].includes(c.variant)) continue;
-        const d = distance(h,c), wait = c.members.length ? 0 : Math.max(0,c.spawnAt-this.time-d/h.speed);
+        const d = distance(h,c), wait = c.members.length ? 0 : Math.max(0,c.spawnAt-this.time-d/speed);
         if (wait>6 && this.time>30) continue;
         const bonus = c.variant === 'frost_golem' && !(h._frostUntil > this.time) ? 10 :
           c.variant === 'ember_golem' && !(h._burnUntil > this.time) ? 12 : 0;
-        const score = d+wait*h.speed-bonus;
+        const score = d+wait*speed-bonus;
         if (score < best) { best = score; camp = c; }
       }
       h._campId = camp?.id;
@@ -6360,6 +6415,8 @@ export class World {
     const dt = Math.min(delta, .05); this._advanceEffects(dt);
     if (this.winner) return;
     this.time += dt; this.nextWaveIn = Math.max(0, this.nextWave - this.time);
+    // Expiry precedes pending hits and bot/hero cast decisions in this tick.
+    for (const h of this.entities) if (h.type === 'hero') this._expireFrost(h);
     for (const team of ['blue', 'red']) {
       if (this._blessing[team] > 0 && this._blessing[team] <= this.time) {
         // GAP-257: clear personal hero status even if no blessed minions remain.

@@ -1445,6 +1445,14 @@ export function installMatchHud(document, readGame, portraitURL) {
   const progress = find('#loading-progress'), percent = find('#loading-percent');
   const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
   let previousWorld, loadId = 0, closeTimer;
+  // GAP-184: orig-ref @1549152, is-closing fades out over .4s.
+  // Keep the empty #loading element as the load-state signal, not the visual panel.
+  function hideLoadingPanel() {
+    clearTimeout(closeTimer);
+    closeTimer = undefined;
+    panel.hidden = true;
+    panel.classList.remove('is-closing');
+  }
   const setProgress = value => {
     progress.value = value;
     setText(percent, `${value}%`);
@@ -1472,6 +1480,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (!game) return;
     const id = ++loadId;
     clearTimeout(closeTimer);
+    panel.classList.remove('is-closing');
     if (!loading.hidden) {
       previousWorld = game.world;
       blue.replaceChildren();
@@ -1482,7 +1491,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       return;
     }
     if (game.screen !== 'battle' || game.world === previousWorld) {
-      panel.hidden = true;
+      hideLoadingPanel();
       return;
     }
     const match = game.world;
@@ -1491,7 +1500,13 @@ export function installMatchHud(document, readGame, portraitURL) {
     Promise.allSettled([...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)]).then(() => {
       if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
       setProgress(100);
-      closeTimer = setTimeout(() => { panel.hidden = true; }, 800);
+      closeTimer = setTimeout(() => {
+        if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+        panel.classList.add('is-closing');
+        closeTimer = setTimeout(() => {
+          if (id === loadId) hideLoadingPanel();
+        }, 400);
+      }, 800);
     });
   }
 
@@ -1505,7 +1520,10 @@ export function installMatchHud(document, readGame, portraitURL) {
     attributes: true, attributeFilter: ['hidden'], childList: true, subtree: true
   });
   const screenObserver = new MutationObserver(() => {
-    if (battle.hidden && loading.hidden) panel.hidden = true;
+    if (battle.hidden && loading.hidden) {
+      ++loadId;
+      hideLoadingPanel();
+    }
     renderGuide();
     renderFeedback();
     renderSettleAndBoard();

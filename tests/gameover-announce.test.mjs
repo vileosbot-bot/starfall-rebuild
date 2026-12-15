@@ -21,7 +21,10 @@ for (const [team, opponent, key, text] of [
     const start = world.events.length;
     world._damage(hero(team), core(opponent), 1e7, 'true');
     assert.equal(core(opponent).alive, false);
-    const expected = [{ type: 'victory', text, team }, { type: 'announce', key, text, team }];
+    // GAP-403 (orig-ref/index.html XW @1895233): the structured gameOver precedes legacy result cues.
+    const expected = [{ type: 'gameOver', text: '', team, winner: team }, { type: 'victory', text, team }, { type: 'announce', key, text, team }];
+    assert.equal(world.endTime, world.time);
+    const endTime = world.endTime;
     const events = () => world.events.slice(start).map(({ id, time, ...payload }) => payload);
     assert.deepEqual(events(), expected);
 
@@ -29,6 +32,8 @@ for (const [team, opponent, key, text] of [
     world._damage(hero(opponent), core(team), 1e7, 'true');
     world.step(.05);
     assert.equal(world.winner, team);
+    assert.equal(world.endTime, endTime);
+    assert.equal(world.time, endTime);
     assert.deepEqual(events(), expected);
   });
 }

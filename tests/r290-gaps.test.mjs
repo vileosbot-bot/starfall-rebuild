@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const read = name => readFileSync(new URL('../dist/' + name, import.meta.url), 'utf8');
+const app = read('app.js'), hud = read('hud.js'), css = read('hud.css');
+function section(source, start, end) {
+  const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
+  assert.ok(a >= 0 && b > a, `${start} -> ${end}`);
+  return source.slice(a, b);
+}
+function fakeNode() {
+  const classes = new Set();
+  return { hidden: true, value: '', textContent: '', innerHTML: '', children: [], handlers: {},
+    classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
+      toggle(x, on) { if (on) classes.add(x); else classes.delete(x); } },
+    addEventListener(type, cb) { this.handlers[type] = cb; },
+    prepend(node) { this.children.unshift(node); },
+    append(...nodes) { this.children.push(...nodes); this.firstChild = this.children[0]; },
+    replaceChildren(...nodes) { this.children = nodes; this.firstChild = nodes[0]; },
+    setAttribute() {}, decode: () => Promise.resolve()
+  };
+}
+function nodes() {
+  const map = new Map();
+  return key => { if (!map.has(key)) map.set(key, fakeNode()); return map.get(key); };
+}
+
+test('GAP-445: settings have the three original groups, retain 11 rows and live controls', () => {
+  const $ = nodes(), writes = [], commands = [];
+  const settings = { masterVolume: .8, sfxVolume: .9, musicVolume: .5, music: true,
+    muted: false, quality: 'high', showFps: false, cameraShake: true,
+    autoBuy: true, tutorial: true, objectiveHints: true };
+  const ctx = { $, settings, DEFAULT_SETTINGS: { ...settings }, screen: 'battle',
+    world: { player: {}, command: c => commands.push(c) }, clickSound() {},
+    document: { createElement: fakeNode }, autoBuyNote: enabled => ({ text: String(enabled), warn: !enabled }),
+    showModal(type, body, options) { assert.equal(type, 'settings'); assert.equal(options.pause, true); $('#modal').innerHTML = body; },
+    setDisplayQuality(q) { settings.quality = q; }, saveSettings() { writes.push({ ...settings }); },
+    clamp: (x, a, b) => Math.max(a, Math.min(b, x)), audio: { unlock() {}, play() {} },
+    closeModal() {}, setTimeout, clearTimeout
+  };
+  runInNewContext(section(app, 'const DISPLAY_QUALITY_HINTS', 'function showQuit('), ctx);
+  ctx.openSettings();
+  const groups = [...$('#modal').innerHTML.matchAll(/<section class="setting-section" aria-labelledby="([^"]+)"><h3 id="\1">([^<]+)<\/h3>([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(groups.map(m => m[2]), ['对战辅助', '画面', '声音']);
+  assert.deepEqual(groups.map(m => [...m[3].matchAll(/<strong>([^<]+)<\/strong>/g)].map(row => row[1])), [
+    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
+  ]);
+  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 11);
+  assert.match(groups[0][3], /id="tutorial-replay"/);
+  $('#setting-autobuy').handlers.change({ target: { checked: false } });
+  assert.equal(settings.autoBuy, false);
+  assert.equal(commands.at(-1).type, 'autoBuy'); assert.equal(commands.at(-1).enabled, false);
+  assert.equal($('#autobuy-note').textContent, 'false');
+  $('#setting-quality').handlers.change({ target: { value: 'low' } });
+  assert.equal(settings.quality, 'low'); assert.match($('#setting-quality-note').textContent, /关闭抗锯齿/);
+  $('#setting-volume').handlers.input({ target: { value: '35' } });
+  assert.equal(settings.masterVolume, .35); assert.equal($('#setting-volume-val').textContent, '35');
+  $('#settings-reset').handlers.click();
+  assert.equal(settings.masterVolume, .8); assert.equal(settings.autoBuy, true);
+  assert.equal(settings.quality, 'low', 'reset keeps the existing quality policy');
+  assert.ok(writes.length >= 3);
+  assert.match(css, /\.settings-modal \.setting-section h3\{[^}]*border-bottom:/);
+});
+
+test('GAP-447: all three help tabs pair a decorative diagram with a numbered, complete list', () => {
+  const $ = nodes(), buttons = ['keys','touch','win'].map(help => ({ ...fakeNode(), dataset: { help } }));
+  const ctx = { $, $$: () => buttons, screen: 'battle', clickSound() {}, escape: String,
+    showModal(type, body, options) { assert.equal(type, 'help'); assert.equal(options.pause, true); $('#modal').innerHTML = body; } };
+  runInNewContext(section(app, 'function openHelp(', 'function openJournal('), ctx);
+  ctx.openHelp();
+  for (const [tab, count, expected] of [
+    ['keys', 9, ['W A S D', '右键', 'Space', 'Q / E / R', 'F / G / B', 'P', 'Tab', 'C', 'Esc']],
+    ['touch', 7, ['左侧摇杆', '攻击键', '技能键', '闪现 / 疗伤 / 回城', '小地图', '商店 / 金币', '右上角暂停']],
+    ['win', 3, ['跟随兵线，获得成长', '推塔需要一步一步', '攻破高地，摧毁水晶']]
+  ]) {
+    buttons.find(x => x.dataset.help === tab).handlers.click();
+    const markup = $('#help-content').innerHTML;
+    assert.match(markup, new RegExp(`class="help-figure help-${tab}" aria-hidden="true"`));
+    assert.match(markup, /<div class="help-layout">[\s\S]*<\/figure><ol class="help-(?:steps|objectives)">/);
+    assert.equal((markup.match(/<li(?:\s|>)/g) || []).length, count);
+    for (const text of expected) assert.ok(markup.includes(text), `${tab}: ${text}`);
+    assert.match($('#modal').innerHTML, new RegExp(`data-help="${tab}" class="active"`));
+  }
+  ctx.openHelp('unknown'); assert.match($('#help-content').innerHTML, /help-figure help-keys/);
+  assert.match(css, /\.help-layout\{[^}]*grid-template-columns:minmax\(0,1fr\) minmax\(0,1\.65fr\)/);
+  assert.match(css, /@media\(max-width:540px\)\{\.help-layout\{grid-template-columns:minmax\(0,1fr\)/);
+});
+
+test('GAP-165: team and clock decoration is trapezoidal, translucent and does not clip the wave badge', () => {
+  const block = css.slice(css.indexOf('/* r290:'));
+  const rule = selector => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = block.match(new RegExp(`${escaped}\\{([^}]+)\\}`));
+    assert.ok(m, selector); return m[1];
+  };
+  const bar = rule('.scorebar'), bg = rule('.scorebar::before'), clock = rule('.scorebar .sb-clock::before');
+  assert.match(bar, /border-radius:0/); assert.doesNotMatch(bar, /clip-path|overflow:hidden/);
+  assert.match(bg, /clip-path:polygon\(0 0,100% 0,94% 100%,6% 100%\)/);
+  assert.match(bg, /linear-gradient\(90deg,rgba\(20,81,152,\.64\)[\s\S]*rgba\(151,40,41,\.64\)/);
+  assert.match(clock, /inset:-1px 0 calc\(-1 \* var\(--score-drop\)\)/);
+  assert.match(clock, /clip-path:polygon\(0 0,100% 0,90% 100%,10% 100%\)/);
+  for (const decoration of [bg, clock]) {
+    assert.match(decoration, /pointer-events:none/);
+    const alphas = [...decoration.matchAll(/rgba\(\d+,\d+,\d+,(\d*\.\d+)\)/g)].map(m => +m[1]);
+    assert.ok(alphas.length >= 2 && alphas.every(a => a <= .72));
+  }
+  assert.match(block, /min-width:min\(calc\(356 \* var\(--u\)\),31vw\);min-height:calc\(40 \* var\(--u\)\)/);
+  assert.match(block, /minmax\(max-content,calc\(104 \* var\(--u\)\)\)/);
+  assert.match(rule('.scorebar .sb-wave'), /z-index:1/);
+});
+
+function loadingHarness() {
+  const find = nodes(), timers = new Map(); let now = 0, seq = 0;
+  const game = { world: null, screen: 'selection' };
+  const ctx = { find, readGame: () => game, portraitURL: id => id, document: { createElement: fakeNode },
+    setText: (node, value) => { node.textContent = value; },
+    setTimeout(fn, delay) { const id = ++seq; timers.set(id, { fn, at: now + delay }); return id; },
+    clearTimeout(id) { timers.delete(id); } };
+  runInNewContext(section(hud, "  const loading = find('#loading')", '  const renderFeedback = installCombatFeedback'), ctx);
+  const tick = ms => {
+    const end = now + ms;
+    for (;;) {
+      const next = [...timers.entries()].sort((a,b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      timers.delete(next[0]); now = next[1].at; next[1].fn();
+    }
+    now = end;
+  };
+  const loading = find('#loading'), panel = find('#match-loading'), progress = find('#loading-progress');
+  const start = () => { loading.hidden = false; ctx.renderLoading(); };
+  const finish = async () => {
+    game.world = { player: { lane: 'jungle' }, entities: [
+      { type: 'hero', team: 'blue', name: 'blue', heroId: 'fighter', isPlayer: true },
+      { type: 'hero', team: 'red', name: 'red', heroId: 'tank' }
+    ] }; game.screen = 'battle'; loading.hidden = true; ctx.renderLoading();
+    assert.equal(progress.value, 50); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(progress.value, 100);
+  };
+  return { ctx, find, game, panel, progress, loading, tick, start, finish };
+}
+test('GAP-184: real loading panel retains 0/50/100 milestones, then fades for exactly 400ms', async () => {
+  const h = loadingHarness(); h.start();
+  assert.equal(h.panel.hidden, false); assert.equal(h.progress.value, 0);
+  await h.finish();
+  assert.equal(h.find('#loading-blue').children.length, 1);
+  assert.equal(h.find('#loading-red').children.length, 1);
+  h.tick(799); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.tick(1); assert.equal(h.panel.classList.contains('is-closing'), true);
+  h.tick(399); assert.equal(h.panel.hidden, false);
+  h.tick(1); assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
+  assert.match(css, /#match-loading\.is-closing\{animation:r290-loading-fade \.4s ease-out both;pointer-events:none\}/);
+  assert.match(css, /@keyframes r290-loading-fade\{from\{opacity:1\}to\{opacity:0\}\}/);
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{#match-loading\.is-closing\{animation:none;opacity:0\}\}/);
+});
+test('GAP-184: a new loading cycle cancels a stale fade; failed/aborted load hides and resets', async () => {
+  const h = loadingHarness(); h.start(); await h.finish(); h.tick(800);
+  assert.equal(h.panel.classList.contains('is-closing'), true);
+  h.start(); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.tick(400); assert.equal(h.panel.hidden, false); assert.equal(h.progress.value, 0);
+  h.game.screen = 'selection'; h.loading.hidden = true; h.ctx.renderLoading();
+  assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.start(); await h.finish(); h.tick(800); h.ctx.hideLoadingPanel();
+  assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.start(); h.tick(400); assert.equal(h.panel.hidden, false);
+  assert.match(hud, /if \(battle\.hidden && loading\.hidden\) \{\s*\+\+loadId;\s*hideLoadingPanel\(\);/);
+});
+
+test('GAP-442: home guide has a custom golden checked state without replacing the native checkbox contract', () => {
+  const block = css.slice(css.indexOf('/* GAP-442 (orig-ref @1542411)'));
+  assert.match(block, /\.tutorial-toggle input#tutorial-toggle\{appearance:none;[^}]*width:18px;height:18px/);
+  assert.match(block, /\.tutorial-toggle input#tutorial-toggle::before\{[^}]*clip-path:polygon\([^)]*\);background:linear-gradient\(#fff2c1,#d6a548\);opacity:0/);
+  assert.match(block, /\.tutorial-toggle input#tutorial-toggle:checked::before\{opacity:1\}/);
+  assert.match(block, /\.tutorial-toggle input#tutorial-toggle:focus-visible\{outline:2px solid/);
+  assert.match(block, /@media\(forced-colors:active\)\{\.tutorial-toggle input#tutorial-toggle\{appearance:auto/);
+  assert.match(app, /\$\('#tutorial-toggle'\)\.checked=settings\.tutorial/);
+  assert.match(app, /\$\('#tutorial-toggle'\)\.addEventListener\('change',e=>\{settings\.tutorial=e\.target\.checked;saveSettings\(\);\}\)/);
+});
