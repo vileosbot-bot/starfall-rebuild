@@ -70,6 +70,7 @@ export const TRACK_CONFIG = {
 };
 
 const LOOKAHEAD_SEC = .1;
+const MUSIC_LATE_SKIP_SEC = .1;
 const COMBAT_MUSIC_HOLD_SEC = 2;
 const COMBAT_MUSIC_RISE_PER_SEC = 1.5;
 const COMBAT_MUSIC_FALL_PER_SEC = .4;
@@ -741,7 +742,9 @@ export class GameAudio {
   }
   stepDur(track=this.track) {
     const cfg=TRACK_CONFIG[track]||TRACK_CONFIG.menu;
-    return 60/cfg.bpm/cfg.stepsPerBeat;
+    // GAP-432: gT @104900 (brief): the existing normalized combat emotion drives tension.
+    const tension=track==='battle'?clampVolume(this.battleEmotion,0):0;
+    return 60/(cfg.bpm*(1+.07*tension))/cfg.stepsPerBeat;
   }
   async unlock() {
     if(this.disposed) return false;
@@ -1157,6 +1160,8 @@ export class GameAudio {
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay, source=this.ctx.createBufferSource(), filter=this.ctx.createBiquadFilter(), gain=this.ctx.createGain();
     source.buffer=buffer; filter.type=filterType;
+    // GAP-540: L1.noise @18203 (brief): default resonance is .8.
+    if(filter.Q) filter.Q.value=Number.isFinite(opts?.q)?opts.q:.8;
     if(endCutoff&&Number.isFinite(endCutoff)&&typeof filter.frequency.setValueAtTime==='function'&&typeof filter.frequency.exponentialRampToValueAtTime==='function') {
       filter.frequency.setValueAtTime(Math.max(20,cutoff),t);
       filter.frequency.exponentialRampToValueAtTime(Math.max(20,endCutoff),t+duration);
@@ -1996,17 +2001,16 @@ export class GameAudio {
       cueSend.connect(this.sfxReverbSend);
       voice.send=cueSend;
     }
-    // Vary the filtered transient along with the oscillator on impact cues.
-    const impactPitch=jitterFor(key)>=.03?pitch:1;
+    // GAP-540: L1.noise @18203 (brief): both filter endpoints follow the same pitch multiplier as the tones.
     const trackEnd=(delay,dur)=>{ voice.endAt=Math.max(voice.endAt,onset+delay+dur+.02); };
     const noise=(duration,level,cutoff,delay=0,type='lowpass',endCutoff=null,color='white',opts=null)=>{
       trackEnd(delay,duration);
       if(opts) {
-        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*impactPitch:null,color,opts);
+        this._noise(duration,level*gain,cutoff*pitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*pitch:null,color,opts);
       } else if(endCutoff!==null||color!=='white') {
-        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*impactPitch:null,color);
+        this._noise(duration,level*gain,cutoff*pitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*pitch:null,color);
       } else {
-        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input);
+        this._noise(duration,level*gain,cutoff*pitch,delaySec+delay,cueBus,type,input);
       }
     };
     const tone=(f,d,t,v,delay=0,end=null,opts=null)=>{
@@ -2040,7 +2044,7 @@ export class GameAudio {
     };
     const cym=(d,v,cutoff=5200,delay=0)=>{
       trackEnd(delay,d);
-      this._cym(d,v*gain,cutoff*impactPitch,delaySec+delay,cueBus,input);
+      this._cym(d,v*gain,cutoff*pitch,delaySec+delay,cueBus,input);
     };
     const chord=(freqs,d,t='triangle',v=.1,delay=0,stagger=.025)=>{
       trackEnd(delay+freqs.length*stagger,d);
@@ -2554,7 +2558,21 @@ export class GameAudio {
     const audible=!this.muted&&this.masterVolume>0&&this.musicVolume>0;
     const s=this.stepDur();
     const {score,stepsPerBar}=TRACK_CONFIG[this.track];
-    if(this.nextMusic<=0||this.nextMusic<now-.5) this.nextMusic=now;
+    if(score&&this.musicStep>=score.length) return;
+    if(this.nextMusic<=0) this.nextMusic=now;
+    else if(this.nextMusic<now-MUSIC_LATE_SKIP_SEC) {
+      // GAP-434: fm.schedule @100714 (brief): skip expired grid steps, never replay a backlog.
+      // Treat floating-point roundoff at an exact grid boundary as the boundary itself.
+      const elapsed=(now-this.nextMusic)/s;
+      const nearest=Math.round(elapsed);
+      const gridTime=this.nextMusic+nearest*s;
+      const roundoff=Number.EPSILON*Math.max(1,Math.abs(now),Math.abs(gridTime))*8;
+      const missed=Math.abs(gridTime-now)<=roundoff?nearest:Math.ceil(elapsed);
+      const skipped=score?Math.min(missed,score.length-this.musicStep):missed;
+      this.nextMusic+=skipped*s;
+      this.musicStep+=skipped;
+      if(!score) this.musicBar=Math.floor((this.musicStep-1)/stepsPerBar)%CHORD_PROGRESSION.length;
+    }
     let guard=0;
     while(this.nextMusic<now+LOOKAHEAD_SEC&&guard++<8&&(!score||this.musicStep<score.length)) {
       if(audible) this._stepMusic(this.musicStep,this.nextMusic,s,now);

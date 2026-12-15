@@ -2681,7 +2681,9 @@ function clearLine(a, b, r, buildings, bodyRadius) {
 let navigation = null;
 function getNavigation() {
   if (navigation) return navigation;
-  const cell = 1.25, origin = -56.25, n = 91, clearance = new Float64Array(n * n);
+  // GAP-083 (orig-ref/index.html Vi=.5, ss=58 @1851465): inclusive [-58, 58].
+  const cell = .5, origin = -58, n = Math.round(-2 * origin / cell) + 1;
+  const clearance = new Float64Array(n * n);
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) clearance[y*n+x] = terrainClearance(origin+x*cell, origin+y*cell);
   navigation = { cell, origin, n, clearance };
   return navigation;

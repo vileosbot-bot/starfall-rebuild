@@ -12,7 +12,7 @@ function scene(x = 0, y = 0, radius = .6) {
   return { w, e };
 }
 const near = (a, b) => assert.ok(Math.abs(a-b) < 1e-8, `${a} != ${b}`);
-const node = (x, y) => Math.round((y+56.25)/1.25)*91 + Math.round((x+56.25)/1.25);
+const node = (x, y) => Math.round((y+58)/.5)*233 + Math.round((x+58)/.5);
 function plans(w) {
   let calls = 0;
   const grid = w._buildingGrid;
@@ -47,8 +47,8 @@ test('GAP-082: independent sources and legacy assignments retain their own expir
 
 test('GAP-084: grid clearance is radius-specific and movement uses capped nav radius', () => {
   const { w, e } = scene(-40.2, 0, .9);
-  // Real wall corner: grid node clearance is about .771, between .56 and .86.
-  const at = node(-46.25, 13.75);
+  // Real wall boundary: half-unit grid node clearance is between .56 and .86.
+  const at = node(-45.5, 13.5);
   assert.equal(w._buildingGrid(.5)[at], 1);
   assert.equal(w._buildingGrid(.8)[at], 0);
   assert.equal(w._buildingGrid(.9)[at], 0);
@@ -58,18 +58,18 @@ test('GAP-084: grid clearance is radius-specific and movement uses capped nav ra
 });
 
 test('GAP-085: goal snaps beyond 12 cells while a start beyond eight is rejected', () => {
-  const { w, e } = scene();
-  // The real wall blocks the straight path toward (40, 0). Isolate nearest-node
-  // search using a synthetic occupancy grid with exactly one reachable cell.
-  const grid = new Uint8Array(91*91);
+  const { w, e } = scene(20, 0);
+  // The real wall blocks the straight path toward (36, 0). Isolate nearest-node
+  // search on the .5-unit lattice with exactly one reachable cell.
+  const grid = new Uint8Array(233*233);
   w._buildingGrid = () => grid;
-  grid[node(2.5, 0)] = 1;
-  w._setGoal(e, 40, 0, true);
-  assert.deepEqual(e._path, [{ x: 2.5, y: 0 }], 'goal may search 30 grid cells');
+  grid[node(21, 0)] = 1; // two cells from the start, 30 from the goal
+  w._setGoal(e, 36, 0, true);
+  assert.deepEqual(e._path, [{ x: 21, y: 0 }], 'goal may search 30 grid cells');
   grid.fill(0);
-  grid[node(11.25, 0)] = 1; // nine cells away from the start
-  w._setGoal(e, 40, 0, true);
-  assert.deepEqual(e._path, [{ x: 40, y: 0 }], 'no legal start: keep existing empty-A* fallback');
+  grid[node(24.5, 0)] = 1; // nine cells away from the start
+  w._setGoal(e, 36, 0, true);
+  assert.deepEqual(e._path, [{ x: 36, y: 0 }], 'no legal start: keep existing empty-A* fallback');
 });
 
 test('GAP-087: adaptive trace catches a wall corner missed by 1.1-unit samples', () => {

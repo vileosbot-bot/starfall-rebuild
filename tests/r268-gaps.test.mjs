@@ -50,7 +50,7 @@ test('GAP-383: fighter fan queues and settles the colossus edge, rejects beyond 
   }
 });
 
-const node = (x,y) => Math.round((y+56.25)/1.25)*91 + Math.round((x+56.25)/1.25);
+const node = (x,y) => Math.round((y+58)/.5)*233 + Math.round((x+58)/.5);
 test('GAP-384: building clearance is capped at .8 for motion and grid nodes', () => {
   const { w, h } = scene();
   w._buildings = [{ alive: true, x: 0, y: 0, radius: 1 }];
@@ -60,21 +60,22 @@ test('GAP-384: building clearance is capped at .8 for motion and grid nodes', ()
   assert.equal(w._offset(h, -.1, 0), false);
   near(h.x, 1.85);
   const grid = w._buildingGrid(h.radius);
-  assert.equal(grid[node(1.25,0)], 0);
+  assert.equal(grid[node(1.5,0)], 0);
   assert.equal(grid[node(2.5,0)], 1);
   const small = scene().w;
   small._buildings = [{ alive: true, x: 0, y: 0, radius: 1.5 }];
-  assert.equal(small._buildingGrid(.5)[node(2.5,0)], 1, 'no extra half diagonal');
+  assert.equal(small._buildingGrid(.5)[node(2,.5)], 1, 'no extra half diagonal');
 });
 
 test('GAP-384: A* cannot cut a live building between two open grid nodes', () => {
   const { w, h } = scene();
-  const b = { alive: true, x: .625, y: 0, radius: .2 };
-  w._buildings = [b]; h.radius = .2;
+  // Scale the same between-node obstacle to the .5-unit lattice.
+  const b = { alive: true, x: .25, y: 0, radius: .08 };
+  w._buildings = [b]; h.radius = .08;
   const grid = w._buildingGrid(h.radius);
   assert.equal(grid[node(0,0)], 1);
-  assert.equal(grid[node(1.25,0)], 1);
-  w._setGoal(h, 1.25, 0, true);
+  assert.equal(grid[node(.5,0)], 1);
+  w._setGoal(h, .5, 0, true);
   assert.ok(h._path.length > 1);
   let a = { x: 0, y: 0 };
   for (const p of h._path) {
@@ -83,7 +84,7 @@ test('GAP-384: A* cannot cut a live building between two open grid nodes', () =>
     assert.ok(Math.hypot(b.x-a.x-t*dx,b.y-a.y-t*dy) >= b.radius+h.radius-1e-8);
     a = p;
   }
-  near(a.x, 1.25); near(a.y, 0);
+  near(a.x, .5); near(a.y, 0);
 });
 
 test('GAP-390: stun interrupts a normal roll immediately and discards landing buffs/queue', () => {
