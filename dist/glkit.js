@@ -573,14 +573,29 @@ export function computeOutlineNormals(data, stride = VERTEX_STRIDE) {
 // ---- GL wrappers -----------------------------------------------------------
 function compile(gl, type, src) {
   const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(s));
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(s);
+    gl.deleteShader(s);
+    throw new Error('shader: ' + log);
+  }
   return s;
 }
 export function program(gl, vs, fs, uniforms) {
-  const p = gl.createProgram(); gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
-  const u = {}; for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
-  return { p, u };
+  const p = gl.createProgram();
+  try {
+    for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const shader = compile(gl, type, source);
+      gl.attachShader(p, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+    const u = {}; for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
+    return { p, u };
+  } catch (error) {
+    gl.deleteProgram(p);
+    throw error;
+  }
 }
 export function mesh(gl, geo, { outline = false } = {}) {
   const data = geo instanceof Float32Array ? geo : geo.data(), vao = gl.createVertexArray(), buf = gl.createBuffer();
@@ -634,13 +649,16 @@ export const SUN_DIR = Object.freeze([-0.42 / _sunLen, 0.80 / _sunLen, 0.43 / _s
 const _shView = new Float32Array(16), _shProj = new Float32Array(16);
 /** Texel-snapped orthographic directional-light view-projection matrix centered on (cx, 0, cz). */
 export function computeShadowVP(cx, cz, halfExtent = 26, mapSize = 1024, lightDir = SUN_DIR, out = new Float32Array(16)) {
-  const dist = 50;
+  // orig-ref/index.html sI @678378, fitShadow @679845. Include the
+  // ground footprint behind the target even for a narrow camera.
+  const dist = 80;
+  const span = (dist + halfExtent) / 2;
   const eye = [cx + lightDir[0] * dist, lightDir[1] * dist, cz + lightDir[2] * dist];
   M.lookAt(eye, [cx, 0, cz], [0, 1, 0], _shView);
   const texel = (2 * halfExtent) / Math.max(1, mapSize);
   const dx = _shView[12] - Math.round(_shView[12] / texel) * texel;
   const dy = _shView[13] - Math.round(_shView[13] / texel) * texel;
-  M.ortho(-halfExtent + dx, halfExtent + dx, -halfExtent + dy, halfExtent + dy, 4, 98, _shProj);
+  M.ortho(-halfExtent + dx, halfExtent + dx, -halfExtent + dy, halfExtent + dy, 1, span * 2 + 20, _shProj);
   return M.mul(_shProj, _shView, out);
 }
 
@@ -666,6 +684,7 @@ export function createDummyShadowTex(gl) {
 
 export function createShadowTarget(gl, size) {
   const tex = gl.createTexture();
+  if (!tex) return null;
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -675,6 +694,7 @@ export function createShadowTarget(gl, size) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
   const fbo = gl.createFramebuffer();
+  if (!fbo) { gl.deleteTexture(tex); return null; }
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
   gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE);
@@ -692,6 +712,7 @@ export function disposeShadowTarget(gl, target) {
 
 function makeColorFbo(gl, w, h, withDepth = false) {
   const tex = gl.createTexture();
+  if (!tex) return null;
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -699,6 +720,7 @@ function makeColorFbo(gl, w, h, withDepth = false) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   const fbo = gl.createFramebuffer();
+  if (!fbo) { gl.deleteTexture(tex); return null; }
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   let depth = null;
@@ -708,7 +730,7 @@ function makeColorFbo(gl, w, h, withDepth = false) {
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
   }
-  const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  const ok = (!withDepth || depth) && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   if (!ok) {
     gl.deleteFramebuffer(fbo); gl.deleteTexture(tex);
@@ -718,7 +740,8 @@ function makeColorFbo(gl, w, h, withDepth = false) {
   return { fbo, tex, depth, w, h };
 }
 
-export function createPostTarget(gl, width, height, { antialias = true, bloomScale = 0.25 } = {}) {
+export function createPostTarget(gl, width, height, { antialias = true, bloomScale = 0.25, bloomLevels = 5 } = {}) {
+  if (bloomLevels !== 4 && bloomLevels !== 5) return null;
   const w = Math.max(2, width | 0), h = Math.max(2, height | 0);
   const bw = Math.max(2, Math.round(w * bloomScale)), bh = Math.max(2, Math.round(h * bloomScale));
   let msaa = null;
@@ -743,13 +766,15 @@ export function createPostTarget(gl, width, height, { antialias = true, bloomSca
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
   const scene = makeColorFbo(gl, w, h, !msaa);
-  const bloomA = makeColorFbo(gl, bw, bh, false);
-  const bloomB = makeColorFbo(gl, bw, bh, false);
-  if (!scene || !bloomA || !bloomB) {
-    disposePostTarget(gl, { msaa, scene, bloomA, bloomB });
-    return null;
+  const target = { w, h, bw, bh, bloomScale, msaa, scene, levels: [] };
+  if (!scene) { disposePostTarget(gl, target); return null; }
+  for (let i = 0; i < bloomLevels; i++) {
+    const lw = Math.max(1, bw >> i), lh = Math.max(1, bh >> i);
+    const a = makeColorFbo(gl, lw, lh), b = makeColorFbo(gl, lw, lh);
+    target.levels.push({ a, b });
+    if (!a || !b) { disposePostTarget(gl, target); return null; }
   }
-  return { w, h, bw, bh, bloomScale, msaa, scene, bloomA, bloomB };
+  return target;
 }
 
 export function disposePostTarget(gl, target) {
@@ -759,8 +784,8 @@ export function disposePostTarget(gl, target) {
     gl.deleteRenderbuffer(target.msaa.color);
     gl.deleteRenderbuffer(target.msaa.depth);
   }
-  for (const k of ['scene', 'bloomA', 'bloomB']) {
-    const p = target[k]; if (!p) continue;
+  for (const p of [target.scene, ...target.levels.flatMap(({ a, b }) => [a, b])]) {
+    if (!p) continue;
     if (p.fbo) gl.deleteFramebuffer(p.fbo);
     if (p.tex) gl.deleteTexture(p.tex);
     if (p.depth) gl.deleteRenderbuffer(p.depth);
@@ -868,23 +893,30 @@ void main(){
 export const SHADOW_FS = `#version 300 es
 precision mediump float;
 void main(){}`;
-// GAP-186: directional shadow map sampling with optional 5-tap hardware-PCF filter.
+// GAP-186: directional shadow map sampling with hardware comparison filtering.
 const shadowSample = `
 uniform highp sampler2DShadow uShadowMap;
 uniform highp mat4 uLightVP;
 uniform highp float uShadowStrength;
 uniform highp vec2 uShadowTexel;
 uniform int uShadowPcf;
-float sampleShadowOcc(vec3 worldPos, float ndl) {
+uniform highp float uShadowBias, uNormalBias, uShadowRadius;
+float sampleShadowOcc(vec3 worldPos) {
   if (uShadowStrength <= 0.001) return 0.0;
   highp vec4 lp = uLightVP * vec4(worldPos, 1.0);
   highp vec3 sc = lp.xyz / lp.w * 0.5 + 0.5;
   if (sc.x <= 0.01 || sc.x >= 0.99 || sc.y <= 0.01 || sc.y >= 0.99 || sc.z <= 0.0 || sc.z >= 1.0) return 0.0;
-  highp float bias = max(0.0010, 0.0026 * (1.0 - clamp(ndl, 0.0, 1.0)));
-  highp float refZ = sc.z - bias;
+  highp float refZ = sc.z + uShadowBias;
   float vis = 1.0;
-  if (uShadowPcf > 0) {
-    highp vec2 t = uShadowTexel;
+  highp vec2 t = uShadowTexel * uShadowRadius;
+  if (uShadowPcf == 2) {
+    // Soft PCF: four overlapping bilinear comparison footprints.
+    t *= 0.5;
+    vis = (texture(uShadowMap, vec3(sc.xy + t, refZ))
+         + texture(uShadowMap, vec3(sc.xy - t, refZ))
+         + texture(uShadowMap, vec3(sc.xy + vec2(t.x, -t.y), refZ))
+         + texture(uShadowMap, vec3(sc.xy + vec2(-t.x, t.y), refZ))) * 0.25;
+  } else if (uShadowPcf == 1) {
     vis = texture(uShadowMap, vec3(sc.xy, refZ)) * 0.36
         + texture(uShadowMap, vec3(sc.xy + vec2( t.x,  t.y), refZ)) * 0.16
         + texture(uShadowMap, vec3(sc.xy + vec2(-t.x,  t.y), refZ)) * 0.16
@@ -1061,7 +1093,7 @@ void main(){
   if (pat > 0) grain *= evalSurfacePattern(pat, vL, uTime, patEmit);
   float cel = smoothstep(-0.08, celSoft, d) * 0.72 + smoothstep(0.32, 0.78, d) * 0.28;
   float lit = mix(clamp(d * .5 + .5, 0., 1.), cel, celWeight);
-  float shOcc = sampleShadowOcc(vW + n * 0.04, max(d, 0.0));
+  float shOcc = sampleShadowOcc(vW + n * uNormalBias);
   float sunVis = 1.0 - shOcc;
   vec3 light = .45 * shCol + lit * sunVis * .68 * vec3(1.05, .96, .82);
   vec3 shaded = albedo * light * grain * clamp(vMat.w, 0.4, 1.0);
@@ -1459,7 +1491,7 @@ void main(){
     col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
   if (uCloudShadow > 0.) col *= 1. - uCloudShadow * smoothstep(.42, .86, texture(uNoise, cloudUV(vW)).r);
-  float shOcc = sampleShadowOcc(vec3(vW.x, 0.0, vW.y), 0.80);
+  float shOcc = sampleShadowOcc(vec3(vW.x, uNormalBias, vW.y));
   if (shOcc > 0.0) col *= 1.0 - shOcc * vec3(1.08, 1.00, 0.86);
   // drifting soft light patches and the darker forest beyond the playable square
   col *= 0.94 + 0.10 * texture(uNoise, vW / 190.0 + uTime * 0.0004).r;
@@ -1568,18 +1600,25 @@ void main() {
   gl_Position = vec4(p, 0.0, 1.0);
 }`;
 export const BLOOM_EXTRACT_FS = `#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vUV;
-uniform sampler2D uScene;
+uniform highp sampler2D uScene;
 uniform vec2 uTexel;
 uniform float uThreshold;
 out vec4 o;
+// Scene/MSAA are RGBA8. Invert the finishColor curve before thresholding
+// (orig-ref/index.html @699636–700520). Limit clipped FX to avoid fireflies.
+vec3 sceneLight(vec2 uv) {
+  vec3 y = texture(uScene, uv).rgb;
+  vec3 a = 2.51 - 2.43 * y;
+  vec3 b = 0.03 - 0.59 * y;
+  return min(vec3(4.0), (sqrt(b*b + 0.56*a*y) - b) / (2.1*a));
+}
 void main() {
-  vec2 h = uTexel * 0.5;
-  vec3 c = (texture(uScene, vUV + vec2(-h.x, -h.y)).rgb
-          + texture(uScene, vUV + vec2( h.x, -h.y)).rgb
-          + texture(uScene, vUV + vec2(-h.x,  h.y)).rgb
-          + texture(uScene, vUV + vec2( h.x,  h.y)).rgb) * 0.25;
+  vec2 h = uTexel;
+  vec3 c = (sceneLight(vUV - h) + sceneLight(vUV + h)
+          + sceneLight(vUV + vec2( h.x, -h.y))
+          + sceneLight(vUV + vec2(-h.x,  h.y))) * 0.25;
   float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
   float peak = max(c.r, max(c.g, c.b));
   float br = mix(lum, peak, 0.55);
@@ -1605,12 +1644,16 @@ export const BLOOM_COMPOSITE_FS = `#version 300 es
 precision mediump float;
 in vec2 vUV;
 uniform sampler2D uScene;
-uniform sampler2D uBloom;
+uniform sampler2D uBloom[5];
+uniform int uLevels;
 uniform float uIntensity;
 out vec4 o;
 void main() {
   vec3 scene = texture(uScene, vUV).rgb;
-  vec3 bloom = texture(uBloom, vUV).rgb * uIntensity;
+  vec3 bloom = texture(uBloom[0], vUV).rgb + texture(uBloom[1], vUV).rgb
+             + texture(uBloom[2], vUV).rgb + texture(uBloom[3], vUV).rgb;
+  if (uLevels == 5) bloom += texture(uBloom[4], vUV).rgb;
+  bloom *= uIntensity / float(uLevels);
   vec3 col = scene + bloom * (1.0 - scene * 0.35);
   col = col / (1.0 + max(col - 0.92, vec3(0.0)) * 0.45);
   o = vec4(clamp(col, 0.0, 1.0), 1.0);

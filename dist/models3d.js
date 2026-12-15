@@ -3471,9 +3471,18 @@ export function tower(team, tier) {
     tube(base,[[0,top+.23,.86],[0,top+.49,1.08],[0,top+coronet,1.05]],
       [.19,.16,.039],{seg:5,caps:false,c0:dark,c1:stone});
     base.color(trim).mat(MAT.metal).box(.29,.075,.18,0,top+.43,1.08);
-    base.color(tc,.46).mat(MAT.crystal);
-    // Narrow vertical inlay follows the taper of the tower shaft.
-    fieldFacet(base,tc,'#eee2ca',[0,2.61,.79],[.12,0,0],[0,.68,-.055],[0,.03,.073]);
+    // GAP-565: orig-ref/index.html LN @978286, four emissive window strips (.35).
+    // Follow the actual octagonal shaft face rather than floating over its taper.
+    // Two real quad segments replace the four triangles of the former faceted inlay,
+    // retaining the tower replacement accounting (432/464 triangles per base).
+    const faceZ = y => lerp(.96,.78,clamp((y-1.35)/(top-1.35),0,1))*Math.cos(TAU/16)+.012;
+    const glow = team==='blue'?'#7fe7ff':team==='red'?'#ff9b73':'#ffe29d';
+    base.color(glow,.35).mat(MAT.crystal).outline(0);
+    for (const [lo,hi] of [[1.93,2.61],[2.61,3.29]]) {
+      const z0=faceZ(lo), z1=faceZ(hi), w=.075;
+      base.quad([-w,lo,z0],[w,lo,z0],[w,hi,z1],[-w,hi,z1]);
+    }
+    base.outline(1);
   }
   if (tier>1) {
     // Higher tiers add cross-braces above the lower drum.

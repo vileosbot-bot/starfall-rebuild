@@ -899,6 +899,7 @@ export class VfxController {
     this.shapes = [];
     this.particles = [];
     this.ribbons = [];
+    this.anchorTrails = new Map(); // unitId -> finite dust/energy emission windows
     this.motions = new Map(); // unitId -> { kind, startX, startY, toX, toY, age, dur, peakY, ... }
     this.fallbackBushTracker = new EnvFxTracker();
     this.externalEnvFx = false;
@@ -985,6 +986,7 @@ export class VfxController {
     this.shapes.length = 0;
     this.particles.length = 0;
     this.ribbons.length = 0;
+    this.anchorTrails.clear();
     this.motions.clear();
     this.fallbackBushTracker.reset();
     this.statusFx.clear();
@@ -1140,6 +1142,44 @@ export class VfxController {
   _addRibbon(r) {
     if (this.ribbons.length >= 96) this.ribbons.shift();
     this.ribbons.push({ age: 0, ...r });
+  }
+
+  // GAP-379: orig-ref/index.html anchor.trail @843556: dust c+.05/.45,
+  // energy c+.06/1.2 (emission window / particle lifetime). Existing ribbons stay intact.
+  startAnchorTrail(unitId, duration, dustColor, energyColor, origin = null) {
+    if (unitId == null || !Number.isFinite(duration) || duration <= 0) return false;
+    this.anchorTrails.set(unitId, { age: 0, next: 1/30, duration, dustColor, energyColor, previous: origin });
+    return true;
+  }
+
+  _stepAnchorTrails(world, step, quality, playerTeam) {
+    for (const [id, trail] of this.anchorTrails) {
+      const unit = world.entities?.find(e => e.id === id);
+      const pos = unit?.alive && effectVisible(unit, playerTeam) ? this.visualPos(unit) : null;
+      if (!pos || pos.vanished) { this.anchorTrails.delete(id); continue; }
+      const end = trail.age + step;
+      // Fixed local sampling cadence. Interpolate between frame samples so a long
+      // frame leaves a trail along the traversed path instead of a pile at its end.
+      const previous = trail.previous || pos;
+      while (trail.next <= Math.min(end, trail.duration + .06) + 1e-9) {
+        const f = step > 0 ? clamp((trail.next - trail.age) / step, 0, 1) : 1;
+        const x = lerp(previous.x, pos.x, f), z = lerp(previous.y, pos.y, f);
+        const lift = lerp(previous.lift, pos.lift, f);
+        const age = Math.max(0, end - trail.next);
+        if (trail.next <= trail.duration + .05 + 1e-9 && age < .45) {
+          this._addParticle({ kind: 'dust', tag: 'anchor_trail_dust', age, x, y: .2 + lift, z,
+            life: .45, size0: .22, size1: .55, color: trail.dustColor }, quality);
+        }
+        if (age < 1.2) {
+          this._addParticle({ kind: 'mote', tag: 'anchor_trail_energy', age, x, y: .95 + lift, z,
+            life: 1.2, size0: .14, size1: .035, color: trail.energyColor }, quality);
+        }
+        trail.next += 1/30;
+      }
+      trail.age = end;
+      trail.previous = pos;
+      if (end >= trail.duration + .06) this.anchorTrails.delete(id);
+    }
   }
 
   // Preserve not-yet-visible delayed particles; evict the oldest ready one first.
@@ -1767,6 +1807,7 @@ export class VfxController {
       }
       return true;
     });
+    this._stepAnchorTrails(world, step, quality, playerTeam);
     this._emitControlIcons(world, quality, playerTeam);
     this._updateFallbackBushRipples(world, playerTeam);
   }
@@ -2309,6 +2350,7 @@ export class VfxController {
     });
 
     // 3. Hero-bound dual ribbons: sand dust + blazing hot-orange energy
+    this.startAnchorTrail(fx.unitId, dur, P.sand, P.glow, { x: sx, y: sy, lift: 0 });
     this._addRibbon({
       kind: 'dust', x0: sx, y0: .35, z0: sy, x1: sx, y1: .35, z1: sy, h1: .35,
       followId: fx.unitId, width: .62, life: dur + .2, color: P.sand, color2: P.dustDark,
@@ -2578,6 +2620,7 @@ export class VfxController {
     });
 
     // Dual ribbons: dust + blazing gold energy
+    this.startAnchorTrail(fx.unitId, dur, P.dust, P.hot, { x: sx, y: sy, lift: 0 });
     this._addRibbon({ kind: 'dust', x0: sx, y0: .35, z0: sy, x1: sx, y1: .35, z1: sy, followId: fx.unitId, width: .55, life: dur + .18, color: P.dust, color2: P.dustDark });
     this._addRibbon({ kind: 'energy', x0: sx, y0: 1.0, z0: sy, x1: sx, y1: 1.0, z1: sy, followId: fx.unitId, width: 1.15, life: dur + .14, color: P.hot, color2: P.deep });
 
@@ -2739,6 +2782,7 @@ export class VfxController {
     }
 
     // 3. Leap ribbons + parabolic leap interpolation
+    this.startAnchorTrail(fx.unitId, leapTime, P.dust, P.hot, { x: sx, y: sy, lift: 0 });
     this._addRibbon({ kind: 'energy', x0: sx, y0: .9, z0: sy, x1: sx, y1: .9, z1: sy, followId: fx.unitId, width: 1.3, life: leapTime + .12, color: P.hot, color2: P.deep });
     this._addRibbon({ kind: 'dust', x0: sx, y0: .4, z0: sy, x1: sx, y1: .4, z1: sy, followId: fx.unitId, width: .5, life: leapTime * .65, color: P.dust, color2: P.dustDark });
 

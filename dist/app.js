@@ -175,6 +175,8 @@ function syncMatchPause(){
   if(pausedMatch&&(pausedMatch!==match||!shouldPause)){
     if(pausedMatch===world){
       world.paused=false;renderTime=0;syncBattleState();
+      // GAP-425: Sq.setPaused(false) resets the fixed-step remainder.
+      if(typeof accumulator!=='undefined')accumulator=0;
       stateSynced=true;
     }else{
       pausedMatch.paused=false;
@@ -356,15 +358,15 @@ async function startMatch(options={}){
     renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
     lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
     resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    frame.lastAlpha=0;
+    // GAP-286: a new or restored match seeds feedback instead of comparing old matches.
+    resetHudAcquisitionFeedback();updateHudCounters.previous=null;
     aimSlot=null;flashAim=false;autoAttackHeld=false;pointerSeen=false;resetTutorial();
     if(resumed){
       tutorialStep=resumed.tutorial.step;tutorialStart=resumed.tutorial.start||tutorialStart;
-      healthTrail=healthTrailAt=null;hudPrevLevel=hudPrevItems=null;buffSig=null;deathRingTotal=0;
+      healthTrail=healthTrailAt=null;buffSig=null;deathRingTotal=0;
       $('#respawn').hidden=true;battle.dataset.deathBanner='0';recommendationWindow=null;lastBoard=0;
-      clearTimeout(bannerTimer);clearTimeout(announceTimer);clearTimeout(levelUpTimer);
-      $('#hero-card').classList.remove('is-up');
-      for(const timer of newItemTimers.values())clearTimeout(timer);
-      newItemTimers.clear();
+      clearTimeout(bannerTimer);clearTimeout(announceTimer);
     }
     for(const ripple of moveRipples.keys())ripple.remove();
     moveRipples.clear();
@@ -850,7 +852,7 @@ function refillAnnounceAudio(group,nowSec){
 }
 function drainAnnounceAudio(){
   for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();
-  if(screen!=='battle'){clearAnnounceAudio();return;}
+  if(screen!=='battle'||(typeof document!=='undefined'&&document.hidden)){clearAnnounceAudio();return;}
   const nowSec=performance.now()/1000;
   refreshAnnounceSlots(nowSec);
   while(!announceActiveSlot&&announceAudioQueue.length){
@@ -1104,6 +1106,12 @@ function syncAimCancel(){
 }
 let buffSig='';
 let hudPrevLevel=null,hudPrevItems=null,levelUpTimer=null;const newItemTimers=new Map();
+function resetHudAcquisitionFeedback(){
+  hudPrevLevel=hudPrevItems=null;clearTimeout(levelUpTimer);levelUpTimer=null;
+  $('#hero-card').classList.remove('is-up');
+  for(const timer of newItemTimers.values())clearTimeout(timer);
+  newItemTimers.clear();
+}
 function updateBuffs(){
   const box=$('#buffs'),list=buffModel(world);
   const sig=list.map(b=>`${b.id}:${b.stacks}`).join('|');
@@ -1206,11 +1214,33 @@ function playKillSound(e,p){
   if(victim.team!==p.team&&(victim.visibleTo?.[p.team]!==true||victim.invisibleTimer>0))return;
   audio.play('kill',e.team,victim,p);
 }
+// GAP-166/169: orig-ref @1781089/@1777473; separate score sides and gold feedback.
+function updateHudCounters(match,gold){
+  const entries=[[$('#blue-score'),match.score.blue,$('#blue-score'),'is-bump',500],
+    [$('#red-score'),match.score.red,$('#red-score'),'is-bump',500],
+    [$('#gold'),gold,$('#gold-chip'),'is-pop',450]];
+  const previous=updateHudCounters.previous;
+  const sameMatch=previous?.match===match;
+  const timers=updateHudCounters.timers??=new WeakMap();
+  for(const [node,value,target,cls,ms] of entries){
+    const text=String(value);
+    const changed=sameMatch&&previous.values.get(node)!==text;
+    node.textContent=text;
+    if(!sameMatch||changed){
+      clearTimeout(timers.get(target));timers.delete(target);target.classList.remove(cls);
+      if(changed){
+        void target.offsetWidth;target.classList.add(cls);
+        timers.set(target,setTimeout(()=>{target.classList.remove(cls);timers.delete(target);},ms));
+      }
+    }
+  }
+  updateHudCounters.previous={match,values:new Map(entries.map(([node,value])=>[node,String(value)]))};
+}
 function updateHUD(){
   syncBattleState();
   if(!world)return;const p=world.player;
   if(!openingTips.hidden&&(world.wave>0||world.winner))dismissOpeningTips();
-  $('#blue-score').textContent=world.score.blue;$('#red-score').textContent=world.score.red;$('#match-time').textContent=fmt(world.time);
+  $('#match-time').textContent=fmt(world.time);
   $('#wave-time').textContent=waveCountdown(world);$('#objective-text').textContent=objectiveText(world);syncObjectiveHints();
   updateGuideArrow();syncAimCancel();updateBuffs();
   const gold=Math.floor(p.gold).toLocaleString('en-US');
@@ -1218,7 +1248,7 @@ function updateHUD(){
   if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   updateAutoBuy(autoBuyModel(shopState));
   renderCombatRecord(p, $('#kda'), $('#cs'));
-  $('#gold').textContent=gold;$('#card-gold').textContent=gold;
+  updateHudCounters(world,gold);$('#card-gold').textContent=gold;
   const offense=primaryOffenseStat(p);
   const stats=$('.hc-stats'),tip=statsTooltip(p);
   if(stats.title!==tip)stats.title=tip;
@@ -1299,7 +1329,7 @@ function updateHUD(){
     if(audio.basicEffects.has(fx))continue;
     const playImpact=(name,delay)=>{
       const point={x:fx.toX??fx.x,y:fx.toY??fx.y};
-      setTimeout(()=>{if(world?.player===p&&screen==='battle')audio.play(name,fx.team,point,p);},delay);
+      setTimeout(()=>{if(world?.player===p&&screen==='battle'&&!document.hidden)audio.play(name,fx.team,point,p);},delay);
     };
     if(fx.kind==='hit'){audio.play(fx.critical?'hit_crit':fx.dtype==='magic'?'hit_magic':'hit_physical',fx.team,fx,p);}
     else if(fx.kind==='cast'&&!fx.zone&&fx.heroId){
@@ -1696,6 +1726,9 @@ function resultModel(match){
   const maxima=metrics.map(key=>Math.max(0,...heroes.map(h=>h[key])));
   return ['blue','red'].map(team=>({
     team, kills:match.score[team],
+    // GAP-389: orig-ref teams.gold starts at zero (@1937398), unlike goldEarned.
+    // Each existing hero ledger includes the 300 starting gold (sim.js START_GOLD).
+    earnedGold:Math.round(heroes.filter(h=>h.team===team).reduce((sum,h)=>sum+Math.max(0,(Number(h.goldEarned)||0)-300),0)),
     towers:match.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length,
     rows:heroes.filter(h=>h.team===team).map(h=>({
       heroId:h.heroId,name:h.name,player:h.isPlayer,won:match.winner===team,
@@ -1714,6 +1747,7 @@ function resultBoardHTML(match){
     <div><small>对战时长</small><strong>${fmt(match.time)}</strong></div>
     <div><small>推塔</small><strong><b>${blue.towers}</b> / <b>${red.towers}</b></strong></div>
   </div>
+  <div class="result-team-economy"><small>团队经济</small><strong><b>${blue.earnedGold.toLocaleString('zh-CN')}</b> / <b>${red.earnedGold.toLocaleString('zh-CN')}</b></strong></div>
   <style>
     /* GAP-555: settlement-only rules; preserve the existing table column indices. */
     #overlay #modal.result-modal .result-table .score-avatar{position:relative}
@@ -1867,12 +1901,46 @@ function onVisibilityChange(){
       heldScoreboard=false;
       if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
     }
-    audio.voice?.stop();
+    if(typeof clearAnnounceAudio==='function')clearAnnounceAudio();
+    else audio.voice?.stop();
     audio.syncAreaSounds(null);
   }else{
     resize();
   }
+  syncVisibilityAudio(audio,document.hidden);
   if(typeof syncMatchPause==='function')syncMatchPause();
+}
+// GAP-159: orig-ref DT.onVisibility @118438; operate on the actual final master gain.
+function syncVisibilityAudio(mixer,hidden){
+  const token=(syncVisibilityAudio.token??0)+1;syncVisibilityAudio.token=token;
+  if(typeof clearTimeout==='function')clearTimeout(syncVisibilityAudio.timer);
+  syncVisibilityAudio.timer=null;
+  const ctx=mixer?.ctx;
+  if(!ctx||ctx.state==='closed'||mixer.disposed)return;
+  const current=()=>syncVisibilityAudio.token===token&&mixer.ctx===ctx&&!mixer.disposed;
+  const fade=(value,seconds)=>{
+    const gain=mixer.outputGain?.gain;
+    if(!gain)return;
+    const now=ctx.currentTime;
+    if(gain.cancelAndHoldAtTime)gain.cancelAndHoldAtTime(now);
+    else{const from=gain.value;gain.cancelScheduledValues(now);gain.setValueAtTime(from,now);}
+    gain.linearRampToValueAtTime(value,now+seconds);
+  };
+  if(hidden){
+    fade(0,.015);
+    syncVisibilityAudio.timer=setTimeout(()=>{
+      syncVisibilityAudio.timer=null;
+      if(current()&&document.hidden&&ctx.state==='running'){
+        try{Promise.resolve(ctx.suspend()).catch(()=>{});}catch{}
+      }
+    },90);
+  }else{
+    const restore=()=>{if(current()&&!document.hidden&&ctx.state==='running')fade(mixer.muted?0:mixer.masterVolume,.08);};
+    try{
+      // Always queue resume, even if state still reads running while suspend is pending.
+      Promise.resolve(ctx.resume()).then(restore,()=>{});
+    }catch{}
+  }
 }
 document.addEventListener('visibilitychange',onVisibilityChange);
 
@@ -1964,10 +2032,14 @@ function frame(now){
     if(lastBattleDraw!==null)interruptBattleSampling();
     requestAnimationFrame(frame);return;
   }
-  const dt=lastFrame===null?0:Math.min(.15,Math.max(0,(now-lastFrame)/1000));lastFrame=now;
+  const elapsed=lastFrame===null?0:Math.max(0,(now-lastFrame)/1000);lastFrame=now;
+  // GAP-426: Sq @1941827 discards gaps strictly greater than five seconds.
+  const gapReset=elapsed>5;
+  if(gapReset){if(typeof accumulator!=='undefined')accumulator=0;frame.lastAlpha=0;renderTime=0;interruptBattleSampling();}
+  const dt=gapReset?0:Math.min(.15,elapsed);
   if(typeof viewportResizePending!=='undefined'&&viewportResizePending){viewportResizePending=false;setupStars();}
   // Legacy frame counters are present only in the older app-display harness.
-  if(typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){
+  if(!gapReset&&typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){
     frameCount++;fpsTime+=dt;
     if(fpsTime>=1){
       fps=Math.round(frameCount/fpsTime);frameCount=0;fpsTime=0;
@@ -1985,11 +2057,14 @@ function frame(now){
       accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.min(1,frameHitShake+drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
       if(steps&&battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
-      if((pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
+      if((typeof gapReset==='undefined'||!gapReset)&&(pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
     }
     if(!frozen)frameHitShake=Math.min(1,frameHitShake+drainHitShakes());
     if(frameHitShake>0)renderer?.shake?.(frameHitShake);
-    const alpha=activeSim?clamp(accumulator*30,0,1):1;
+    const alpha=activeSim?clamp(accumulator*30,0,.999999):frozen?1:(frame.lastAlpha??0);
+    // GAP-425: Sq/kq @1941827/@1941239 retain interpolation through pause/winner.
+    // The explicit debug freeze keeps its existing deterministic current-position snap.
+    if(activeSim)frame.lastAlpha=alpha;
     const h=getHero(world.player.heroId);
     let aim=null;
     if(aimSlot!==null){

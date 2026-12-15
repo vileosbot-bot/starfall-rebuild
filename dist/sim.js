@@ -2690,7 +2690,7 @@ function getNavigation() {
 }
 function findPath(start, finish, radius, buildings, walkable) {
   const safeFinish = { x: clamp(finish.x, -56.5, 56.5), y: clamp(finish.y, -56.5, 56.5) };
-  if (clearLine(start, safeFinish, pathClearance(radius), buildings, radius)) return [safeFinish];
+  if (clearLine(start, safeFinish, pathClearance(radius), buildings, radius)) return { path: [safeFinish], incomplete: false };
   const g = getNavigation(), { n, origin, cell } = g;
   const index = p => clamp(Math.round((p.y - origin) / cell), 0, n - 1) * n + clamp(Math.round((p.x - origin) / cell), 0, n - 1);
   const pos = i => ({ x: origin + (i % n) * cell, y: origin + Math.floor(i / n) * cell });
@@ -2712,8 +2712,8 @@ function findPath(start, finish, radius, buildings, walkable) {
     return best;
   };
   const first = nearest(start, 8), last = nearest(safeFinish, 40);
-  if (first < 0 || last < 0) return [];
-  if (first === last) return [pos(last)];
+  if (first < 0 || last < 0) return { path: [], incomplete: true };
+  if (first === last) return { path: [pos(last)], incomplete: false };
   const costs = new Float64Array(n * n).fill(Infinity), parents = new Int32Array(n * n).fill(-1), closed = new Uint8Array(n * n);
   const heap = [];
   const push = (id, cost) => {
@@ -2727,8 +2727,9 @@ function findPath(start, finish, radius, buildings, walkable) {
   };
   costs[first] = 0; push(first, distance(pos(first), pos(last)) / cell);
   let found = first, closest = Infinity, expanded = 0;
-  while (heap.length && expanded++ < 7000) {
-    const at = pop(); if (closed[at]) continue; closed[at] = 1;
+  // GAP-086: orig-ref/index.html DV @1851465, on the existing .5-unit grid.
+  while (heap.length && expanded < 40000) {
+    const at = pop(); if (closed[at]) continue; closed[at] = 1; expanded++;
     const ax = at % n, ay = Math.floor(at / n), lx = last % n, ly = Math.floor(last / n);
     const heuristic = Math.hypot(ax - lx, ay - ly);
     if (heuristic < closest) { closest = heuristic; found = at; }
@@ -2749,14 +2750,14 @@ function findPath(start, finish, radius, buildings, walkable) {
   for (let at = found; at !== first && at >= 0; at = parents[at]) path.push(pos(at));
   path.reverse();
   if (found === last && structuresClear(safeFinish, safeFinish, radius, buildings) && terrainFree(safeFinish.x, safeFinish.y, pathClearance(radius))) path.push(safeFinish);
-  if (!path.length) return [];
+  if (!path.length) return { path: [], incomplete: found !== last };
   const smooth = []; let anchor = start;
   for (let i = 0; i < path.length;) {
     let end = Math.min(path.length - 1, i + 12);
     while (end > i && !clearLine(anchor, path[end], pathClearance(radius), buildings, radius)) end--;
     smooth.push(path[end]); anchor = path[end]; i = end + 1;
   }
-  return smooth;
+  return { path: smooth, incomplete: found !== last };
 }
 function laneProjection(p, lane) {
   const pts = MAP.lanes[lane]; let total = 0, nearest = Infinity, progress = 0, projected = pts[0];
@@ -3089,6 +3090,7 @@ export class World {
       e._laneSliding = laneSlide;
       // GAP-041/043: on-lane advance uses collision slide only, never A*.
       if (laneSlide) {
+        e._navIncomplete = false;
         e._path = [e.moveTarget]; e._pathIndex = 0;
         return;
       }
@@ -3097,7 +3099,10 @@ export class World {
     // the last actual plan, not the most recent request; keep direct endpoints live.
     const expired = !Number.isFinite(e._navPlannedAt) || this.time-e._navPlannedAt > 2;
     const shifted = !e._navGoal || distance(e._navGoal, e.moveTarget) > .6;
-    if (!force && !wasSliding && active && !expired && !(shifted && this.time+1e-8 >= e._navAt)) {
+    // GAP-091: orig-ref/index.html Ph @1912881. Failed/partial plans add 1s
+    // to the existing .25s retry interval; explicit force orders may replace a plan.
+    if (!force && !wasSliding && e._navIncomplete && this.time+1e-8 < e._navAt) return;
+    if (!force && !wasSliding && !e._navIncomplete && active && !expired && !(shifted && this.time+1e-8 >= e._navAt)) {
       if (e._path.length === 1 && e._pathIndex === 0) {
         const finish = { x: clamp(x, -56.5, 56.5), y: clamp(y, -56.5, 56.5) };
         if (clearLine(e, finish, pathClearance(e.radius), this._buildings, e.radius)) e._path[0] = finish;
@@ -3106,13 +3111,15 @@ export class World {
     }
     e._dodgeDir = null;
     e._navPlannedAt = this.time; e._navGoal = { x, y };
-    e._navAt = this.time + .25; e._path = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
+    const plan = findPath(e, e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
+    e._navIncomplete = plan.incomplete;
+    e._navAt = this.time + .25 + (plan.incomplete ? 1 : 0); e._path = plan.path;
     if (!e._path.length) e._path = [{ x, y }];
     e._pathIndex = 0;
   }
   _stop(e) {
     e._dodgeDir = null; e.moveTarget = null; e._path = []; e._pathIndex = 0; e.moving = false;
-    e._stuckTime = 0;
+    e._stuckTime = 0; e._navIncomplete = false;
     if (e.type === 'minion') e._laneSliding = false;
   }
   // GAP-082 (orig-ref/index.html _o @1878530): each source/effect keeps
@@ -3151,7 +3158,11 @@ export class World {
     const slow = e._spinUntil > this.time ? 0 : Math.max(shieldSlow, e.slowTimer > 0 ? e.slowAmount : 0);
     const haste = e.hasteTimer > 0 ? e.hasteAmount : 0;
     const gale = e.heroId === 'marksman' && e._passiveUntil > this.time && e._passiveStacks >= 5 ? .1 : 0;
-    return e.speed * (1 - slow) * (1 + haste + gale);
+    // GAP-080/081: orig-ref/index.html _o @1879971. No nonzero resistance
+    // producer is introduced here; missing/legacy fields are neutral.
+    const resist = clamp(e.slowResist || 0, 0, 1);
+    const effectiveSlow = Math.min(.9, slow * (1 - resist));
+    return Math.max(1.2, e.speed * (1 - effectiveSlow) * Math.max(.1, 1 + haste + gale));
   }
   _offset(e, dx, dy) {
     const end = { x: e.x + dx, y: e.y + dy };
@@ -3271,9 +3282,15 @@ export class World {
     if (e._dodgeDir) return this._directMove(e, e._dodgeDir.x, e._dodgeDir.y, dt);
     if (!e.moveTarget) return;
     // GAP-089: a stationary click destination also ages, without a new _setGoal call.
-    if (!e._laneSliding && Number.isFinite(e._navPlannedAt) && this.time-e._navPlannedAt > 2)
+    const retryReady = !e._navIncomplete || this.time+1e-8 >= e._navAt;
+    if (!e._laneSliding && retryReady && (
+        (e._navIncomplete && e._pathIndex >= e._path.length) ||
+        (Number.isFinite(e._navPlannedAt) && this.time-e._navPlannedAt > 2)))
       this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
-    if (!e._path[e._pathIndex]) { this._stop(e); return; }
+    if (!e._path[e._pathIndex]) {
+      if (e._navIncomplete) e.moving = false; else this._stop(e);
+      return;
+    }
     const startX = e.x, startY = e.y;
     // GAP-092 (orig-ref/index.html Yk @1913244): consume the frame budget across waypoints.
     const frameBudget = this._moveSpeed(e)*dt;
@@ -3294,14 +3311,14 @@ export class World {
     // GAP-041: on-lane collision slides never enter A*.
     if (!e._laneSliding && frameBudget > 1e-9 && e._pathIndex < e._path.length) {
       e._stuckTime = moved < frameBudget*.35 ? (e._stuckTime || 0)+dt : 0;
-      if (e._stuckTime > .35+1e-8) {
+      if (e._stuckTime > .35+1e-8 && (!e._navIncomplete || this.time+1e-8 >= e._navAt)) {
         e._stuckTime = 0;
         this._setGoal(e, e.moveTarget.x, e.moveTarget.y, true);
       }
     }
     if (moved > 1e-5) e.facing = Math.atan2(e.y-startY, e.x-startX);
     e.moving = e.x !== startX || e.y !== startY;
-    if (e._pathIndex >= e._path.length) this._stop(e);
+    if (e._pathIndex >= e._path.length && (!e._navIncomplete || distance(e, e.moveTarget) <= 1e-8)) this._stop(e);
   }
   _directMove(e, x, y, dt) {
     const len = Math.hypot(x, y); if (len <= .05) return;
@@ -4205,7 +4222,10 @@ export class World {
     if (!source.alive || source[windupKey]) return false;
     if (source.type === 'hero' && (source._dash || source._roll || source._leap)) return false;
     if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time + 1e-8 || !this._validTarget(source, target)) return false;
-    if (distance(source, target) > source.range + target.radius + .12) return false;
+    // GAP-106: orig-ref/index.html yy @1899088. Structure start range is
+    // strict; the independent KW=2 windup allowance remains in _advanceBasicWindup.
+    const startTolerance = source.type === 'tower' || source.type === 'core' ? 0 : .12;
+    if (distance(source, target) > source.range + target.radius + startTolerance) return false;
     let attackSpeed = source.attackSpeed;
     if (source.attackBuffTimer > 0) attackSpeed *= 1 + source.attackBuff;
     if (source._crippledUntil > this.time) attackSpeed *= .8;
@@ -4691,7 +4711,11 @@ export class World {
     if (h.recallTimer > 0) {
       h.recallTimer = Math.max(0, h.recallTimer - dt);
       if (h.recallTimer <= 1e-8) {
-        const base = MAP.fountains[h.team]; h.x = base.x; h.y = base.y; h.recallTimer = 0; this._stop(h);
+        // GAP-101/102: orig-ref/index.html Bj @1919295 / hy / nearestFree.
+        const base = MAP.fountains[h.team], landing = this._nearestFreeLanding(h, base);
+        if (landing) { h.x = landing.x; h.y = landing.y; }
+        h.facing = h.team === 'blue' ? Math.PI * .75 : -Math.PI * .25;
+        h.recallTimer = 0; this._stop(h);
         this._effect('heal', h, { life: .6, radius: 2.2, color: '#b6e8ff' });
         if (h.isPlayer) this._event('recall', '已回到泉水', h.team);
       }
@@ -5020,7 +5044,9 @@ export class World {
             else if (age<=25 && distance(last,point)-6.5*age<=12)
               ghosts += (age<3 ? .8 : age<10 ? .5 : .25)*(profile.awareness || 0);
           }
-          hp += ghosts*(count ? hp/count : (h.maxHp+h.shield)*(1+(h.armor+h.mr)/1200));
+          // GAP-200: orig-ref/index.html ghosts / advantageAt @1836648/@1837238.
+          const selfEffectiveHp = (h.hp+h.shield)*(1+(h.armor+h.mr)/1200);
+          hp += ghosts*(count ? hp/count : selfEffectiveHp/Math.max(.3,h.hp/h.maxHp));
           output += ghosts*(count ? output/count : h.ad*h.attackSpeed*8);
         }
         const tower = this._buildings.find(b => b.alive && b.team === side && distance(point,b)<=b.range);
@@ -6224,7 +6250,8 @@ export class World {
       e.targetId = best?.id ?? null;
     }
     const target = this.getEntity(e.targetId); if (!winding && target) this._basicAttack(e, target);
-    if (e.type === 'core' && this.time - e.lastHitTime > PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
+    // GAP-108: orig-ref/index.html jW @1894166, inclusive eight-second boundary.
+    if (e.type === 'core' && this.time - e.lastHitTime >= PACING.coreRegenDelay) e.hp = Math.min(e.maxHp, e.hp + PACING.coreRegenPerSec * dt);
   }
   // orig-ref/index.html DW @1886925, zW @1887000: each camp member keeps its own live target.
   _wakeCamp(target, source) {

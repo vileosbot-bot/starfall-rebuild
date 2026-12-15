@@ -70,6 +70,8 @@ export const TRACK_CONFIG = {
 };
 
 const LOOKAHEAD_SEC = .1;
+// GAP-131: orig-ref/index.html unlock @117484 starts a 60ms independent pump.
+const MUSIC_PUMP_MS = 60;
 const MUSIC_LATE_SKIP_SEC = .1;
 const COMBAT_MUSIC_HOLD_SEC = 2;
 const COMBAT_MUSIC_RISE_PER_SEC = 1.5;
@@ -462,6 +464,17 @@ export const BASIC_SOUNDS = Object.freeze({
 // At @20469 sets the default. Specific local cue distances still override it.
 const DEFAULT_SOUND_RANGE = 26;
 const OBJECTIVE_SOUND_FLOORS = new Map([['epic_roar',.3],['epic_fall',.3],['core_destroyed',.6],['fx_drake_breath_warn',.2],['fx_drake_breath',.2]]);
+// GAP-490: orig-ref/index.html Ny.play @94893 does not synthesize unknown keys.
+// These families enumerate every dispatch case below; aliases are resolved first.
+const PLAYABLE_CUES = new Set([
+  'ui','coin','coin_big','start','heartbeat','execute','attack','hit','skill_hit',
+  'hit_physical','hit_magic','hit_crit','cast','recall_channel','kill','death','tower',
+  'recall','purchase','level_up','victory','defeat','epic_roar','epic_fall','core_destroyed',
+  'fx_drake_breath_warn','fx_drake_breath',
+  ...Object.values(BASIC_SOUNDS).flatMap(cues=>Object.values(cues)),
+  ...Object.values(FX_ALIAS_MAP), ...SKILL_IMPACTS, ...Object.values(MONSTER_SOUNDS),
+  ...Object.keys(ANNOUNCE_LEN).map(key=>'ann_'+key)
+]);
 const BASIC_PHASE_DELAY_SEC = .035;
 const BASIC_IMPACT_GAP_SEC = .015;
 const COMBAT_WINDOW_SEC = .12;
@@ -683,10 +696,11 @@ export class GameAudio {
     this.musicActive=new Set();
     this.voices=new Set();
     this.maxVoices=MAX_VOICES;
-    this.stats={played:0,throttled:0,capped:0,stolen:0};
+    this.stats={played:0,throttled:0,capped:0,stolen:0,peakVoices:0};
     this._currentVoice=null;
     this._currentSend=null;
     this.last=new Map();
+    this.musicPump=null;
     this.nextMusic=0;
     this.musicStep=0;
     this.musicBar=0;
@@ -752,7 +766,8 @@ export class GameAudio {
       if(!this.ctx) {
         const AC=(typeof window!=='undefined'&&(window.AudioContext||window.webkitAudioContext))||globalThis.AudioContext||globalThis.webkitAudioContext;
         if(!AC) return false;
-        this.ctx=new AC();
+        // GAP-158: orig-ref/index.html unlock @117484.
+        this.ctx=new AC({latencyHint:"interactive"});
         this.master=this.ctx.createGain();
         this.master.gain.value=MASTER_CHAIN.preGain;
         this.sfxGain=this.ctx.createGain();
@@ -848,16 +863,24 @@ export class GameAudio {
         this.brownNoiseBuffer=makeNoiseBuffer(this.ctx,'brown',(this.noiseSeed^0x5bd1e995)>>>0);
       }
       if(shouldResumeAudio(this.ctx.state,globalThis.document?.hidden)) await this.ctx.resume();
-      return this.ctx.state==='running';
+      const running=!this.disposed&&this.ctx?.state==='running';
+      if(running) this._startMusicPump();
+      return running;
     } catch { return false; }
   }
-  setVolume(value) {
-    const num=Number(value);
-    this.masterVolume=Number.isFinite(num)?Math.max(0,Math.min(1,num)):0;
-    this.volume=this.masterVolume;
-    this._gain();
-    this._syncVoiceVolume();
+  _startMusicPump() {
+    if(this.musicPump!==null||this.disposed||this.ctx?.state!=='running') return;
+    this.musicPump=globalThis.setInterval(()=>this.update(),MUSIC_PUMP_MS);
+    // Node-based audio fixtures must not keep the process alive.
+    this.musicPump?.unref?.();
   }
+  _stopMusicPump() {
+    if(this.musicPump===null) return;
+    globalThis.clearInterval(this.musicPump);
+    this.musicPump=null;
+  }
+  // GAP-494: use the same finite-number/clamp policy as setVolumes and AnnounceVoice.
+  setVolume(value) { this.setVolumes({master:value}); }
   // GAP-437 (ref: orig-ref/index.html Ny.setVolumes @97164): 6-channel volume control including independent uiBus.
   setVolumes({ master, sfx, music, ui, ambience, voice } = {}) {
     if(master!==undefined) {
@@ -968,7 +991,9 @@ export class GameAudio {
     const next=typeof track==='string'&&Object.hasOwn(TRACK_CONFIG,track)?track:'menu';
     if(next===this.track) return;
     this.track=next;
-    this._fadeOutMusic(.3);
+    // GAP-128: orig-ref/index.html setTrack @111540 distinguishes normal and result fades.
+    const settlement=!!TRACK_CONFIG[next].score;
+    this._fadeOutMusic(settlement?.12:.45);
     this._resetBattleMusic();
     this.musicStep=0;
     this.musicBar=0;
@@ -976,7 +1001,7 @@ export class GameAudio {
     if(this.ctx) {
       const now=this.ctx.currentTime;
       this.trackFadeStart=now;
-      this.trackFadeDur=.3;
+      this.trackFadeDur=settlement?.02:.3;
       if(this.musicDelay?.delayTime) {
         const cfg=TRACK_CONFIG[next];
         const delaySec=Math.min(1.4,(60/cfg.bpm)*cfg.delayBeats);
@@ -1093,6 +1118,8 @@ export class GameAudio {
     };
     this.voices.add(voice);
     this.stats.played++;
+    // GAP-141: orig-ref/index.html Ny @93457 tracks peak concurrent cue voices.
+    this.stats.peakVoices=Math.max(this.stats.peakVoices,this.voices.size);
     return voice;
   }
   _busGain(bus) {
@@ -1936,8 +1963,12 @@ export class GameAudio {
     let key=resolveFxKey(name);
     if(typeof key==='string'&&key.startsWith('cast_')) {
       const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
-      if(m) key=skillSoundName(m[1],m[2]);
+      if(m) {
+        key=skillSoundName(m[1],m[2]);
+        if(key==='cast') return false; // malformed typed cast is not the explicit generic cue
+      }
     }
+    if(!PLAYABLE_CUES.has(key)) return false;
     const cueBus=busForKey(key);
     const audible=cueBus==='ui'||cueBus==='announce'?this._uiAudible():this._sfxAudible();
     if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||!audible||!(gain>0)) return false;
@@ -1952,19 +1983,28 @@ export class GameAudio {
     const positionedSkill=spatial&&(family==='cast'||SKILL_IMPACTS.has(key));
     const defaultCooldown=cueBus==='announce'?ANNOUNCE_BUS_SPEC.gap:(EFFECT_COOLDOWNS.get(key)??.08);
     const cooldown=floor||strummed||positionedSkill?0:defaultCooldown;
-    if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) return false;
+    if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) {
+      this.stats.throttled++;
+      return false;
+    }
     let recent;
     if(positionedSkill) {
       recent=(this.recentSkills.get(key)??[]).filter(cue=>now<cue.onset+SKILL_MERGE_WINDOW_SEC);
       if(recent.some(cue=>onset<cue.onset+SKILL_MERGE_WINDOW_SEC
         &&cue.onset<onset+SKILL_MERGE_WINDOW_SEC
-        &&Math.hypot(position.x-cue.x,position.y-cue.y)<=SKILL_MERGE_RADIUS)) return false;
+        &&Math.hypot(position.x-cue.x,position.y-cue.y)<=SKILL_MERGE_RADIUS)) {
+        this.stats.throttled++;
+        return false;
+      }
     }
     const foreground=FOREGROUND_CUES.has(key)||(typeof key==='string'&&key.startsWith('ann_'));
     const group=foreground?null:(strummed?'release':family);
     if(group) {
       gain*=this._combatBurstGain(group,now);
-      if(!gain) return false;
+      if(!gain) {
+        this.stats.throttled++;
+        return false;
+      }
     }
     // GAP-138/139: enforce per-key poly cap and global ZS=28 voice pool with prio stealing.
     const voice=this._acquireVoice(key,now,voicePriorityFor(key));
@@ -2439,7 +2479,7 @@ export class GameAudio {
         tone(220,.38,'triangle',.15,0,185);
         tone(164.81,.55,'triangle',.14,.14,130.81);
         noise(.32,.11,760,0,'lowpass',280,'brown'); break;
-      default: tone(480,.1,'sine',.09); break;
+
     }
     return true;
     } finally {
@@ -2468,12 +2508,13 @@ export class GameAudio {
       const chord=CHORD_PROGRESSION[bar], isLast=bar===15;
       this.musicBar=bar;
       if(r===0) {
-        const padDur=(isLast?s*4:s*8)*.95;
+        // GAP-431: orig-ref/index.html lT @~101300 uses the full pad duration.
+        const padDur=isLast?s*4:s*8;
         chord.pad.forEach((n,i)=>this._tone(midiToFreq(n),padDur,'triangle',.052*fade,delay+i*.015,null,'music'));
         this._tone(midiToFreq(chord.bass),s*7,'triangle',.16*fade,delay,null,'music');
       }
       if(isLast&&r===4) {
-        TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*4*.95,'triangle',.052*fade,delay+i*.015,null,'music'));
+        TURNAROUND_PAD.forEach((n,i)=>this._tone(midiToFreq(n),s*4,'triangle',.052*fade,delay+i*.015,null,'music'));
       }
       if(r===4&&bar%2===1&&!isLast) {
         this._tone(midiToFreq(chord.bass+7),s*3,'triangle',.08*fade,delay,null,'music');
@@ -2481,7 +2522,7 @@ export class GameAudio {
       if(!(cycle%4===2&&bar<4)) {
         for(const note of MELODY_BY_STEP[pos]) {
           const dur=note[2]*s;
-          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(.85,dur*1.25),'triangle',note[3]*.08*fade,delay,null,'music');
+          if(cycle%2===0) this._tone(midiToFreq(note[1]),Math.max(1.6,dur*1.5),'triangle',note[3]*.08*fade,delay,null,'music');
           else this._tone(midiToFreq(note[1]-12),dur*.95,'sine',note[3]*.095*fade,delay,null,'music');
         }
       }
@@ -2494,13 +2535,16 @@ export class GameAudio {
       if(this._rand()<.17) {
         const base=chord.pad[Math.floor(this._rand()*chord.pad.length)];
         const starMidi=base+24+(this._rand()<.3?12:0);
-        const offset=this._rand()*s*.55;
+        const offset=this._rand()*s*.6;
         const vel=.024+this._rand()*.02;
-        this._tone(midiToFreq(starMidi),.9,'sine',vel*fade,delay+offset,null,'music');
+        this._tone(midiToFreq(starMidi),1.3,'sine',vel*fade,delay+offset,null,'music');
       }
       return;
     }
     // Battle track: 108 BPM sixteenth-note grid (16 steps/bar, 256 steps/cycle)
+    // GAP-436: orig-ref/index.html gT u() adds (rnd-.5)*.006 to rhythmic voices.
+    // Never request an onset before AudioContext.currentTime when the pump is late.
+    const humanized=()=>Math.max(0,delay+(this._rand()-.5)*.006);
     const cycle=Math.floor(step/256), pos=step%256, bar=pos>>4, r=pos&15;
     const chord=CHORD_PROGRESSION[bar], isLast=bar===15, s8=s*2;
     this.musicBar=bar;
@@ -2528,26 +2572,27 @@ export class GameAudio {
         const pat=ARP_PATTERNS[(cycle+(bar>>2))%ARP_PATTERNS.length];
         const arpMidi=chord.pad[pat[r8]]+12;
         const vel=r8%2===0?.55:.38;
-        this._tone(midiToFreq(arpMidi),.28,'triangle',vel*.105*fade,delay,null,'music',this.explorationGain);
+        this._tone(midiToFreq(arpMidi),.28,'triangle',vel*.105*fade,humanized(),null,'music',this.explorationGain);
       }
     }
     // Battle percussion: kick on every beat, snare on beats 2 & 4, eighth-biased highpass hi-hat
     if(r%4===0) {
-      this._tone(150,.18,'sine',.22*fade,delay,50,'music',this.battleLayerGain);
+      this._tone(150,.18,'sine',.22*fade,humanized(),50,'music',this.battleLayerGain);
     }
     if(r===4||r===12) {
-      this._noise(.12,.11*fade,1600,delay,'music','bandpass',this.battleLayerGain);
-      this._tone(195,.075,'triangle',.075*fade,delay,125,'music',this.battleLayerGain);
+      const snareDelay=humanized();
+      this._noise(.12,.11*fade,1600,snareDelay,'music','bandpass',this.battleLayerGain);
+      this._tone(195,.075,'triangle',.075*fade,snareDelay,125,'music',this.battleLayerGain);
     }
     if(r%4===2) {
-      this._noise(.045,.052*fade,7000,delay,'music','highpass',this.battleLayerGain);
+      this._noise(.045,.052*fade,7000,humanized(),'music','highpass',this.battleLayerGain);
     } else if(r%4===0) {
-      this._noise(.032,.034*fade,7000,delay,'music','highpass',this.battleLayerGain);
+      this._noise(.032,.034*fade,7000,humanized(),'music','highpass',this.battleLayerGain);
     } else if(r===7||r===15) {
-      this._noise(.03,.022*fade,7500,delay,'music','highpass',this.battleLayerGain);
+      this._noise(.03,.022*fade,7500,humanized(),'music','highpass',this.battleLayerGain);
     }
   }
-  /** Called from the render loop. Uses AudioContext time; no timers are needed. */
+  /** Audio-clock pump; the render-loop call remains a compatible, idempotent entry point. */
   update() {
     if(this.disposed||!this.ctx||this.ctx.state!=='running') return;
     const now=this.ctx.currentTime;
@@ -2583,6 +2628,7 @@ export class GameAudio {
   }
   /** Stops scheduled effects without closing the reusable audio context. */
   stop() {
+    this._stopMusicPump();
     this.voice?.stop();
     this.syncAreaSounds(null);
     this._resetCombatMix();

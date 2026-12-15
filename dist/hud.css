@@ -115,6 +115,9 @@
 .scorebar{position:absolute;top:max(8px,env(safe-area-inset-top));left:50%;z-index:4;transform:translateX(-50%);display:grid;grid-template-columns:auto auto auto;align-items:center;column-gap:0;background:linear-gradient(rgba(10,13,22,.56),rgba(5,7,12,.64));border:1px solid rgba(226,182,78,.48);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.45);padding:0 4px;white-space:nowrap;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .sb-team{display:flex;align-items:center;gap:7px;padding:5px 12px;font-size:14px;font-weight:700}
 .sb-team b{font-size:22px;font-weight:800;min-width:1.1em;text-align:center}
+/* GAP-166: orig-ref @1781089; animate only the changed score, without reflow. */
+:is(#blue-score,#red-score).is-bump{animation:sf-hud-bump .5s ease-out}
+@keyframes sf-hud-bump{0%,100%{transform:scale(1)}35%{transform:scale(1.25)}}
 .sb-team.blue{color:#6db7ff}.sb-team.red{color:#ff7a70}
 .sb-icon{font-style:normal;font-size:13px;opacity:.9}
 /* GAP-168 (orig-ref/index.html DG @1779528): mirrored tower counts, hidden on <=700px landscape. */
@@ -196,6 +199,10 @@
 .hud-tr-stats,.hud-tr-actions{display:contents}
 .hud-top-right .kda{background:rgba(9,19,38,.56);border-color:rgba(198,203,164,.3);text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .hud-top-right .gold-chip{background:rgba(14,25,43,.58);border-color:rgba(226,182,78,.48);text-shadow:0 1px 2px rgba(0,0,0,.85)}
+/* GAP-169: orig-ref @1777473, .45s / scale 1.35 and white flash. */
+#gold-chip.is-pop > b{display:inline-block;animation:sf-hud-goldpop .45s ease-out}
+@keyframes sf-hud-goldpop{0%{transform:scale(1);color:inherit}35%{transform:scale(1.35);color:#fff}100%{transform:scale(1);color:inherit}}
+@media(prefers-reduced-motion:reduce){:is(#blue-score,#red-score).is-bump,#gold-chip.is-pop > b{animation:none}}
 .hud-top-right .icon-button{overflow:visible;padding:0;background:linear-gradient(145deg,rgba(36,53,84,.56),rgba(11,20,40,.64));border-color:rgba(217,195,138,.42)}
 .hud-top-right .icon-button svg{width:18px;height:18px;display:block;pointer-events:none}
 .hud-top-right .icon-button small{position:absolute;bottom:-7px;right:-4px;padding:1px 4px;border-radius:999px;background:rgba(10,16,32,.78);border:1px solid #d9c38a66;color:#ebd8a6;font-size:8.5px;font-weight:700;line-height:1.15;letter-spacing:0;white-space:nowrap;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.5)}
@@ -383,7 +390,8 @@
   .modal .score-respawn{font-size:11px}
 }
 
-.fps{position:fixed;color:#73ef9c;pointer-events:none;white-space:nowrap;left:auto;right:max(10px,env(safe-area-inset-right));top:auto;bottom:calc(max(12px,env(safe-area-inset-bottom)) + var(--sk) * 5.6)}
+/* GAP-370: ordinary landscape FPS sits beside its positioned .mini-wrap. */
+.fps{position:absolute;color:#73ef9c;pointer-events:none;white-space:nowrap;left:calc(100% + 6px);right:auto;top:30px;bottom:auto}
 
 /* short landscape phones: slimmer chrome */
 @media(max-height:530px){
@@ -1208,6 +1216,10 @@
 .result-modal .result-stats strong{font-size:clamp(16px,2.3vw,22px)}
 .result-stats b:first-child{color:#80caff}
 .result-stats b:last-child{color:#ff9999}
+/* GAP-389: separate team ledger; leave the three r146 summary cells and indices intact. */
+.result-team-economy{display:flex;justify-content:center;align-items:baseline;gap:8px;padding:0 4px 6px;font-size:12px;color:#b3c7df;font-variant-numeric:tabular-nums}
+.result-team-economy strong{white-space:nowrap;font-size:13px;color:#f3e1b2}
+.result-team-economy b:first-child{color:#80caff}.result-team-economy b:last-child{color:#ff9999}
 .result-table{width:100%;border-collapse:collapse;text-align:center;font-size:13px}
 .result-table :is(th,td){padding:5px 7px;border-bottom:1px solid #92b7ea1c}
 .result-table thead th{position:sticky;top:0;background:#192b43;color:#c1d2eb;font-weight:500;z-index:1}

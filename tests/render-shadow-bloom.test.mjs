@@ -60,8 +60,11 @@ test('GAP-186/189: shadow and bloom GLSL shaders expose expected contracts and s
   assert.match(SHADOW_VS, /posedMatrix\(\)/);
   assert.match(SHADOW_VS, /windOffset/);
   assert.match(SHADOW_FS, /void main\(\)/);
-  assert.match(MESH_FS, /sampleShadowOcc\(vW \+ n \* 0\.04/);
-  assert.match(GROUND_FS, /sampleShadowOcc\(vec3\(vW\.x, 0\.0, vW\.y\), 0\.80\)/);
+  assert.match(MESH_FS, /sampleShadowOcc\(vW \+ n \* uNormalBias\)/);
+  assert.match(GROUND_FS, /sampleShadowOcc\(vec3\(vW\.x, uNormalBias, vW\.y\)\)/);
+  for (const shader of [MESH_FS, GROUND_FS]) {
+    assert.match(shader, /refZ = sc\.z \+ uShadowBias;/);
+  }
   assert.match(POST_VS, /gl_VertexID/);
   assert.match(BLOOM_EXTRACT_FS, /uThreshold/);
   assert.match(BLOOM_BLUR_FS, /uStep/);
@@ -88,7 +91,7 @@ test('GAP-186/189: shadow and bloom GLSL shaders expose expected contracts and s
 
 test('GAP-186/189: render tier presets configure real-time shadow, blob fallback and bloom per tier', () => {
   assert.equal(RENDER_TIERS.high.shadow, true);
-  assert.equal(RENDER_TIERS.high.shadowSize, 1024);
+  assert.equal(RENDER_TIERS.high.shadowSize, 2048);
   assert.equal(RENDER_TIERS.high.shadowPcf, true);
   assert.equal(RENDER_TIERS.high.blobFallback, false);
   assert.equal(RENDER_TIERS.high.bloom, true);
@@ -96,10 +99,11 @@ test('GAP-186/189: render tier presets configure real-time shadow, blob fallback
   assert.equal(RENDER_TIERS.high.bloomScale, 0.25);
 
   assert.equal(RENDER_TIERS.medium.shadow, true);
-  assert.equal(RENDER_TIERS.medium.shadowSize, 512);
+  assert.equal(RENDER_TIERS.medium.shadowSize, 1024);
   assert.equal(RENDER_TIERS.medium.blobFallback, false);
-  assert.equal(RENDER_TIERS.medium.bloom, false);
-  assert.equal(RENDER_TIERS.medium.bloomIntensity, 0);
+  assert.equal(RENDER_TIERS.medium.bloom, true);
+  assert.equal(RENDER_TIERS.medium.bloomIntensity, 0.4);
+  assert.equal(RENDER_TIERS.medium.bloomLevels, 4);
 
   assert.equal(RENDER_TIERS.low.shadow, false);
   assert.equal(RENDER_TIERS.low.shadowSize, 0);
@@ -148,7 +152,7 @@ test('GAP-186/189: resolveRenderProfile merges quality, FPS tier and explicit ov
 
   const midFromFps = resolveRenderProfile({ quality: 'high', fps: 40 });
   assert.equal(midFromFps.effectiveTier, 'medium');
-  assert.equal(midFromFps.shadow, true); assert.equal(midFromFps.shadowSize, 512); assert.equal(midFromFps.bloom, false);
+  assert.equal(midFromFps.shadow, true); assert.equal(midFromFps.shadowSize, 1024); assert.equal(midFromFps.bloom, true);
 
   const lowFromFps = resolveRenderProfile({ quality: 'high', fps: 20 });
   assert.equal(lowFromFps.effectiveTier, 'low');
