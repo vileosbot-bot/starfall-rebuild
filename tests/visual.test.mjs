@@ -839,16 +839,17 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
     await context.close();
 
     // ---- 4-viewport layout clearance check: 960x540, 1280x720, 844x390, 800x600 ----
-    for (const view of [
+    // GAP-552: a terminal banner owns its match. Measure both outcomes in separate matches.
+    for (const [view, terminalKey] of [
       { width: 960, height: 540, touch: false },
       { width: 1280, height: 720, touch: false },
       { width: 844, height: 390, touch: true },
       { width: 800, height: 600, touch: false }
-    ]) {
+    ].flatMap(view => ['victory', 'defeat'].map(key => [view, key]))) {
       const v = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
       await startFrozen(v.page, { heroId: 'fighter', seed: 1122, seconds: 12, clock: 1.5 });
       await waitForOpeningBanner(v.page);
-      const layout = await v.page.evaluate(() => {
+      const layout = await v.page.evaluate(terminalKey => {
         const s = window.__starfall, w = s.world, p = w.player;
         const enemies = w.entities.filter(e => e.type === 'hero' && e.team !== p.team);
         const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
@@ -873,11 +874,14 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
         const epicSlainRect = measureKey('我方击败星陨巨灵', 'blue', { key: 'epic_slain', monsterName: '星陨巨灵', variant: 'star_colossus', killerId: p.id });
         const pentaRect = measureKey('程咬金 · 五杀·星陨降临', 'blue', { key: 'penta_kill', killerId: p.id, victimId: enemies[0].id });
         const aceRect = measureKey('团灭', 'blue', { key: 'ace' });
-        const victoryRect = measureKey('敌方水晶已摧毁', 'blue', { key: 'victory' });
-        const defeatRect = measureKey('我方水晶被摧毁', 'red', { key: 'defeat' });
+        const measureTerminal = key => key === 'victory'
+          ? measureKey('敌方水晶已摧毁', 'blue', { key })
+          : measureKey('我方水晶被摧毁', 'red', { key });
+        const terminalRect = measureTerminal(terminalKey);
+        const conflictingTerminalRect = measureTerminal(terminalKey === 'victory' ? 'defeat' : 'victory');
         return {
           vw: innerWidth, vh: innerHeight,
-          minionsSpawnRect, superMinionsRect, matchStartRect, epicSpawnRect, epicSlainRect, pentaRect, aceRect, victoryRect, defeatRect,
+          minionsSpawnRect, superMinionsRect, matchStartRect, epicSpawnRect, epicSlainRect, pentaRect, aceRect, terminalRect, conflictingTerminalRect,
           killBanner: rect(document.querySelector('#kill-banner')),
           killBannerHidden: document.querySelector('#kill-banner').hidden,
           heroCard: rect(document.querySelector('#hero-card')),
@@ -888,9 +892,10 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
           scorebar: rect(document.querySelector('#scorebar')),
           topRight: rect(document.querySelector('.hud-top-right'))
         };
-      });
-      const tag = `${view.width}x${view.height}`;
+      }, terminalKey);
+      const tag = `${view.width}x${view.height} (${terminalKey})`;
       assert.equal(layout.killBannerHidden, false, `kill banner simultaneously visible at ${tag}`);
+      assert.equal(layout.conflictingTerminalRect.key, terminalKey, `terminal banner cannot be replaced in the same match at ${tag}`);
       for (const [label, b] of [
         ['minions_spawn', layout.minionsSpawnRect],
         ['super_minions', layout.superMinionsRect],
@@ -899,8 +904,7 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
         ['epic_slain', layout.epicSlainRect],
         ['penta_kill', layout.pentaRect],
         ['ace', layout.aceRect],
-        ['victory', layout.victoryRect],
-        ['defeat', layout.defeatRect]
+        [terminalKey, layout.terminalRect]
       ]) {
         assert.equal(b.key, label, `measured banner key matches ${label} at ${tag}`);
         assert.ok(b.w > 80 && b.h > 24, `${label} banner rendered with non-zero size at ${tag}`);

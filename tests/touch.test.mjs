@@ -26,10 +26,14 @@ test('flash from behind an ally snaps a blocked destination to the nearby legal 
   for (let i = 0; i < 26; i++) w.step(1/30);
   const aimX = h.x + 5*w.input.x, aimY = h.y + 5*w.input.y;
   assert.ok(Math.hypot(aimX-core.x, aimY-core.y) < h.radius + core.radius);
+  assert.equal(w._offset({ ...h, x: aimX, y: aimY }, 0, 0), false);
   assert.ok(w.command({ type: 'flash' }).ok);
-  // The two nearest clear grid nodes are mirror images. Direct input favors x on a tie.
-  assert.deepEqual([h.x, h.y], [-48.75, 50]);
+  // GAP-100/234: the .25-unit lattice is centered on the requested endpoint.
+  // The nearest legal sample is the outward diagonal, not an absolute path-grid node.
+  assert.deepEqual([h.x, h.y], [aimX - 1.5, aimY + 1.5]);
   assert.ok(Math.hypot(h.x-core.x, h.y-core.y) >= h.radius + core.radius);
+  assert.ok(w._offset({ ...h }, 0, 0), 'landing clears terrain and every live structure');
+  assert.equal(h.flashCooldown, 110);
 });
 
 test('multi-touch: joystick held + skill/flash/heal/recall taps work together', async t => {
