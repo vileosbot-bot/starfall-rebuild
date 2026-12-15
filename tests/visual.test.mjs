@@ -1277,7 +1277,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(init.s, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'high',
-        showFps: false, cameraShake: true, autoBuy: true, tutorial: true, objectiveHints: true
+        showFps: false, cameraShake: true, cameraDistance: 'medium', autoBuy: true, tutorial: true, objectiveHints: true
       }, 'fresh user matches default table');
       assert.equal(init.homeTut, true);
 
@@ -1382,7 +1382,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(afterReset.saved, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'low',
-        showFps: false, cameraShake: true, autoBuy: true, tutorial: false, objectiveHints: true
+        showFps: false, cameraShake: true, cameraDistance: 'medium', autoBuy: true, tutorial: false, objectiveHints: true
       }, 'reset defaults persists immediately');
 
       // Reload confirms persisted state survives refresh
