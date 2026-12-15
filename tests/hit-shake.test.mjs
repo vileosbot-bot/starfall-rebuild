@@ -35,10 +35,17 @@ test('hero skill records the target position and expires at the next step', () =
 test('only a critical basic against a non-player records a hit', () => {
   const { world, player, enemy } = arena();
   assert.ok(world._basicAttack(player, enemy));
+  assert.ok(player._basicWindup);
+  world.time = player._basicWindup.at;
+  world._advanceBasicWindup(player);
   assert.deepEqual(world.hitShakes, []);
   player.attackTimer = 0;
   player._critUntil = world.time + 1;
   assert.ok(world._basicAttack(player, enemy));
+  assert.ok(player._basicWindup);
+  assert.deepEqual(world.hitShakes, []);
+  world.time = player._basicWindup.at;
+  world._advanceBasicWindup(player);
   assert.deepEqual(world.hitShakes, [hit('basic', player, enemy, true)]);
 });
 
@@ -48,6 +55,11 @@ test('marksman rolls once on projectile impact and records the current position'
   let rolls = 0;
   world.random = () => ++rolls === 1 ? .25 : .75;
   assert.ok(world._basicAttack(player, enemy));
+  assert.ok(player._basicWindup);
+  assert.equal(rolls, 0);
+  assert.deepEqual(world.hitShakes, []);
+  world.time = player._basicWindup.at;
+  world._advanceBasicWindup(player);
   assert.equal(rolls, 0);
   assert.deepEqual(world.hitShakes, []);
   enemy.x += 2;

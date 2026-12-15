@@ -229,11 +229,20 @@ for(const {id} of HEROES) test(id+' basic schedules distinct cue onsets from its
   const {audio,calls,step,world,enemy}=battle(id);
   const cues=BASIC_SOUNDS[id];
   const keys=()=>calls.map(call=>call.key);
-  const time=1+world.time;
+  const windup=world.player._basicWindup;
+  assert.ok(windup);
+  assert.ok(audio.basicWindups.has(windup));
+  const onsetTime=1+world.time;
   if(cues.fire) {
+    assert.deepEqual(keys(),[cues.charge]);
+    assert.equal(calls[0].fx,world.player);
+    assert.equal(calls[0].start,onsetTime);
+    for(let i=0;i<12 && calls.length===1;i++) step();
+    const releaseTime=1+world.time;
     assert.deepEqual(keys(),[cues.charge,cues.fire]);
-    assert.deepEqual(calls.map(call=>call.fx.kind),['projectile','projectile']);
-    assert.deepEqual(calls.map(call=>call.start),[time,time+.035]);
+    assert.equal(calls[1].fx.kind,'projectile');
+    assert.equal(calls[1].start,releaseTime);
+    assert.ok(calls[1].start>calls[0].start);
     const hp=enemy.hp;
     enemy.x+=.5;
     step();
@@ -245,34 +254,43 @@ for(const {id} of HEROES) test(id+' basic schedules distinct cue onsets from its
     assert.equal(calls[2].fx.x,enemy.x);
     assert.equal(calls[2].start,1+world.time);
     assert.ok(enemy.hp<hp);
+    assert.ok(calls.slice(1).every(call=>audio.basicEffects.has(call.fx)));
   } else {
+    assert.deepEqual(keys(),[cues.swing]);
+    assert.equal(calls[0].fx,world.player);
+    assert.equal(calls[0].start,onsetTime);
+    for(let i=0;i<12 && calls.length===1;i++) step();
     assert.deepEqual(keys(),[cues.swing,cues.hit]);
-    assert.deepEqual(calls.map(call=>call.fx.kind),['slash','hit']);
-    assert.deepEqual(calls.map(call=>call.start),[time,time+.035]);
+    assert.equal(calls[1].fx.kind,'hit');
+    assert.equal(calls[1].start,1+world.time);
+    assert.ok(calls[1].start>calls[0].start);
     assert.equal(calls[1].fx.targetId,enemy.id);
+    assert.ok(audio.basicEffects.has(calls[1].fx));
   }
-  assert.ok(calls.every(call=>audio.basicEffects.has(call.fx)));
 });
 
 test('short flight keeps charge, release and impact in order during catch-up ticks',()=>{
   const {calls,step}=battle('marksman',{distance:1,catchUp:true});
-  step();
-  step();
+  for(let i=0;i<12 && calls.length<3;i++) step();
   assert.deepEqual(calls.map(call=>call.key),Object.values(BASIC_SOUNDS.marksman));
-  for(const [i,time] of [1,1.035,1.05].entries()) {
+  for(const [i,time] of [1,1.015,1.03].entries()) {
     assert.ok(Math.abs(calls[i].start-time)<1e-12);
   }
 });
 
 test('expired projectile with a dead target produces no impact',()=>{
   const {calls,enemy,step}=battle('marksman');
+  for(let i=0;i<12 && calls.length<2;i++) step();
+  assert.equal(calls.length,2);
   enemy.alive=false;
   for(let i=0;i<6;i++) step();
   assert.equal(calls.length,2);
 });
 
 test('melee swing without damage produces no impact',()=>{
-  const {calls}=battle('tank',{noDamage:true});
+  const {calls,world,step}=battle('tank',{noDamage:true});
+  for(let i=0;i<12 && world.player._basicWindup;i++) step();
+  assert.equal(world.player._basicWindup,null);
   assert.deepEqual(calls.map(call=>call.key),[BASIC_SOUNDS.tank.swing]);
 });
 

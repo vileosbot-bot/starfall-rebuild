@@ -412,20 +412,31 @@ test('each mage basic launch plays one successive pluck, even alongside another 
   const notes = [];
   audio._tone = (freq,duration,type)=>{ if(type==='triangle') notes.push(freq); };
   assert.ok(world.command({type:'attack',targetId:enemy.id}).ok);
-  world.step(1/30);
-  assert.ok(world._basicAttack(ally,enemy));
+  const stepUntilLaunch = (onStart) => {
+    for (let s = 0; s < 16; s++) {
+      const hadWindup = !!mage._basicWindup;
+      world.step(1/30);
+      if (!hadWindup && mage._basicWindup && onStart) onStart();
+      if (hadWindup && !mage._basicWindup) return;
+    }
+    assert.fail('mage basic windup did not release');
+  };
+  stepUntilLaunch(() => {
+    assert.ok(world._basicAttack(ally, enemy));
+    ally._basicWindup.at = mage._basicWindup.at;
+  });
   audio.playMageBasics(world);
   audio.playMageBasics(world);
   assert.deepEqual(notes,[midiToFreq(76)]);
   mage.attackTimer = 0;
   audio.ctx.currentTime += .15;
-  world.step(1/30);
+  stepUntilLaunch();
   audio.playMageBasics(world);
   assert.deepEqual(notes,[midiToFreq(76),midiToFreq(79)]);
   for(let i=2;i<=8;i++) {
     mage.attackTimer = 0;
     audio.ctx.currentTime += .15;
-    world.step(1/30);
+    stepUntilLaunch();
     audio.playMageBasics(world);
   }
   assert.deepEqual(notes,[76,79,81,83,86,83,81,79,76].map(midiToFreq));

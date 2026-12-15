@@ -253,6 +253,9 @@ test('Li Guang gains stacks on impact including last hits, with bonus damage onl
   const shoot = unit => {
     h.attackTimer = 0;
     assert.ok(w._basicAttack(h, unit));
+    assert.ok(h._basicWindup);
+    w.time = h._basicWindup.at;
+    w._advanceBasicWindup(h);
     const before = unit.hp;
     w.time += .1; w._processPending();
     return before - unit.hp;
@@ -481,6 +484,9 @@ function strike(w, target) {
   h.attackTimer = 0;
   const hp = target.hp;
   assert.ok(w._basicAttack(h, target));
+  assert.ok(h._basicWindup);
+  w.time = h._basicWindup.at;
+  w._advanceBasicWindup(h);
   return hp - target.hp;
 }
 
