@@ -705,6 +705,7 @@ export class GameAudio {
     this.skillEffects=new WeakSet();
     this.basicFlights=new Map();
     this.skillHits=new Map();
+    this.skillConfirmations=new WeakSet();
     this.seenMonsters=new Set();
     this.monstersSeeded=false;
     this.lastObjectiveEvent=0;
@@ -874,10 +875,7 @@ export class GameAudio {
       const prev=this.musicVolume;
       this.musicVolume=clampVolume(music,this.musicVolume);
       if(prev>0&&this.musicVolume<=0) this._fadeOutMusic(.08);
-      if(prev<=0&&this.musicVolume>0&&this.musicEnabled) {
-        this._restartMusicBar();
-        this.nextMusic=0;
-      }
+      // GAP-542: volume changes do not seek the music timeline.
     }
     this._gain();
     this._syncVoiceVolume();
@@ -1819,6 +1817,22 @@ export class GameAudio {
       this.play(cue,fx.team??'blue',fx,player);
     }
   }
+  // GAP-545: orig-ref/index.html handleEvents damage @122442 (brief).
+  // World._damage records successful hero skill hits in the per-step shake queue.
+  // Read it without draining; mage resonance appends another shake for the same hit.
+  playPlayerSkillHits(world) {
+    const player=world?.player;
+    if(!player||world.paused) return;
+    const targets=new Set();
+    for(const hit of world.hitShakes??[]) {
+      if(hit.kind!=='skill'||hit.sourceId!==player.id||this.skillConfirmations.has(hit)) continue;
+      this.skillConfirmations.add(hit);
+      const target=world.getEntity?.(hit.targetId);
+      if(target?.type!=='hero'||target.team===player.team||target.visibleTo?.[player.team]!==true||target.invisibleTimer>0||targets.has(target.id)) continue;
+      targets.add(target.id);
+      this.play('skill_hit',player.team);
+    }
+  }
   tickBattleSounds(world) {
     this._tickBattleMusic(world);
     this.tickPlayerBeds(world);
@@ -1891,6 +1905,7 @@ export class GameAudio {
         }
       }
     }
+    this.playPlayerSkillHits(world);
   }
   _combatBurstGain(group,now) {
     const recent=this.combatBursts.get(group)??[];
@@ -2076,6 +2091,8 @@ export class GameAudio {
         if(strummed) { pluck(strumNote(strumIndex),.24,.14); break; }
         tone(230,.07,'triangle',.13,0,90); noise(.065,.045,2200); break;
       case 'hit': tone(108,.085,'triangle',.14,0,62); noise(.08,.07,1500); break;
+      case 'skill_hit':
+        tone(1046.5,.055,'sine',.105,0,1396.91); tone(1567.98,.075,'triangle',.055,.025,2093); break;
       // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
       case 'hit_physical':
         tone(220,.055,'triangle',.14,0,115); tone(1320,.045,'sine',.055,0,880);
@@ -2531,13 +2548,17 @@ export class GameAudio {
     if(this.disposed||!this.ctx||this.ctx.state!=='running') return;
     const now=this.ctx.currentTime;
     this.sweep(now);
-    if(!this.musicEnabled||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
+    if(!this.musicEnabled) return;
+    // GAP-542: DT.pump @117484 (brief) advances the clock with zero master gain.
+    // Keep the existing no-synthesis behavior while silent, not the frozen phase.
+    const audible=!this.muted&&this.masterVolume>0&&this.musicVolume>0;
     const s=this.stepDur();
-    const score=TRACK_CONFIG[this.track].score;
+    const {score,stepsPerBar}=TRACK_CONFIG[this.track];
     if(this.nextMusic<=0||this.nextMusic<now-.5) this.nextMusic=now;
     let guard=0;
     while(this.nextMusic<now+LOOKAHEAD_SEC&&guard++<8&&(!score||this.musicStep<score.length)) {
-      this._stepMusic(this.musicStep,this.nextMusic,s,now);
+      if(audible) this._stepMusic(this.musicStep,this.nextMusic,s,now);
+      else if(!score) this.musicBar=Math.floor(this.musicStep/stepsPerBar)%CHORD_PROGRESSION.length;
       this.nextMusic+=s;
       this.musicStep++;
     }

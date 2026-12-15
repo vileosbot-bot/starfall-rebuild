@@ -4291,9 +4291,14 @@ export class Renderer3D extends GLBase {
     const units = [], seen = new Set();
     for (const e of world.entities || []) {
       const pad = Math.max(4,(e.radius || 1)*2);
-      if (!near(e.x-pad,e.x+pad,e.y-pad,e.y+pad)) continue;
+      const structure = e.type === 'tower' || e.type === 'core';
       const friendly = e.team === team || e.team === 'neutral', vis = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
-      if (!vis && e.type !== 'tower' && e.type !== 'core') continue;
+      if (!near(e.x-pad,e.x+pad,e.y-pad,e.y+pad) || (!vis && !structure)) {
+        // GAP-376: remember a skipped movable unit; do not advance its pose offscreen.
+        const st = this.state.get(e.id);
+        if (st && !structure) st.poseCulled = true;
+        continue;
+      }
       units.push(e); seen.add(e.id);
     }
     // Advance hero-specific & common VFX before drawing units so dash/leap interpolation applies this frame
@@ -4564,6 +4569,16 @@ export class Renderer3D extends GLBase {
         blendState: { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 },
       };
       this.state.set(e.id, st);
+    } else if (st.poseCulled) {
+      // GAP-376: orig-ref/index.html @1342095 (brief: culled/fresh puppet.snap).
+      // Drop the previous pose and secondary motion before the first new frame.
+      // Do not interpret the unobserved displacement as a frame of locomotion.
+      st.poseCulled = false;
+      st.x = rx; st.y = ry; st.gy = groundY(rx, ry);
+      st.yaw = e.facing || 0; st.yawVel = 0; st.move = 0; st.moveHold = 0;
+      st.blendState = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 };
+      st.cape = null; st.simpleCape = null; st.standards = null;
+      delete st.lastClothTime;
     }
     // GAP-313: orig-ref/index.html @1343283 supplies shield/shieldBreak to the body.
     // Retain the last visible shield during the existing local .45s break cue

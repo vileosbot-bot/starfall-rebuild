@@ -4661,21 +4661,40 @@ export class World {
       return;
     }
     if (h.stunTimer > 0) return;
-    if (!human && !this.options.noBots) {
+    const target = this.getEntity(h.targetId);
+    if (h._attackOrder && this._validTarget(h, target)) {
+      if (distance(h, target) <= h.range + target.radius) { this._basicAttack(h, target); if (!h._kite) this._stop(h); }
+      // GAP-567: orig-ref/index.html act.attack @1796727 is a persistent attack order.
+      // Keep a live chase endpoint, except while an explicit kite path owns movement.
+      else if (human || !h._kite || !h.moveTarget) {
+        if (!human && h._anchor && target.type !== 'hero') {
+          // Keep the lane-order stand-off endpoint from _playLane.
+          const reach = (h.range + target.radius - .2) / distance(h, target);
+          this._setGoal(h, target.x + (h.x - target.x) * reach, target.y + (h.y - target.y) * reach);
+        } else this._setGoal(h, target.x, target.y);
+      }
+    } else if (h._attackOrder) { h.targetId = null; h._attackOrder = false; }
+    this._move(h, dt);
+  }
+  _runBots(dt) {
+    if (this.options.noBots) return;
+    const bots = this.entities.filter(h => h.type === 'hero' && h.alive && (!h.isPlayer || this.options.demo));
+    // GAP-515: orig-ref/index.html step @1939040, runBots before unit updates.
+    // Seeded per-tick direction; separate from the gameplay RNG so scheduling
+    // does not itself consume damage, aim or other gameplay random draws.
+    let order = (Math.round(this.time * 1e6) ^ this._seed) >>> 0;
+    order = Math.imul(order ^ (order >>> 16), 0x45d9f3b);
+    order = Math.imul(order ^ (order >>> 16), 0x45d9f3b);
+    if ((order ^ (order >>> 16)) >>> 31) bots.reverse();
+    for (const h of bots) {
+      if (!h.alive) continue;
       h._think -= dt;
       if (h._think <= 0) {
         const difficulty = this._botDifficulty(h.team);
         h._think += BOT[difficulty].think;
         this._thinkHero(h, difficulty);
-        if (h._dash) return;
       }
     }
-    const target = this.getEntity(h.targetId);
-    if (h._attackOrder && this._validTarget(h, target)) {
-      if (distance(h, target) <= h.range + target.radius) { this._basicAttack(h, target); if (!h._kite) this._stop(h); }
-      else if (human) this._setGoal(h, target.x, target.y);
-    } else if (h._attackOrder) { h.targetId = null; h._attackOrder = false; }
-    this._move(h, dt);
   }
   _botDifficulty(team) {
     const selected = this.options.difficulty;
@@ -5129,10 +5148,14 @@ export class World {
     return false;
   }
   _thinkHero(h, difficulty) {
-    if (h._dodgeDir) this._stop(h);
+    // GAP-510: orig-ref/index.html think @1832588 senses before decisions.
+    // Busy movement/control keeps its existing action lock, not a frozen brain.
+    const actionLocked = h.stunTimer > 0 || h._dash || h._roll || h.recallTimer > 0;
+    if (!actionLocked && h._dodgeDir) this._stop(h);
     const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
     const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
     const sense = this._sense(h, profile), { foes, adv, danger } = sense;
+    if (actionLocked) return;
     const tower = sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range+.4 ? sense.foeStruct : null;
     const threatened = foes.some(e => distance(e, h) < 12);
     // GAP-204: survive @1841852 separates the attacking hero from the nearest enemy.
@@ -5247,7 +5270,9 @@ export class World {
       }
       const melee = sense.foes.filter(e => e.range<4 && distance(h,e)<e.range+2.4)
         .sort((a,b) => distance(h,a)-distance(h,b))[0];
-      if (melee && h.range >= 4 && h.attackTimer > profile.think*.7 && profile.orbwalk) {
+      // GAP-568: orig-ref/index.html attackCooldown @1865093, kite @1849700.
+      const attackCooldown = Math.max(0, h.attackTimer, (h._disarmUntil ?? 0) - this.time);
+      if (melee && h.range >= 4 && attackCooldown > profile.think*.7 && profile.orbwalk) {
         const d = distance(h,melee) || 1, home = distance(h,base) || 1;
         const dx = (h.x-melee.x)/d + .5*(base.x-h.x)/home, dy = (h.y-melee.y)/d + .5*(base.y-h.y)/home;
         const k = 2/(Math.hypot(dx,dy) || 1), point = { x: h.x+dx*k, y: h.y+dy*k };
@@ -5276,7 +5301,7 @@ export class World {
     const mode = h._task === 'jungle' ? 'lane' : h._task;
     const state = h._task === 'jungle' ? Object.values(brain.lanes).reduce((a,b) =>
       a.threat+a.foeHeroes*.5 >= b.threat+b.foeHeroes*.5 ? a : b) : brain.lanes[h._taskLane];
-    this._playLane(h,state,mode,sense,profile,difficulty);
+    this._playLane(h,state,mode,sense,profile,difficulty,dive);
   }
   // 原版 recallNow @1845842
   _recallNow(h, sense) {
@@ -5287,7 +5312,7 @@ export class World {
     if (h.recallCooldown > 0 || h.stunTimer > 0 || h._roll || h._dash || h._castingUntil > this.time) return false;
     return this._recall(h, 2, '#89cfff').ok;
   }
-  _playLane(h,state,mode,sense,profile,difficulty) {
+  _playLane(h,state,mode,sense,profile,difficulty,diving = false) {
     const { adv } = sense, mp = h.mp/h.maxMp;
     if (!this.wave && mode === 'lane' && !Number.isFinite(state.allyFront)) { this._stop(h); return; }
     const anchor = this._laneAnchor(h,state,mode,sense,profile);
@@ -5307,7 +5332,7 @@ export class World {
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
     for (const e of sense.minions) {
       const approach = Math.max(0,distance(h,e)-e.radius-h.range);
-      if (approach > (h.range >= 4 ? 4.5 : 6) || this._unsafeApproach(h,e) ||
+      if (approach > (h.range >= 4 ? 4.5 : 6) || this._unsafeApproach(h,e,diving) ||
           sense.outnumbered && e.targetId !== h.id && e.targetId !== state.own.id ||
           h._respectUntil > this.time && sense.foes.some(f => distance(f,e)+h.range+e.radius < this._threatReach(f,h,h))) continue;
       const resist = 600/(600+e.armor), hit = h.ad*resist;
@@ -5331,11 +5356,12 @@ export class World {
       if (!(h._harassUntil > this.time)) {
         h._harassUntil = this.time+2.5; h._harass = this.random() < profile.harass+(mode === 'lane' ? 0 : .3);
       }
-      const poke = sense.foes.filter(e => distance(h,e)<=13.5 && !this._unsafeApproach(h,e)).sort((a,b) =>
+      // GAP-465: orig-ref/index.html oV @1813897; choose the skill target before the basic-hit safety gate.
+      const poke = sense.foes.filter(e => distance(h,e)<=13.5).sort((a,b) =>
         a.hp/a.maxHp-b.hp/b.maxHp + .03*(distance(h,a)-distance(h,b)))[0];
       if (poke && h._harass) {
         this._aiSkills(h,poke,true,difficulty,adv,this._pokeSlots(h),true);
-        if ((!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
+        if (!this._unsafeApproach(h,poke,diving) && (!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
           (h.range >= 4 ? h.attackTimer <= .25 : adv >= 1)) {
           h.targetId = poke.id; h._attackOrder = true; this._stop(h); return;
         }
@@ -5688,10 +5714,10 @@ export class World {
       (speed ? Math.min(h.range, Math.max(0, distance(h, e) - e.radius)) / speed : 0);
   }
   // 原版 safeToHit @1839297 的否定（GAP-340）：近敌泉水禁；无敌建筑/目标即建筑/
-  // 有兵线扛塔（tankers>0 且 tankHp>500 且塔不打我）则安全；否则按站位几何判。
-  _unsafeApproach(h, e) {
+  // 合法越塔或有兵线扛塔（tankers>0 且 tankHp>500 且塔不打我）则安全；否则按站位几何判。
+  _unsafeApproach(h, e, diving = false) {
     if (distance(e, MAP.fountains[OTHER[h.team]]) <= MAP.fountainRadius + 1.5) return true;
-    if (e.type === 'tower' || e.type === 'core') return false;
+    if (diving || e.type === 'tower' || e.type === 'core') return false;
     let foeStruct = null, foeDist = Infinity;
     for (const b of this._buildings) {
       if (!b.alive || b.team === h.team) continue;
@@ -5936,6 +5962,9 @@ export class World {
   // orig-ref/index.html oy @1810285 (GAP-223/224/225/226/227/228).
   // Keep basic attack selection and hero/lane combat independent of camp casting.
   _jungleSkills(h, target, difficulty, pack = [target]) {
+    // GAP-468: orig-ref/index.html dV @1819473 / hV @1820334, busy @1865244.
+    // Camp and epic decisions must reassess at the next think, never queue old aim.
+    if (h.stunTimer > 0 || h._dash || h._roll || h._castingUntil > this.time) return false;
     const mana = h.mp / h.maxMp;
     if (mana < .25) return false;
     // GAP-223: orig-ref oy @1810285; Fan Kuai only self-casts s2 for a nearby living monster.
@@ -6123,6 +6152,10 @@ export class World {
   }
   _tickStructure(e, dt) {
     e._think -= dt;
+    // GAP-534: orig-ref/index.html jW @1894200 / Ui / WW.
+    // Clear invalid current identity without advancing its normal acquisition clock.
+    // A valid but out-of-range target is not invalidated here.
+    if (e.targetId != null && !this._validTarget(e, this.getEntity(e.targetId))) e.targetId = null;
     // GAP-104/105: validate the locked target each tick before retargeting.
     const winding = this._advanceBasicWindup(e);
     if (!winding && e._think <= 1e-8) {
@@ -6291,6 +6324,7 @@ export class World {
     if (this._aiProjectiles) this._aiProjectiles = this._aiProjectiles.filter(p => p.at > this.time && this.getEntity(p.sourceId)?.alive);
     if (!this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
     const prevPos = new Map(this.entities.filter(e => e.type === 'hero').map(e => [e, { x: e.x, y: e.y }]));
+    this._runBots(dt);
     const length = this.entities.length;
     for (let i = 0; i < length; i++) {
       const e = this.entities[i]; e.moving = false;
