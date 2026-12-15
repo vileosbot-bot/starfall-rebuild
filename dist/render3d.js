@@ -4209,24 +4209,39 @@ export class Renderer3D extends GLBase {
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
 
-    // units
+    // Structures are opaque occluders, like the terrain already in the depth buffer.
+    const isStructure = e => e.type === 'tower' || e.type === 'core';
     this._useMesh(0);
-    for (const e of units) { const st = this.state.get(e.id); if (!st || st.hidden) continue; calls += this._unit(e, st, p, T, fa, dt, quality); }
-    // xray pass (GAP-302/310): only logic-visible units, only occluded fragments
+    for (const e of units) {
+      if (!isStructure(e)) continue;
+      const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      calls += this._unit(e, st, p, T, fa, dt, quality);
+    }
+    // xray pass (GAP-302/310): compare against scenery/structure depth, never unit self-depth.
+    // Draw before movable units so their visible opaque fragments also cover any xray behind them.
     gl.enable(gl.BLEND); gl.depthMask(false); gl.depthFunc(gl.GREATER);
     this._useMesh(1);
     for (const e of units) {
       const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      if (isStructure(e)) continue;
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
-      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3) });
+      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3), dt });
     }
     if (this.fx.xray.n) {
       gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
       this._flush(this.fx.xray, false); calls++;
     }
     gl.depthFunc(gl.LEQUAL);
+    // Movable units: normal opaque material/depth writes, after the occlusion-only pass.
+    gl.disable(gl.BLEND); gl.depthMask(true);
+    this._useMesh(0);
+    for (const e of units) {
+      if (isStructure(e)) continue;
+      const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      calls += this._unit(e, st, p, T, fa, dt, quality);
+    }
     // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -4414,6 +4429,10 @@ export class Renderer3D extends GLBase {
       }
       return 2;
     }
+    // The occlusion prepass predicts the same frame pose without advancing the live
+    // cape/flag solvers or blend state before the opaque draw (even dt=0 can mutate them).
+    if (xray && (isHero || e.variant === 'super')) st = structuredClone(st);
+    if (xray) dt = xray.dt ?? dt;
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
     else {
