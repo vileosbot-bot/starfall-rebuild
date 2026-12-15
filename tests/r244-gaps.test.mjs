@@ -194,11 +194,25 @@ test('r244 browser: real HUD publication, scorebar visibility, loading layout an
         });
         assert.deepEqual(loading, { ratio, pulse: '2.4s', passive: 'none', progress: 100, count: 10, fit: true }, tag);
         if (width === 1280) {
-          await page.evaluate(() => document.querySelector('#battle').classList.add('player-dead'));
+          // updateHUD runs even while simulation is frozen. Drive its source of
+          // truth, not a transient DOM class that the next HUD tick removes.
+          const aliveState = await page.evaluate(() => {
+            const s = window.__starfall, p = s.world.player;
+            const saved = { alive: p.alive, hp: p.hp, respawnTimer: p.respawnTimer };
+            Object.assign(p, { alive: false, hp: 0, respawnTimer: 10 });
+            s.hud();
+            return saved;
+          });
+          assert.equal(await page.locator('#battle').getAttribute('data-player-alive'), 'false');
           await page.waitForFunction(() => getComputedStyle(document.querySelector('#battlefield')).filter === 'grayscale(0.92) brightness(0.82)');
           assert.equal(await page.locator('#battlefield').evaluate(el => getComputedStyle(el).transitionDuration), '0.6s');
           assert.equal(await page.locator('#hud').evaluate(el => getComputedStyle(el).filter), 'none');
-          await page.evaluate(() => document.querySelector('#battle').classList.remove('player-dead'));
+          await page.evaluate(saved => {
+            const s = window.__starfall;
+            Object.assign(s.world.player, saved);
+            s.hud();
+          }, aliveState);
+          assert.equal(await page.locator('#battle').getAttribute('data-player-alive'), 'true');
           await page.waitForFunction(() => getComputedStyle(document.querySelector('#battlefield')).filter === 'none');
         }
         assert.deepEqual(errors, [], tag);
