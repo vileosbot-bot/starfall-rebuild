@@ -4565,6 +4565,25 @@ export class Renderer3D extends GLBase {
       };
       this.state.set(e.id, st);
     }
+    // GAP-313: orig-ref/index.html @1343283 supplies shield/shieldBreak to the body.
+    // Retain the last visible shield during the existing local .45s break cue
+    // (sim.js tank_shield_break); like VfxController, observe depletion/expiry.
+    // Advance once in frame state, never in the shadow or xray draw passes.
+    if (e.type === 'hero') {
+      const shield = e.alive && Number.isFinite(e.shield) && e.shield > 0 ? e.shield : 0;
+      const step = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+      const gap = Number.isFinite(this.clock) && Number.isFinite(st.shieldBodySeenAt) &&
+        (this.clock < st.shieldBodySeenAt || this.clock - st.shieldBodySeenAt > step + 1e-6);
+      // Do not replay a break after culling/fog, death or a new shield.
+      if (!e.alive || gap || shield > 0) st.shieldBodyBreak = null;
+      else if (st.shieldBodyValue > 0) st.shieldBodyBreak = { shield: st.shieldBodyValue, t: 0 };
+      else if (st.shieldBodyBreak) {
+        st.shieldBodyBreak.t = Math.min(1, st.shieldBodyBreak.t + step / .45);
+        if (st.shieldBodyBreak.t >= 1) st.shieldBodyBreak = null;
+      }
+      st.shieldBodyValue = shield;
+      st.shieldBodySeenAt = this.clock;
+    }
     if (dt > 0) {
       const d = Math.hypot(rx - st.x, ry - st.y), speed = d / dt, teleported = d > 3; st.x = rx; st.y = ry;
       const isPlayer = e.id === this.playerId;
@@ -4727,11 +4746,14 @@ export class Renderer3D extends GLBase {
     const calls = xray
       ? this._drawModel(model, root, poseInput, [0, 0, 0, xray.alpha], xray.rgb, 0, null, 0, false, null)
       : this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
-    if (!xray && isHero && e.alive && e.shield > 0 && e.heroId !== 'tank') this._shieldBody(fa, e, vx, st.gy + lift, vy);
+    if (!xray && fa && isHero && e.alive && (e.shield > 0 || st.shieldBodyBreak)) this._shieldBody(fa, e, vx, st.gy + lift, vy);
     return calls;
   }
   _shieldBody(fa, e, x, gy, z) {
-    const plan = shieldBodyPlan({ kind: e.type, team: e.team, radius: e.radius, shield: e.shield, maxHp: e.maxHp });
+    const live = Number.isFinite(e.shield) && e.shield > 0;
+    const broken = live ? null : this.state?.get(e.id)?.shieldBodyBreak;
+    const plan = shieldBodyPlan({ kind: e.type, team: e.team, radius: e.radius,
+      shield: live ? e.shield : (broken?.shield ?? 0), maxHp: e.maxHp, breakT: broken?.t ?? 0 });
     if (!plan) return;
     const c = hex(plan.color), col = [c[0], c[1], c[2], plan.alpha];
     for (let i = 0; i < plan.segments; i++) {

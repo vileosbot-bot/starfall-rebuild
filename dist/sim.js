@@ -2629,7 +2629,8 @@ function bodyWeight(e) {
 function blockingStructure(a, b, radius, buildings) {
   for (const tower of buildings) {
     if (!tower.alive) continue;
-    const r = radius + tower.radius;
+    // GAP-384: orig-ref/index.html addObstacle/stepOnce @1938245/@1854612.
+    const r = navRadius(radius) + tower.radius;
     if (tower.x + r < Math.min(a.x, b.x) || tower.x - r > Math.max(a.x, b.x) ||
         tower.y + r < Math.min(a.y, b.y) || tower.y - r > Math.max(a.y, b.y)) continue;
     if (segmentDistance(tower, a, b) < r) return tower;
@@ -2730,6 +2731,8 @@ function findPath(start, finish, radius, buildings, walkable) {
       const x = ax + dx, y = ay + dy, next = y * n + x;
       if (x < 0 || x >= n || y < 0 || y >= n || !walkable[next] || closed[next]) continue;
       if (dx && dy && (!walkable[ay * n + x] || !walkable[y * n + ax])) continue;
+      // GAP-384: exact node clearance no longer implies a clear edge.
+      if (!structuresClear(pos(at), pos(next), radius, buildings)) continue;
       const nc = costs[at] + (dx && dy ? Math.SQRT2 : 1);
       if (nc >= costs[next]) continue;
       costs[next] = nc; parents[next] = at; push(next, nc + Math.hypot(x - lx, y - ly));
@@ -3056,8 +3059,8 @@ export class World {
     for (let i = 0; i < grid.length; i++) grid[i] = clearance[i] >= threshold ? 1 : 0;
     for (const b of this._buildings) {
       if (!b.alive) continue;
-      // Extra half-diagonal keeps edges between neighboring open nodes clear.
-      const r = radius + b.radius + cell / Math.SQRT2;
+      // GAP-384: stamp building radius plus capped navR; A* checks edges separately.
+      const r = navRadius(radius) + b.radius;
       for (let y = Math.max(0, Math.ceil((b.y - r - origin) / cell)); y < n && origin + y * cell <= b.y + r; y++) {
         for (let x = Math.max(0, Math.ceil((b.x - r - origin) / cell)); x < n && origin + x * cell <= b.x + r; x++) {
           if (Math.hypot(origin + x * cell - b.x, origin + y * cell - b.y) < r) grid[y * n + x] = 0;
@@ -3427,13 +3430,17 @@ export class World {
     if (!d) return;
     h._dash = null;
     for (const fx of [d.castFx, d.beam]) { fx.toX = h.x; fx.toY = h.y; fx.endReason = reason; }
-    if (reason === 'interrupted') { h.moving = false; return; }
+    if (reason === 'interrupted') {
+      if (h._pendingCast?.type) h._pendingCast = null;
+      h.moving = false; return;
+    }
     if (d.impact.kind === 'tank') {
       const { radius, damage, knockup, dashSpeed } = d.impact;
       this._circleDamage(h, h, radius, damage, 'physical', { stun: knockup });
       this._effect('ring', h, { team: h.team, color: h.color, radius, life: .55, vfx: 'tank_s1_impact', heroId: 'tank', slot: 0, unitId: h.id, facing: h.facing, startX: d.castFx.startX, startY: d.castFx.startY, dashSpeed });
     }
     if (d.next && h.alive && h.stunTimer <= 0) this._flash(h, h.x + d.next.dx, h.y + d.next.dy);
+    this._runPendingCast(h, true);
   }
 
   _dashHit(h, d, e) {
@@ -3529,8 +3536,28 @@ export class World {
     return { ok: true, message: '保持原地 5 秒以回城' };
   }
   _cancelRecall(h) { if (h.recallTimer > 0) { h.recallTimer = 0; for (const fx of this.effects) if (fx.followId === h.id && fx.kind === 'ring') fx.life = Math.min(fx.life, .1); } }
+  // GAP-392: orig-ref/index.html hS @1911800, single .6s pending-cast window.
+  _queueSummoner(h, action) {
+    if (h._roll) delete h._roll.next;
+    if (h._dash) delete h._dash.next;
+    h._pendingCast = { ...action, until: this.time + .6 };
+    return { ok: true, queued: true };
+  }
+  _runPendingCast(h, summonerOnly = false) {
+    const p = h._pendingCast;
+    if (!p || (summonerOnly && !p.type)) return;
+    if (!h.alive || this.time > p.until || h.stunTimer > 0) { h._pendingCast = null; return; }
+    if (h._castingUntil > this.time || h._roll || h._dash || (p.type && h._leap)) return;
+    h._pendingCast = null;
+    if (p.type === 'heal') this._healAbility(h);
+    else if (p.type === 'flash') this._flash(h, h.x + p.dx, h.y + p.dy);
+    else this._cast(h, p.slot, p.x, p.y);
+  }
   _healAbility(h) {
+    if (!h.alive || h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     if (h.healCooldown > 0) return { ok: false, message: `疗伤还有 ${Math.ceil(h.healCooldown)} 秒` };
+    if (h._castingUntil > this.time || h._roll || h._dash || h._leap)
+      return this._queueSummoner(h, { type: 'heal' });
     this._cancelRecall(h);
     h.healCooldown = 60;
     h._restore = { nextTick: this.time + .5, ticksLeft: 10 };
@@ -3548,13 +3575,13 @@ export class World {
     return this._nearestFreeLanding(h, { x, y });
   }
   _flash(h, x, y) {
+    if (!h.alive || h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     if (h._leap) return { ok: false, message: '跳跃中无法闪现' };
     if (h.flashCooldown > 0) return { ok: false, message: `闪现还有 ${Math.ceil(h.flashCooldown)} 秒` };
     const angle = this._mobilityAngle(h, x, y);
     x = h.x + Math.cos(angle) * 5; y = h.y + Math.sin(angle) * 5;
-    if (h._roll || h._dash) {
-      (h._roll || h._dash).next = { type: 'flash', dx: x - h.x, dy: y - h.y }; return { ok: true };
-    }
+    if (h._castingUntil > this.time || h._roll || h._dash)
+      return this._queueSummoner(h, { type: 'flash', dx: x - h.x, dy: y - h.y });
     const end = this._flashEnd(h, x, y);
     if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
     this._cancelRecall(h); h.flashCooldown = 110;
@@ -3624,6 +3651,19 @@ export class World {
     }
   }
 
+  // GAP-474: orig-ref/index.html Ej/a5/P6 @1909495.
+  // Keep basic-attack selection separate from automatic skill targeting.
+  _autoCastTarget(h, range, heroesOnly = false) {
+    let hero = null, other = null;
+    for (const e of this._near(h.x, h.y, range)) {
+      if (!this._validTarget(h, e)) continue;
+      if (e.type === 'hero') {
+        if (!hero || e.hp/e.maxHp < hero.hp/hero.maxHp ||
+            (e.hp/e.maxHp === hero.hp/hero.maxHp && distance(h,e) < distance(h,hero))) hero = e;
+      } else if (!heroesOnly && (!other || distance(h,e) < distance(h,other))) other = e;
+    }
+    return hero || other;
+  }
   _cast(h, slot, x, y) {
     if (![0, 1, 2].includes(slot)) return { ok: false, message: '无效技能' };
     const rank = h.skillLevels[slot], def = HERO_BY_ID.get(h.heroId).skills[slot];
@@ -3632,27 +3672,51 @@ export class World {
     if (h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     const cost = def.manaCosts[rank - 1]; if (h.mp < cost) return { ok: false, message: '法力不足' };
     if (h._castingUntil > this.time || h._dash) {
+      if (h._dash) delete h._dash.next;
+      if (h._roll) delete h._roll.next;
       h._pendingCast = { slot, x, y, until: this.time + .6 };
       return { ok: true, queued: true };
     }
     if (h._roll) {
+      if (h._pendingCast?.type) h._pendingCast = null;
       h._roll.next = { type: 'cast', slot, x, y }; return { ok: true };
     }
+    let chosen = null;
     const roll = h.heroId === 'marksman' && slot === 1;
     const lockTime = (h.heroId === 'tank' && slot === 0) || (h.heroId === 'assassin' && slot === 0) || roll ? 0 : def.castTime;
     if (roll) {
       const angle = this._mobilityAngle(h, x, y);
       x = h.x + Math.cos(angle) * def.range; y = h.y + Math.sin(angle) * def.range;
     } else if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      const target = this._selectTarget(h, def.range + 2);
-      x = target ? target.x : h.x + Math.cos(h.facing) * def.range;
-      y = target ? target.y : h.y + Math.sin(h.facing) * def.range;
+      if (def.castType === 'target') {
+        chosen = this._autoCastTarget(h, def.range + .5, true);
+        if (!chosen) return { ok: false, message: '瞄准范围内没有敌方英雄' };
+        x = chosen.x; y = chosen.y;
+      } else if (['direction', 'cone', 'position'].includes(def.castType)) {
+        const target = this._autoCastTarget(h, def.aimRange ?? (def.range + .5));
+        const positional = def.castType === 'position';
+        if (target) {
+          // Positional default is confirmed (.3s). Do not invent missing
+          // per-skill directional aimLead/aimSpeed values.
+          const lead = Math.min(.8, (def.aimLead ?? (positional ? .3 : 0)) +
+            (def.aimSpeed > 0 ? distance(h,target)/def.aimSpeed : 0));
+          x = target.x + (Number.isFinite(target._vx) ? target._vx : 0) * lead;
+          y = target.y + (Number.isFinite(target._vy) ? target._vy : 0) * lead;
+        } else {
+          const range = def.range * (positional ? .6 : 1);
+          x = h.x + Math.cos(h.facing) * range;
+          y = h.y + Math.sin(h.facing) * range;
+        }
+      } else {
+        const target = this._selectTarget(h, def.range + 2);
+        x = target ? target.x : h.x + Math.cos(h.facing) * def.range;
+        y = target ? target.y : h.y + Math.sin(h.facing) * def.range;
+      }
     }
     let dx = x - h.x, dy = y - h.y, length = Math.hypot(dx, dy);
     if (length < .01) { dx = Math.cos(h.facing); dy = Math.sin(h.facing); length = 1; }
     const aim = { x: h.x + dx / length * Math.min(length, def.range), y: h.y + dy / length * Math.min(length, def.range) };
-    let chosen = null;
-    if (def.castType === 'target') {
+    if (def.castType === 'target' && !chosen) {
       let best = 1.75;
       for (const e of this._near(h.x, h.y, def.range + 1)) {
         if (e.type !== 'hero' || !this._validTarget(h, e) || distance(h, e) > def.range + e.radius) continue;
@@ -3693,7 +3757,8 @@ export class World {
       }
     } else if (h.heroId === 'fighter') {
       if (slot === 0) {
-        for (const e of this._near(h.x, h.y, def.range + 1)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
+        // GAP-383: yq/Pr @1935813/@1920535; candidate radius covers every hittable body.
+        for (const e of this._near(h.x, h.y, def.range + MONSTERS.star_colossus.radius)) if (this._canHit(h, e) && e.type !== 'tower' && e.type !== 'core') {
           const a = Math.atan2(e.y - h.y, e.x - h.x), delta = Math.atan2(Math.sin(a - h.facing), Math.cos(a - h.facing));
           if (Math.abs(delta) <= def.angle / 2 && distance(h, e) <= def.range + e.radius) {
             // orig-ref/index.html Wm @1922367, UG @1788098: .25 * .4 = .1s.
@@ -3804,7 +3869,8 @@ export class World {
   }
   _lineDamage(h, start, end, width, amount, dtype) { for (const e of this._lineTargets(h, start, end, width)) this._skillHit(h, e, amount, dtype); }
   _circleDamage(h, center, radius, amount, dtype, status = {}) {
-    for (const e of this._near(center.x, center.y, radius + 2)) {
+    // GAP-383: widen candidates, not the exact hit predicate below.
+    for (const e of this._near(center.x, center.y, radius + MONSTERS.star_colossus.radius)) {
       if (!this._canHit(h, e) || e.type === 'tower' || e.type === 'core' || distance(e, center) > radius + e.radius) continue;
       this._skillHit(h, e, amount, dtype, status);
       if (status.pull && e.alive && !this._controlImmune(e) && !this._isEpicMonster(e)) {
@@ -3815,11 +3881,21 @@ export class World {
   // orig-ref/index.html iS @1902619: epic monsters reject non-slow crowd control.
   _isEpicMonster(e) { return e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus'); }
   _controlImmune(e) { return e._unstoppableUntil > this.time + 1e-8 || e._untargetableUntil > this.time + 1e-8; }
+  // GAP-390: orig-ref/index.html A6 @1904066, Hm @1930626.
+  // A normal roll is interrupted, not completed; its queued action is discarded.
+  _interruptRoll(h) {
+    if (!h._roll) return;
+    h._roll = null; h._pendingCast = null; h.moving = false;
+    this._cancelRecall(h);
+  }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
     if (!e.alive || this._controlImmune(e)) return;
     // orig-ref/index.html iS @1902619: stun (including knockup) is non-slow control.
-    if (status.stun && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, status.stun);
+    if (status.stun && !this._isEpicMonster(e)) {
+      e.stunTimer = Math.max(e.stunTimer, status.stun);
+      if (e.stunTimer > 0) this._interruptRoll(e);
+    }
     const slowImmune = e._spinUntil > this.time;
     if (!slowImmune && status.slow) this._applySlow(e, h, 'skill', status.slow, status.slowDur || 1);
     if (!slowImmune && h.items?.includes('winter_scepter')) this._applySlow(e, h, 'winter_scepter', .2, 1);
@@ -3835,7 +3911,10 @@ export class World {
     }
     e._marks.delete(h.id);
     // orig-ref/index.html iS @1902619: use the same epic immunity predicate for resonance.
-    if (!this._controlImmune(e) && !this._isEpicMonster(e)) e.stunTimer = Math.max(e.stunTimer, v.stun);
+    if (!this._controlImmune(e) && !this._isEpicMonster(e)) {
+      e.stunTimer = Math.max(e.stunTimer, v.stun);
+      if (e.stunTimer > 0) this._interruptRoll(e);
+    }
     const damage = e.maxHp * v.hpRatio;
     this._damage(h, e, e.type === 'hero' ? damage : Math.min(v.cap, damage), 'magic', 'passive');
     this._effect('ring', e, { team: h.team, color: '#ffd98a', radius: 2.3, life: .6, vfx: 'mage_passive_burst', heroId: 'mage', unitId: e.id, sourceId: h.id });
@@ -4480,6 +4559,8 @@ export class World {
   _timers(e, dt) {
     // Even a control shorter than dt interrupts a live charge before timers decay.
     if (e._dash && e.stunTimer > 0) this._finishDash(e, 'interrupted');
+    if (e._roll && e.stunTimer > 0) this._interruptRoll(e);
+    if (e._pendingCast?.type && e.stunTimer > 0) e._pendingCast = null;
     for (const key of ['attackTimer', 'attackFlash', 'stunTimer', 'hasteTimer', 'attackBuffTimer', 'reductionTimer', 'invulnerableTimer', 'invisibleTimer']) e[key] = Math.max(0, (e[key] || 0) - dt);
     if (e.slowTimer > 0 || e.slowAmount > 0 || e._slows?.length) {
       const slows = this._slowEntries(e);
@@ -4528,14 +4609,8 @@ export class World {
       }
       return;
     }
-    if (h._pendingCast) {
-      const p = h._pendingCast;
-      if (this.time > p.until || h.stunTimer > 0) h._pendingCast = null;
-      else if (!(h._castingUntil > this.time) && !h._roll && !h._dash) {
-        h._pendingCast = null;
-        this._cast(h, p.slot, p.x, p.y);
-      }
-    }
+    if (h._roll && h.stunTimer > 0) this._interruptRoll(h);
+    this._runPendingCast(h);
     h.hp = Math.min(h.maxHp, h.hp + (h.hpRegen + (this._blessing[h.team] > this.time ? h.maxHp * .01 : 0)) * dt);
     h.mp = Math.min(h.maxMp, h.mp + (h.manaRegen + (h._frostUntil > this.time ? h.maxMp * .015 : 0)) * dt);
     // GAP-414: orig-ref/index.html regen_ooc @1934951, CV=5.
@@ -4564,6 +4639,7 @@ export class World {
           if (next.type === 'flash') this._flash(h, h.x + next.dx, h.y + next.dy);
           else this._cast(h, next.slot, next.x, next.y);
         }
+        this._runPendingCast(h, true);
       } else {
         h.x += (roll.end.x - h.x) * step / left; h.y += (roll.end.y - h.y) * step / left;
       }
@@ -5653,7 +5729,9 @@ export class World {
   _aimPoint(h, target, skill, difficulty, base) {
     const d = distance(h, target);
     const directional = skill.castType === 'direction' || skill.castType === 'cone';
-    const proj = directional ? (HERO_BY_ID.get(h.heroId).projectileSpeed || 24) : 0;
+    // GAP-327: orig-ref/index.html _s @1803513. Correct declared projectile speeds only;
+    // preserve the existing non-projectile directional/cone lead until its original call sites are verified.
+    const proj = directional ? (skill.values?.speed || HERO_BY_ID.get(h.heroId).projectileSpeed || 24) : 0;
     const pred = this._predict(h, target, skill.castTime || 0, proj, difficulty, base);
     if (directional) {
       const ang = Math.atan2(pred.y - h.y, pred.x - h.x) + (this.random() * 2 - 1) * BOT[difficulty].aimError;
@@ -5688,7 +5766,8 @@ export class World {
 
   _dashClear(h, target, end, adv, difficulty, defensive = false) {
     if (!clearLine(h, end, Math.min(h.radius, .72), this._buildings, h.radius)) return false;
-    const cover = this._covering(h, end);
+    // GAP-330: orig-ref/index.html Cl @1805600. Offensive landing needs towerMargin 1.2.
+    const cover = this._covering(h, end, defensive ? 0 : 1.2);
     return !cover || (!defensive && this._diveOk(h, target, cover, adv, BOT[difficulty]));
   }
 
