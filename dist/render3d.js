@@ -3,7 +3,7 @@
 // All geometry, textures and shaders are generated procedurally at start-up.
 import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
-import { resolveDisplayTier } from './display.js';
+import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
@@ -12,7 +12,20 @@ import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PAL
 
 export const CAMERA_PITCH = 46 * Math.PI / 180;
 export const CAMERA_FOV = 32 * Math.PI / 180;
+export const CAMERA_MAX_FOV = 44 * Math.PI / 180; // GAP-110: orig-ref/index.html applyLens @670900 (PL = 44°)
+export const CAMERA_MIN_HALF_SPAN = 7.5;          // GAP-110: orig-ref/index.html applyLens @670900
 const CAMERA_DISTANCE = 27.5, CAMERA_TARGET_HEIGHT = 1.2;
+// GAP-119: orig-ref/index.html @714500 w() + update @671065 (7/s enter, 5/s reset)
+export const REACH_ENTER_RATE = 7;
+export const REACH_RESET_RATE = 5;
+// GAP-121: orig-ref/index.html @714500 E() + update @671065
+export const TALL_ENTER_RANGE = 9.5;
+export const TALL_EXIT_RANGE = 11.5;
+export const TALL_MIN_RADIUS = 1.8;
+export const TALL_EPIC_RADIUS = 2.3;
+export const TALL_SMOOTH_RATE = 6;
+export const TALL_DIST_SCALE = 0.13;
+export const TALL_FOCUS_OFFSET = -2.6;
 export const HERO_SCREEN_FRACTION = 1 / 10;   // legacy reference only
 export const SHAKE_DECAY = 2.4;               // trauma/s; aligned with original WL.update (2.4/s)
 // Hit flash & character pose constants (aligned with original s4/YO @1333982, Rm @1118162, Yo @1120702, Wh/jh @1119247).
@@ -1603,11 +1616,50 @@ export const MAP_DETAIL_TIERS = Object.freeze({
   medium: Object.freeze({ mapDetail: true,  riverDetail: 0.75, grassLayer: 0.70, jungleDecal: 0.80, baseDecor: 0.80 }),
   low:    Object.freeze({ mapDetail: false, riverDetail: 0,    grassLayer: 0,    jungleDecal: 0,    baseDecor: 0 }),
 });
-export const RENDER_TIERS = Object.freeze({
-  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high, ...MAP_DETAIL_TIERS.high }),
-  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium, ...MAP_DETAIL_TIERS.medium }),
-  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low, ...MAP_DETAIL_TIERS.low }),
+// GAP-195/196: orig-ref/index.html @699636-700520 via dist/display.js (foliage/props 0.5/0.75/1, sceneryRank 1/2/3).
+// Note: sceneryRank is surfaced in profile/stats; unverified asset-rank filtering rules remain deferred.
+export const SCENERY_DENSITY_TIERS = Object.freeze({
+  high:   Object.freeze({ foliage: resolveDisplayEffects('high').foliage,   props: resolveDisplayEffects('high').props,   sceneryRank: resolveDisplayEffects('high').sceneryRank }),
+  medium: Object.freeze({ foliage: resolveDisplayEffects('medium').foliage, props: resolveDisplayEffects('medium').props, sceneryRank: resolveDisplayEffects('medium').sceneryRank }),
+  low:    Object.freeze({ foliage: resolveDisplayEffects('low').foliage,    props: resolveDisplayEffects('low').props,    sceneryRank: resolveDisplayEffects('low').sceneryRank }),
 });
+export const RENDER_TIERS = Object.freeze({
+  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high, ...MAP_DETAIL_TIERS.high, ...SCENERY_DENSITY_TIERS.high }),
+  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium, ...MAP_DETAIL_TIERS.medium, ...SCENERY_DENSITY_TIERS.medium }),
+  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low, ...MAP_DETAIL_TIERS.low, ...SCENERY_DENSITY_TIERS.low }),
+});
+
+/** Deterministic nested density bucket in {0,1,2} for low (0.5) / medium (0.75) / high (1.0) without consuming PRNG. */
+export function sceneryDensityBucket(x, z, salt = 0) {
+  const h = Math.sin(x * 12.9898 + z * 78.233 + salt * 37.719) * 43758.5453123;
+  const u = h - Math.floor(h);
+  return u < 0.5 ? 0 : u < 0.75 ? 1 : 2;
+}
+
+/** Vertex count to draw from a 3-tier nested scenery chunk at the given density (0..1). */
+export function sceneryDrawCount(chunk, density = 1) {
+  if (!chunk?.mesh) return 0;
+  const counts = chunk.counts;
+  if (!counts) return chunk.mesh.count;
+  const d = Number.isFinite(density) ? clamp(density, 0, 1) : 1;
+  if (d <= 0) return counts.base ?? 0;
+  if (d <= 0.5 + 1e-6) return counts.low;
+  if (d <= 0.75 + 1e-6) return counts.medium;
+  return counts.high;
+}
+
+/** GAP-110: orig-ref/index.html applyLens @670900 — widen FOV up to 44° and pull distance back so horizontal half-span >= 7.5. */
+export function computeCameraLens(aspect) {
+  const a = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  let fov = CAMERA_FOV;
+  let distance = CAMERA_DISTANCE;
+  const needV = CAMERA_MIN_HALF_SPAN / a;
+  if (distance * Math.tan(fov / 2) < needV) {
+    fov = Math.min(CAMERA_MAX_FOV, 2 * Math.atan(needV / distance));
+    distance = needV / Math.tan(fov / 2);
+  }
+  return { fov, distance };
+}
 const TIER_RANK = { low: 0, medium: 1, high: 2 };
 const RANK_TIER = ['low', 'medium', 'high'];
 
@@ -1663,6 +1715,7 @@ export function resolveRenderProfile({
   jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
   mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
   jungleDecal = undefined, baseDecor = undefined,
+  foliage = undefined, props = undefined, sceneryRank = undefined,
 } = {}) {
   const qualityTier = (quality in RENDER_TIERS) ? quality : 'high';
   const fpsGrade = (fpsTier && (fpsTier in RENDER_TIERS)) ? fpsTier : fpsToTier(fps);
@@ -1722,6 +1775,9 @@ export function resolveRenderProfile({
   base.jungleDecal = resolveAtmoChannel(jungleDecal, base.jungleDecal, MAP_DETAIL_TIERS.high.jungleDecal);
   base.baseDecor = resolveAtmoChannel(baseDecor, base.baseDecor, MAP_DETAIL_TIERS.high.baseDecor);
   base.mapDetail = base.riverDetail > 0 || base.grassLayer > 0 || base.jungleDecal > 0 || base.baseDecor > 0;
+  if (typeof foliage === 'number' && Number.isFinite(foliage)) base.foliage = clamp(foliage, 0, 1);
+  if (typeof props === 'number' && Number.isFinite(props)) base.props = clamp(props, 0, 1);
+  if (typeof sceneryRank === 'number' && Number.isFinite(sceneryRank)) base.sceneryRank = clamp(Math.round(sceneryRank), 1, 3);
   return base;
 }
 
@@ -2473,19 +2529,21 @@ class GLBase {
     gl.uniform1f(u.uTeamMix, teamMix || 0);
     if (teamCol) gl.uniform3f(u.uTeamCol, teamCol[0], teamCol[1], teamCol[2]);
   }
-  _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0, materialBound = false) {
+  _draw(m, matrix, tint, add, flash = 0, teamCol = null, teamMix = 0, materialBound = false, count = null) {
     if (!m) return;
+    const drawCount = count == null ? m.count : Math.min(m.count, Math.max(0, count | 0));
+    if (!(drawCount > 0)) return;
     const gl = this.gl;
     if (this._shadowPass) {
       gl.uniformMatrix4fv(this.shadowP.u.uM, false, matrix);
       gl.bindVertexArray(m.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, m.count);
+      gl.drawArrays(gl.TRIANGLES, 0, drawCount);
       return;
     }
     if (!materialBound) this._meshMaterial(tint, add, flash, teamCol, teamMix);
     gl.uniformMatrix4fv(this.meshP.u.uM, false, matrix);
     gl.bindVertexArray(m.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, m.count);
+    gl.drawArrays(gl.TRIANGLES, 0, drawCount);
   }
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
   _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
@@ -3094,6 +3152,8 @@ export class Renderer3D extends GLBase {
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
+    this.reachX = 0; this.reachZ = 0; this.reachWantX = 0; this.reachWantZ = 0;
+    this.tallWant = 0; this.tallK = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
@@ -3105,6 +3165,7 @@ export class Renderer3D extends GLBase {
       jungleLight: undefined, grassWind: undefined, baseGlow: undefined,
       mapDetail: undefined, riverDetail: undefined, grassLayer: undefined,
       jungleDecal: undefined, baseDecor: undefined,
+      foliage: undefined, props: undefined, sceneryRank: undefined,
     };
     this._fpsState = createFpsTierState();
     this._renderProfile = resolveRenderProfile({ quality: 'high' });
@@ -3112,6 +3173,7 @@ export class Renderer3D extends GLBase {
       drawCalls: 0, frameMs: 0, shadow: false, shadowSize: 0, blobFallback: true, bloom: false, renderTier: 'high',
       atmosphere: true, riverAnim: 1, jungleFog: 1, jungleLight: 1, grassWind: 1, baseGlow: 1,
       mapDetail: true, riverDetail: 1, grassLayer: 1, jungleDecal: 1, baseDecor: 1, detailTriangles: 0, triangles: 0,
+      foliage: 1, props: 1, sceneryRank: 3,
     };
     this._init();
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
@@ -3181,10 +3243,11 @@ export class Renderer3D extends GLBase {
     jungleLight = undefined, grassWind = undefined, baseGlow = undefined,
     mapDetail = undefined, riverDetail = undefined, grassLayer = undefined,
     jungleDecal = undefined, baseDecor = undefined,
+    foliage = undefined, props = undefined, sceneryRank = undefined,
   } = {}) {
     const arg = arguments.length ? arguments[0] : null;
     if (arg) {
-      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow', 'mapDetail', 'riverDetail', 'grassLayer', 'jungleDecal', 'baseDecor']) {
+      for (const k of ['shadows', 'bloom', 'atmosphere', 'riverAnim', 'jungleFog', 'jungleLight', 'grassWind', 'baseGlow', 'mapDetail', 'riverDetail', 'grassLayer', 'jungleDecal', 'baseDecor', 'foliage', 'props', 'sceneryRank']) {
         if (k in arg) this._postOverrides[k] = arg[k];
       }
     }
@@ -3228,10 +3291,14 @@ export class Renderer3D extends GLBase {
     const grassLayer = options.grassLayer !== undefined ? options.grassLayer : this._postOverrides.grassLayer;
     const jungleDecal = options.jungleDecal !== undefined ? options.jungleDecal : this._postOverrides.jungleDecal;
     const baseDecor = options.baseDecor !== undefined ? options.baseDecor : this._postOverrides.baseDecor;
+    const foliage = options.foliage !== undefined ? options.foliage : this._postOverrides.foliage;
+    const props = options.props !== undefined ? options.props : this._postOverrides.props;
+    const sceneryRank = options.sceneryRank !== undefined ? options.sceneryRank : this._postOverrides.sceneryRank;
     this._renderProfile = resolveRenderProfile({
       quality, fpsTier, fps, shadows, bloom,
       atmosphere, riverAnim, jungleFog, jungleLight, grassWind, baseGlow,
       mapDetail, riverDetail, grassLayer, jungleDecal, baseDecor,
+      foliage, props, sceneryRank,
     });
     return this._renderProfile;
   }
@@ -3259,7 +3326,10 @@ export class Renderer3D extends GLBase {
     this._shadowPass = true;
     let calls = 0;
     try {
-      for (const c of this.chunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
+      for (const c of this.chunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) {
+        const n = sceneryDrawCount(c, profile.props);
+        if (n > 0) { this._draw(c.mesh, IDENT, null, null, 0, null, 0, false, n); calls++; }
+      }
       gl.uniform1f(S.u.uWind, 0);
       if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
         for (const c of this.detailRiverChunks) if (nearShadow(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, IDENT); calls++; }
@@ -3500,7 +3570,8 @@ export class Renderer3D extends GLBase {
   // ---- static world ---------------------------------------------------------
   _buildScenery() {
     const r = rng(20261122), CH = 24, chunks = new Map(), decal = new Geo(), tufts = new Map();
-    const chunk = (map, x, z) => { const key = `${Math.floor((x + EXTENT) / CH)},${Math.floor((z + EXTENT) / CH)}`; let c = map.get(key); if (!c) map.set(key, c = { geo: new Geo(), x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity }); return c; };
+    const chunk = (map, x, z) => { const key = `${Math.floor((x + EXTENT) / CH)},${Math.floor((z + EXTENT) / CH)}`; let c = map.get(key); if (!c) map.set(key, c = { geo: new Geo(), tiers: [new Geo(), new Geo(), new Geo()], x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity }); return c; };
+    const tierGeo = (c, x, z, salt) => c.tiers[sceneryDensityBucket(x, z, salt)];
     const grow = (c, x, z, pad) => { c.x0 = Math.min(c.x0, x - pad); c.x1 = Math.max(c.x1, x + pad); c.z0 = Math.min(c.z0, z - pad); c.z1 = Math.max(c.z1, z + pad); };
     const lanes = Object.values(MAP.lanes), walls = MAP.walls || [], bushes = MAP.bushes || [], camps = MAP.camps || [];
     const open = (x, z, pad = 0) => Math.abs(x) < this.bound - 1 && Math.abs(z) < this.bound - 1 && !lanes.some(l => polyDist(x, z, l) < 5.2 + pad) && polyDist(x, z, RIVER) > 5.6 + pad &&
@@ -3572,8 +3643,8 @@ export class Renderer3D extends GLBase {
       for (let i = 0; i < (x1 - x0) * (z1 - z0) * .5; i++) {
         const x = lerp(x0, x1, r()), z = lerp(z0, z1, r()); if (!inside(x, z, w)) continue; const ed = edgeDist(x, z, w);
         if (ed > 1.5 && !placed.some(p => Math.hypot(p[0] - x, p[1] - z) < 3.1)) { placed.push([x, z]); plantTree(c.geo, x, WALL_H - .02, z, .85 + r() * .5); }
-        else if (ed > .9 && ed < 1.5 && r() < .16) addRock(c.geo, x, WALL_H - .05, z, .7 + r() * .6, r);
-        else if (ed > 1.0 && r() < .1) addGrassTuft(c.geo, x, WALL_H - .03, z, .8, r);
+        else if (ed > .9 && ed < 1.5 && r() < .16) addRock(tierGeo(c, x, z, 3), x, WALL_H - .05, z, .7 + r() * .6, r);
+        else if (ed > 1.0 && r() < .1) addGrassTuft(tierGeo(c, x, z, 4), x, WALL_H - .03, z, .8, r);
       }
     }
     // perimeter wall and the forest beyond the playable square
@@ -3584,28 +3655,28 @@ export class Renderer3D extends GLBase {
     }
     for (let i = 0; i < 135; i++) { // side 2 is the south edge, nearest the camera: only low rocks there so nothing blocks the view
       const side = Math.floor(r() * 4), u = lerp(-EXTENT + 3, EXTENT - 3, r()), v = this.bound + EDGE + 2.4 + r() * 8, x = side === 0 ? u : side === 1 ? v : side === 2 ? u : -v, z = side === 0 ? -v : side === 1 ? u : side === 2 ? v : u;
-      const c = chunk(chunks, x, z); grow(c, x, z, 2);
-      if (side === 2 || z > this.bound - 6) { if (r() < .5) addRock(c.geo, x, 0, z, .6 + r() * .8, r); } else plantTree(c.geo, x, 0, z, 1 + r() * .7);
+      const c = chunk(chunks, x, z), g = tierGeo(c, x, z, 5); grow(c, x, z, 2);
+      if (side === 2 || z > this.bound - 6) { if (r() < .5) addRock(g, x, 0, z, .6 + r() * .8, r); } else plantTree(g, x, 0, z, 1 + r() * .7);
     }
-    // jungle dressing: rocks, red mushrooms, loose trees in open pockets
+    // jungle dressing: rocks, red mushrooms, loose trees in open pockets (GAP-196: props 0.5 / 0.75 / 1)
     for (let i = 0; i < 2600; i++) {
       const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()), k = r(); if (!open(x, z, .2)) continue; const c = chunk(chunks, x, z); grow(c, x, z, 1.5);
       if (k < .2) {
-        const size = .45 + r() * .7;
+        const size = .45 + r() * .7, g = tierGeo(c, x, z, 6);
         if (jungleRock) {
           const light = .8 + r() * .35, yaw = r() * TAU, tilt = (r() - .5) * .5;
-          bakePiece(c.geo, jungleRock, M.chain(M.trs(x, 0, z, yaw, size), M.rotZ(tilt)), light);
-        } else addRock(c.geo, x, 0, z, size, r);
-      } else if (k < .42) addMushroom(c.geo, x, 0, z, .9 + r() * .9, r);
+          bakePiece(g, jungleRock, M.chain(M.trs(x, 0, z, yaw, size), M.rotZ(tilt)), light);
+        } else addRock(g, x, 0, z, size, r);
+      } else if (k < .42) addMushroom(tierGeo(c, x, z, 7), x, 0, z, .9 + r() * .9, r);
     }
-    // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts
+    // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts (GAP-195: foliage 0.5 / 0.75 / 1)
     for (const b of bushes) {
       const xs = b.map(p => p.x), zs = b.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); plantGrass(c.geo, px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
+      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); plantGrass(tierGeo(c, px, pz, 1), px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
     }
-    for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(c.geo, x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
-    // river: lily pads
-    for (let i = 0; i < 150; i++) { const t = lerp(-44, 44, r()), o = (r() - .5) * 6.4, x = t + o * .707, z = t - o * .707; if (Math.abs(t) < 5.5 || lanes.some(l => polyDist(x, z, l) < 4.4)) continue; const c = chunk(chunks, x, z); addLilyPad(c.geo, x, .035, z, .7 + r() * .7, r); grow(c, x, z, 1); }
+    for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(tierGeo(c, x, z, 2), x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
+    // river: lily pads (GAP-196: props 0.5 / 0.75 / 1)
+    for (let i = 0; i < 150; i++) { const t = lerp(-44, 44, r()), o = (r() - .5) * 6.4, x = t + o * .707, z = t - o * .707; if (Math.abs(t) < 5.5 || lanes.some(l => polyDist(x, z, l) < 4.4)) continue; const c = chunk(chunks, x, z); addLilyPad(tierGeo(c, x, z, 8), x, .035, z, .7 + r() * .7, r); grow(c, x, z, 1); }
     // spawn daises and camp markings
     for (const team of ['blue', 'red']) { const f = MAP.fountains[team], c = chunk(chunks, f.x, f.y); addSpawnDais(c.geo, decal, f.x, f.y, DAIS_R, DAIS_H, team); grow(c, f.x, f.y, DAIS_R + 1); }
     for (const c of camps) {
@@ -3637,9 +3708,28 @@ export class Renderer3D extends GLBase {
         }
       }
     }
-    const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
+    const bake = map => [...map.values()].map(c => {
+      const parts = [c.geo, ...c.tiers];
+      const totalFloats = parts.reduce((n, g) => n + g.n, 0);
+      if (!totalFloats) return null;
+      const data = new Float32Array(totalFloats);
+      let offset = 0;
+      for (const g of parts) {
+        if (g.n) { data.set(g.data(), offset); offset += g.n; }
+      }
+      const base = c.geo.count;
+      const low = base + c.tiers[0].count;
+      const medium = low + c.tiers[1].count;
+      const high = medium + c.tiers[2].count;
+      return {
+        mesh: mesh(this.gl, data),
+        counts: { base, low, medium, high },
+        x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1,
+      };
+    }).filter(Boolean);
     this.chunks = bake(chunks); this.tuftChunks = bake(tufts); this.decals = mesh(this.gl, decal);
-    this.triangles = [...chunks.values(), ...tufts.values()].reduce((n, c) => n + c.geo.count / 3, 0);
+    const triCount = map => [...map.values()].reduce((n, c) => n + (c.geo.count + c.tiers[0].count + c.tiers[1].count + c.tiers[2].count) / 3, 0);
+    this.triangles = triCount(chunks) + triCount(tufts);
     return trees;
   }
   // ---- camera ---------------------------------------------------------------
@@ -3663,15 +3753,17 @@ export class Renderer3D extends GLBase {
     // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
     if (!layoutChanged) return;
     const aspect = this.width / this.height;
-    // Interpolate between landscape and portrait framing. Keep the square
-    // viewport's base horizontal span on phones, bounded for extreme ratios.
+    // GAP-110: orig-ref/index.html applyLens @670900 — widen FOV up to 44° and pull distance
+    // back to 7.5 / aspect / tan(fov/2) when narrow so horizontal half-span stays >= 7.5.
     const narrow = clamp((16 / 9 - aspect) / (16 / 9 - 9 / 16), 0, 1);
-    this.fov = lerp(CAMERA_FOV, 44 * DEG, narrow);
+    const lens = computeCameraLens(aspect);
+    this.fov = lens.fov;
+    this.baseDistance = lens.distance;
     this.pitch = lerp(CAMERA_PITCH, 54 * DEG, narrow);
     this.lead = lerp(-2.87, -6.36, narrow);
     this.groundOffset = CAMERA_TARGET_HEIGHT / Math.tan(this.pitch);
     const halfSpan = Math.tan(this.fov / 2);
-    this.distance = CAMERA_DISTANCE * Math.max(1, Math.tan(CAMERA_FOV / 2) / (Math.max(aspect, 9 / 16) * halfSpan));
+    this.distance = this.baseDistance * (1 + TALL_DIST_SCALE * (this.tallK || 0));
     // Ground distance from viewport center to its bottom edge.
     const groundDistance = this.distance + CAMERA_TARGET_HEIGHT / Math.sin(this.pitch);
     this.nearGroundSpan = groundDistance * halfSpan / (Math.sin(this.pitch) + halfSpan * Math.cos(this.pitch));
@@ -3680,6 +3772,19 @@ export class Renderer3D extends GLBase {
     this.viewSpan = this.distance * 2 * halfSpan;
     this.scale = this.height / this.viewSpan;
     this._updateCamera();
+  }
+  // GAP-119: orig-ref/index.html @714500 w() + update @671065 — set reach target, 7/s enter, 5/s reset.
+  setReach(x = 0, z = 0) {
+    this.reachWantX = Number.isFinite(x) ? x : 0;
+    this.reachWantZ = Number.isFinite(z) ? z : 0;
+  }
+  _stepReachTarget(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    const tx = this.reachWantX || 0, tz = this.reachWantZ || 0;
+    const rate = (tx !== 0 || tz !== 0) ? REACH_ENTER_RATE : REACH_RESET_RATE;
+    const k = 1 - Math.exp(-dt * rate);
+    this.reachX = lerp(this.reachX ?? 0, tx, k);
+    this.reachZ = lerp(this.reachZ ?? 0, tz, k);
   }
   _stepReach(aim, player, pos, entities, dt) {
     let x = 0, z = 0;
@@ -3699,16 +3804,56 @@ export class Renderer3D extends GLBase {
         z = dz / distance * reach;
       }
     }
-    const k = 1 - Math.exp(-dt * 9);
-    this.reachX = lerp(this.reachX ?? 0, x, k);
-    this.reachZ = lerp(this.reachZ ?? 0, z, k);
+    this.setReach(x, z);
+    this._stepReachTarget(dt);
+  }
+  // GAP-121: orig-ref/index.html @714500 E() + update @671065 — epic monster camera pull-back & focus lift.
+  setTallFocus(t) {
+    const v = Number(t);
+    this.tallWant = Number.isFinite(v) ? Math.max(0, v) : 0;
+  }
+  _detectTallFocus(player, pos, entities, team = 'blue') {
+    let want = 0;
+    if (player?.alive && pos && !this.manualTime) {
+      const range = (this.tallWant || 0) > 0 ? TALL_EXIT_RANGE : TALL_ENTER_RANGE;
+      const rangeSq = range * range;
+      for (const e of entities || []) {
+        if (!e || e.type !== 'monster' || !e.alive) continue;
+        const r = Number(e.radius) || 0;
+        if (r < TALL_MIN_RADIUS) continue;
+        if (e.visible === false || e.visibleTo?.[team] === false || e.invisibleTimer > 0) continue;
+        const dx = e.x - pos.x, dz = e.y - pos.y;
+        if (dx * dx + dz * dz <= rangeSq) {
+          want = Math.max(want, r >= TALL_EPIC_RADIUS ? 1.5 : 1);
+        }
+      }
+    }
+    this.setTallFocus(want);
+    return want;
+  }
+  _stepTallFocus(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return this.tallK || 0;
+    const k = 1 - Math.exp(-dt * TALL_SMOOTH_RATE);
+    this.tallK = lerp(this.tallK ?? 0, this.tallWant ?? 0, k);
+    return this.tallK;
   }
   _updateCamera() {
-    const pitch = this.pitch ?? CAMERA_PITCH, d = this.distance;
+    const pitch = this.pitch ?? CAMERA_PITCH;
+    if (this.baseDistance == null && Number.isFinite(this.distance)) this.baseDistance = this.distance;
+    const tallK = this.tallK || 0;
+    const baseDist = this.baseDistance ?? this.distance;
+    const d = this.distance = baseDist * (1 + TALL_DIST_SCALE * tallK);
+    if (this.fov && this.height) {
+      const halfSpan = Math.tan(this.fov / 2);
+      const groundDistance = d + CAMERA_TARGET_HEIGHT / Math.sin(pitch);
+      this.nearGroundSpan = groundDistance * halfSpan / (Math.sin(pitch) + halfSpan * Math.cos(pitch));
+      this.viewSpan = d * 2 * halfSpan;
+      this.scale = this.height / this.viewSpan;
+    }
     const tx = this.camera.x + (this.reachX || 0), ty = CAMERA_TARGET_HEIGHT;
     // The lookAt point is above the ground. Offset it along the view ray so
     // the center pixel hits the intended ground point even as pitch changes.
-    const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : this.lead ?? 0) + (this.reachZ || 0);
+    const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
     const tz = this.targetZ = groundZ + (this.groundOffset ?? 0);
     this.targetX = tx;
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
@@ -3758,7 +3903,7 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { this.reachX = this.reachZ = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  resetCamera(player) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.tallWant = 0; this.tallK = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
   snapshot(world) {
     if (!world?.entities) return;
     if (this.fxWorld !== world) this.prevPos.clear();
@@ -3779,7 +3924,7 @@ export class Renderer3D extends GLBase {
     if (dx * dx + dy * dy > 9) return { x: e.x, y: e.y };
     return { x: prev.x + dx * alpha, y: prev.y + dy * alpha };
   }
-  panTo(x, y) { this.reachX = this.reachZ = 0; this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
+  panTo(x, y) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._updateCamera(); }
   follow() { this.manualTime = 0; }
   setClock(t) { this.clock = t; }
   /** Ground-plane footprint of the viewport, used by the minimap view frame. */
@@ -3912,6 +4057,8 @@ export class Renderer3D extends GLBase {
       else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }
     }
     this._stepReach(aim, p, pPos, world.entities, dt);
+    this._detectTallFocus(p, pPos, world.entities, team);
+    this._stepTallFocus(dt);
     this._stepShake(dt);
     this._updateCamera();
     // Test conservative world bounds against the four sides of the actual view.
@@ -3994,7 +4141,10 @@ export class Renderer3D extends GLBase {
     gl.uniform1f(this.meshP.u.uWind, env.wind);
     if (profile.windScale !== 1) gl.uniform1f(this.meshP.u.uWind, env.wind * profile.windScale);
     gl.uniform1f(this.meshP.u.uGrassWind, 0);
-    for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) {
+      const n = sceneryDrawCount(c, profile.props);
+      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, false, n); calls++; }
+    }
     if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
       for (const c of this.detailRiverChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
     }
@@ -4002,7 +4152,10 @@ export class Renderer3D extends GLBase {
       for (const c of this.detailBaseChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
     }
     gl.uniform1f(this.meshP.u.uGrassWind, profile.grassWind);
-    if (quality !== 'low') for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+    if (profile.foliage > 0) for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) {
+      const n = sceneryDrawCount(c, profile.foliage);
+      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, false, n); calls++; }
+    }
     if (profile.riverDetail > 0.001 && this.detailRiverGrassChunks) {
       for (const c of this.detailRiverGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
     }
@@ -4056,24 +4209,39 @@ export class Renderer3D extends GLBase {
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
 
-    // units
+    // Structures are opaque occluders, like the terrain already in the depth buffer.
+    const isStructure = e => e.type === 'tower' || e.type === 'core';
     this._useMesh(0);
-    for (const e of units) { const st = this.state.get(e.id); if (!st || st.hidden) continue; calls += this._unit(e, st, p, T, fa, dt, quality); }
-    // xray pass (GAP-302/310): only logic-visible units, only occluded fragments
+    for (const e of units) {
+      if (!isStructure(e)) continue;
+      const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      calls += this._unit(e, st, p, T, fa, dt, quality);
+    }
+    // xray pass (GAP-302/310): compare against scenery/structure depth, never unit self-depth.
+    // Draw before movable units so their visible opaque fragments also cover any xray behind them.
     gl.enable(gl.BLEND); gl.depthMask(false); gl.depthFunc(gl.GREATER);
     this._useMesh(1);
     for (const e of units) {
       const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      if (isStructure(e)) continue;
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
-      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3) });
+      if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3), dt });
     }
     if (this.fx.xray.n) {
       gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
       this._flush(this.fx.xray, false); calls++;
     }
     gl.depthFunc(gl.LEQUAL);
+    // Movable units: normal opaque material/depth writes, after the occlusion-only pass.
+    gl.disable(gl.BLEND); gl.depthMask(true);
+    this._useMesh(0);
+    for (const e of units) {
+      if (isStructure(e)) continue;
+      const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      calls += this._unit(e, st, p, T, fa, dt, quality);
+    }
     // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -4101,6 +4269,9 @@ export class Renderer3D extends GLBase {
     this.stats.baseDecor = profile.baseDecor;
     this.stats.detailTriangles = this.detailTriangles || 0;
     this.stats.triangles = this.triangles || 0;
+    this.stats.foliage = profile.foliage;
+    this.stats.props = profile.props;
+    this.stats.sceneryRank = profile.sceneryRank;
   }
   _drawMapAtmosphereFx(fg, fa, world, T, profile, near) {
     if (profile.jungleFog > 0.001) {
@@ -4258,6 +4429,10 @@ export class Renderer3D extends GLBase {
       }
       return 2;
     }
+    // The occlusion prepass predicts the same frame pose without advancing the live
+    // cape/flag solvers or blend state before the opaque draw (even dt=0 can mutate them).
+    if (xray && (isHero || e.variant === 'super')) st = structuredClone(st);
+    if (xray) dt = xray.dt ?? dt;
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
     else {
@@ -4821,39 +4996,195 @@ export class Renderer3D extends GLBase {
     const c = this.octx; if (!c) return;
     const dpr = this.overlayDpr || this.dpr || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, this.width, this.height); c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
-    const bar = (x, y, w, h, frac, color, shield = 0) => {
+    const k = clamp(this.scale / 44, .7, 1.5), now = world.time || 0;
+    // GAP-452: orig-ref/index.html yz.advance @916487. Keep presentation state
+    // on the existing per-unit render state (cleared on world change / entity GC).
+    const sampleHealth = (e, st) => {
+      const max = Math.max(1, e.maxHp || 1), hp = clamp(e.hp || 0, 0, max);
+      let b = st.worldBar;
+      if (!b || b.max !== max || now < b.at || (e.alive && !b.alive)) {
+        return st.worldBar = { hp, max, trail: hp, at: now, alive: !!e.alive, holdUntil: now, flashUntil: now, controls: new Map() };
+      }
+      if (b.hp - hp > .5) {
+        b.trail = Math.max(b.trail, b.hp);
+        b.holdUntil = now + .32; b.flashUntil = now + .14;
+      } else {
+        const dt = Math.max(0, now - Math.max(b.at, b.holdUntil));
+        b.trail = Math.max(hp, b.trail - (max * .9 + Math.max(0, b.trail - hp) * 4) * dt);
+      }
+      b.hp = hp; b.at = now; b.alive = !!e.alive;
+      return b;
+    };
+    // GAP-455: yz.hero @916487. The shield occupies the next full-height
+    // segment, not an overlay on top of current HP. Mana uses the plain bar.
+    const bar = (x, y, w, h, frac, color, { shield = 0, trail = frac, flash = 0 } = {}) => {
       const bw = Math.max(2, Math.round(w)), bh = Math.max(2, Math.round(h));
       const bx = Math.round(x - bw / 2), by = Math.round(y);
       const fillW = Math.round(bw * clamp(frac, 0, 1));
+      const trailW = Math.round(bw * clamp(trail, 0, 1));
+      const sw = Math.min(bw - fillW, Math.round(bw * clamp(shield, 0, 1)));
       c.fillStyle = 'rgba(8,12,22,.82)'; c.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+      if (trailW > fillW) { c.fillStyle = 'rgba(238,188,100,.75)'; c.fillRect(bx + fillW, by, trailW - fillW, bh); }
       c.fillStyle = color; c.fillRect(bx, by, fillW, bh);
-      if (shield > 0) { const sw = Math.round(bw * Math.min(shield, frac)); c.fillStyle = '#f4f1dc'; c.fillRect(bx + fillW - sw, by, sw, Math.max(1, Math.round(bh * .45))); }
+      if (sw > 0) { c.fillStyle = '#f4f1dc'; c.fillRect(bx + fillW, by, sw, bh); }
+      if (flash > 0 && fillW > 0) { c.fillStyle = `rgba(255,255,255,${.75 * flash})`; c.fillRect(bx, by, fillW, bh); }
     };
-    const k = clamp(this.scale / 44, .7, 1.5);
+    const ticks = (x, y, w, h, maxHp, denom, step) => {
+      const left = Math.round(x - w / 2);
+      c.strokeStyle = 'rgba(8,12,22,.5)'; c.lineWidth = 1;
+      for (let v = step; v < maxHp; v += step) {
+        const tx = Math.round(left + w * v / denom) + .5;
+        c.beginPath(); c.moveTo(tx, y); c.lineTo(tx, y + Math.round(h * .6)); c.stroke();
+      }
+    };
+    // GAP-451: yz.statusRow @916487. Read only existing sim/render state;
+    // independent root/silence/ghost/gale states are not produced by this sim.
+    const statusRow = (e, b, sx, nameTop) => {
+      const slow = e._spinUntil > now ? 0 : Math.max(e.slowTimer || 0, (e._shieldSlowUntil || 0) - now);
+      const controls = [['stun', '晕', e.stunTimer], ['airborne', '浮', e.airborneTimer], ['slow', '缓', slow]];
+      const active = controls.filter(([, , left]) => left > 0);
+      const icons = active.map(([, label]) => label);
+      if (e._burn?.until > now) icons.push('灼');
+      let marks = 0, focus = 0;
+      for (const mark of e._marks?.values() || []) if (mark.until > now) marks = Math.max(marks, mark.count);
+      for (const mark of e._towerFocus?.values() || []) if (mark.until > now) focus = Math.max(focus, mark.stacks);
+      for (let i = 0; i < Math.min(3, marks); i++) icons.push('星');
+      if (focus > 0) icons.push(`塔${focus}`);
+      // Timers have no original-duration field. Track observed peak duration,
+      // restart on refresh, and drop expired entries; hard CC precedes slow.
+      const next = new Map();
+      for (const [kind, , left] of active) {
+        const old = b.controls.get(kind);
+        next.set(kind, { left, peak: !old || left > old.left + 1e-8 ? left : old.peak });
+      }
+      b.controls = next;
+      if (!icons.length) return;
+      const size = 15 * k, gap = 2 * k, rowY = nameTop - size - 3 * k;
+      const start = sx - (icons.length * size + (icons.length - 1) * gap) / 2;
+      c.font = `700 ${Math.max(8, Math.round(10 * k))}px system-ui,sans-serif`;
+      for (let i = 0; i < icons.length; i++) {
+        const x = start + i * (size + gap);
+        c.fillStyle = 'rgba(8,12,22,.72)'; c.fillRect(x, rowY, size, size);
+        c.fillStyle = '#ffe9a6'; c.fillText(icons[i], x + size / 2, rowY + size / 2);
+      }
+      const strongest = active.length ? next.get(active[0][0]) : null;
+      if (strongest) bar(sx, rowY - 4 * k, 44 * k, 2 * k, strongest.left / strongest.peak, '#ffdd75');
+    };
+    // GAP-458/459: yz @916487. Classify epic monsters by sim variant (not radius).
+    const isEpic = e => e.type === 'monster' && (e.variant === 'abyss_drake' || e.variant === 'star_colossus');
+    const order = e => e.type === 'minion' ? 0 : e.type === 'tower' || e.type === 'core' ? 2 : e.type === 'hero' ? (e === p ? 4 : 3) : 1;
+    const rows = [];
     for (const e of units) {
-      const st = this.state.get(e.id); if (!e.alive || !st || st.hidden) continue;
+      const st = this.state.get(e.id), structure = e.type === 'tower' || e.type === 'core';
+      if (!st || st.hidden) continue;
+      // GAP-453: yz @916487. st.fade is the local model opacity channel.
+      // Only fade out already-observed mobile units; never add bars to ruins.
+      if (!e.alive && (structure || !st.worldBar)) continue;
+      const opacity = Number.isFinite(st.fade) ? st.fade : 1;
+      if (opacity <= .02) continue;
       const heroTop = e.type === 'hero' ? (HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT) + .35 : 0;
-      const structure = e.type === 'tower' || e.type === 'core', top = e.type === 'hero' ? heroTop : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
+      const top = e.type === 'hero' ? heroTop : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
       const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
-      const sx = Math.round(s.x), sy = Math.round(s.y);
-      const frac = e.hp / (e.maxHp || 1), ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';
+      const b = sampleHealth(e, st);
+      rows.push({ e, b, structure, epic: isEpic(e), sx: Math.round(s.x), sy: Math.round(s.y), baseY: Math.round(s.y), alpha: Math.min(1, opacity / .4) });
+    }
+    // GAP-450: yz.declutter @916487. Move the lower overlapping hero row
+    // upward; the local player's anchor wins ties and is never displaced.
+    const heroes = rows.filter(row => row.e.type === 'hero');
+    const pitch = 31 * k, maxLift = 2.1 * pitch;
+    for (let pass = 0; pass < 4; pass++) {
+      let changed = false;
+      for (let i = 0; i < heroes.length; i++) for (let j = i + 1; j < heroes.length; j++) {
+        const a = heroes[i], b = heroes[j];
+        if (Math.abs(a.sx - b.sx) >= 104 * k || Math.abs(a.sy - b.sy) >= pitch) continue;
+        const move = a.e === p ? b : b.e === p ? a : a.sy > b.sy ? a : b;
+        const fixed = move === a ? b : a;
+        const y = Math.min(move.sy, Math.max(move.baseY - maxLift, fixed.sy - pitch));
+        if (y < move.sy) { move.sy = y; changed = true; }
+      }
+      if (!changed) break;
+    }
+    // GAP-460: yz @916487. Use the real top HUD boxes in overlay CSS pixels
+    // rather than inventing the two original default rectangles (not in brief).
+    // Read at most once per frame, and only for a tower/core/epic near the top.
+    let blockers;
+    const avoidHud = (sx, sy, w, h, above = 1) => {
+      if (sy >= 150 * k) return sy;
+      if (!blockers) {
+        blockers = [];
+        const frame = this.overlay?.getBoundingClientRect?.(), doc = this.overlay?.ownerDocument;
+        if (frame?.width > 0 && frame?.height > 0) {
+          const fx = this.width / frame.width, fy = this.height / frame.height;
+          for (const sel of ['#scorebar', '#kill-banner', '#announce-banner']) {
+            const el = doc?.querySelector(sel), r = el?.getBoundingClientRect();
+            if (!el || el.hidden || !(r?.width > 0 && r?.height > 0)) continue;
+            blockers.push({ left: (r.left - frame.left) * fx, right: (r.right - frame.left) * fx,
+              top: (r.top - frame.top) * fy, bottom: (r.bottom - frame.top) * fy });
+          }
+        }
+      }
+      const pad = 2 * k;
+      for (let pass = 0; pass < 3; pass++) {
+        let y = sy;
+        for (const r of blockers) {
+          if (sx + w / 2 + pad > r.left && sx - w / 2 - pad < r.right && sy + h + pad > r.top && sy - above - pad < r.bottom)
+            y = Math.max(y, r.bottom + above + pad);
+        }
+        if (y === sy) break;
+        sy = y;
+      }
+      return Math.ceil(sy);
+    };
+    // GAP-449: yz @916487. Stable type buckets, player drawn last among bars.
+    rows.sort((a, b) => order(a.e) - order(b.e));
+    for (const row of rows) {
+      const { e, b, structure, epic, sx, alpha } = row;
+      let { sy } = row;
+      const shield = e.type === 'hero' && e.alive ? Math.max(0, e.shield || 0) : 0;
+      const denom = Math.max(b.max, b.hp + shield), frac = b.hp / denom;
+      const ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';
+      const health = { shield: shield / denom, trail: b.trail / denom, flash: b.flashUntil - now > 1e-8 ? clamp((b.flashUntil - now) / .14, 0, 1) : 0 };
+      c.save(); c.globalAlpha = alpha;
       if (e.type === 'hero') {
+        sy = Math.round(sy);
         const w = Math.round(66 * k), h = Math.max(4, Math.round(7 * k)), left = Math.round(sx - w / 2);
-        bar(sx, sy, w, h, frac, color, e.shield / (e.maxHp || 1));
-        c.strokeStyle = 'rgba(8,12,22,.5)'; c.lineWidth = 1;
-        for (let v = 1000; v < e.maxHp; v += 1000) { const x = Math.round(left + w * v / e.maxHp) + .5; c.beginPath(); c.moveTo(x, sy); c.lineTo(x, sy + Math.round(h * .6)); c.stroke(); }
+        bar(sx, sy, w, h, frac, color, health);
+        ticks(sx, sy, w, h, b.max, denom, 1000);
         if (e.maxMp > 0) bar(sx, sy + h + 2, w, Math.max(2, Math.round(2.5 * k)), e.mp / e.maxMp, '#4aa3ff');
         const badgeX = Math.round(left - 9 * k), badgeY = Math.round(sy + h * .6);
         c.fillStyle = 'rgba(8,12,22,.9)'; c.beginPath(); c.arc(badgeX, badgeY, 8.5 * k, 0, TAU); c.fill(); c.strokeStyle = color; c.lineWidth = 1.5; c.stroke();
         c.font = `700 ${Math.round(10.5 * k)}px system-ui,sans-serif`; c.fillStyle = '#fff'; c.fillText(String(e.level || 1), badgeX, badgeY + .5);
         const fontSize = Math.round(12.5 * k), fill = e === p ? '#ffe9a6' : ally ? '#cfe6ff' : '#ffd0cb';
-        const sprite = this._nameSprite(e.name, fontSize, fill);
+        const sprite = this._nameSprite(e.name, fontSize, fill), nameTop = Math.round(sy - 10 * k - sprite.h / 2);
         c.imageSmoothingEnabled = false;
-        c.drawImage(sprite.canvas, Math.round(sx - sprite.w / 2), Math.round(sy - 10 * k - sprite.h / 2), sprite.w, sprite.h);
+        c.drawImage(sprite.canvas, Math.round(sx - sprite.w / 2), nameTop, sprite.w, sprite.h);
         c.imageSmoothingEnabled = true;
-      } else if (structure) { if (frac < 1 || !e.protected) bar(sx, sy, 84 * k, 7 * k, frac, color); }
-      else if (e.type === 'minion') bar(sx, sy, 30 * k, 4 * k, frac, color);
-      else if (frac < 1 || e.radius > 1.5) bar(sx, sy, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color);
+        if (e.alive) statusRow(e, b, sx, nameTop);
+      } else if (structure) {
+        const w = Math.round((e.type === 'core' ? 128 : 100) * k), h = Math.round((e.type === 'core' ? 9 : 8) * k);
+        const locked = e.protected || e.invulnerableTimer > 0;
+        sy = avoidHud(sx, sy, w, h, locked ? 15 * k : 1);
+        bar(sx, sy, w, h, frac, locked ? '#8998ab' : color, health);
+        ticks(sx, sy, w, h, b.max, denom, b.max > 9000 ? 2000 : 1000);
+        if (locked) {
+          const size = 13 * k, y = sy - size - 2 * k;
+          c.strokeStyle = '#e5eaf0'; c.lineWidth = Math.max(1, 1.5 * k);
+          c.beginPath(); c.arc(sx, y + size * .38, size * .28, Math.PI, TAU); c.stroke();
+          c.fillStyle = 'rgba(8,12,22,.82)'; c.fillRect(sx - size / 2, y + size * .4, size, size * .6);
+          c.strokeStyle = '#e5eaf0'; c.strokeRect(sx - size / 2, y + size * .4, size, size * .6);
+        }
+      } else if (e.type === 'minion') bar(sx, sy, 30 * k, 4 * k, frac, color, health);
+      else if (epic) {
+        const w = 96 * k, h = 8 * k;
+        const name = e.name || (e.variant === 'abyss_drake' ? '河道巨龙' : '星陨巨灵');
+        const sprite = this._nameSprite(name, Math.round(12.5 * k), '#ffe9a6');
+        sy = avoidHud(sx, sy, Math.max(w, sprite.w), h, sprite.h + 4 * k);
+        bar(sx, sy, w, h, frac, color, health);
+        c.drawImage(sprite.canvas, Math.round(sx - sprite.w / 2), Math.round(sy - 4 * k - sprite.h), sprite.w, sprite.h);
+      } else if (e.type === 'monster') {
+        if (frac < 1) bar(sx, sy, (40 + (e.radius || 0) * 24) * k, 5 * k, frac, color, health);
+      } else if (frac < 1 || e.radius > 1.5) bar(sx, sy, (e.radius > 1.5 ? 90 : 44) * k, 5 * k, frac, color, health);
+      c.restore();
     }
     const texts = prepareFloatingTexts(world.effects || [], { excludeGold: true });
     c.save();

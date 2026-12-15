@@ -3299,8 +3299,8 @@ export class World {
     }
     return end;
   }
-  _blink(e, x, y, maxRange, vfx = null) {
-    const start = { x: e.x, y: e.y }, end = this._dashEnd(e, x, y, maxRange, true);
+  _blink(e, x, y, maxRange, vfx = null, resolvedEnd = null) {
+    const start = { x: e.x, y: e.y }, end = resolvedEnd ?? this._dashEnd(e, x, y, maxRange, true);
     if (Math.hypot(x - e.x, y - e.y) >= .01) e.facing = Math.atan2(y - e.y, x - e.x);
     e.x = end.x; e.y = end.y; this._stop(e);
     this._effect('beam', start, { team: e.team, toX: end.x, toY: end.y, color: e.color, life: .3, radius: .7, ...(vfx ? { vfx, heroId: e.heroId, unitId: e.id } : {}) });
@@ -4082,7 +4082,7 @@ export class World {
       this._effect('projectile', source, { toX: target.x, toY: target.y, life: travel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
     } else {
       this._applyBasic(source, target, raw, dtype, critical);
-      this._effect('slash', source, { toX: target.x, toY: target.y, facing: source.facing, life: .24, radius: Math.min(2.5, source.range), color: source.color || '#ead4b0' });
+      this._effect('slash', source, { sourceId: source.id, toX: target.x, toY: target.y, facing: source.facing, life: .24, radius: Math.min(2.5, source.range), color: source.color || '#ead4b0' });
     }
     return true;
   }
@@ -4288,7 +4288,12 @@ export class World {
         const target = this.getEntity(job.targetId);
         if (!source.alive || !target?.alive) continue;
         const a = target.facing + Math.PI, o = target.radius + source.radius + .3;
-        this._blink(source, target.x + Math.cos(a) * o, target.y + Math.sin(a) * o, 99, 'assassin_ult_blink');
+        // GAP-020: orig-ref/index.html @1934233, Xj/hy nearest-free landing.
+        const desired = { x: target.x + Math.cos(a) * o, y: target.y + Math.sin(a) * o };
+        // Snap around the requested point, not backward along the caster's ray.
+        // Use the local walkable search; tower threat is not a physical obstacle.
+        const landing = this._nearestWalkable(source, desired, true);
+        this._blink(source, desired.x, desired.y, 99, 'assassin_ult_blink', landing);
         source.facing = Math.atan2(target.y - source.y, target.x - source.x);
         this._damage(source, target, job.damage + job.missingRatio * (target.maxHp - target.hp), 'physical', 'skill');
         this.hitShakes.push({ x: target.x, y: target.y, kind: 'ult', heroId: 'assassin', critical: false, sourceId: source.id, targetId: target.id });
@@ -5199,9 +5204,9 @@ export class World {
     }
     return false;
   }
-  _nearestWalkable(h, point) {
+  _nearestWalkable(h, point, allowCovered = false) {
     const valid = p => terrainFree(p.x, p.y, h.radius) &&
-      structuresClear(p, p, h.radius, this._buildings) && !this._covering(h, p);
+      structuresClear(p, p, h.radius, this._buildings) && (allowCovered || !this._covering(h, p));
     if (valid(point)) return point;
     for (let r = .5; r <= 3; r += .5) {
       for (let i = 0; i < 12; i++) {
@@ -5698,9 +5703,11 @@ export class World {
       if (this._botCast(h, slot, aim, difficulty)) return true;
     }
   }
-  // oy @1810285 (GAP-227/228): basic attacks keep their target, skills aim across the camp.
+  // orig-ref/index.html oy @1810285 (GAP-223/224/225/226/227/228).
+  // Keep basic attack selection and hero/lane combat independent of camp casting.
   _jungleSkills(h, target, difficulty, pack = [target]) {
-    if (h.mp / h.maxMp < .25) return false;
+    const mana = h.mp / h.maxMp;
+    if (mana < .25) return false;
     // GAP-223: orig-ref oy @1810285; Fan Kuai only self-casts s2 for a nearby living monster.
     if (h.heroId === 'tank') {
       if (h._castingUntil > this.time || h._nextCastAt > this.time ||
@@ -5708,16 +5715,69 @@ export class World {
       return pack.some(e => e.alive && distance(h,e) <= 4.5 + e.radius) &&
         this._botCast(h, 1, h, difficulty);
     }
-    if (h.heroId !== 'assassin') return this._aiSkills(h, target, false, difficulty);
+    if (!['fighter', 'mage', 'marksman', 'assassin'].includes(h.heroId))
+      return this._aiSkills(h, target, false, difficulty);
     if (h._castingUntil > this.time || h._nextCastAt > this.time) return false;
+    pack = pack.filter(e => e?.alive);
+    if (!pack.length) return false;
+    const ready = slot => h.skillLevels[slot] > 0 && h.cooldowns[slot] <= 0;
+    const cast = (slot, aim) => this._botCast(h, slot, aim, difficulty);
+    // Select a dense unit-centered point before applying the hero's distance gate.
+    const dense = (radius, minCount) => {
+      let best = null;
+      for (const m of pack) {
+        const hits = pack.filter(o => distance(m, o) <= radius).length;
+        const d = distance(h, m);
+        if (hits >= minCount && (!best || hits > best.hits || hits === best.hits && d < best.d))
+          best = { aim: m, hits, d };
+      }
+      return best?.aim ?? null;
+    };
+    // Count on the actual candidate ray, then cast along that same ray. The
+    // shared lineAim helper returns a farthest hit center, which can rotate it.
+    const straight = (length, halfWidth) => {
+      let best = null;
+      for (const m of pack) {
+        const d = distance(h, m);
+        if (!(d > 0 && d <= length)) continue;
+        const ux = (m.x - h.x) / d, uy = (m.y - h.y) / d;
+        const hits = pack.filter(o => {
+          const x = o.x - h.x, y = o.y - h.y, along = x * ux + y * uy;
+          return along >= 0 && along <= length && Math.abs(x * uy - y * ux) <= halfWidth + o.radius;
+        }).length;
+        if (hits && (!best || hits > best.hits || hits === best.hits && d < best.d))
+          best = { aim: m, hits, d };
+      }
+      return best?.aim ?? null;
+    };
+    if (h.heroId === 'fighter') {
+      const aim = ready(0) && dense(4, 1);
+      return !!(aim && distance(h, aim) <= 4.5 && cast(0, aim));
+    }
+    if (h.heroId === 'mage') {
+      const aim = ready(0) && straight(12, .65);
+      if (aim && cast(0, aim)) return true;
+      const center = mana >= .35 && ready(1) && dense(3.4, 2);
+      return !!(center && distance(h, center) <= 9 && cast(1, center));
+    }
+    if (h.heroId === 'marksman') {
+      const aim = ready(0) && straight(12, .65);
+      return !!(aim && cast(0, aim));
+    }
     const nearest = pack.reduce((a, b) => distance(h, a) <= distance(h, b) ? a : b);
-    if (h.skillLevels[1] > 0 && h.cooldowns[1] <= 0 && distance(h, nearest) <= 3.6 + nearest.radius &&
-        this._botCast(h, 1, nearest, difficulty)) return true;
-    if (h.skillLevels[0] <= 0 || h.cooldowns[0] > 0) return false;
+    // The nearest monster opens the s2 gate; the attack target is the weakest
+    // (pack[0] in _jungleDecision, the epic itself in the epic branch).
+    if (ready(1) && distance(h, nearest) <= 3.6 + nearest.radius && cast(1, target)) return true;
+    if (!ready(0)) return false;
+    // GAP-227: retain the existing line selector until the Dd radius/point
+    // contract is available. Cl checks the entire 6.5-unit dash, not the aim.
     const aim = lineAim(h, pack, 6.5, 1, 1, 6);
-    if (!aim || distance(h, aim) < .8 || distance(h, aim) > 6 ||
-        !clearLine(h, aim, Math.min(h.radius, .72), this._buildings, h.radius)) return false;
-    return this._botCast(h, 0, aim, difficulty);
+    if (!aim) return false;
+    const d = distance(h, aim);
+    if (d <= .8 || d > 6) return false;
+    const end = { x: h.x + (aim.x - h.x) * 6.5 / d, y: h.y + (aim.y - h.y) * 6.5 / d };
+    if (!clearLine(h, end, Math.min(h.radius, .72), this._buildings, h.radius)) return false;
+    return cast(0, aim);
   }
   _jungleDecision(h, difficulty, sense) {
     let camp = this._camps.find(c => c.id === h._campId);

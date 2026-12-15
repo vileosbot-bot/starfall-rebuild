@@ -18,6 +18,17 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
       const {context,page,errors}=await openGame(browser,server.url,{...view,query:'?renderer=2d'});
       try {
         await startFrozen(page,{heroId:'fighter',seed:1122});
+        // GAP-438: the opening announcement intentionally makes the coach HUD yield.
+        // Freeze stops simulation, not the wall-clock banner timer. Measure the
+        // settled layout, but keep the visibility assertions below unconditional.
+        await page.waitForFunction(()=>{
+          const hud=document.querySelector('#hud');
+          const kill=document.querySelector('#kill-banner');
+          const announce=document.querySelector('#announce-banner-wrap');
+          return !hud.classList.contains('has-kill-banner') &&
+            !hud.classList.contains('has-announce-banner') &&
+            (!kill || kill.hidden) && (!announce || announce.hidden);
+        });
         const result=await page.evaluate(()=>{
           const s=window.__starfall,w=s.world,p=w.player;
           w.command({type:'autoBuy',enabled:false});
@@ -27,6 +38,8 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
           s.renderer.worldToScreen=()=>({x:s.renderer.width/2,y:-100,behind:false});
           try {
             s.hud();s.hud();
+            // Do not wait on the objective itself: failure to restore it is a regression.
+            const objective=document.querySelector('#objective');
             const rect=el=>{
               const r=el.getBoundingClientRect();
               let visible=r.width>0&&r.height>0;
@@ -42,7 +55,7 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
             const boxes=Object.fromEntries(selectors.map(k=>[k,rect(document.querySelector(k))]));
             const digits=['#kda','#cs','#gold','#blue-score','#red-score','#match-time','#wave-time',
               '#health-text','#mana-text','#stat-ad','#stat-armor','#stat-mr','#stat-speed','#card-gold','#objective-text'];
-            return {boxes,digits:Object.fromEntries(digits.map(k=>[k,rect(document.querySelector(k))])),
+            return {boxes,objectiveInert:objective.inert,digits:Object.fromEntries(digits.map(k=>[k,rect(document.querySelector(k))])),
               skills:[...document.querySelectorAll('#skill-controls .sk')].map(rect)};
           } finally { s.renderer.worldToScreen=original; }
         });
@@ -52,6 +65,7 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
           assert.ok(r.left>=-1&&r.top>=-1&&r.right<=view.width+1&&r.bottom<=view.height+1,
             `${tag}: ${name} is inside viewport: ${JSON.stringify(r)}`);
         }
+        assert.equal(result.objectiveInert,false,`${tag}: objective exits coach yield`);
         assert.equal(result.digits['#kda'].text,'12/3/14');
         assert.equal(result.digits['#cs'].text,'123');
         assert.equal(result.digits['#gold'].text,'12,345');

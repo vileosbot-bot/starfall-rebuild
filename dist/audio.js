@@ -73,24 +73,134 @@ const LOOKAHEAD_SEC = .1;
 const COMBAT_MUSIC_HOLD_SEC = 2;
 const COMBAT_MUSIC_RISE_PER_SEC = 1.5;
 const COMBAT_MUSIC_FALL_PER_SEC = .4;
-const DEATH_MUSIC_CUTOFF_HZ = 800;
+// GAP-130 (ref: orig-ref/index.html @131000): toneDead -> setMusicTone(700), respawn -> 20000Hz.
+export const DEATH_MUSIC_CUTOFF_HZ = 700;
+export const NORMAL_MUSIC_CUTOFF_HZ = 20000;
+// GAP-132 (ref: orig-ref/index.html Ny @93457): 2.4s Convolver reverb impulse & per-cue sends.
+export const REVERB_DURATION_SEC = 2.4;
+export function makeReverbImpulse(ctx, duration = REVERB_DURATION_SEC, decay = 2.6) {
+  const sr = Number.isFinite(ctx?.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+  const length = Math.max(1, Math.floor(sr * (Number.isFinite(duration) && duration > 0 ? duration : REVERB_DURATION_SEC)));
+  const buffer = ctx.createBuffer(2, length, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    let seed = ch === 0 ? 13379 : 42891;
+    for (let i = 0; i < length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const env = Math.pow(1 - i / length, decay);
+      data[i] = ((seed / 4294967296) * 2 - 1) * env;
+    }
+  }
+  return buffer;
+}
+export const REVERB_SEND = Object.freeze({
+  ui: 0, coin: 0, coin_big: 0, heartbeat: 0,
+  attack: .08, hit: .08, hit_physical: .08, hit_magic: .12, hit_crit: .18,
+  purchase: .08, execute: .2, recall: .24, recall_channel: .28,
+  kill: .26, death: .3, tower: .32, level_up: .28, start: .38,
+  epic_roar: .4, epic_fall: .4, core_destroyed: .45, victory: .42, defeat: .42,
+  fx_drake_breath_warn: .28, fx_drake_breath: .32,
+  monster_swing: .1, monster_hit: .12, monster_spit: .14, monster_spit_hit: .14, monster_spawn: .2
+});
+export function reverbSendFor(key) {
+  const k = resolveFxKey(key);
+  if (typeof k !== 'string') return .12;
+  if (Object.hasOwn(REVERB_SEND, k)) return REVERB_SEND[k];
+  if (k.startsWith('ann_')) return .38;
+  if (k.includes('_ult')) return .28;
+  if (k.startsWith('fx_') || k.startsWith('cast_')) return .18;
+  if (k.startsWith('atk_')) return .08;
+  if (k.startsWith('monster_')) return .12;
+  return .12;
+}
+// GAP-138/139 (ref: orig-ref/index.html Ny.play @93457): per-key poly limit (throttled) and ZS=28 global voice cap with prio stealing (capped/stolen).
+export const MAX_VOICES = 28;
+export const POLY_LIMITS = Object.freeze({
+  ui: 3, coin: 4, coin_big: 2, purchase: 2, level_up: 2, heartbeat: 1,
+  recall: 1, recall_channel: 1, execute: 2, kill: 2, death: 1, tower: 2,
+  start: 1, victory: 1, defeat: 1, epic_roar: 1, epic_fall: 1, core_destroyed: 1,
+  attack: 4, hit: 4, hit_physical: 4, hit_magic: 4, hit_crit: 3, cast: 3,
+  fx_mage_ult_meteor: 4, fx_marksman_ult_tick: 4, fx_fighter_ult_tick: 4,
+  fx_drake_breath_warn: 1, fx_drake_breath: 2,
+  monster_swing: 3, monster_hit: 3, monster_spit: 3, monster_spit_hit: 3, monster_spawn: 2
+});
+export function polyLimitFor(key) {
+  const k = resolveFxKey(key);
+  if (typeof k !== 'string') return 3;
+  if (Object.hasOwn(POLY_LIMITS, k)) return POLY_LIMITS[k];
+  if (k.startsWith('ann_')) return 2;
+  if (k.startsWith('atk_')) return 4;
+  if (k.startsWith('cast_')) return 4;
+  if (k.startsWith('fx_')) return 3;
+  if (k.startsWith('monster_')) return 3;
+  return 3;
+}
+export function voicePriorityFor(key) {
+  const k = resolveFxKey(key);
+  if (typeof k !== 'string') return 40;
+  if (k === 'victory' || k === 'defeat' || k === 'core_destroyed' || k === 'ann_victory' || k === 'ann_defeat' || k === 'ann_penta_kill' || k === 'ann_ace') return 100;
+  if (k.startsWith('ann_')) return 90;
+  if (k === 'epic_roar' || k === 'epic_fall' || k === 'fx_drake_breath' || k === 'fx_drake_breath_warn' || k === 'kill' || k === 'death' || k === 'tower' || k === 'start' || k === 'level_up' || k === 'execute') return 80;
+  if (k.includes('_ult') || k === 'recall_channel') return 70;
+  if (k.startsWith('fx_') || k.startsWith('cast_') || k === 'cast' || k === 'hit_crit' || k === 'recall' || k === 'purchase' || k === 'heartbeat') return 60;
+  if (k.startsWith('atk_') || k.startsWith('monster_') || k === 'attack') return 45;
+  if (k === 'hit' || k === 'hit_physical' || k === 'hit_magic') return 35;
+  if (k === 'ui' || k === 'coin' || k === 'coin_big') return 25;
+  return 40;
+}
+// GAP-142 (ref: orig-ref/index.html IS @20827): expanded synthesis primitives.
+export const SYNTH_PRIMITIVES = Object.freeze(['tone', 'noise', 'ring', 'horn', 'bell', 'timp', 'cym', 'chord', 'fm']);
+// GAP-147 (ref: orig-ref/index.html @116500/@131000, recall_channel @90673): channel fadeout duration.
+export const RECALL_FADE_SEC = .12;
+// GAP-151 (ref: orig-ref/index.html monster_swing @35019): 5 dedicated monster audio cues.
+export const MONSTER_SOUNDS = Object.freeze({
+  swing: 'monster_swing', hit: 'monster_hit', spit: 'monster_spit', spitHit: 'monster_spit_hit', spawn: 'monster_spawn'
+});
+// GAP-154 (ref: orig-ref/index.html fx_xingli_s1_cast @63824, fx_fengling_s1_cast @65171): hero skill phase keys & original codename aliases.
+export const FX_ALIAS_MAP = Object.freeze({
+  fx_panyue_s1_cast: 'cast_tank_s1', fx_panyue_s1_dash: 'fx_tank_s1_dash', fx_panyue_s1_impact: 'fx_tank_s1_impact',
+  fx_panyue_s2_cast: 'cast_tank_s2', fx_panyue_s2_burst: 'fx_tank_s2_burst', fx_panyue_shield_break: 'fx_tank_shield_break',
+  fx_panyue_ult_cast: 'cast_tank_ult', fx_panyue_ult_leap: 'fx_tank_ult_leap', fx_panyue_ult_land: 'fx_tank_ult_land',
+  fx_chijin_s1_cast: 'cast_fighter_s1', fx_chijin_s1_slash: 'fx_fighter_s1_slash', fx_chijin_s1_hit: 'fx_fighter_s1_hit',
+  fx_chijin_s2_cast: 'cast_fighter_s2', fx_chijin_s2_dash: 'fx_fighter_s2_dash', fx_chijin_s2_hit: 'fx_fighter_s2_hit',
+  fx_chijin_ult_cast: 'cast_fighter_ult', fx_chijin_ult_tick: 'fx_fighter_ult_tick',
+  fx_xingli_s1_cast: 'cast_mage_s1', fx_xingli_s1_wave: 'fx_mage_s1_wave', fx_xingli_s1_hit: 'fx_mage_s1_hit',
+  fx_xingli_s2_cast: 'cast_mage_s2', fx_xingli_s2_well: 'fx_mage_s2_well', fx_xingli_s2_burst: 'fx_mage_s2_burst',
+  fx_xingli_passive_burst: 'fx_mage_passive_burst', fx_xingli_ult_cast: 'cast_mage_ult', fx_xingli_ult_meteor: 'fx_mage_ult_meteor',
+  fx_fengling_s1_cast: 'cast_marksman_s1', fx_fengling_s1_arrow: 'fx_marksman_s1_arrow', fx_fengling_s1_hit: 'fx_marksman_s1_hit',
+  fx_fengling_s2_cast: 'cast_marksman_s2', fx_fengling_s2_roll: 'fx_marksman_s2_roll', fx_fengling_s2_land: 'fx_marksman_s2_land',
+  fx_fengling_ult_cast: 'cast_marksman_ult', fx_fengling_ult_tick: 'fx_marksman_ult_tick',
+  fx_yeque_s1_cast: 'cast_assassin_s1', fx_yeque_s1_dash: 'fx_assassin_s1_dash', fx_yeque_s1_hit: 'fx_assassin_s1_hit',
+  fx_yeque_s2_cast: 'cast_assassin_s2', fx_yeque_s2_dagger: 'fx_assassin_s2_dagger', fx_yeque_s2_hit: 'fx_assassin_s2_hit',
+  fx_yeque_ult_cast: 'cast_assassin_ult', fx_yeque_ult_vanish: 'fx_assassin_ult_vanish', fx_yeque_ult_strike: 'fx_assassin_ult_strike'
+});
+export function resolveFxKey(key) {
+  if (typeof key !== 'string') return key;
+  return Object.hasOwn(FX_ALIAS_MAP, key) ? FX_ALIAS_MAP[key] : key;
+}
 const ANN_VARIANT=new Set(['ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill','ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary','ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions']);
 export const ANN_VARIANT_KEYS=Object.freeze([...ANN_VARIANT]);
 export function isEnemyVariant(key,team) { return team==='red'&&ANN_VARIANT.has(key); }
 // U-05: conservative per-sound defaults, not exact original values.
 export const JITTER_BY_KEY=Object.freeze({attack:.03,hit:.03,hit_physical:.03,hit_magic:.03,hit_crit:.03,cast:.02,kill:.01,death:.01,tower:.01,ui:0,coin:0,coin_big:0,purchase:0,level_up:0,execute:0,start:0,recall:0,victory:0,defeat:0});
 const SKILL_IMPACTS=new Set([
-  'fx_tank_s1_impact','fx_tank_shield_break','fx_tank_ult_land',
-  'fx_mage_passive_burst','fx_mage_s2_burst','fx_mage_ult_meteor',
-  'fx_marksman_s1_hit','fx_marksman_s2_land','fx_marksman_ult_tick',
-  'fx_assassin_s2_hit','fx_assassin_ult_strike','fx_fighter_ult_tick'
+  'fx_tank_s1_dash','fx_tank_s1_impact','fx_tank_s2_burst','fx_tank_shield_break','fx_tank_ult_leap','fx_tank_ult_land',
+  'fx_mage_passive_burst','fx_mage_s1_wave','fx_mage_s1_hit','fx_mage_s2_well','fx_mage_s2_burst','fx_mage_ult_meteor',
+  'fx_marksman_s1_arrow','fx_marksman_s1_hit','fx_marksman_s2_roll','fx_marksman_s2_land','fx_marksman_ult_tick',
+  'fx_assassin_s1_dash','fx_assassin_s1_hit','fx_assassin_s2_dagger','fx_assassin_s2_hit','fx_assassin_ult_vanish','fx_assassin_ult_strike',
+  'fx_fighter_s1_slash','fx_fighter_s1_hit','fx_fighter_s2_dash','fx_fighter_s2_hit','fx_fighter_ult_tick'
 ]);
+export const HERO_SKILL_FX_KEYS = Object.freeze([...new Set([...SKILL_IMPACTS, ...Object.keys(FX_ALIAS_MAP)])]);
 export function jitterFor(key) {
   if(typeof key!=='string') return .02;
-  if(key.startsWith('ann_')) return 0;
-  if(Object.hasOwn(JITTER_BY_KEY,key)) return JITTER_BY_KEY[key];
-  if(key.startsWith('atk_')&&key.endsWith('_hit')) return .04;
-  if(SKILL_IMPACTS.has(key)) return .035;
+  const k=resolveFxKey(key);
+  if(k.startsWith('ann_')) return 0;
+  if(Object.hasOwn(JITTER_BY_KEY,k)) return JITTER_BY_KEY[k];
+  if(k.startsWith('atk_')&&k.endsWith('_hit')) return .04;
+  if(k==='monster_hit'||k==='monster_spit_hit') return .04;
+  if(k==='monster_swing'||k==='monster_spit') return .03;
+  if(k==='monster_spawn') return .015;
+  if(SKILL_IMPACTS.has(k)) return .035;
   return .02;
 }
 export function resolvePitch(key,team,rand) {
@@ -245,7 +355,7 @@ export const BASIC_SOUNDS = Object.freeze({
 
 // At @20469 sets the default. Specific local cue distances still override it.
 const DEFAULT_SOUND_RANGE = 26;
-const OBJECTIVE_SOUND_FLOORS = new Map([['epic_roar',.3],['epic_fall',.3],['core_destroyed',.6]]);
+const OBJECTIVE_SOUND_FLOORS = new Map([['epic_roar',.3],['epic_fall',.3],['core_destroyed',.6],['fx_drake_breath_warn',.2],['fx_drake_breath',.2]]);
 const BASIC_PHASE_DELAY_SEC = .035;
 const BASIC_IMPACT_GAP_SEC = .015;
 const COMBAT_WINDOW_SEC = .12;
@@ -254,7 +364,8 @@ const SKILL_MERGE_WINDOW_SEC = .12;
 const SKILL_MERGE_RADIUS = 5;
 const FOREGROUND_CUES = new Set([
   'heartbeat','execute','level_up','kill','death','tower','victory','defeat',
-  'epic_roar','epic_fall','core_destroyed','fx_tank_ult_land','fx_assassin_ult_strike'
+  'epic_roar','epic_fall','core_destroyed','fx_tank_ult_land','fx_assassin_ult_strike',
+  'fx_drake_breath_warn','fx_drake_breath'
 ]);
 const EXECUTE_THRESHOLD = HEROES.find(hero=>hero.id==='assassin').passive.values.threshold;
 const EFFECT_COOLDOWNS = new Map(Object.entries({
@@ -265,22 +376,27 @@ const EFFECT_COOLDOWNS = new Map(Object.entries({
 
 function combatGroup(key) {
   if(typeof key!=='string') return null;
-  if(key==='hit_crit'||key.startsWith('fx_')) return 'impact';
-  if(key==='cast'||key.startsWith('cast_')) return 'cast';
-  if(key==='attack'||key.endsWith('_swing')) return 'swing';
-  if(key==='hit'||key.startsWith('hit_')||key.startsWith('atk_')&&key.endsWith('_hit')) return 'hit';
-  if(key.startsWith('atk_')) return key.endsWith('_charge')?'charge':'release';
+  const k=resolveFxKey(key);
+  if(k==='hit_crit'||k.startsWith('fx_')) return 'impact';
+  if(k==='cast'||k.startsWith('cast_')) return 'cast';
+  if(k==='attack'||k.endsWith('_swing')) return 'swing';
+  if(k==='hit'||k.startsWith('hit_')||k.startsWith('atk_')&&k.endsWith('_hit')||k==='monster_hit'||k==='monster_spit_hit') return 'hit';
+  if(k.startsWith('atk_')) return k.endsWith('_charge')?'charge':'release';
+  if(k==='monster_spit') return 'release';
   return null;
 }
 
 // Audible ranges in world units, independent of gameplay reach.
 export function soundRange(key) {
-  if(key?.startsWith('atk_')) return key.endsWith('_charge') ? 12 : key.endsWith('_hit') ? 16 : 18;
-  if(key==='cast'||key?.startsWith('cast_')) {
-    return key.endsWith('_ult')||key.endsWith('_2')?24:20;
+  const k=resolveFxKey(key);
+  if(k?.startsWith('atk_')) return k.endsWith('_charge') ? 12 : k.endsWith('_hit') ? 16 : 18;
+  if(k?.startsWith('monster_')) return k==='monster_spawn' ? 22 : k.endsWith('_hit') ? 18 : 20;
+  if(k==='fx_drake_breath_warn'||k==='fx_drake_breath') return 32;
+  if(k==='cast'||k?.startsWith('cast_')) {
+    return k.endsWith('_ult')||k.endsWith('_2')?24:20;
   }
-  if(SKILL_IMPACTS.has(key)) return key.includes('_ult')?28:22;
-  if(key?.includes('_ult')) return 24;
+  if(SKILL_IMPACTS.has(k)) return k.includes('_ult')?28:22;
+  if(k?.includes('_ult')) return 24;
   return DEFAULT_SOUND_RANGE;
 }
 
@@ -421,6 +537,8 @@ export class GameAudio {
     this.musicMix=null;
     this.musicLowpass=null;
     this.musicMuffled=false;
+    this.toneDead=false;
+    this.musicToneHz=NORMAL_MUSIC_CUTOFF_HZ;
     this.explorationGain=null;
     this.battleLayerGain=null;
     this.explorationLevel=1;
@@ -432,6 +550,10 @@ export class GameAudio {
     this.musicDelayLp=null;
     this.musicDelayFb=null;
     this.musicDelayWet=null;
+    this.reverb=null;
+    this.reverbReturn=null;
+    this.musicReverbSend=null;
+    this.sfxReverbSend=null;
     this.masterVolume=.8;
     this.sfxVolume=.9;
     this.musicVolume=.5;
@@ -441,6 +563,11 @@ export class GameAudio {
     this.track='menu';
     this.active=new Set();
     this.musicActive=new Set();
+    this.voices=new Set();
+    this.maxVoices=MAX_VOICES;
+    this.stats={played:0,throttled:0,capped:0,stolen:0};
+    this._currentVoice=null;
+    this._currentSend=null;
     this.last=new Map();
     this.nextMusic=0;
     this.musicStep=0;
@@ -449,12 +576,21 @@ export class GameAudio {
     this.trackFadeDur=0;
     this.rngState=20261206;
     this.noiseBuffer=null;
+    this.brownNoiseBuffer=null;
     this.jitterRandom=Math.random;
     this.strums=new WeakMap();
     this.basicEffects=new WeakSet();
+    this.skillEffects=new WeakSet();
     this.basicFlights=new Map();
+    this.skillHits=new Map();
+    this.seenMonsters=new Set();
+    this.monstersSeeded=false;
     this.lastObjectiveEvent=0;
     this.areaVoices=new Map();
+    this.breathVoice=null;
+    this._drakeWarned=new WeakSet();
+    this._drakeBreathingId=null;
+    this.recallVoice=null;
     this.postGain=null;
     this.trimGain=null;
     this.waveshaper=null;
@@ -493,7 +629,8 @@ export class GameAudio {
         this.routineGain.connect(this.sfxGain);
         this.musicLowpass=this.ctx.createBiquadFilter();
         this.musicLowpass.type='lowpass';
-        this.musicLowpass.frequency.value=this._musicCutoff();
+        this.musicToneHz=this._musicCutoff();
+        this.musicLowpass.frequency.value=this.musicToneHz;
         this.musicGain.connect(this.musicLowpass);
         this.musicLowpass.connect(this.master);
         // Announcement ducking has its own envelope. The slider controls dry and delayed output.
@@ -524,6 +661,22 @@ export class GameAudio {
           this.musicDelayLp.connect(this.musicDelayWet);
           this.musicDelayWet.connect(this.musicGain);
         }
+        // GAP-132 (ref: orig-ref/index.html Ny @93457): 2.4s Convolver reverb bus with separate music & SFX sends.
+        if(typeof this.ctx.createConvolver==='function') {
+          this.reverb=this.ctx.createConvolver();
+          this.reverb.buffer=makeReverbImpulse(this.ctx,REVERB_DURATION_SEC);
+          this.reverbReturn=this.ctx.createGain();
+          this.reverbReturn.gain.value=.65;
+          this.reverb.connect(this.reverbReturn);
+          this.reverbReturn.connect(this.master);
+          this.musicReverbSend=this.ctx.createGain();
+          this.musicReverbSend.gain.value=.28;
+          this.musicLowpass.connect(this.musicReverbSend);
+          this.musicReverbSend.connect(this.reverb);
+          this.sfxReverbSend=this.ctx.createGain();
+          this.sfxReverbSend.gain.value=this.sfxVolume*.35;
+          this.sfxReverbSend.connect(this.reverb);
+        }
         const limiter=this.ctx.createDynamicsCompressor();
         limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
         limiter.attack.value=.003; limiter.release.value=.2;
@@ -545,6 +698,21 @@ export class GameAudio {
         const data=this.noiseBuffer.getChannelData(0);
         let seed=731;
         for(let i=0;i<data.length;i++) { seed=(seed*1664525+1013904223)>>>0; data[i]=(seed/4294967296)*2-1; }
+        // GAP-142: brown noise buffer (integrated random walk with leak & normalization) for deep rumble/collapse cues.
+        const brownLen=Math.floor(this.ctx.sampleRate*1.2);
+        this.brownNoiseBuffer=this.ctx.createBuffer(1,brownLen,this.ctx.sampleRate);
+        const bdata=this.brownNoiseBuffer.getChannelData(0);
+        let bseed=1943, lastOut=0, peak=1e-4;
+        for(let i=0;i<bdata.length;i++) {
+          bseed=(Math.imul(bseed,1664525)+1013904223)>>>0;
+          const white=(bseed/4294967296)*2-1;
+          lastOut=(lastOut+.02*white)/1.02;
+          bdata[i]=lastOut;
+          const a=Math.abs(lastOut);
+          if(a>peak) peak=a;
+        }
+        const invPeak=1/peak;
+        for(let i=0;i<bdata.length;i++) bdata[i]*=invPeak;
       }
       if(shouldResumeAudio(this.ctx.state,globalThis.document?.hidden)) await this.ctx.resume();
       return this.ctx.state==='running';
@@ -584,6 +752,10 @@ export class GameAudio {
     if(this.outputGain) this.outputGain.gain.setTargetAtTime(this.muted?0:Math.max(0,Math.min(1,this.masterVolume)),now,.03);
     if(this.sfxGain) this.sfxGain.gain.setTargetAtTime(this.sfxVolume,now,.03);
     if(this.musicGain) this.musicGain.gain.setTargetAtTime(this.musicEnabled?this.musicVolume:0,now,.03);
+    this._syncReverbGain(now);
+  }
+  _syncReverbGain(now) {
+    if(this.sfxReverbSend) this.sfxReverbSend.gain.setTargetAtTime(this.sfxVolume*.35,now,MASTER_CHAIN.smoothing);
   }
   setMusic(value) {
     const next=!!value;
@@ -625,12 +797,23 @@ export class GameAudio {
     }
   }
   _musicCutoff() {
-    return this.musicMuffled?DEATH_MUSIC_CUTOFF_HZ:this.ctx.sampleRate/2;
+    const maxHz=Math.min(NORMAL_MUSIC_CUTOFF_HZ,this.ctx?.sampleRate?this.ctx.sampleRate/2:NORMAL_MUSIC_CUTOFF_HZ);
+    return this.toneDead?DEATH_MUSIC_CUTOFF_HZ:maxHz;
+  }
+  // GAP-130 (ref: orig-ref/index.html @131000): explicit music lowpass cutoff control (700Hz dead / 20000Hz alive).
+  setMusicTone(hz,smoothing=.09) {
+    const maxHz=Math.min(NORMAL_MUSIC_CUTOFF_HZ,this.ctx?.sampleRate?this.ctx.sampleRate/2:NORMAL_MUSIC_CUTOFF_HZ);
+    const next=Number.isFinite(hz)?Math.max(80,Math.min(maxHz,hz)):maxHz;
+    this.musicToneHz=next;
+    this.musicLowpass?.frequency.setTargetAtTime(next,this.ctx?.currentTime??0,smoothing);
+    return next;
   }
   _setMusicMuffled(muffled) {
-    if(muffled===this.musicMuffled) return;
-    this.musicMuffled=muffled;
-    this.musicLowpass?.frequency.setTargetAtTime(this._musicCutoff(),this.ctx.currentTime,.09);
+    const dead=!!muffled;
+    if(dead===this.musicMuffled&&dead===this.toneDead) return;
+    this.musicMuffled=dead;
+    this.toneDead=dead;
+    this.setMusicTone(dead?DEATH_MUSIC_CUTOFF_HZ:NORMAL_MUSIC_CUTOFF_HZ,.09);
   }
   _resetBattleMusic() {
     this.lastBattleMusicTime=null;
@@ -687,7 +870,80 @@ export class GameAudio {
     }
     this.musicActive.clear();
   }
-  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx',input=null) {
+  // GAP-138/139 (ref: orig-ref/index.html Ny.play @93457): voice pool lifecycle, per-key poly cap and ZS=28 priority stealing.
+  _pruneVoices(now=this.ctx?.currentTime??0) {
+    for(const voice of this.voices) {
+      if(voice.stopped||(Number.isFinite(now)&&now>=voice.endAt-1e-9)) {
+        this.voices.delete(voice);
+        try { voice.send?.disconnect?.(); } catch {}
+      }
+    }
+  }
+  activeVoiceCount(key=null) {
+    this._pruneVoices(this.ctx?.currentTime??0);
+    if(key==null) return this.voices.size;
+    const k=resolveFxKey(key);
+    let count=0;
+    for(const voice of this.voices) if(voice.key===k) count++;
+    return count;
+  }
+  _acquireVoice(key,now,prio=voicePriorityFor(key)) {
+    this._pruneVoices(now);
+    const limit=polyLimitFor(key);
+    let same=0;
+    for(const voice of this.voices) if(voice.key===key) same++;
+    if(same>=limit) {
+      this.stats.throttled++;
+      return null;
+    }
+    if(this.voices.size>=this.maxVoices) {
+      let victim=null;
+      for(const voice of this.voices) {
+        if(voice.prio>=prio) continue;
+        if(!victim||voice.prio<victim.prio||(voice.prio===victim.prio&&voice.startedAt<victim.startedAt)) victim=voice;
+      }
+      if(!victim) {
+        this.stats.capped++;
+        return null;
+      }
+      victim.stop(now);
+      this.voices.delete(victim);
+      this.stats.stolen++;
+    }
+    const audio=this;
+    const voice={
+      key, prio, startedAt:now, endAt:now+.05,
+      sources:new Set(), gains:new Set(), send:null, stopped:false,
+      releaseIfDone() {
+        if(this.sources.size===0&&!this.stopped) {
+          this.stopped=true;
+          audio.voices.delete(this);
+          try { this.send?.disconnect?.(); } catch {}
+        }
+      },
+      stop(at=audio.ctx?.currentTime??now) {
+        if(this.stopped) return;
+        this.stopped=true;
+        for(const g of this.gains) {
+          try {
+            g.gain?.cancelScheduledValues?.(at);
+            g.gain?.setTargetAtTime?.(.0001,at,.012);
+          } catch {}
+        }
+        for(const s of this.sources) {
+          audio.active.delete(s);
+          try { s.stop(at+.03); } catch {}
+        }
+        this.sources.clear();
+        this.gains.clear();
+        try { this.send?.disconnect?.(); } catch {}
+      }
+    };
+    this.voices.add(voice);
+    this.stats.played++;
+    return voice;
+  }
+  _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx',input=null,opts=null) {
     if(!this.ctx||this.ctx.state!=='running') return;
     const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
     const target=input||busGain||this.master;
@@ -699,41 +955,154 @@ export class GameAudio {
     oscillator.type=type;
     oscillator.frequency.setValueAtTime(Math.max(20,freq),t);
     if(endFreq) oscillator.frequency.exponentialRampToValueAtTime(Math.max(20,endFreq),t+duration);
-    const attack=Math.min(.025,duration*.15);
+    const attack=opts?.attack??Math.min(.025,duration*.15);
     envelope.gain.setValueAtTime(.0001,t);
     envelope.gain.exponentialRampToValueAtTime(Math.max(.0002,scaled),t+attack);
     envelope.gain.exponentialRampToValueAtTime(.0001,t+duration);
-    oscillator.connect(envelope); envelope.connect(target);
+    let filter=null;
+    if(opts?.filterFreq&&typeof this.ctx.createBiquadFilter==='function') {
+      filter=this.ctx.createBiquadFilter();
+      filter.type=opts.filterType||'lowpass';
+      if(filter.Q&&Number.isFinite(opts.q)) filter.Q.value=opts.q;
+      filter.frequency.setValueAtTime(Math.max(20,opts.filterFreq),t);
+      if(opts.filterEnd) filter.frequency.exponentialRampToValueAtTime(Math.max(20,opts.filterEnd),t+duration);
+      oscillator.connect(filter); filter.connect(envelope);
+    } else {
+      oscillator.connect(envelope);
+    }
+    envelope.connect(target);
+    const send=bus==='sfx'?this._currentSend:null;
+    if(send) envelope.connect(send);
     this.active.add(oscillator);
+    const voice=bus==='sfx'?this._currentVoice:null;
+    if(voice) {
+      voice.sources.add(oscillator);
+      voice.gains.add(envelope);
+      voice.endAt=Math.max(voice.endAt,t+duration+.02);
+    }
     const musicEntry=bus==='music'?{source:oscillator,gain:envelope}:null;
     if(musicEntry) this.musicActive.add(musicEntry);
     oscillator.onended=()=>{
       this.active.delete(oscillator);
       if(musicEntry) this.musicActive.delete(musicEntry);
-      oscillator.disconnect(); envelope.disconnect();
+      if(voice) { voice.sources.delete(oscillator); voice.gains.delete(envelope); voice.releaseIfDone(); }
+      oscillator.disconnect(); filter?.disconnect(); envelope.disconnect();
     };
     oscillator.start(t); oscillator.stop(t+duration+.02);
   }
-  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null) {
-    if(!this.ctx||!this.noiseBuffer||this.ctx.state!=='running') return;
+  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null,endCutoff=null,color='white') {
+    const buffer=color==='brown'&&this.brownNoiseBuffer?this.brownNoiseBuffer:this.noiseBuffer;
+    if(!this.ctx||!buffer||this.ctx.state!=='running') return;
     const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
     const target=input||busGain||this.master;
     if(!target) return;
     const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay, source=this.ctx.createBufferSource(), filter=this.ctx.createBiquadFilter(), gain=this.ctx.createGain();
-    source.buffer=this.noiseBuffer; filter.type=filterType; filter.frequency.value=cutoff;
+    source.buffer=buffer; filter.type=filterType;
+    if(endCutoff&&Number.isFinite(endCutoff)&&typeof filter.frequency.setValueAtTime==='function'&&typeof filter.frequency.exponentialRampToValueAtTime==='function') {
+      filter.frequency.setValueAtTime(Math.max(20,cutoff),t);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(20,endCutoff),t+duration);
+    } else {
+      filter.frequency.value=cutoff;
+    }
     gain.gain.setValueAtTime(Math.max(.0002,scaled),t); gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
     source.connect(filter); filter.connect(gain); gain.connect(target);
+    const send=bus==='sfx'?this._currentSend:null;
+    if(send) gain.connect(send);
     this.active.add(source);
+    const voice=bus==='sfx'?this._currentVoice:null;
+    if(voice) {
+      voice.sources.add(source);
+      voice.gains.add(gain);
+      voice.endAt=Math.max(voice.endAt,t+duration+.015);
+    }
     const musicEntry=bus==='music'?{source,gain}:null;
     if(musicEntry) this.musicActive.add(musicEntry);
     source.onended=()=>{
       this.active.delete(source);
       if(musicEntry) this.musicActive.delete(musicEntry);
+      if(voice) { voice.sources.delete(source); voice.gains.delete(gain); voice.releaseIfDone(); }
       source.disconnect(); filter.disconnect(); gain.disconnect();
     };
     source.start(t); source.stop(t+duration+.015);
+  }
+  // GAP-142 (ref: orig-ref/index.html IS @20827): ring, horn(zl), bell(en), timp(Lo), cym(rm), chord($3), fm primitives.
+  _ring(freq,duration=.45,level=.1,delay=0,ratios=[1,2.02,2.76,4.18],bus='sfx',input=null) {
+    ratios.forEach((ratio,i)=>{
+      const decay=duration*Math.pow(.72,i);
+      const amp=level*Math.pow(.52,i);
+      this._tone(freq*ratio,decay,'sine',amp,delay,null,bus,input);
+    });
+  }
+  _horn(freq,duration=.5,level=.12,delay=0,endFreq=null,bus='sfx',input=null) {
+    const opts={filterType:'lowpass',filterFreq:Math.min(6000,freq*4.5),filterEnd:Math.max(260,freq*1.6),attack:Math.min(.04,duration*.18)};
+    this._tone(freq,duration,'sawtooth',level*.68,delay,endFreq,bus,input,opts);
+    this._tone(freq*2,duration*.85,'triangle',level*.32,delay,endFreq?endFreq*2:null,bus,input);
+  }
+  _bell(freq,duration=.65,level=.11,delay=0,bus='sfx',input=null) {
+    this._ring(freq,duration,level,delay,[1,2,3.01,4.16],bus,input);
+  }
+  _timp(freq,duration=.42,level=.18,delay=0,endFreq=null,bus='sfx',input=null) {
+    const drop=endFreq??Math.max(32,freq*.62);
+    this._tone(freq,duration,'sine',level,delay,drop,bus,input);
+    this._tone(freq*1.5,duration*.45,'triangle',level*.28,delay,drop*1.4,bus,input);
+    this._noise(Math.min(.06,duration*.25),level*.35,Math.min(1800,freq*9),delay,bus,'bandpass',input,Math.max(180,freq*2),'brown');
+  }
+  _cym(duration=.55,level=.08,cutoff=5200,delay=0,bus='sfx',input=null) {
+    this._noise(duration,level,cutoff,delay,bus,'highpass',input,Math.max(1600,cutoff*.45),'white');
+    [1,1.34,1.69].forEach((r,i)=>this._tone(2400*r,duration*(.65-i*.12),'triangle',level*.18/(i+1),delay,null,bus,input));
+  }
+  _chord(freqs,duration=.6,type='triangle',level=.1,delay=0,stagger=.025,bus='sfx',input=null) {
+    freqs.forEach((f,i)=>this._tone(f,duration,type,level,delay+i*stagger,null,bus,input));
+  }
+  _fm(carrierFreq,modFreq,modIndex,duration=.25,level=.12,delay=0,endFreq=null,bus='sfx',input=null) {
+    if(!this.ctx||this.ctx.state!=='running') return;
+    if(typeof this.ctx.createOscillator!=='function'||typeof this.ctx.createGain!=='function') {
+      this._tone(carrierFreq,duration,'sine',level,delay,endFreq,bus,input);
+      return;
+    }
+    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
+    const target=input||busGain||this.master;
+    if(!target) return;
+    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
+    if(scaled<=0) return;
+    const t=this.ctx.currentTime+delay;
+    const carrier=this.ctx.createOscillator(), mod=this.ctx.createOscillator();
+    const modGain=this.ctx.createGain(), env=this.ctx.createGain();
+    carrier.type='sine'; mod.type='sine';
+    carrier.frequency.setValueAtTime(Math.max(20,carrierFreq),t);
+    if(endFreq) carrier.frequency.exponentialRampToValueAtTime(Math.max(20,endFreq),t+duration);
+    mod.frequency.setValueAtTime(Math.max(1,modFreq),t);
+    modGain.gain.setValueAtTime(Math.max(.001,modIndex),t);
+    modGain.gain.exponentialRampToValueAtTime(.001,t+duration);
+    const attack=Math.min(.02,duration*.15);
+    env.gain.setValueAtTime(.0001,t);
+    env.gain.exponentialRampToValueAtTime(Math.max(.0002,scaled),t+attack);
+    env.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    mod.connect(modGain); modGain.connect(carrier.frequency);
+    carrier.connect(env); env.connect(target);
+    const send=bus==='sfx'?this._currentSend:null;
+    if(send) env.connect(send);
+    this.active.add(carrier); this.active.add(mod);
+    const voice=bus==='sfx'?this._currentVoice:null;
+    if(voice) {
+      voice.sources.add(carrier); voice.sources.add(mod); voice.gains.add(env);
+      voice.endAt=Math.max(voice.endAt,t+duration+.02);
+    }
+    let left=2;
+    const done=src=>{
+      this.active.delete(src);
+      if(voice) voice.sources.delete(src);
+      if(--left===0) {
+        if(voice) { voice.gains.delete(env); voice.releaseIfDone(); }
+        carrier.disconnect(); mod.disconnect(); modGain.disconnect(); env.disconnect();
+      }
+    };
+    carrier.onended=()=>done(carrier);
+    mod.onended=()=>done(mod);
+    carrier.start(t); mod.start(t);
+    carrier.stop(t+duration+.02); mod.stop(t+duration+.02);
   }
   areaStart(id,key,mix={gain:1,pan:0}) {
     const ctx=this.ctx;
@@ -856,6 +1225,223 @@ export class GameAudio {
     for(const id of this.areaVoices.keys()) {
       if(!live.has(id)) this.areaEnd(id);
     }
+    this._syncDrakeBreath(world);
+    this._syncRecallChannel(world);
+  }
+  // GAP-146 (ref: orig-ref/index.html @116500/@131000, fx_drake_breath @79496): independent drake breath sustained voice.
+  startBreathVoice(position=null,listener=null) {
+    const ctx=this.ctx;
+    if(this.breathVoice||!this.sfxGain||ctx?.state!=='running'||typeof ctx.createOscillator!=='function'
+      ||this.muted||this.masterVolume<=0||this.sfxVolume<=0) return false;
+    const mix=position&&listener?locate(position.x-listener.x,position.y-listener.y,32,.2):{gain:1,pan:0};
+    if(!(mix.gain>.004)) return false;
+    const started=ctx.currentTime, attack=.06, level=.16;
+    const envelope=ctx.createGain(), spatial=ctx.createGain();
+    const sources=[], nodes=[envelope,spatial];
+    const rumble=ctx.createOscillator();
+    rumble.type='sawtooth';
+    rumble.frequency.value=64;
+    const rumbleLp=ctx.createBiquadFilter();
+    rumbleLp.type='lowpass';
+    rumbleLp.frequency.value=420;
+    rumble.connect(rumbleLp); rumbleLp.connect(envelope);
+    sources.push(rumble); nodes.push(rumble,rumbleLp);
+    const buf=this.brownNoiseBuffer||this.noiseBuffer;
+    if(buf&&typeof ctx.createBufferSource==='function') {
+      const fire=ctx.createBufferSource(), fireFilter=ctx.createBiquadFilter(), fireGain=ctx.createGain();
+      fire.buffer=buf; fire.loop=true;
+      fireFilter.type='bandpass'; fireFilter.frequency.value=920;
+      fireGain.gain.value=1.15;
+      fire.connect(fireFilter); fireFilter.connect(fireGain); fireGain.connect(envelope);
+      sources.push(fire); nodes.push(fire,fireFilter,fireGain);
+    }
+    envelope.gain.setValueAtTime(0,started);
+    envelope.gain.linearRampToValueAtTime(level,started+attack);
+    envelope.connect(spatial);
+    spatial.gain.value=mix.gain;
+    let panner;
+    try { panner=ctx.createStereoPanner?.(); } catch {}
+    const target=this.sfxGain;
+    if(panner) {
+      panner.pan.value=mix.pan;
+      spatial.connect(panner); panner.connect(target);
+      nodes.push(panner);
+    } else spatial.connect(target);
+    if(this.sfxReverbSend) {
+      const send=ctx.createGain();
+      send.gain.value=reverbSendFor('fx_drake_breath');
+      spatial.connect(send); send.connect(this.sfxReverbSend);
+      nodes.push(send);
+    }
+    const disconnect=()=>{
+      for(const node of nodes) node.disconnect();
+      if(this.breathVoice===voice) this.breathVoice=null;
+    };
+    const voice={key:'fx_drake_breath',sources,envelope,spatial,panner,started,level,attack,disconnect};
+    let remaining=sources.length;
+    for(const source of sources) {
+      this.active.add(source);
+      source.onended=()=>{
+        this.active.delete(source);
+        if(--remaining===0) disconnect();
+      };
+      source.start(started);
+    }
+    this.breathVoice=voice;
+    return true;
+  }
+  stopBreathVoice(fadeSec=.15) {
+    const voice=this.breathVoice;
+    if(!voice) return false;
+    this.breathVoice=null;
+    const now=this.ctx?.currentTime??0;
+    const running=this.ctx?.state==='running';
+    const end=running?now+Math.max(.02,fadeSec):now;
+    if(running) {
+      const param=voice.envelope.gain;
+      const level=voice.level*Math.min(1,Math.max(0,(now-voice.started)/voice.attack));
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(level,now);
+      param.linearRampToValueAtTime(0,end);
+    }
+    for(const source of voice.sources) {
+      try { source.stop(end); } catch {}
+      if(!running) {
+        this.active.delete(source);
+        source.onended=null;
+      }
+    }
+    if(!running) voice.disconnect();
+    return true;
+  }
+  _syncDrakeBreath(world) {
+    if(!world?.player||world.paused||world.winner||!this.ctx||this.ctx.state==='closed') {
+      if(this.breathVoice) this.stopBreathVoice(.15);
+      this._drakeBreathingId=null;
+      return;
+    }
+    const {player}=world;
+    // Detect breath warning telegraph (0.9s cone cast by abyss_drake).
+    for(const fx of world.effects??[]) {
+      if(fx.kind!=='cast'||!fx.cone||!fx.sourceId||this._drakeWarned.has(fx)) continue;
+      const src=world.getEntity?.(fx.sourceId);
+      if(src?.variant!=='abyss_drake') continue;
+      this._drakeWarned.add(fx);
+      this.play('fx_drake_breath_warn','neutral',src,player);
+    }
+    // Active breath spray window: sim.js sets _breathUntil = t + 1.7 (0.9s warn + 0.8s spray).
+    const activeDrake=(world.entities??[]).find(e=>
+      e.type==='monster'&&e.variant==='abyss_drake'&&e.alive&&Number.isFinite(e._breathUntil)
+      &&e._breathUntil>world.time+1e-8&&world.time>=e._breathUntil-.8-1e-5
+    );
+    if(activeDrake) {
+      if(!this.breathVoice) {
+        this.startBreathVoice(activeDrake,player);
+        if(this._drakeBreathingId!==activeDrake._breathUntil) {
+          this._drakeBreathingId=activeDrake._breathUntil;
+          this.play('fx_drake_breath','neutral',activeDrake,player);
+        }
+      } else if(this.ctx.state==='running') {
+        const mix=locate(activeDrake.x-player.x,activeDrake.y-player.y,32,.2);
+        const now=this.ctx.currentTime;
+        this.breathVoice.spatial.gain.setTargetAtTime(mix.gain,now,.04);
+        this.breathVoice.panner?.pan.setTargetAtTime(mix.pan,now,.04);
+      }
+    } else {
+      if(this.breathVoice) this.stopBreathVoice(.15);
+      this._drakeBreathingId=null;
+    }
+  }
+  // GAP-147 (ref: orig-ref/index.html @116500/@131000, recall_channel @90673): sustained recall channel voice with stop(.12) fadeout.
+  startRecallChannel(mix={gain:1,pan:0}) {
+    const ctx=this.ctx;
+    if(this.recallVoice||!this.sfxGain||ctx?.state!=='running'||typeof ctx.createOscillator!=='function'
+      ||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!(mix.gain>.004)) return false;
+    const started=ctx.currentTime, attack=.08, level=.085;
+    const envelope=ctx.createGain(), spatial=ctx.createGain();
+    const sources=[], nodes=[envelope,spatial];
+    const base=ctx.createOscillator(), fifth=ctx.createOscillator();
+    base.type='sine'; base.frequency.value=261.63;
+    fifth.type='triangle'; fifth.frequency.value=392;
+    const fifthGain=ctx.createGain(); fifthGain.gain.value=.48;
+    base.connect(envelope);
+    fifth.connect(fifthGain); fifthGain.connect(envelope);
+    sources.push(base,fifth); nodes.push(base,fifth,fifthGain);
+    if(this.noiseBuffer&&typeof ctx.createBufferSource==='function') {
+      const shimmer=ctx.createBufferSource(), filter=ctx.createBiquadFilter(), airGain=ctx.createGain();
+      shimmer.buffer=this.noiseBuffer; shimmer.loop=true;
+      filter.type='bandpass'; filter.frequency.value=2400;
+      airGain.gain.value=.28;
+      shimmer.connect(filter); filter.connect(airGain); airGain.connect(envelope);
+      sources.push(shimmer); nodes.push(shimmer,filter,airGain);
+    }
+    envelope.gain.setValueAtTime(0,started);
+    envelope.gain.linearRampToValueAtTime(level,started+attack);
+    envelope.connect(spatial);
+    spatial.gain.value=mix.gain;
+    let panner;
+    try { panner=ctx.createStereoPanner?.(); } catch {}
+    if(panner) {
+      panner.pan.value=mix.pan;
+      spatial.connect(panner); panner.connect(this.sfxGain);
+      nodes.push(panner);
+    } else spatial.connect(this.sfxGain);
+    if(this.sfxReverbSend) {
+      const send=ctx.createGain();
+      send.gain.value=reverbSendFor('recall_channel');
+      spatial.connect(send); send.connect(this.sfxReverbSend);
+      nodes.push(send);
+    }
+    const disconnect=()=>{
+      for(const node of nodes) node.disconnect();
+      if(this.recallVoice===voice) this.recallVoice=null;
+    };
+    const voice={key:'recall_channel',sources,envelope,spatial,panner,started,level,attack,disconnect};
+    let remaining=sources.length;
+    for(const source of sources) {
+      this.active.add(source);
+      source.onended=()=>{
+        this.active.delete(source);
+        if(--remaining===0) disconnect();
+      };
+      source.start(started);
+    }
+    this.recallVoice=voice;
+    return true;
+  }
+  stopRecallChannel(fadeSec=RECALL_FADE_SEC) {
+    const voice=this.recallVoice;
+    if(!voice) return false;
+    this.recallVoice=null;
+    const now=this.ctx?.currentTime??0;
+    const running=this.ctx?.state==='running';
+    const end=running?now+Math.max(.02,fadeSec):now;
+    if(running) {
+      const param=voice.envelope.gain;
+      const level=voice.level*Math.min(1,Math.max(0,(now-voice.started)/voice.attack));
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(level,now);
+      param.linearRampToValueAtTime(0,end);
+    }
+    for(const source of voice.sources) {
+      try { source.stop(end); } catch {}
+      if(!running) {
+        this.active.delete(source);
+        source.onended=null;
+      }
+    }
+    if(!running) voice.disconnect();
+    return true;
+  }
+  _syncRecallChannel(world) {
+    const player=world?.player;
+    const channeling=!!(player&&!world.paused&&!world.winner&&player.alive!==false&&player.recallTimer>0
+      &&this.ctx&&this.ctx.state==='running');
+    if(channeling) {
+      if(!this.recallVoice) this.startRecallChannel();
+    } else if(this.recallVoice) {
+      this.stopRecallChannel(RECALL_FADE_SEC);
+    }
   }
   strum(owner,now) {
     const last=this.strums.get(owner);
@@ -935,6 +1521,13 @@ export class GameAudio {
       const job=world._pending[--j];
       if(job.at!==world.time+fx.maxLife || this.basicEffects.has(fx)) continue;
       const owner=world.getEntity(job.sourceId);
+      // GAP-151: ranged monsters emit dedicated monster_spit launch & monster_spit_hit arrival cues.
+      if(!onlyHero && owner?.type==='monster') {
+        this.basicEffects.add(fx);
+        this.basicFlights.set(job,(this.ctx?.currentTime??0)+BASIC_PHASE_DELAY_SEC);
+        this.play(MONSTER_SOUNDS.spit,'neutral',fx,world.player);
+        continue;
+      }
       const cues=BASIC_SOUNDS[owner?.heroId];
       if(!cues?.fire || (onlyHero && owner.heroId!==onlyHero)) continue;
       this.basicEffects.add(fx);
@@ -968,26 +1561,93 @@ export class GameAudio {
       }
     }
   }
+  _tickMonsterSpawns(world) {
+    // GAP-151 (ref: orig-ref/index.html monster_swing @35019): play monster_spawn once per normal camp respawn.
+    const spawnedCamps=new Set();
+    for(const e of world.entities??[]) {
+      if(e.type!=='monster'||!e.alive) continue;
+      if(this.seenMonsters.has(e.id)) continue;
+      this.seenMonsters.add(e.id);
+      if(e.variant==='abyss_drake'||e.variant==='star_colossus') continue;
+      const campKey=e.campId??e.id;
+      if(spawnedCamps.has(campKey)) continue;
+      spawnedCamps.add(campKey);
+      this.play(MONSTER_SOUNDS.spawn,'neutral',e,world.player);
+    }
+  }
+  _tickSkillPhases(world,effects,start) {
+    // GAP-154: wire missing hero skill phase effects (cast/dash/flight/well/slash/hit) in tickBattleSounds.
+    const player=world.player;
+    for(const job of world._pending??[]) {
+      if(job.kind!=='skill_hit'||this.skillHits.has(job)) continue;
+      const src=world.getEntity?.(job.sourceId);
+      if(src?.heroId==='fighter'&&job.fan) this.skillHits.set(job,'fx_fighter_s1_hit');
+      else if(src?.heroId==='mage'&&job.line) this.skillHits.set(job,'fx_mage_s1_hit');
+    }
+    for(const [job,cue] of this.skillHits) {
+      if(job.at>world.time+1e-8) continue;
+      this.skillHits.delete(job);
+      for(let i=start;i<effects.length;i++) {
+        const fx=effects[i];
+        if(fx.kind==='hit'&&fx.sourceId===job.sourceId&&fx.targetId===job.targetId&&!this.skillEffects.has(fx)) {
+          this.skillEffects.add(fx);
+          this.play(cue,fx.team??world.getEntity?.(job.sourceId)?.team??'blue',fx,player);
+          break;
+        }
+      }
+    }
+    for(let i=start;i<effects.length;i++) {
+      const fx=effects[i];
+      if(this.skillEffects.has(fx)) continue;
+      let cue=null;
+      if(fx.vfx==='tank_s2_burst') cue='fx_tank_s2_burst';
+      else if(fx.vfx==='tank_ult_leap') cue='fx_tank_ult_leap';
+      else if(fx.vfx==='fighter_s1_slash') cue='fx_fighter_s1_slash';
+      else if(fx.vfx==='mage_s1_wave') cue='fx_mage_s1_wave';
+      else if(fx.vfx==='mage_s2_well') cue='fx_mage_s2_well';
+      else if(fx.vfx==='marksman_s1_arrow') cue='fx_marksman_s1_arrow';
+      else if(fx.vfx==='assassin_s2_dagger'&&fx.bladeIdx===0) cue='fx_assassin_s2_dagger';
+      else if(fx.kind==='cast'&&!fx.zone) {
+        if(fx.heroId==='tank'&&fx.slot===0&&fx.impactRadius) cue='fx_tank_s1_dash';
+        else if(fx.heroId==='fighter'&&fx.slot===1) cue='fx_fighter_s2_dash';
+        else if(fx.heroId==='marksman'&&fx.slot===1&&fx.dashSpeed) cue='fx_marksman_s2_roll';
+        else if(fx.heroId==='assassin'&&fx.slot===0) cue='fx_assassin_s1_dash';
+        else if(fx.heroId==='assassin'&&fx.slot===2&&fx.vanish) cue='fx_assassin_ult_vanish';
+      }
+      if(!cue) continue;
+      this.skillEffects.add(fx);
+      this.play(cue,fx.team??'blue',fx,player);
+    }
+  }
   tickBattleSounds(world) {
     this._tickBattleMusic(world);
     this.tickPlayerBeds(world);
+    this._syncDrakeBreath(world);
+    this._syncRecallChannel(world);
     if(world.paused) return;
     if(this.soundPlayer!==world.player) {
       if(this.soundPlayer) this._resetCombatMix();
       this.soundPlayer=world.player;
       this.basicFlights.clear();
+      this.skillHits.clear();
+      this.seenMonsters.clear();
       this.executeTargets.clear();
       this.lastObjectiveEvent=0;
     }
     this.playBattleEvents(world);
+    this._tickMonsterSpawns(world);
     this.playBasicLaunches(world);
     const effects=world.effects;
     let start=effects.length;
     while(start && effects[start-1].life===effects[start-1].maxLife) start--;
     this._tickExecuteCue(world,effects,start);
+    this._tickSkillPhases(world,effects,start);
     const impact=(owner,fx,delay)=>{
       this.basicEffects.add(fx);
-      this.play(BASIC_SOUNDS[owner.heroId].hit,owner.team,fx,world.player,undefined,null,1,delay);
+      const cue=owner.type==='monster'
+        ?(owner.range>3?MONSTER_SOUNDS.spitHit:MONSTER_SOUNDS.hit)
+        :BASIC_SOUNDS[owner.heroId].hit;
+      this.play(cue,owner.team,fx,world.player,undefined,null,1,delay);
     };
     // Require a damage effect. Catch-up ticks can share the same audio clock.
     for(const [job,releaseAt] of this.basicFlights) {
@@ -1009,11 +1669,12 @@ export class GameAudio {
     for(let i=start;i<effects.length;i++) {
       const slash=effects[i];
       if(slash.kind!=='slash' || slash.vfx || this.basicEffects.has(slash)) continue;
-      const owner=world.entities.find(e=>e.team===slash.team && BASIC_SOUNDS[e.heroId]?.swing &&
-        e.attackFlash===slash.maxLife && e.facing===slash.facing && Math.hypot(e.x-slash.x,e.y-slash.y)<1);
+      const owner=world.entities.find(e=>e.team===slash.team && (BASIC_SOUNDS[e.heroId]?.swing||e.type==='monster') &&
+        (slash.sourceId != null ? e.id === slash.sourceId : e.attackFlash===slash.maxLife && e.facing===slash.facing && Math.hypot(e.x-slash.x,e.y-slash.y)<1));
       if(!owner) continue;
       this.basicEffects.add(slash);
-      this.play(BASIC_SOUNDS[owner.heroId].swing,owner.team,slash,world.player);
+      const swingCue=owner.type==='monster'?MONSTER_SOUNDS.swing:BASIC_SOUNDS[owner.heroId].swing;
+      this.play(swingCue,owner.team,slash,world.player);
       for(let k=start;k<i;k++) {
         const fx=effects[k];
         if(fx.kind==='hit' && fx.sourceId===owner.id && fx.x===slash.toX && fx.y===slash.toY && !this.basicEffects.has(fx)) {
@@ -1041,18 +1702,18 @@ export class GameAudio {
     this.routineGain?.gain.cancelScheduledValues(now);
     this.routineGain?.gain.setValueAtTime(1,now);
   }
-  /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
+  /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, monster_*, recall_channel, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
   play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1,delaySec=0) {
     if(this.track==='battle'&&(name==='victory'||name==='defeat')) this.setTrack(name);
-    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!this._sfxAudible()||!(gain>0)) return;
-    const floor=OBJECTIVE_SOUND_FLOORS.get(name)??0;
-    const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range,floor):null;
-    if(spatial && !(spatial.gain>.004)) return;
-    let key=name;
+    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!this._sfxAudible()||!(gain>0)) return false;
+    let key=resolveFxKey(name);
     if(typeof key==='string'&&key.startsWith('cast_')) {
       const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
       if(m) key=skillSoundName(m[1],m[2]);
     }
+    const floor=OBJECTIVE_SOUND_FLOORS.get(key)??OBJECTIVE_SOUND_FLOORS.get(name)??0;
+    const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range,floor):null;
+    if(spatial && !(spatial.gain>.004)) return false;
     const now=this.ctx.currentTime;
     const strummed=(key==='attack'||key==='atk_xingli_fire') && strumIndex!==null;
     const family=combatGroup(key);
@@ -1060,20 +1721,23 @@ export class GameAudio {
     // Use audible onset and world-space proximity for overlapping skill cues.
     const positionedSkill=spatial&&(family==='cast'||SKILL_IMPACTS.has(key));
     const cooldown=floor||strummed||positionedSkill?0:EFFECT_COOLDOWNS.get(key)??.08;
-    if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) return;
+    if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) return false;
     let recent;
     if(positionedSkill) {
       recent=(this.recentSkills.get(key)??[]).filter(cue=>now<cue.onset+SKILL_MERGE_WINDOW_SEC);
       if(recent.some(cue=>onset<cue.onset+SKILL_MERGE_WINDOW_SEC
         &&cue.onset<onset+SKILL_MERGE_WINDOW_SEC
-        &&Math.hypot(position.x-cue.x,position.y-cue.y)<=SKILL_MERGE_RADIUS)) return;
+        &&Math.hypot(position.x-cue.x,position.y-cue.y)<=SKILL_MERGE_RADIUS)) return false;
     }
     const foreground=FOREGROUND_CUES.has(key)||(typeof key==='string'&&key.startsWith('ann_'));
     const group=foreground?null:(strummed?'release':family);
     if(group) {
       gain*=this._combatBurstGain(group,now);
-      if(!gain) return;
+      if(!gain) return false;
     }
+    // GAP-138/139: enforce per-key poly cap and global ZS=28 voice pool with prio stealing.
+    const voice=this._acquireVoice(key,now,voicePriorityFor(key));
+    if(!voice) return false;
     if(cooldown) this.last.set(key,now);
     if(recent) {
       recent.push({x:position.x,y:position.y,onset});
@@ -1094,19 +1758,70 @@ export class GameAudio {
       ? (group==='cast'||group==='impact'?this.combatCompressor:this.routineGain)
       : null;
     const input=spatial?spatialInput(this.ctx,combatInput||this.sfxGain||this.master,spatial):combatInput;
+    // GAP-132: per-cue reverb send tap when Convolver bus is active.
+    const sendLevel=reverbSendFor(key);
+    let cueSend=null;
+    if(this.reverb&&this.sfxReverbSend&&sendLevel>0&&typeof this.ctx.createGain==='function') {
+      cueSend=this.ctx.createGain();
+      cueSend.gain.value=sendLevel*(spatial?spatial.gain:1);
+      cueSend.connect(this.sfxReverbSend);
+      voice.send=cueSend;
+    }
     // Vary the filtered transient along with the oscillator on impact cues.
     const impactPitch=jitterFor(key)>=.03?pitch:1;
-    const noise=(duration,level,cutoff,delay=0,type='lowpass')=>
-      this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,'sfx',type,input);
-    const tone=(f,d,t,v,delay=0,end=null)=>{
+    const trackEnd=(delay,dur)=>{ voice.endAt=Math.max(voice.endAt,onset+delay+dur+.02); };
+    const noise=(duration,level,cutoff,delay=0,type='lowpass',endCutoff=null,color='white')=>{
+      trackEnd(delay,duration);
+      if(endCutoff!==null||color!=='white') {
+        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,'sfx',type,input,endCutoff?endCutoff*impactPitch:null,color);
+      } else {
+        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,'sfx',type,input);
+      }
+    };
+    const tone=(f,d,t,v,delay=0,end=null,opts=null)=>{
+      trackEnd(delay,d);
       const level=variantLevel(key,team,f,t,v)*gain;
-      if(level>0) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input);
+      if(level>0) {
+        if(opts) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input,opts);
+        else this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input);
+      }
       if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35*gain,delaySec+delay,end?end*pitch/2:null,'sfx',input);
     };
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
       tone(f*2,d*.45,'sine',v*.32,delay,end?end*2:null);
     };
+    const ring=(f,d,v,delay=0,ratios)=>{
+      trackEnd(delay,d);
+      this._ring(f*pitch,d,v*gain,delaySec+delay,ratios,'sfx',input);
+    };
+    const horn=(f,d,v,delay=0,end=null)=>{
+      trackEnd(delay,d);
+      this._horn(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+    };
+    const bell=(f,d,v,delay=0)=>{
+      trackEnd(delay,d);
+      this._bell(f*pitch,d,v*gain,delaySec+delay,'sfx',input);
+    };
+    const timp=(f,d,v,delay=0,end=null)=>{
+      trackEnd(delay,d);
+      this._timp(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+    };
+    const cym=(d,v,cutoff=5200,delay=0)=>{
+      trackEnd(delay,d);
+      this._cym(d,v*gain,cutoff*impactPitch,delaySec+delay,'sfx',input);
+    };
+    const chord=(freqs,d,t='triangle',v=.1,delay=0,stagger=.025)=>{
+      trackEnd(delay+freqs.length*stagger,d);
+      this._chord(freqs.map(n=>n*pitch),d,t,v*gain,delaySec+delay,stagger,'sfx',input);
+    };
+    const fm=(c,m,idx,d,v,delay=0,end=null)=>{
+      trackEnd(delay,d);
+      this._fm(c*pitch,m*pitch,idx,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+    };
+    this._currentVoice=voice;
+    this._currentSend=cueSend;
+    try {
     switch(key) {
       case 'ui': tone(640,.085,'sine',.12,0,830); break;
       case 'coin': tone(1568,.07,'sine',.10); tone(2093,.12,'sine',.10,.05); break;
@@ -1285,6 +2000,69 @@ export class GameAudio {
         tone(88,.18,'sine',.15,.02,64); tone(1620,.09,'sine',.045,.02,1280);
         noise(.24,.11,1150,0,'bandpass');
         noise(.03,.065,4200,.05,'highpass'); break;
+      // GAP-154: additional per-hero skill phase cues (cast/dash/flight/burst/slash/hit/vanish).
+      case 'fx_tank_s1_dash':
+        timp(116,.18,.14,0,62); noise(.2,.09,1100,0,'bandpass',540,'brown'); break;
+      case 'fx_tank_s2_burst':
+        timp(104,.28,.16,0,48); ring(392,.36,.08,.02); noise(.16,.08,1400,0,'lowpass',480,'brown'); break;
+      case 'fx_tank_ult_leap':
+        horn(146.83,.32,.1,0,220); noise(.28,.09,900,0,'bandpass',2200,'brown'); break;
+      case 'fx_fighter_s1_slash':
+        fm(180,310,160,.2,.12,0,78); noise(.24,.12,2400,0,'bandpass',900); break;
+      case 'fx_fighter_s1_hit':
+        timp(136,.22,.19,0,52); ring(640,.14,.055,.01); noise(.11,.1,2200,0,'bandpass',800); break;
+      case 'fx_fighter_s2_dash':
+        tone(148,.16,'triangle',.13,0,240); noise(.22,.1,1900,0,'bandpass',3200); break;
+      case 'fx_fighter_s2_hit':
+        timp(160,.18,.16,0,66); noise(.09,.095,2600,0,'highpass'); break;
+      case 'fx_mage_s1_wave':
+        bell(880,.28,.075,0); noise(.22,.055,3400,0,'bandpass',1800); break;
+      case 'fx_mage_s1_hit':
+        ring(1174.66,.26,.08,0); tone(587.33,.18,'sine',.1,0,880); noise(.1,.05,3600,0,'bandpass'); break;
+      case 'fx_mage_s2_well':
+        chord([392,523.25,659.25],.42,'sine',.065,0,.04); noise(.26,.04,2400,.02,'bandpass',1200); break;
+      case 'fx_marksman_s1_arrow':
+        fm(920,460,220,.16,.075,0,420); noise(.18,.085,4200,0,'highpass',2000); break;
+      case 'fx_marksman_s2_roll':
+        tone(340,.14,'triangle',.09,0,520); noise(.16,.08,2100,0,'bandpass',950); break;
+      case 'fx_assassin_s1_dash':
+        fm(420,980,260,.15,.085,0,180); noise(.16,.09,3600,0,'highpass',1800); break;
+      case 'fx_assassin_s1_hit':
+        ring(2200,.14,.06,0); tone(210,.12,'triangle',.14,0,82); noise(.06,.085,4200,0,'highpass'); break;
+      case 'fx_assassin_s2_dagger':
+        ring(2850,.13,.05,0); noise(.12,.075,4600,0,'highpass',2200); break;
+      case 'fx_assassin_ult_vanish':
+        fm(240,115,140,.26,.1,0,90); noise(.28,.07,2600,0,'bandpass',700,'brown'); break;
+      // GAP-146 (ref: orig-ref/index.html fx_drake_breath @79496 & fx_drake_breath_warn): drake breath telegraph & blast.
+      case 'fx_drake_breath_warn':
+        horn(98,.75,.15,0,146.83); fm(120,58,95,.65,.11,.05,190);
+        noise(.7,.09,620,0,'bandpass',1800,'brown'); break;
+      case 'fx_drake_breath':
+        timp(74,.48,.2,0,42); horn(82.41,.68,.13,.04,65.41);
+        noise(.72,.15,1400,0,'bandpass',650,'brown');
+        noise(.5,.07,3200,.04,'highpass',1400); break;
+      // GAP-147 (ref: orig-ref/index.html recall_channel @90673): recall channel harmonic shimmer.
+      case 'recall_channel':
+        chord([261.63,392,523.25],.75,'sine',.075,0,.05);
+        bell(783.99,.6,.05,.08);
+        noise(.45,.035,2400,0,'bandpass',3200); break;
+      // GAP-151 (ref: orig-ref/index.html monster_swing @35019): 5 dedicated monster combat & respawn cues.
+      case 'monster_swing':
+        tone(145,.15,'triangle',.12,0,58);
+        noise(.16,.095,1150,0,'lowpass',480,'brown'); break;
+      case 'monster_hit':
+        timp(118,.2,.17,0,44);
+        noise(.085,.095,1450,0,'lowpass',520,'brown'); break;
+      case 'monster_spit':
+        fm(520,240,180,.14,.1,0,260);
+        noise(.12,.075,2600,0,'bandpass',1200); break;
+      case 'monster_spit_hit':
+        tone(290,.12,'sine',.13,0,110);
+        noise(.11,.09,1900,0,'bandpass',750); break;
+      case 'monster_spawn':
+        timp(88,.34,.14,0,52);
+        tone(176,.32,'triangle',.07,.04,132);
+        noise(.24,.065,880,.02,'lowpass',360,'brown'); break;
       case 'kill':
         tone(98,.14,'sine',.16,0,57); noise(.037,.065,3100,0,'highpass');
         [392,493.88,587.33].forEach((n,i)=>tone(n,.10,'triangle',.10,.035+i*.043));
@@ -1309,7 +2087,8 @@ export class GameAudio {
         [392,349.23,311.13,261.63,196].forEach((n,i)=>tone(n,.9,'triangle',.12,i*.2)); tone(65.41,1.6,'sine',.2,.2); break;
       case 'ann_first_blood':
         tone(440,.14,'triangle',.16,0,659.25); tone(880,.36,'triangle',.15,.08);
-        tone(1318.5,.32,'sine',.09,.22); tone(146.83,.34,'sine',.2); noise(.065,.06,2800); break;
+        tone(1318.5,.32,'sine',.09,.22); tone(146.83,.34,'sine',.2); noise(.065,.06,2800);
+        cym(.24,.035,4800,.08); break;
       case 'ann_double_kill':
         tone(130.81,.16,'sine',.12,0,98); noise(.055,.05,2200,0,'bandpass');
         tone(523.25,.16,'triangle',.14,.045); tone(659.25,.38,'triangle',.16,.16);
@@ -1317,16 +2096,18 @@ export class GameAudio {
       case 'ann_triple_kill':
         tone(130.81,.22,'sine',.14,0,98);
         [523.25,659.25,783.99].forEach((n,i)=>tone(n,i===2?.46:.17,'triangle',.15,i*.105));
-        tone(1567.98,.34,'sine',.07,.22); noise(.11,.05,3200,.2); break;
+        tone(1567.98,.34,'sine',.07,.22); noise(.11,.05,3200,.2);
+        bell(783.99,.42,.055,.21); break;
       case 'ann_quadra_kill':
         tone(130.81,.25,'sine',.15,0,98);
         [440,554.37,659.25,880].forEach((n,i)=>tone(n,i===3?.62:.18,'triangle',.15,i*.1));
-        tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); noise(.16,.065,2800,.29); break;
+        tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); noise(.16,.065,2800,.29);
+        horn(440,.42,.06,.28); break;
       case 'ann_penta_kill':
-        tone(110,.32,'sine',.17,0,82.41);
+        timp(110,.32,.17,0,82.41);
         [440,554.37,659.25,880,1108.73].forEach((n,i)=>tone(n,i===4?.95:.2,'triangle',.16,i*.1));
-        [220,329.63,440,659.25].forEach((n,i)=>tone(n,1.15,'sine',.11,.4+i*.03));
-        tone(1760,.65,'sine',.075,.46); tone(110,.9,'sine',.23,.4); noise(.26,.08,3400,.4); break;
+        chord([220,329.63,440,659.25],1.15,'sine',.11,.4,.03);
+        bell(1760,.65,.07,.46); tone(110,.9,'sine',.23,.4); cym(.4,.075,3400,.4); break;
       case 'ann_killing_spree':
         tone(146.83,.18,'sine',.11,0,110); noise(.055,.04,2300,0,'bandpass');
         [587.33,587.33,739.99].forEach((n,i)=>tone(n,i===2?.4:.13,'triangle',.13,i*.11));
@@ -1336,53 +2117,66 @@ export class GameAudio {
         [587.33,659.25,739.99,880].forEach((n,i)=>tone(n,i===3?.55:.15,'triangle',.145,i*.095));
         tone(220,.5,'sine',.18,.28); tone(1318.5,.35,'sine',.07,.3); break;
       case 'ann_legendary':
-        tone(110,.28,'sine',.15,0,82.41);
+        timp(110,.28,.15,0,82.41);
         [523.25,659.25,783.99,987.77,1046.5].forEach((n,i)=>tone(n,i===4?.85:.18,'triangle',.15,i*.095));
-        [1567.98,2093].forEach((n,i)=>tone(n,.52,'sine',.07,.38+i*.07));
-        tone(130.81,.85,'sine',.21,.36); noise(.2,.06,3000,.36); break;
+        bell(1567.98,.52,.065,.38); ring(2093,.48,.05,.45);
+        tone(130.81,.85,'sine',.21,.36); cym(.3,.06,3000,.36); break;
       case 'ann_shutdown':
         tone(783.99,.18,'triangle',.15,0,659.25); tone(523.25,.45,'triangle',.15,.12,392);
-        tone(130.81,.42,'sine',.2,.12,98); noise(.14,.09,1800,.06); break;
+        timp(130.81,.42,.2,.12,98); noise(.14,.09,1800,.06,'lowpass',720,'brown'); break;
       case 'ann_ace':
         [146.83,146.83,220].forEach((n,i)=>tone(n,i===2?1.25:.26,'triangle',.15,i*.22));
-        [110,164.81,220,329.63].forEach((n,i)=>tone(n,1.45,'sine',.13,.42+i*.04));
-        tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38); break;
+        chord([110,164.81,220,329.63],1.45,'sine',.13,.42,.04);
+        horn(220,.95,.09,.42);
+        tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38,'lowpass',240,'brown'); break;
       case 'ann_tower_destroyed':
-        tone(92,.33,'sine',.135,0,55); noise(.085,.05,850,0,'bandpass');
+        timp(92,.33,.135,0,55); noise(.085,.05,850,0,'bandpass');
         tone(246.94,.24,'triangle',.13,.11); tone(369.99,.62,'triangle',.14,.32);
-        tone(493.88,.48,'sine',.075,.39); noise(.30,.04,480,.24); break;
+        horn(246.94,.42,.065,.18,220);
+        tone(493.88,.48,'sine',.075,.39); noise(.30,.04,480,.24,'lowpass',220,'brown'); break;
       case 'ann_match_start':
         [293.66,440,587.33,880].forEach((n,i)=>tone(n,i===3?.85:.24,'triangle',.14,i*.13));
-        tone(146.83,.95,'sine',.2,0); tone(1174.66,.55,'sine',.07,.4); noise(.18,.06,2400,.38); break;
+        horn(293.66,.65,.075,.14);
+        tone(146.83,.95,'sine',.2,0); bell(1174.66,.55,.06,.4); noise(.18,.06,2400,.38); break;
       case 'ann_minions_spawn':
         [392,392,523.25].forEach((n,i)=>tone(n,i===2?.44:.12,'triangle',.125,i*.11));
         tone(196,.42,'sine',.14,.22); break;
       case 'ann_super_minions':
         [220,261.63,329.63].forEach((n,i)=>tone(n,i===2?.62:.19,'triangle',.14,i*.14));
-        tone(110,.7,'sine',.22,0,98); noise(.16,.07,1100,.26); break;
+        horn(164.81,.55,.07,.14);
+        tone(110,.7,'sine',.22,0,98); noise(.16,.07,1100,.26,'lowpass',480,'brown'); break;
       case 'epic_roar':
-        tone(76,.7,'triangle',.16,0,48); noise(.52,.11,860,0,'bandpass'); break;
+        tone(76,.7,'triangle',.16,0,48); horn(76,.72,.14,0,48);
+        noise(.52,.11,860,0,'bandpass',380,'brown'); break;
       case 'epic_fall':
-        tone(68,.62,'sine',.23,0,33); noise(.4,.14,560); break;
+        timp(68,.62,.23,0,33); noise(.4,.14,560,0,'lowpass',220,'brown'); break;
       case 'core_destroyed':
-        tone(104,.66,'triangle',.2,0,37); noise(.54,.14,1050);
+        timp(104,.66,.2,0,37); horn(98,.75,.1,.08,49);
+        noise(.54,.14,1050,0,'lowpass',320,'brown');
         noise(.34,.09,2200,.085,'bandpass'); break;
       case 'ann_epic_spawn':
+        horn(98,1.15,.12,0,130.81);
         tone(98,1.15,'sine',.24,0,130.81); tone(233.08,.75,'triangle',.12,.16,293.66);
-        tone(349.23,.85,'sine',.11,.36,392); noise(.42,.085,900,.08); break;
+        tone(349.23,.85,'sine',.11,.36,392); noise(.42,.085,900,.08,'lowpass',380,'brown'); break;
       case 'ann_epic_slain':
         [329.63,440,554.37,659.25].forEach((n,i)=>tone(n,i===3?.78:.17,'triangle',.15,i*.09));
-        tone(164.81,.85,'sine',.22,.24); tone(1318.5,.5,'sine',.08,.3); noise(.22,.075,2600,.26); break;
+        tone(164.81,.85,'sine',.22,.24); bell(1318.5,.5,.07,.3); cym(.26,.07,2600,.26); break;
       case 'ann_victory':
-        tone(110,.38,'sine',.24,0,82.41);
-        [329.63,493.88,659.25,987.77].forEach((n,i)=>tone(n,.46,'triangle',.15,i*.035));
-        tone(1318.51,.42,'sine',.1,.12); noise(.18,.09,3800,0); break;
+        timp(110,.38,.24,0,82.41);
+        chord([329.63,493.88,659.25,987.77],.46,'triangle',.15,0,.035);
+        bell(1318.51,.42,.09,.12); cym(.24,.08,3800,0); break;
       case 'ann_defeat':
-        tone(98,.52,'sine',.26,0,49);
+        timp(98,.52,.26,0,49);
+        horn(164.81,.55,.09,.1,130.81);
         tone(220,.38,'triangle',.15,0,185);
         tone(164.81,.55,'triangle',.14,.14,130.81);
-        noise(.32,.11,760,0); break;
+        noise(.32,.11,760,0,'lowpass',280,'brown'); break;
       default: tone(480,.1,'sine',.09); break;
+    }
+    return true;
+    } finally {
+      this._currentVoice=null;
+      this._currentSend=null;
     }
   }
   _stepMusic(step,stepTime,s,now) {
@@ -1505,7 +2299,11 @@ export class GameAudio {
     this.syncAreaSounds(null);
     this._resetCombatMix();
     this.executeTargets.clear();
+    this.skillHits.clear();
+    this.seenMonsters.clear();
     this.beatPlayer=null;
+    for(const voice of this.voices) voice.stop(this.ctx?.currentTime??0);
+    this.voices.clear();
     for(const source of this.active) { try { source.stop(); } catch {} }
     this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
     this._resetBattleMusic();

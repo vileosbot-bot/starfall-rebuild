@@ -296,9 +296,9 @@ export function advanceDecal(d, dt, follow = null) {
 export const XRAY_PULL = 0.7;
 export const XRAY_ALPHA = 0.6;
 export const XRAY_COLORS = { self: '#9dff5a', ally: '#58aaff', enemy: '#ff5a48', neutral: '#f2c860' };
-export function xrayPlan({ isPlayer = false, team = 'neutral', playerTeam = 'blue', alive = false, spawnT = 1, visible = false } = {}) {
+export function xrayPlan({ isPlayer = false, team = 'neutral', playerTeam = 'blue', alive = false, dying = false, spawnT = 1, visible = false } = {}) {
   if (!Number.isFinite(spawnT)) spawnT = 1;
-  if (visible !== true || alive !== true || spawnT < 1) return null;
+  if (visible !== true || alive !== true || dying === true || spawnT < 1) return null;
   if (team !== 'blue' && team !== 'red') team = 'neutral';
   if (playerTeam !== 'blue' && playerTeam !== 'red') playerTeam = 'neutral';
   const role = isPlayer ? 'self' : team === 'neutral' ? 'neutral' : team === playerTeam ? 'ally' : 'enemy';
@@ -317,7 +317,7 @@ export function shieldBodyPlan({ kind = 'hero', team = 'blue', radius = .6, shie
   return { baseY, radius: radius * (1 + .25 * breakT), height, segments, color: SHIELD_BODY_COLORS[team] || SHIELD_BODY_COLORS.blue, alpha: .36 * strength * clamp(opacity, 0, 1) * (1 - breakT), strength };
 }
 
-// 原版 attach 挂点表（orig-ref/index.html @1160830/@1177054/@1193722）：语义名 -> 关节 + 关节局部偏移。
+// 原版 attach 挂点表（orig-ref/index.html @1160830/@1177054/@1193722/@1230319）：语义名 -> 关节 + 关节局部偏移。
 export const ATTACH_POINTS = {
   chest:  { joint: 'torso',   offset: [0, .08, 0] },
   head:   { joint: 'head',    offset: [0, .25, 0] },
@@ -335,26 +335,153 @@ export const ATTACH_FALLBACK = {
   weapon: { forward: 1, side: 0, height: .5 },
   muzzle: { forward: 1, side: 0, height: .5 },
 };
+// GAP-312 (orig-ref/index.html @1230319/@826902): per-model attach tables + vent anchor & vent/muzzle VFX priority.
+export const ATTACH_VENT_FALLBACK = Object.freeze({ forward: 1, side: 0, height: .54 });
+export const ATTACH_FX_PRIORITY = Object.freeze(['vent', 'muzzle', 'weapon']);
+const VALID_ATTACH_NAMES = new Set([...Object.keys(ATTACH_POINTS), 'vent']);
+const freezeAnchor = (joint, offset) => Object.freeze({ joint, offset: Object.freeze(offset) });
+const DEFAULT_MODEL_ATTACH = Object.freeze({
+  chest:  freezeAnchor('torso',   [0, .08, 0]),
+  head:   freezeAnchor('head',    [0, .25, 0]),
+  handL:  freezeAnchor('foreL',   [0, -.07, 0]),
+  handR:  freezeAnchor('foreR',   [0, -.07, 0]),
+  weapon: freezeAnchor('weaponR', [0, 0, .45]),
+  muzzle: freezeAnchor('weaponR', [0, 0, .9]),
+  vent:   freezeAnchor('weaponR', [0, 0, .9]),
+});
+export const MODEL_ATTACH_POINTS = Object.freeze({
+  tank: Object.freeze({
+    chest:  freezeAnchor('torso',   [0, .35, .08]),
+    head:   freezeAnchor('head',    [0, .28, 0]),
+    handL:  freezeAnchor('foreL',   [0, -.34, .04]),
+    handR:  freezeAnchor('foreR',   [0, -.34, .04]),
+    weapon: freezeAnchor('weaponR', [0, 0, .58]),
+    muzzle: freezeAnchor('weaponR', [0, 0, 1.05]),
+    vent:   freezeAnchor('weaponL', [0, .05, .28]),
+  }),
+  fighter: Object.freeze({
+    chest:  freezeAnchor('torso',   [0, .31, .06]),
+    head:   freezeAnchor('head',    [0, .26, 0]),
+    handL:  freezeAnchor('foreL',   [0, -.31, .04]),
+    handR:  freezeAnchor('foreR',   [0, -.31, .04]),
+    weapon: freezeAnchor('weaponR', [0, .96, 0]),
+    muzzle: freezeAnchor('weaponR', [0, 1.32, 0]),
+    vent:   freezeAnchor('weaponR', [0, 1.0, .12]),
+  }),
+  mage: Object.freeze({
+    chest:  freezeAnchor('torso',   [0, .30, .06]),
+    head:   freezeAnchor('head',    [0, .25, 0]),
+    handL:  freezeAnchor('foreL',   [0, -.29, .04]),
+    handR:  freezeAnchor('foreR',   [0, -.29, .04]),
+    weapon: freezeAnchor('weaponL', [0, .14, .28]),
+    muzzle: freezeAnchor('weaponL', [0, .22, .56]),
+    vent:   freezeAnchor('weaponL', [0, .10, .38]),
+  }),
+  marksman: Object.freeze({
+    chest:  freezeAnchor('torso',   [0, .30, .05]),
+    head:   freezeAnchor('head',    [0, .25, 0]),
+    handL:  freezeAnchor('foreL',   [0, -.36, .04]),
+    handR:  freezeAnchor('foreR',   [0, -.36, .04]),
+    weapon: freezeAnchor('weaponL', [0, 0, .42]),
+    muzzle: freezeAnchor('weaponL', [0, .02, .92]),
+    vent:   freezeAnchor('weaponL', [0, .02, .96]),
+  }),
+  assassin: Object.freeze({
+    chest:  freezeAnchor('torso',   [0, .30, .05]),
+    head:   freezeAnchor('head',    [0, .24, 0]),
+    handL:  freezeAnchor('foreL',   [0, -.30, .04]),
+    handR:  freezeAnchor('foreR',   [0, -.30, .04]),
+    weapon: freezeAnchor('weaponR', [0, .04, .46]),
+    muzzle: freezeAnchor('weaponR', [0, .06, .78]),
+    vent:   freezeAnchor('weaponR', [0, .05, .62]),
+  }),
+  mossback: Object.freeze({
+    chest:  freezeAnchor('body', [0, .56, .18]),
+    head:   freezeAnchor('head', [0, .04, .24]),
+    handL:  freezeAnchor('body', [-.38, .28, .48]),
+    handR:  freezeAnchor('body', [.38, .28, .48]),
+    weapon: freezeAnchor('head', [0, -.03, .54]),
+    muzzle: freezeAnchor('head', [0, -.03, .64]),
+    vent:   freezeAnchor('head', [0, -.03, .64]),
+  }),
+  glimwing: Object.freeze({
+    chest:  freezeAnchor('body', [0, .68, 0]),
+    head:   freezeAnchor('head', [0, .04, .16]),
+    handL:  freezeAnchor('body', [-.42, .68, .12]),
+    handR:  freezeAnchor('body', [.42, .68, .12]),
+    weapon: freezeAnchor('head', [0, 0, .28]),
+    muzzle: freezeAnchor('head', [0, 0, .34]),
+    vent:   freezeAnchor('head', [0, -.02, .36]),
+  }),
+  frost_golem: Object.freeze({
+    chest:  freezeAnchor('body', [0, 1.22, .22]),
+    head:   freezeAnchor('head', [0, .08, .22]),
+    handL:  freezeAnchor('body', [-.42, .72, .55]),
+    handR:  freezeAnchor('body', [.42, .72, .55]),
+    weapon: freezeAnchor('head', [0, -.04, .56]),
+    muzzle: freezeAnchor('head', [0, -.04, .64]),
+    vent:   freezeAnchor('body', [0, 1.24, .58]),
+  }),
+  ember_golem: Object.freeze({
+    chest:  freezeAnchor('body', [0, .92, .28]),
+    head:   freezeAnchor('head', [0, .06, .28]),
+    handL:  freezeAnchor('body', [-.62, .56, .68]),
+    handR:  freezeAnchor('body', [.62, .56, .68]),
+    weapon: freezeAnchor('head', [0, -.04, .76]),
+    muzzle: freezeAnchor('head', [0, -.04, .86]),
+    vent:   freezeAnchor('body', [0, .96, .72]),
+  }),
+  abyss_drake: Object.freeze({
+    chest:  freezeAnchor('body', [0, .95, .36]),
+    head:   freezeAnchor('head', [0, .08, .38]),
+    handL:  freezeAnchor('body', [-.58, .55, .78]),
+    handR:  freezeAnchor('body', [.58, .55, .78]),
+    weapon: freezeAnchor('head', [0, -.04, .82]),
+    muzzle: freezeAnchor('head', [0, -.04, .92]),
+    vent:   freezeAnchor('head', [0, -.04, .96]),
+  }),
+  star_colossus: Object.freeze({
+    chest:  freezeAnchor('body', [0, 1.04, .46]),
+    head:   freezeAnchor('head', [0, .30, .14]),
+    handL:  freezeAnchor('armL', [-.68, -.32, .12]),
+    handR:  freezeAnchor('armR', [.68, -.32, .12]),
+    weapon: freezeAnchor('armR', [.72, -.24, .28]),
+    muzzle: freezeAnchor('body', [0, 1.04, .56]),
+    vent:   freezeAnchor('body', [0, 1.04, .52]),
+  }),
+});
+
+export function modelAttachPoints(modelId) {
+  return typeof modelId === 'string' && Object.hasOwn(MODEL_ATTACH_POINTS, modelId)
+    ? MODEL_ATTACH_POINTS[modelId] : DEFAULT_MODEL_ATTACH;
+}
 
 export function attachFallback(unit, name) {
-  const spec = typeof name === 'string' && Object.hasOwn(ATTACH_FALLBACK, name) ? ATTACH_FALLBACK[name] : ATTACH_FALLBACK.chest;
+  const spec = name === 'vent' ? ATTACH_VENT_FALLBACK
+    : (typeof name === 'string' && Object.hasOwn(ATTACH_FALLBACK, name) ? ATTACH_FALLBACK[name] : ATTACH_FALLBACK.chest);
   const x = Number.isFinite(unit?.x) ? unit.x : 0;
   const y = Number.isFinite(unit?.y) ? unit.y : 0;
   const facing = Number.isFinite(unit?.facing) ? unit.facing : 0;
   const radius = Number.isFinite(unit?.radius) && unit.radius > 0 ? unit.radius : .6;
   const height = Number.isFinite(unit?.height) && unit.height > 0 ? unit.height : 2.8;
   // orig-ref/index.html @826902
-  const dist = name === 'weapon' || name === 'muzzle' ? radius * 1.3 + .6 : spec.forward;
+  const dist = name === 'weapon' || name === 'muzzle' || name === 'vent' ? radius * 1.3 + .6 : spec.forward;
   const dx = Math.cos(facing), dy = Math.sin(facing);
   return { x: x + dx * dist - dy * spec.side, y: height * spec.height, z: y + dy * dist + dx * spec.side };
 }
 
 export function resolveAttachPoint(record, unit, name) {
-  const r = typeof name === 'string' && Object.hasOwn(ATTACH_POINTS, name) ? record?.[name] : null;
-  if (Array.isArray(r) && r.length === 3 && Number.isFinite(r[0]) && Number.isFinite(r[1]) && Number.isFinite(r[2])) {
-    return { x: r[0], y: r[1], z: r[2], source: 'attach' };
+  const candidates = Array.isArray(name) ? name : [name];
+  let primary = null;
+  for (const key of candidates) {
+    if (typeof key !== 'string' || !VALID_ATTACH_NAMES.has(key)) continue;
+    if (primary === null) primary = key;
+    const r = record && Object.hasOwn(record, key) ? record[key] : null;
+    if (Array.isArray(r) && r.length === 3 && Number.isFinite(r[0]) && Number.isFinite(r[1]) && Number.isFinite(r[2])) {
+      return { x: r[0], y: r[1], z: r[2], source: 'attach' };
+    }
   }
-  return { ...attachFallback(unit, name), source: 'fallback' };
+  return { ...attachFallback(unit, primary || 'chest'), source: 'fallback' };
 }
 
 // 原版 prewarm 空渲染 2 帧（orig-ref/index.html @705777）。
@@ -3029,7 +3156,8 @@ export class VfxController {
     const dx = Math.cos(yaw), dy = Math.sin(yaw);
 
     // Cold-white release flash + 3 fan-angled dual cold-steel light streaks
-    this._addParticle({ kind: 'flash', x: fx.x + dx * .6, y: 1.15, z: fx.y + dy * .6, life: .14, size0: .7, size1: 1.5, color: '#ffffff', color2: P.steel }, quality);
+    const vent = this.attachPoint(fx, ATTACH_FX_PRIORITY, { x: fx.x, y: fx.y, facing: yaw, radius: fx.radius });
+    this._addParticle({ kind: 'flash', x: vent.x, y: vent.y, z: vent.z, life: .14, size0: .7, size1: 1.5, color: '#ffffff', color2: P.steel }, quality);
     for (const turn of [-spread, 0, spread]) {
       const a = yaw + turn, adx = Math.cos(a), ady = Math.sin(a);
       this._addParticle({ kind: 'streak', x: fx.x + adx * .5, y: 1.15, z: fx.y + ady * .5, vx: adx * 22, vy: 0, vz: ady * 22, life: .13, size0: .26, size1: .06, color: P.hot, color2: P.steel }, quality);
@@ -3507,8 +3635,9 @@ export class VfxController {
     });
 
     // 3. Expanding cyan ring under feet + 5 white feathers + 5 grass blades + flash
+    const vent = this.attachPoint(fx, ['vent', 'muzzle'], { x: fx.x, y: fx.y, facing: yaw, radius: fx.radius });
     this._addDecal({ kind: 'ring', x: fx.x, y: fx.y, radius0: .45, radius: 2.4, life: .42, color: P.glow });
-    this._addParticle({ kind: 'flash', x: fx.x, y: 1.7, z: fx.y, life: .2, size0: 1.1, size1: 2.3, color: '#ffffff', color2: P.hot }, quality);
+    this._addParticle({ kind: 'flash', x: vent.x, y: vent.y, z: vent.z, life: .2, size0: 1.1, size1: 2.3, color: '#ffffff', color2: P.hot }, quality);
     for (let i = 0; i < 5; i++) {
       const a = r() * TAU, spd = 1.6 + r() * 2.0;
       this._addParticle({

@@ -13,6 +13,36 @@ export const MAT_SPEC = {
   [MAT.fur]:     { name: 'fur',     specPow: 8,  specStr: 0.04, rimPow: 1.9, rimStr: 0.38, celSoft: 0.42, shadowTint: [0.80, 0.80, 0.88], specTint: 0.10 },
   [MAT.rock]:    { name: 'rock',    specPow: 12, specStr: 0.05, rimPow: 3.2, rimStr: 0.10, celSoft: 0.18, shadowTint: [0.70, 0.76, 0.88], specTint: 0.05 },
 };
+// GAP-563 (orig-ref/index.html @1121501 En): independent 8 surface patterns, never mixed into MAT.
+export const PATTERN = Object.freeze({
+  none: 0, scale: 1, strata: 2, fur: 3, weave: 4, bark: 5, lava: 6, vein: 7, meteor: 8,
+});
+export const PATTERN_NAMES = Object.freeze(['scale', 'strata', 'fur', 'weave', 'bark', 'lava', 'vein', 'meteor']);
+export const PATTERN_SPEC = Object.freeze({
+  [PATTERN.none]:   Object.freeze({ name: 'none',   contrast: 0.00, freq: 0.0,  emissive: null }),
+  [PATTERN.scale]:  Object.freeze({ name: 'scale',  contrast: 0.14, freq: 24.0, emissive: null }),
+  [PATTERN.strata]: Object.freeze({ name: 'strata', contrast: 0.12, freq: 14.0, emissive: null }),
+  [PATTERN.fur]:    Object.freeze({ name: 'fur',    contrast: 0.08, freq: 46.0, emissive: null }),
+  [PATTERN.weave]:  Object.freeze({ name: 'weave',  contrast: 0.09, freq: 34.0, emissive: null }),
+  [PATTERN.bark]:   Object.freeze({ name: 'bark',   contrast: 0.14, freq: 18.0, emissive: null }),
+  [PATTERN.lava]:   Object.freeze({ name: 'lava',   contrast: 0.18, freq: 11.0, emissive: Object.freeze([1.0, 0.36, 0.08]) }),
+  [PATTERN.vein]:   Object.freeze({ name: 'vein',   contrast: 0.14, freq: 16.0, emissive: Object.freeze([0.22, 0.56, 0.82]) }),
+  [PATTERN.meteor]: Object.freeze({ name: 'meteor', contrast: 0.14, freq: 15.0, emissive: Object.freeze([0.58, 0.42, 0.96]) }),
+});
+// GAP-302 (orig-ref/index.html @664420/@666469): xray camera pull & 4x4 Bayer screen-space dither net.
+export const XRAY_PULL_DEFAULT = 0.7;
+const BAYER4 = Object.freeze([
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+]);
+// GAP-194 (orig-ref/index.html @699636-700520/@1072344/@1074288): independent waterDetail 0/1/2 tiers.
+export const WATER_DETAIL_TIERS = Object.freeze({
+  0: Object.freeze({ detail: 0, flowLayers: 1, waves: false, skyRefl: false, caustics: false, riverAtmo: false, foamLayers: 1 }),
+  1: Object.freeze({ detail: 1, flowLayers: 2, waves: true,  skyRefl: true,  caustics: false, riverAtmo: true,  foamLayers: 3 }),
+  2: Object.freeze({ detail: 2, flowLayers: 2, waves: true,  skyRefl: true,  caustics: true,  riverAtmo: true,  foamLayers: 3 }),
+});
 export const OUTLINE_DEFAULTS = { px: 1.5, color: [0.09, 0.08, 0.13], bodyMix: 0.5, bodyDarken: 0.38 };
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -25,6 +55,68 @@ export function evaluateMaterialResponse(matId, ndl, ndh, ndv) {
   const spec = Math.pow(Math.max(ndh, 0), s.specPow) * s.specStr * (0.25 + 0.75 * lit);
   const rim = Math.pow(1 - clamp(ndv, 0, 1), s.rimPow) * s.rimStr * (0.25 + 0.75 * lit);
   return { lit, spec, rim, shadowTint: s.shadowTint, specPow: s.specPow, specStr: s.specStr };
+}
+export function resolvePatternId(id) {
+  if (typeof id === 'string') return Object.hasOwn(PATTERN, id) ? PATTERN[id] : PATTERN.none;
+  const n = Number(id);
+  return Number.isInteger(n) && n >= 0 && n <= PATTERN.meteor ? n : PATTERN.none;
+}
+export function evaluatePatternResponse(patternId, lx, ly, lz, time = 0) {
+  const pat = resolvePatternId(patternId);
+  if (pat === PATTERN.none) return { gain: 1, emissive: [0, 0, 0] };
+  const fract = v => v - Math.floor(v);
+  if (pat === PATTERN.scale) {
+    const row = Math.floor(ly * 24.0);
+    const sx = lx * 24.0 + Math.sin(lz * 24.0) * 0.6 + ((row & 1) ? 0.5 : 0.0);
+    const fx = fract(sx) - 0.5, fy = fract(ly * 24.0) - 0.5;
+    const rim = smooth(0.28, 0.50, Math.hypot(fx, fy));
+    return { gain: 1.04 - 0.14 * rim, emissive: [0, 0, 0] };
+  }
+  if (pat === PATTERN.strata) {
+    const w = Math.sin(ly * 14.0 + Math.sin(lx * 4.5 + lz * 4.5) * 0.85);
+    return { gain: 0.96 + 0.12 * w, emissive: [0, 0, 0] };
+  }
+  if (pat === PATTERN.fur) {
+    const strand = Math.sin(lx * 46.0 + Math.sin(ly * 18.0 + lz * 12.0) * 1.4);
+    return { gain: 0.96 + 0.08 * strand, emissive: [0, 0, 0] };
+  }
+  if (pat === PATTERN.weave) {
+    const w = Math.sin(lx * 34.0) * Math.sin((ly + lz) * 34.0);
+    return { gain: 0.97 + 0.09 * w, emissive: [0, 0, 0] };
+  }
+  if (pat === PATTERN.bark) {
+    const ridge = Math.sin((lx + lz) * 18.0 + Math.sin(ly * 4.0) * 1.6);
+    return { gain: 0.94 + 0.14 * ridge, emissive: [0, 0, 0] };
+  }
+  if (pat === PATTERN.lava) {
+    const v = Math.abs(Math.sin(lx * 11.0 + Math.sin(ly * 7.0 + lz * 9.0) * 1.3));
+    const crack = 1.0 - smooth(0.05, 0.22, v);
+    const pulse = 0.82 + 0.18 * Math.sin(time * 2.6 + ly * 3.0);
+    const k = crack * 0.55 * pulse;
+    return { gain: 1.0 - 0.18 * (1.0 - crack), emissive: [1.0 * k, 0.36 * k, 0.08 * k] };
+  }
+  if (pat === PATTERN.vein) {
+    const v = Math.abs(Math.sin(lx * 16.0 - ly * 11.0 + Math.sin(lz * 13.0) * 1.1));
+    const vein = 1.0 - smooth(0.03, 0.16, v);
+    const k = vein * 0.16;
+    return { gain: 0.96 + 0.14 * vein, emissive: [0.22 * k, 0.56 * k, 0.82 * k] };
+  }
+  const pit = Math.sin(lx * 15.0) * Math.sin(ly * 15.0) * Math.sin(lz * 15.0);
+  const fleck = smooth(0.76, 0.94, Math.sin(lx * 29.0 + lz * 23.0) * Math.cos(ly * 31.0));
+  const k = fleck * 0.35;
+  return { gain: 0.92 + 0.14 * pit, emissive: [0.58 * k, 0.42 * k, 0.96 * k] };
+}
+export function xrayDitherMask(px, py, alpha = 0.6) {
+  const a = clamp(Number.isFinite(alpha) ? alpha : 0, 0, 1);
+  if (a <= 0) return false;
+  if (a >= 1) return true;
+  const x = ((Math.floor(px) % 4) + 4) % 4;
+  const y = ((Math.floor(py) % 4) + 4) % 4;
+  return (BAYER4[y * 4 + x] + 0.5) / 16.0 <= a;
+}
+export function resolveWaterDetail(detail = 2) {
+  const d = Number.isFinite(detail) ? clamp(Math.round(detail), 0, 2) : 2;
+  return WATER_DETAIL_TIERS[d];
 }
 export function computeOutlineWorldWidth(viewZ, viewportH, projY, outlinePx = OUTLINE_DEFAULTS.px, lineWeight = 1) {
   if (!(outlinePx > 0) || !(lineWeight > 0.001)) return 0;
@@ -172,30 +264,38 @@ export class Geo {
     this.m = null; this.flipWinding = false;
     this.c = [1, 1, 1, 0];
     this.ms = [0, 0, 1, 1]; // [matId, teamWeight, lineWeight, ao]
+    this.pat = PATTERN.none;
+    this.patBuf = new Float32Array(300);
+    this.hasPatterns = false;
   }
-  _v(p, nr, c, mt = this.ms) { // append one vertex (14 floats), growing the buffer geometrically
+  _v(p, nr, c, mt = this.ms, pat = this.pat) { // append one vertex (14 floats) + independent pattern attribute
     if (this.n + VERTEX_STRIDE > this.buf.length) { const b = new Float32Array(this.buf.length * 2); b.set(this.buf); this.buf = b; }
-    const b = this.buf, o = this.n;
+    const b = this.buf, o = this.n, vi = o / VERTEX_STRIDE;
+    if (vi >= this.patBuf.length) { const pb = new Float32Array(this.patBuf.length * 2); pb.set(this.patBuf); this.patBuf = pb; }
     b[o] = p[0]; b[o + 1] = p[1]; b[o + 2] = p[2];
     b[o + 3] = nr[0]; b[o + 4] = nr[1]; b[o + 5] = nr[2];
     b[o + 6] = c[0]; b[o + 7] = c[1]; b[o + 8] = c[2]; b[o + 9] = c[3] ?? 0;
     b[o + 10] = mt[0]; b[o + 11] = mt[1]; b[o + 12] = mt[2]; b[o + 13] = mt[3];
+    this.patBuf[vi] = pat;
+    if (pat !== PATTERN.none) this.hasPatterns = true;
     this.n = o + VERTEX_STRIDE;
   }
   color(c, emissive) { this.c = typeof c === 'string' ? hex(c, emissive ?? 0) : emissive == null ? c : [c[0], c[1], c[2], emissive]; return this; }
   mat(id) { this.ms[0] = typeof id === 'string' ? (MAT[id] ?? 0) : (id ?? 0); return this; }
+  pattern(id) { this.pat = resolvePatternId(id); return this; }
   team(w = 1) { this.ms[1] = clamp(w, 0, 1); return this; }
   outline(w = 1) { this.ms[2] = Math.max(0, w); return this; }
   ao(v = 1) { this.ms[3] = clamp(v, 0, 1); return this; }
   style(o = {}) {
     if (o.mat !== undefined) this.mat(o.mat);
+    if (o.pattern !== undefined) this.pattern(o.pattern);
     if (o.team !== undefined) this.team(o.team);
     if (o.line !== undefined) this.outline(o.line);
     if (o.outline !== undefined) this.outline(o.outline);
     if (o.ao !== undefined) this.ao(o.ao);
     return this;
   }
-  resetStyle() { this.ms[0] = 0; this.ms[1] = 0; this.ms[2] = 1; this.ms[3] = 1; return this; }
+  resetStyle() { this.ms[0] = 0; this.ms[1] = 0; this.ms[2] = 1; this.ms[3] = 1; this.pat = PATTERN.none; return this; }
   at(m) { this.m = m; this.flipWinding = !!(m && M.det3(m) < 0); return this; } // local transform applied to subsequently added primitives
   _p(x, y, z) { const m = this.m; return m ? [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]] : [x, y, z]; }
   _n(x, y, z) { const m = this.m; if (!m) return [x, y, z]; const a = m[0] * x + m[4] * y + m[8] * z, b = m[1] * x + m[5] * y + m[9] * z, c = m[2] * x + m[6] * y + m[10] * z, l = Math.hypot(a, b, c) || 1; return [a / l, b / l, c / l]; }
@@ -289,6 +389,7 @@ export class Geo {
     return this;
   }
   data() { return this.buf.subarray(0, this.n); }
+  patternData() { return this.hasPatterns ? this.patBuf.subarray(0, this.count) : null; }
   get count() { return this.n / VERTEX_STRIDE; }
 }
 
@@ -504,8 +605,17 @@ export function mesh(gl, geo, { outline = false } = {}) {
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 12, 0);
   }
+  let patBuf = null;
+  const patData = geo instanceof Float32Array ? null : (typeof geo?.patternData === 'function' ? geo.patternData() : geo?.patterns || null);
+  if (patData && patData.length === data.length / VERTEX_STRIDE) {
+    patBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, patBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, patData, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 1, gl.FLOAT, false, 0, 0);
+  }
   gl.bindVertexArray(null);
-  return { vao, buf, outBuf, count: data.length / VERTEX_STRIDE, hasOutline: outline };
+  return { vao, buf, outBuf, patBuf, count: data.length / VERTEX_STRIDE, hasOutline: outline, hasPattern: !!patBuf };
 }
 export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -714,8 +824,10 @@ vec3 grassWallWind(vec2 p, float t, float bend, out float wave) {
   return vec3(disp.x, dip, disp.y);
 }`;
 export const MESH_VS = `#version 300 es
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat;
-uniform float uTime; uniform mat4 uVP, uM; out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat; layout(location=6) in float aPattern;
+uniform float uTime; uniform mat4 uVP, uM;
+uniform mediump int uMode; uniform mediump vec4 uTint; uniform mediump vec3 uAdd; uniform mediump vec3 uEye; uniform mediump float uPull;
+out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL; out float vPattern;
 ${clothSkin}
 ${windGLSL}
 void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
@@ -728,7 +840,14 @@ void main(){ mat4 posed = posedMatrix(); vec4 w = posed * vec4(aPos, 1.0);
     w.xyz += gDisp;
     gTip = uGrassWind * bend * bend * (wave - 0.35) * 0.14;
   }
-  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb * (1.0 + gTip), aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; gl_Position = uVP * w; }`;
+  bool isXray = (uMode == 1) && (dot(uTint.rgb, vec3(1.0)) <= 0.001) && (dot(uAdd, vec3(1.0)) > 0.001);
+  float pull = uPull > 0.0 ? uPull : (isXray ? 0.7 : 0.0);
+  if (pull > 0.0) {
+    vec3 toEye = uEye - w.xyz;
+    float dEye = length(toEye);
+    if (dEye > 0.001) w.xyz += (toEye / dEye) * pull;
+  }
+  vL = aPos; vW = w.xyz; vN = mat3(posed) * aNrm; vC = vec4(aCol.rgb * (1.0 + gTip), aCol.a >= 2.0 ? 0.0 : aCol.a); vMat = aMat; vPattern = aPattern; gl_Position = uVP * w; }`;
 // Depth-only shadow caster pass (GAP-186): shares cloth skinning and wind bend with MESH_VS.
 export const SHADOW_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=2) in vec4 aCol;
@@ -831,21 +950,95 @@ vec3 applyMeshAtmosphere(vec3 color, vec3 wPos, vec3 n) {
   }
   return color;
 }`;
+// GAP-563 (orig-ref @1121501 En) & GAP-302 (orig-ref @664420/@666469) helpers for MESH_FS.
+const meshPatternXrayGLSL = `
+uniform int uPatternOff;
+float xrayBayer4(ivec2 p) {
+  int x = p.x & 3;
+  int y = p.y & 3;
+  int idx = y * 4 + x;
+  const float b[16] = float[16](
+    0.0, 8.0, 2.0, 10.0,
+    12.0, 4.0, 14.0, 6.0,
+    3.0, 11.0, 1.0, 9.0,
+    15.0, 7.0, 13.0, 5.0
+  );
+  return (b[idx] + 0.5) / 16.0;
+}
+float evalSurfacePattern(int pat, vec3 p, float t, out vec3 patEmit) {
+  patEmit = vec3(0.0);
+  if (pat <= 0) return 1.0;
+  if (pat == 1) { // scale
+    float row = floor(p.y * 24.0);
+    float sx = p.x * 24.0 + sin(p.z * 24.0) * 0.6 + mod(row, 2.0) * 0.5;
+    vec2 f = vec2(fract(sx) - 0.5, fract(p.y * 24.0) - 0.5);
+    float rim = smoothstep(0.28, 0.50, length(f));
+    return 1.04 - 0.14 * rim;
+  }
+  if (pat == 2) { // strata
+    float w = sin(p.y * 14.0 + sin(p.x * 4.5 + p.z * 4.5) * 0.85);
+    return 0.96 + 0.12 * w;
+  }
+  if (pat == 3) { // fur
+    float strand = sin(p.x * 46.0 + sin(p.y * 18.0 + p.z * 12.0) * 1.4);
+    return 0.96 + 0.08 * strand;
+  }
+  if (pat == 4) { // weave
+    float w = sin(p.x * 34.0) * sin((p.y + p.z) * 34.0);
+    return 0.97 + 0.09 * w;
+  }
+  if (pat == 5) { // bark
+    float ridge = sin((p.x + p.z) * 18.0 + sin(p.y * 4.0) * 1.6);
+    return 0.94 + 0.14 * ridge;
+  }
+  if (pat == 6) { // lava
+    float v = abs(sin(p.x * 11.0 + sin(p.y * 7.0 + p.z * 9.0) * 1.3));
+    float crack = 1.0 - smoothstep(0.05, 0.22, v);
+    float pulse = 0.82 + 0.18 * sin(t * 2.6 + p.y * 3.0);
+    patEmit = vec3(1.0, 0.36, 0.08) * (crack * 0.55 * pulse);
+    return 1.0 - 0.18 * (1.0 - crack);
+  }
+  if (pat == 7) { // vein
+    float v = abs(sin(p.x * 16.0 - p.y * 11.0 + sin(p.z * 13.0) * 1.1));
+    float vein = 1.0 - smoothstep(0.03, 0.16, v);
+    patEmit = vec3(0.22, 0.56, 0.82) * (vein * 0.16);
+    return 0.96 + 0.14 * vein;
+  }
+  if (pat == 8) { // meteor
+    float pit = sin(p.x * 15.0) * sin(p.y * 15.0) * sin(p.z * 15.0);
+    float fleck = smoothstep(0.76, 0.94, sin(p.x * 29.0 + p.z * 23.0) * cos(p.y * 31.0));
+    patEmit = vec3(0.58, 0.42, 0.96) * (fleck * 0.35);
+    return 0.92 + 0.14 * pit;
+  }
+  return 1.0;
+}`;
 export const MESH_FS = `#version 300 es
 precision mediump float;
-in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL;
+in vec3 vN; in vec4 vC; in vec3 vW; in vec4 vMat; in vec3 vL; in float vPattern;
 uniform vec4 uTint; uniform vec3 uAdd; uniform int uMode; uniform vec3 uEye;
 uniform vec3 uTeamCol; uniform float uTeamMix; uniform float uFlash;
 out vec4 o;
 ${shadowSample}
 ${meshAtmoGLSL}
+${meshPatternXrayGLSL}
 ${finishColor}
 void main(){
   vec3 albedo = mix(vC.rgb, uTeamCol, clamp(vMat.y * uTeamMix, 0.0, 1.0)) * uTint.rgb;
-  if (uMode == 1) { o = vec4(albedo + uAdd, vC.a * uTint.a); return; }
+  if (uMode == 1) {
+    bool isXray = dot(uTint.rgb, vec3(1.0)) <= 0.001 && dot(uAdd, vec3(1.0)) > 0.001;
+    if (isXray) {
+      float xAlpha = clamp(uTint.a, 0.0, 1.0);
+      if (xrayBayer4(ivec2(gl_FragCoord.xy)) > xAlpha) discard;
+      o = vec4(uAdd, xAlpha);
+      return;
+    }
+    o = vec4(albedo + uAdd, vC.a * uTint.a);
+    return;
+  }
   vec3 n = normalize(vN), L = normalize(vec3(-0.42, 0.80, 0.43)), v = normalize(uEye - vW);
   if (dot(n, v) < 0.0) n = -n; // winding-agnostic: every solid is viewed from outside
   int m = int(vMat.x + 0.5);
+  int pat = uPatternOff > 0 ? 0 : int(vPattern + 0.5);
   float d = dot(n, L);
   float celSoft = 0.24, specPow = 14.0, specStr = 0.06, rimPow = 3.0, rimStr = 0.18, celWeight = 0.68, specTint = 0.15;
   vec3 shCol = vec3(.76, .82, .96);
@@ -860,10 +1053,12 @@ void main(){
     celSoft = 0.20; specPow = 96.0; specStr = 1.00; rimPow = 2.0; rimStr = 0.55; shCol = vec3(.78, .88, 1.0); specTint = 0.35;
   } else if (m == 5) { // fur: soft wrap lighting + velvet scatter rim + strand micro-grain
     celSoft = 0.42; celWeight = 0.35; specPow = 8.0; specStr = 0.04; rimPow = 1.9; rimStr = 0.38; shCol = vec3(.80, .80, .88); specTint = 0.10;
-    grain = 0.96 + 0.05 * sin(vL.x * 46.0 + sin(vL.y * 18.0) * 1.4);
+    if (pat != 3) grain = 0.96 + 0.05 * sin(vL.x * 46.0 + sin(vL.y * 18.0) * 1.4);
   } else if (m == 6) { // rock: matte faceted contrast
     celSoft = 0.18; specPow = 12.0; specStr = 0.05; rimPow = 3.2; rimStr = 0.10; shCol = vec3(.70, .76, .88); specTint = 0.05;
   }
+  vec3 patEmit = vec3(0.0);
+  if (pat > 0) grain *= evalSurfacePattern(pat, vL, uTime, patEmit);
   float cel = smoothstep(-0.08, celSoft, d) * 0.72 + smoothstep(0.32, 0.78, d) * 0.28;
   float lit = mix(clamp(d * .5 + .5, 0., 1.), cel, celWeight);
   float shOcc = sampleShadowOcc(vW + n * 0.04, max(d, 0.0));
@@ -879,7 +1074,7 @@ void main(){
   shaded += spec * specCol;
   float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), rimPow);
   shaded += rim * (.25 + .75 * lit) * rimStr * vec3(1.0, .94, .82);
-  vec3 c = mix(shaded, albedo * 1.25, clamp(vC.a, 0.0, 1.0));
+  vec3 c = mix(shaded, albedo * 1.25, clamp(vC.a, 0.0, 1.0)) + patEmit;
   c = applyMeshAtmosphere(c, vW, n);
   c = c * (1.0 + uFlash * 0.85) + vec3(uFlash * 0.10) + uAdd;
   o = vec4(finishColor(c, distance(uEye, vW)), uTint.a);
@@ -1128,6 +1323,27 @@ vec3 evalBasePlazaDetail(vec2 p, vec3 col, float plazaMask, float n2, float n3) 
   return mix(col, marble, kw);
 }`;
 
+// GAP-194 (orig-ref/index.html @699636-700520/@1072344/@1074288): independent waterDetail 0/1/2 & procedural caustic texture hook.
+// Kept in a helper template so GROUND_FS preserves its core uniform declaration block.
+const groundWaterGLSL = `
+uniform int uWaterMode;
+uniform int uWaterDetail;
+uniform int uUseCaustic;
+uniform sampler2D uCaustic;
+int effectiveWaterDetail(int terrainDetail) {
+  return uWaterMode > 0 ? clamp(uWaterDetail, 0, 2) : clamp(terrainDetail, 0, 2);
+}
+float sampleWaterCaustic(float along, float across, float t, float wave, float crossWave) {
+  if (uUseCaustic > 0) {
+    vec2 uvA = vec2(across * 0.19 + sin(along * 0.25 - t * 0.9) * 0.04, along * 0.14 - t * 0.11);
+    vec2 uvB = vec2(across * 0.27 - 0.31, along * 0.21 + t * 0.08 + 0.47);
+    float cA = texture(uCaustic, uvA).r;
+    float cB = texture(uCaustic, uvB).g;
+    return clamp(cA * 0.65 + cB * 0.55 + cA * cB * 0.45, 0.0, 1.0);
+  }
+  return 1.0 - smoothstep(0.04, 0.20, abs(wave + crossWave * 0.72));
+}`;
+
 // Mask A: R lane stone, G river, B tall-grass floor. Mask B: R tracks / camp dirt / stones, G base plaza, B map interior.
 // Detail comes from two small tiling textures baked once on the CPU (noise + flagstones), so the
 // per-pixel cost is a handful of texture fetches: cheap on low-end phones and software GL alike.
@@ -1140,6 +1356,7 @@ ${cloudUV}
 ${shadowSample}
 ${groundAtmoGLSL}
 ${groundDetailGLSL}
+${groundWaterGLSL}
 ${finishColor}
 void main(){
   vec2 uv = vW / (uExtent * 2.0) + 0.5; vec4 a = texture(uMaskA, uv), b = texture(uMaskB, uv);
@@ -1202,33 +1419,43 @@ void main(){
   col = evalBridgeAndShoreDetail(vW, col, stone, bank, shore, n1, n2, n3, gravel);
   float water = smoothstep(.08,.92,a.g+wob+(n1-.5)*.24)*(1.-stone);
   if (water > .001) {
+    int wd = effectiveWaterDetail(uDetail);
     float depth = smoothstep(.05,4.1,shore+(n1-.5)*.65);
     vec3 w = mix(vec3(.18,.50,.58),vec3(.08,.30,.48),depth);
     float along = dot(vW,vec2(.7071,.7071)), across = dot(vW,vec2(.7071,-.7071));
     float flow1 = texture(uNoise,vec2(across*.16,along*.045-uTime*.035)).r;
-    float flow2 = texture(uNoise,vec2(across*.31+.37,along*.09-uTime*.055+.71)).g;
+    float flow2 = wd >= 1 ? texture(uNoise,vec2(across*.31+.37,along*.09-uTime*.055+.71)).g : flow1;
     float band = smoothstep(.52,.72,flow1*.6+flow2*.4);
     w = mix(w,w*1.22+vec3(.02,.05,.05),band*.45*(.35+.65*depth));
-    float sparkle = smoothstep(.78,.95,texture(uNoise,vec2(across*.55,along*.16-uTime*.09)).b)*depth;
-    w += vec3(.10,.14,.13)*sparkle;
-    float wave = sin(along*3.1-uTime*1.7+n2*2.);
-    float crossWave = sin(across*4.6+along*.8+n3*1.8-uTime*.8);
-    w += vec3(.05,.075,.08)*smoothstep(.32,.92,wave*.55+crossWave*.45);
-    // Broken sky reflections stretch along the current. Caustics fade into the deep channel.
-    float crest = abs(flow1-.48+(flow2-.5)*.32);
-    float sky = (1.-smoothstep(.015,.095,crest))*smoothstep(.42,.78,flow2);
-    float caustic = 1.-smoothstep(.04,.20,abs(wave+crossWave*.72));
-    w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
-    w += vec3(.14,.19,.18)*sky + vec3(.08,.12,.09)*caustic*(1.-depth);
-    w = evalRiverAtmo(vW, w, uEye, uTime, depth, shore, flow1, flow2, n1, n3);
+    if (wd >= 1) {
+      float wave = sin(along*3.1-uTime*1.7+n2*2.);
+      float crossWave = sin(across*4.6+along*.8+n3*1.8-uTime*.8);
+      w += vec3(.05,.075,.08)*smoothstep(.32,.92,wave*.55+crossWave*.45);
+      // Broken sky reflections stretch along the current. Caustics fade into the deep channel.
+      float crest = abs(flow1-.48+(flow2-.5)*.32);
+      float sky = (1.-smoothstep(.015,.095,crest))*smoothstep(.42,.78,flow2);
+      w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
+      w += vec3(.14,.19,.18)*sky;
+      if (wd >= 2) {
+        float sparkle = smoothstep(.78,.95,texture(uNoise,vec2(across*.55,along*.16-uTime*.09)).b)*depth;
+        w += vec3(.10,.14,.13)*sparkle;
+        float caustic = sampleWaterCaustic(along, across, uTime, wave, crossWave);
+        w += vec3(.08,.12,.09)*caustic*(1.-depth);
+      }
+      w = evalRiverAtmo(vW, w, uEye, uTime, depth, shore, flow1, flow2, n1, n3);
+    } else {
+      w = mix(w,vec3(.34,.68,.61),.48*(1.-smoothstep(.1,1.35,shore)));
+    }
     col = mix(col,w,water);
     float lap = .125+.125*sin(uTime*1.795+n2*5.+dot(vW,vec2(.23,.17)));
     float edgeW = .16+.30*n3+lap*.8;
     float foamEdge = 1.-smoothstep(edgeW*.45,edgeW,shore-.18);
     float foam = foamEdge*(.45+.55*n2);
-    foam += smoothstep(.72,.93,sin((shore-uTime*.3)*5.+n3*8.)*.5+.5)*(1.-smoothstep(.45,1.5,shore))*.34;
-    float drift = (1.-smoothstep(.03,.09,abs(texture(uNoise,vec2(across*.36,along*.06-uTime*.021)).b-.5)))*smoothstep(.5,.64,n1);
-    foam = clamp(foam+drift*.30*(1.-depth*.5),0.,1.);
+    if (wd >= 1) {
+      foam += smoothstep(.72,.93,sin((shore-uTime*.3)*5.+n3*8.)*.5+.5)*(1.-smoothstep(.45,1.5,shore))*.34;
+      float drift = (1.-smoothstep(.03,.09,abs(texture(uNoise,vec2(across*.36,along*.06-uTime*.021)).b-.5)))*smoothstep(.5,.64,n1);
+      foam = clamp(foam+drift*.30*(1.-depth*.5),0.,1.);
+    }
     col = mix(col,vec3(.949,1.,.984),foam*water*.85);
   }
   if (uCloudShadow > 0.) col *= 1. - uCloudShadow * smoothstep(.42, .86, texture(uNoise, cloudUV(vW)).r);
@@ -1275,6 +1502,44 @@ export function stoneTexture(size = 512, cells = 8) {
     data[o + 3] = Math.round(255 * smooth(.04,.23,edge)); // intact face coverage
   }
   return { data, size };
+}
+/** Tiling procedural water-caustic texture (GAP-194, orig-ref caust 256): R primary Voronoi web, G fine secondary web, B combined filaments, A soft glow. */
+export function causticTexture(size = 256) {
+  const s = Math.max(16, Math.round(Number(size) || 256));
+  const data = new Uint8Array(s * s * 4);
+  const makeGrid = (cells, seed) => {
+    const r = rng(seed), pts = [];
+    for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++) pts.push([i + 0.15 + 0.7 * r(), j + 0.15 + 0.7 * r()]);
+    return { cells, pts };
+  };
+  const gA = makeGrid(8, 699636), gB = makeGrid(12, 1074288);
+  const sampleWeb = ({ cells, pts }, u, v) => {
+    const fx = u * cells, fy = v * cells, cx = Math.floor(fx), cy = Math.floor(fy);
+    let d1 = 9, d2 = 9;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const gx = ((cx + i) % cells + cells) % cells, gy = ((cy + j) % cells + cells) % cells;
+      const p = pts[gy * cells + gx];
+      const dx = (cx + i - gx) + p[0] - fx, dy = (cy + j - gy) + p[1] - fy;
+      const d = dx * dx + dy * dy;
+      if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+    }
+    const edge = Math.sqrt(d2) - Math.sqrt(d1);
+    const ridge = 1 - smooth(0.0, 0.26, edge);
+    return ridge * ridge;
+  };
+  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+    const u = x / s, v = y / s;
+    const cA = sampleWeb(gA, u, v);
+    const cB = sampleWeb(gB, (u + 0.37) % 1, (v + 0.61) % 1);
+    const combined = clamp(cA * 0.65 + cB * 0.55 + cA * cB * 0.45, 0, 1);
+    const glow = clamp((cA + cB) * 0.5, 0, 1);
+    const o = (y * s + x) * 4;
+    data[o] = Math.round(cA * 255);
+    data[o + 1] = Math.round(cB * 255);
+    data[o + 2] = Math.round(combined * 255);
+    data[o + 3] = Math.round(glow * 255);
+  }
+  return { data, size: s };
 }
 export function dataTexture(gl, { data, size }) {
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);

@@ -129,6 +129,7 @@ function boardFixture() {
     openShop() { ctx.modalType = 'shop'; },
   };
   runInNewContext([
+    section('function battleLocked(', 'function syncBattleState('),
     section('function closeModal(', "$('#overlay').addEventListener"),
     section('function openScoreboard(', 'function showResult('),
     section("window.addEventListener('keydown',e=>{", 'const starCanvas'),
