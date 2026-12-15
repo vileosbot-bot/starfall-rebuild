@@ -167,6 +167,22 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     assert.equal(mageHud.label, '法强', 'mage bottom status card switches primary offense label to 法强');
     assert.equal(mageHud.value, mageHud.ap, 'mage bottom status card value matches p.ap');
     assert.match(mageHud.stats, /王昭君.*法强 0.*护甲 80.*魔抗 50.*移速 6\.0/);
+    // A frozen match still runs wall-clock HUD timers. Drain them after the cast
+    // so any feedback emitted by the cast is included, without advancing the sim or VFX.
+    // #objective is persistent (settings/world state); only its coach-yield opacity is transient.
+    // Wait for it to be visible again, rather than hiding it or waiting for it to expire.
+    await page.waitForFunction(() => {
+      const banner = document.querySelector('#announce-banner-wrap');
+      const objective = document.querySelector('#objective');
+      return document.querySelector('#match-loading').hidden &&
+        !!banner && banner.hidden &&
+        !document.querySelector('#announcement').classList.contains('show') &&
+        document.querySelector('#toast').children.length === 0 &&
+        document.querySelector('#killfeed').children.length === 0 &&
+        document.querySelector('#kill-banner').hidden &&
+        document.querySelector('#fps').hidden &&
+        !objective.hidden && !objective.inert && getComputedStyle(objective).opacity === '1';
+    }, null, { timeout: 30000 });
     const river = await analyse(page, await baseline('river'));
     t.diagnostic(`river: water ${river.water}, green ${river.green}`);
     assert.ok(river.water > .12, `bright blue water (${river.water})`); assert.ok(river.green > .12, `grass and tall-grass blades (${river.green})`);
