@@ -15,7 +15,7 @@ const section = (start, end) => {
   return app.slice(from, to);
 };
 const pauseRuntime = section('function syncMatchPause(', 'function changeScreen(') +
-  section('function showModal(', "$('#overlay').addEventListener");
+  section('// GAP-497: orig-ref X8', "$('#overlay').addEventListener");
 const displayRuntime =
   'let displayOptions;\nlet fps = 60;\n' +
   section('function setDisplayQuality(', "window.addEventListener('resize',resize);") +
@@ -51,17 +51,18 @@ test('in-match settings explain each quality and preserve the paused match when 
   const elements = new Map();
   const $ = id => {
     if (!elements.has(id)) elements.set(id, {
-      dataset: {}, classList: { toggle() {} }, setAttribute() {}, querySelector() {},
+      dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, querySelector() {},
+      focus() {},
       prepend() {},
       addEventListener(event, callback) { this[event] = callback; },
     });
     return elements.get(id);
   };
   const ctx = {
-    $, DisplayPerformance, resolveDisplayTier, world, renderer, canvas, screen: 'battle', battleMsaaOverride: undefined,
+    $, setTimeout, clearTimeout, DisplayPerformance, resolveDisplayTier, world, renderer, canvas, screen: 'battle', battleMsaaOverride: undefined,
     modalType: null, pauseForModal: false, pausedMatch: null, heldScoreboard: false, scoreboardPinned: false, pressed: new Set(),
     document: {
-      hidden: false,
+      hidden: false, addEventListener() {},
       createElement: () => ({
         width: 0, height: 0,
         addEventListener(event, callback) { this[event] = callback; },
@@ -153,7 +154,7 @@ function battleFrameHarness() {
     draw(match, options) { draws.push([match, options.quality, this.dpr]); },
   };
   const ctx = {
-    DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
+    setTimeout, clearTimeout, DisplayPerformance, resolveDisplayTier, world, renderer, screen: 'battle', battleMsaaOverride: undefined,
     displayPerformance: null, lastBattleDraw: null, battleDisplayDirty: false, battleScaleDirty: false,
     delayedShakes: [], shakeTime: 0,
     battleLayoutDirty: false, viewportResizePending: false,
@@ -192,7 +193,8 @@ function battleFrameHarness() {
     minimap: {}, requestAnimationFrame() {}, canvas: { focus() {} }, escape: String,
     $: id => {
       if (id === '#fps') return fps;
-      if (!elements.has(id)) elements.set(id, { setAttribute() {}, querySelector() {}, addEventListener() {} });
+      if (!elements.has(id)) elements.set(id, { setAttribute() {}, querySelector() {}, addEventListener() {},
+        focus() {}, classList: { add() {}, remove() {} } });
       return elements.get(id);
     },
     SETTINGS_KEY: 'sf-rebuild-settings', storage: { write() {} },

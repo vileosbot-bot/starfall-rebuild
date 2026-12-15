@@ -8,7 +8,7 @@ import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, prewarmPlan } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan } from './vfx.js';
 
 export const CAMERA_PITCH = 46 * Math.PI / 180;
 export const CAMERA_FOV = 32 * Math.PI / 180;
@@ -246,7 +246,8 @@ function bellPulse(x, center, halfWidth) {
 function applyTankPose(pose, spec, st, t, move, stride, br, base) {
   const J = pose.joints;
   const hipY = spec.hipY, kneeY = spec.kneeY;
-  const guard = !!(st.guard || st.action === 'guard');
+  const channel = !!(st.channel || st.action === 'channel');
+  const guard = !!(st.guard || st.action === 'guard' || channel);
   const skill = st.skill || (st.action === 's1' || st.action === 's2' || st.action === 'ult' ? st.action : null);
   const sp = clamp(st.skillProg ?? st.p ?? 0.5, 0, 1);
   const phase = st.atk ?? -1;
@@ -258,10 +259,10 @@ function applyTankPose(pose, spec, st, t, move, stride, br, base) {
   let armR = guard ? [-20 * DEG, 0, 22 * DEG] : [-8 * DEG, 0, 16 * DEG];
   let foreR = guard ? [-48 * DEG, 0, 0] : [-26 * DEG, 0, 0];
   let wepR = guard ? [50 * DEG, 18 * DEG, 0] : [58 * DEG, 10 * DEG, 0];
-  let hipOffX = base.hipOffX, hipOffY = base.hipOffY - (guard ? 0.12 : 0.05) * (1 - move), hipOffZ = 0;
+  let hipOffX = base.hipOffX, hipOffY = base.hipOffY - (guard ? 0.12 : 0.05) * (1 - move), hipOffZ = channel ? 0.04 : 0;
   let hipsR = [base.hipsRx + (guard ? 6 : 3) * DEG * (1 - move), base.hipsRy + (guard ? 16 : 12) * DEG * (1 - move), 0];
-  let torsoR = [base.torsoRx + (guard ? 6 : 2) * DEG * (1 - move), base.torsoRy - (guard ? 10 : 8) * DEG * (1 - move), 0];
-  let headR = [base.headRx, base.headRy - 4 * DEG * (1 - move), 0];
+  let torsoR = [base.torsoRx + (channel ? 9 : guard ? 6 : 2) * DEG * (1 - move), base.torsoRy - (guard ? 10 : 8) * DEG * (1 - move), 0];
+  let headR = [base.headRx - (channel ? 2 : 0) * DEG * (1 - move), base.headRy - 4 * DEG * (1 - move), 0];
   let thighLRx = base.thighLRx, shinLRx = base.shinLRx, thighRRx = base.thighRRx, shinRRx = base.shinRRx;
 
   // Grounded heavy stance knees when idle
@@ -279,7 +280,7 @@ function applyTankPose(pose, spec, st, t, move, stride, br, base) {
       wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
         M.chain(M.rotY(55 * DEG), M.rotX((25 + br * 2) * DEG)), 1);
     }
-    pose.action = guard ? 'guard' : 'idle';
+    pose.action = channel ? 'channel' : guard ? 'guard' : 'idle';
   } else {
     // Heavy shield-warrior walk: shield arm sways ±5°, Han sword arm sways ∓12°, sword ∓5° (UU @1192238)
     const c = Math.cos(stride * TAU);
@@ -1259,6 +1260,11 @@ function applyMarksmanPose(pose, spec, st, t, move, stride, br, base) {
     pose.action = 'attack';
     const a = phase < 0.24 ? (phase / 0.24) * 0.30 : phase < 0.40 ? 0.30 : 0.30 + 0.70 * (phase - 0.40) / 0.60;
     applyDrawShot(a, 0.35, 0.54, 'aim');
+  } else if (st.action === 'channel' || st.channel) {
+    // GAP-506: orig fB @1348101 fengling portrait channel pose (poised bow-ready draw)
+    pose.action = 'channel';
+    applyDrawShot(0.24, 0.35, 0.36, 'aim');
+    pose.bowScale = 1;
   } else if (move <= 0.005) {
     // 原版 LU @1173179：闲置左臂下垂。左肩在 -X，故外展用负 Z；弓长轴实际为 Z。
     armL = [-6 * DEG, 0, -12 * DEG];
@@ -2437,6 +2443,198 @@ const SHADOW_UNIFORMS = ['uWind', 'uGrassWind', 'uCloth[0]', 'uClothActive', 'uL
 const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
+// ---- Projectile 3D presentation (GAP-558 / GAP-559 / GAP-560, orig projectiles @881407, @888936) ----
+export const PROJECTILE_MAX_ANCHOR_HEIGHT = 3.2; // orig @888936: a.y + min(height * .5, 3.2)
+export const PROJECTILE_DEFS = Object.freeze({
+  arrow:  Object.freeze({ id: 'arrow',  mesh: 'arrow',  scale: 1.00, arc: 0.18, yawSpin: 0.0,  rollSpeed: 10.0, glowScale: 0.90, trailW: 0.14 }),
+  orb:    Object.freeze({ id: 'orb',    mesh: 'orb',    scale: 1.00, arc: 0.12, yawSpin: 5.5,  rollSpeed: 3.5,  glowScale: 1.35, trailW: 0.22 }),
+  tower:  Object.freeze({ id: 'tower',  mesh: 'tower',  scale: 1.25, arc: 0.15, yawSpin: 4.0,  rollSpeed: 6.0,  glowScale: 1.50, trailW: 0.28 }),
+  core:   Object.freeze({ id: 'core',   mesh: 'core',   scale: 1.55, arc: 0.20, yawSpin: 4.5,  rollSpeed: 5.0,  glowScale: 1.80, trailW: 0.36 }),
+  siege:  Object.freeze({ id: 'siege',  mesh: 'siege',  scale: 1.20, arc: 0.55, yawSpin: 3.0,  rollSpeed: 7.5,  glowScale: 1.15, trailW: 0.24 }),
+  dagger: Object.freeze({ id: 'dagger', mesh: 'dagger', scale: 0.95, arc: 0.08, yawSpin: 14.0, rollSpeed: 0.0,  glowScale: 0.95, trailW: 0.14 }),
+  bolt:   Object.freeze({ id: 'bolt',   mesh: 'bolt',   scale: 0.85, arc: 0.14, yawSpin: 0.0,  rollSpeed: 8.0,  glowScale: 1.05, trailW: 0.16 }),
+});
+
+export function resolveProjectileDef(fx, source = null) {
+  const key = fx?.projType || fx?.style || fx?.mesh;
+  if (key && Object.hasOwn(PROJECTILE_DEFS, key)) return PROJECTILE_DEFS[key];
+  if (source?.type === 'core') return PROJECTILE_DEFS.core;
+  if (source?.type === 'tower') return PROJECTILE_DEFS.tower;
+  if (source?.type === 'hero') {
+    if (source.heroId === 'marksman') return PROJECTILE_DEFS.arrow;
+    if (source.heroId === 'mage') return PROJECTILE_DEFS.orb;
+    if (source.heroId === 'assassin') return PROJECTILE_DEFS.dagger;
+    return PROJECTILE_DEFS.bolt;
+  }
+  if (source?.type === 'minion' && source.variant === 'siege') return PROJECTILE_DEFS.siege;
+  if ((fx?.radius || 0) >= 0.35) return PROJECTILE_DEFS.core;
+  return PROJECTILE_DEFS.bolt;
+}
+
+export function buildProjectileGeo(type = 'bolt') {
+  const g = new Geo();
+  const white = [1, 1, 1, 0.72], hot = [1, 1, 1, 0.95], trim = [0.86, 0.90, 0.96, 0.55];
+  if (type === 'arrow') {
+    // Sleek arrow along +Z: shaft + sharp cone head + crossed fletchings
+    g.color(trim).at(M.chain(M.translate(0, 0, -0.45), M.rotX(Math.PI / 2))).cyl(0.024, 0.022, 0.78, 6).at(null);
+    g.color(hot).at(M.chain(M.translate(0, 0, 0.32), M.rotX(Math.PI / 2))).cyl(0.075, 0.002, 0.24, 6).at(null);
+    g.color(white)
+      .quad([0, -0.09, -0.48], [0, 0.09, -0.48], [0, 0.04, -0.24], [0, -0.04, -0.24])
+      .quad([-0.09, 0, -0.48], [0.09, 0, -0.48], [0.04, 0, -0.24], [-0.04, 0, -0.24]);
+  } else if (type === 'orb') {
+    // Faceted resonant orb + tilted energy halo ring
+    g.color(hot).sphere(0.19, 0.19, 0.22, 0, 0, 0, 8, 5);
+    g.color(trim).at(M.rotX(Math.PI * 0.35)).ring(0.21, 0.29, 10, 0, 0, 0).at(null);
+  } else if (type === 'tower') {
+    // Heavy double-ended crystal lance along +Z
+    g.color(hot).at(M.chain(M.translate(0, 0, 0.0), M.rotX(Math.PI / 2))).cyl(0.14, 0.004, 0.52, 6).at(null);
+    g.color(white).at(M.chain(M.translate(0, 0, 0.0), M.rotX(-Math.PI / 2))).cyl(0.14, 0.02, 0.42, 6).at(null);
+    g.color(trim).at(M.rotX(Math.PI / 2)).ring(0.15, 0.24, 8, 0, 0, 0).at(null);
+  } else if (type === 'core') {
+    // Large starfall prism bolt with twin fins
+    g.color(hot).at(M.chain(M.translate(0, 0, -0.05), M.rotX(Math.PI / 2))).cyl(0.18, 0.005, 0.64, 6).at(null);
+    g.color(white).at(M.chain(M.translate(0, 0, -0.05), M.rotX(-Math.PI / 2))).cyl(0.18, 0.03, 0.46, 6).at(null);
+    g.color(trim).at(M.rotX(Math.PI / 2)).ring(0.20, 0.32, 8, 0, 0, 0).at(null);
+  } else if (type === 'siege') {
+    // Lobbed siege stone/fire shot
+    g.color(white).sphere(0.23, 0.21, 0.23, 0, 0, 0, 8, 5);
+    g.color(hot).at(M.rotZ(0.45)).ring(0.18, 0.27, 8, 0, 0, 0).at(null);
+  } else if (type === 'dagger') {
+    // Flat spinning throwing blade along +Z
+    g.color(hot).box(0.05, 0.02, 0.52, 0, -0.01, 0.08);
+    g.color(trim).box(0.22, 0.03, 0.05, 0, -0.015, -0.14);
+    g.color(white).box(0.05, 0.03, 0.16, 0, -0.015, -0.24);
+  } else {
+    // Default streamlined bolt along +Z
+    g.color(hot).at(M.chain(M.translate(0, 0, -0.04), M.rotX(Math.PI / 2))).cyl(0.10, 0.003, 0.42, 6).at(null);
+    g.color(white).at(M.chain(M.translate(0, 0, -0.04), M.rotX(-Math.PI / 2))).cyl(0.10, 0.015, 0.30, 6).at(null);
+  }
+  return g;
+}
+
+export function isEntityVisibleToTeam(e, team = 'blue') {
+  if (!e) return false;
+  if (e.team === team) return true;
+  if (e.visibleTo && e.visibleTo[team] === false) return false;
+  if (e.visible === false && e.visibleTo?.[team] !== true) return false;
+  if (e.invisibleTimer > 0) return false;
+  return true;
+}
+
+// GAP-559: mirrors sim.js _updateVisibility (hero/core 13, tower 11, minion 9 + bush 2.2 / same-bush) when world.pointVisible is absent.
+export function isPointVisibleToTeam(world, team = 'blue', x = 0, y = 0) {
+  if (typeof world?.pointVisible === 'function') return !!world.pointVisible(team, x, y);
+  const entities = world?.entities;
+  if (!Array.isArray(entities) || !entities.length) return false;
+  const bushes = MAP.bushes || [];
+  const bushIdx = bushes.findIndex(poly => inside(x, y, poly));
+  for (const a of entities) {
+    if (!a?.alive || a.team !== team) continue;
+    const sight = (a.type === 'hero' || a.type === 'core') ? 13 : a.type === 'tower' ? 11 : 9;
+    const d = Math.hypot(a.x - x, a.y - y);
+    if (d > sight) continue;
+    if (bushIdx < 0 || d <= 2.2 || inside(a.x, a.y, bushes[bushIdx])) return true;
+  }
+  return false;
+}
+
+// GAP-559 (orig projectiles @888936): draw only if ally team OR owner visible OR pointVisible.
+export function isProjectileVisible(fx, world, playerTeam = 'blue', pos = null, owner = null) {
+  if (!fx) return false;
+  if (fx.team === playerTeam) return true;
+  let src = owner;
+  if (!src && world?.entities) {
+    const oid = fx.ownerId ?? fx.sourceId ?? fx.unitId;
+    if (oid != null) src = world.entities.find(e => e.id === oid) || null;
+  }
+  if (src && isEntityVisibleToTeam(src, playerTeam)) return true;
+  const px = pos ? pos.x : (fx.pos?.x ?? fx.x ?? 0);
+  const pz = pos ? (pos.z ?? pos.y ?? 0) : (fx.pos?.y ?? fx.pos?.z ?? fx.y ?? 0);
+  return isPointVisibleToTeam(world, playerTeam, px, pz);
+}
+
+function entityRenderHeight(e, modelHeight = null) {
+  if (!e) return 2.5;
+  if (Number.isFinite(e.height) && e.height > 0) return e.height;
+  if (e.type === 'hero') return HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT;
+  if (e.type === 'tower') return 6.9;
+  if (e.type === 'core') return 7.6;
+  if (e.type === 'minion' || e.type === 'monster') return (modelHeight?.(e) || 2.3) * fieldUnitScale(e.type, e.variant);
+  return 2.5;
+}
+
+// GAP-558 & GAP-560 (orig projectiles @888936): prevPos->pos interpolation, start->target anchor height, arc parabola, scale-in, yaw/pitch/spin/roll.
+export function computeProjectilePose(fx, { alpha = 1, prevPos = null, source = null, target = null, attachPoints = null, def = null, modelHeight = null } = {}) {
+  const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
+  const maxLife = Math.max(1e-4, fx.maxLife || fx.duration || 0.45);
+  const rawLife = fx.life ?? maxLife;
+  const age = fx.age != null ? Math.max(0, fx.age) : Math.max(0, maxLife - rawLife);
+  const tCur = fx.t != null ? clamp(fx.t, 0, 1) : clamp(1 - rawLife / maxLife, 0, 1);
+  const fromX = fx.fromX ?? fx.startX ?? fx.x ?? 0;
+  const fromZ = fx.fromY ?? fx.startY ?? fx.y ?? 0;
+  const toX = fx.toX ?? target?.x ?? fx.pos?.x ?? fromX;
+  const toZ = fx.toY ?? target?.y ?? fx.pos?.y ?? fromZ;
+  const dist = Math.hypot(toX - fromX, toZ - fromZ);
+
+  let x, z, T;
+  if (fx.pos) {
+    const curX = fx.pos.x, curZ = fx.pos.y ?? fx.pos.z ?? fromZ;
+    const prev = fx.prevPos || prevPos;
+    x = prev ? lerp(prev.x, curX, interp) : curX;
+    z = prev ? lerp(prev.y ?? prev.z ?? curZ, curZ, interp) : curZ;
+    T = fx.t != null ? clamp(fx.t, 0, 1) : (dist > 1e-4 ? clamp(Math.hypot(x - fromX, z - fromZ) / dist, 0, 1) : tCur);
+  } else {
+    const curX = lerp(fromX, toX, tCur), curZ = lerp(fromZ, toZ, tCur);
+    if (prevPos) {
+      x = lerp(prevPos.x, curX, interp);
+      z = lerp(prevPos.y ?? prevPos.z ?? curZ, curZ, interp);
+      T = prevPos.t != null ? clamp(lerp(prevPos.t, tCur, interp), 0, 1)
+        : (dist > 1e-4 ? clamp(Math.hypot(x - fromX, z - fromZ) / dist, 0, 1) : tCur);
+    } else {
+      x = curX; z = curZ; T = tCur;
+    }
+  }
+
+  const pDef = def || resolveProjectileDef(fx, source);
+  const startGround = groundY(fromX, fromZ);
+  const targetGround = groundY(toX, toZ);
+  const muzzle = source?.id != null ? attachPoints?.get?.(source.id)?.muzzle : null;
+  const srcH = source ? entityRenderHeight(source, modelHeight) : (Number.isFinite(fx.sourceHeight) ? fx.sourceHeight : 2.5);
+  const startY = Number.isFinite(fx.fromH) ? fx.fromH
+    : Number.isFinite(fx.startH) ? fx.startH
+    : muzzle ? muzzle[1]
+    : source?.type === 'core' ? startGround + 5.6
+    : source?.type === 'tower' ? startGround + 4.8
+    : startGround + Math.min(srcH * 0.55, PROJECTILE_MAX_ANCHOR_HEIGHT);
+
+  const tgtH = target ? entityRenderHeight(target, modelHeight) : (Number.isFinite(fx.targetHeight) ? fx.targetHeight : 2.5);
+  // orig @888936: target anchor height = a.y + min(height * 0.5, 3.2)
+  const endY = Number.isFinite(fx.toH) ? fx.toH
+    : (targetGround + Math.min(tgtH * 0.5, PROJECTILE_MAX_ANCHOR_HEIGHT));
+
+  const arc = fx.arc != null ? Math.max(0, Number(fx.arc) || 0) : (pDef.arc || 0);
+  // orig @888936: 4 * T * (1 - T) * (1.6 + dist * 0.16) * arc
+  const arcLift = arc > 0 ? 4 * T * (1 - T) * (1.6 + dist * 0.16) * arc : 0;
+  const y = lerp(startY, endY, T) + arcLift;
+
+  const dx = toX - fromX, dz = toZ - fromZ;
+  const dy = (endY - startY) + (arc > 0 ? 4 * (1 - 2 * T) * (1.6 + dist * 0.16) * arc : 0);
+  const yaw = (dx * dx + dz * dz) > 1e-8 ? Math.atan2(dx, dz) : 0;
+  const pitch = -Math.atan2(dy, Math.max(dist, 1e-4));
+  // orig @888936: scale-in min(1, age * 12 + .3)
+  const scaleIn = Math.min(1, age * 12 + 0.3);
+  const yawSpin = (fx.yawSpin ?? pDef.yawSpin ?? 0) * age;
+  const roll = fx.roll != null ? fx.roll : (fx.rollSpeed ?? pDef.rollSpeed ?? 0) * age;
+  const radiusScale = clamp((fx.radius || 0.22) / 0.22, 0.75, 1.8);
+  const scale = pDef.scale * radiusScale * scaleIn;
+
+  return {
+    x, y, z, T, age, dist, startY, endY, arc, arcLift,
+    yaw, pitch, yawSpin, roll, scaleIn, scale, def: pDef,
+    fromX, fromZ, toX, toZ,
+  };
+}
+
 // Shared GL plumbing for the battlefield renderer and the hero-select stage.
 class GLBase {
   constructor(canvas, attrs) {
@@ -3155,7 +3353,7 @@ export class Renderer3D extends GLBase {
     this.reachX = 0; this.reachZ = 0; this.reachWantX = 0; this.reachWantZ = 0;
     this.tallWant = 0; this.tallK = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
+    this.state = new Map(); this.prevPos = new Map(); this._projPrev = new Map(); this._projDraws = []; this._projMeshes = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
     this._shadowTarget = null; this._postTarget = null; this._postVao = null;
     this._detailVec = new Float32Array(4);
@@ -3179,6 +3377,7 @@ export class Renderer3D extends GLBase {
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => {
       this.models.clear();
+      this._projMeshes?.clear();
       this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
       this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
       this.dummyShadowTex = createDummyShadowTex(this.gl);
@@ -3903,10 +4102,10 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.tallWant = 0; this.tallK = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  resetCamera(player) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.tallWant = 0; this.tallK = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this._projPrev?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
   snapshot(world) {
     if (!world?.entities) return;
-    if (this.fxWorld !== world) this.prevPos.clear();
+    if (this.fxWorld !== world) { this.prevPos.clear(); this._projPrev?.clear(); }
     const live = new Set();
     for (const e of world.entities) {
       live.add(e.id);
@@ -3915,6 +4114,21 @@ export class Renderer3D extends GLBase {
       else this.prevPos.set(e.id, { x: e.x, y: e.y, alive: !!e.alive });
     }
     for (const id of this.prevPos.keys()) if (!live.has(id)) this.prevPos.delete(id);
+    // GAP-558: snapshot projectile positions for prevPos -> pos render interpolation
+    if (!this._projPrev) this._projPrev = new Map();
+    const liveProj = new Set();
+    for (const fx of world.effects || []) {
+      if (fx?.kind !== 'projectile' || fx.id == null) continue;
+      liveProj.add(fx.id);
+      const maxLife = Math.max(1e-4, fx.maxLife || fx.duration || 0.45);
+      const t = fx.t != null ? clamp(fx.t, 0, 1) : clamp(1 - (fx.life ?? maxLife) / maxLife, 0, 1);
+      const px = fx.pos ? fx.pos.x : lerp(fx.fromX ?? fx.startX ?? fx.x ?? 0, fx.toX ?? fx.x ?? 0, t);
+      const py = fx.pos ? (fx.pos.y ?? fx.pos.z ?? 0) : lerp(fx.fromY ?? fx.startY ?? fx.y ?? 0, fx.toY ?? fx.y ?? 0, t);
+      const prev = this._projPrev.get(fx.id);
+      if (prev) { prev.x = px; prev.y = py; prev.t = t; }
+      else this._projPrev.set(fx.id, { x: px, y: py, t });
+    }
+    for (const id of this._projPrev.keys()) if (!liveProj.has(id)) this._projPrev.delete(id);
   }
   _renderPos(e, alpha) {
     if (alpha >= 1 - 1e-4) return { x: e.x, y: e.y };
@@ -4026,7 +4240,7 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this._projPrev?.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
     this._blessing = world._blessing || null;
     for (const team of ['blue', 'red']) this._rimFlash[team] = Math.max(0, this._rimFlash[team] - dt);
     for (const f of this._rewardFloats) f.age += dt;
@@ -4204,7 +4418,7 @@ export class Renderer3D extends GLBase {
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
     this._drawMapAtmosphereFx(fg, fa, world, T, profile, near);
-    this._effects(world, dt, fg, fa, p, team, this.fx.xray);
+    this._effects(world, dt, fg, fa, p, team, this.fx.xray, interp);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
@@ -4242,6 +4456,8 @@ export class Renderer3D extends GLBase {
       const st = this.state.get(e.id); if (!st || st.hidden) continue;
       calls += this._unit(e, st, p, T, fa, dt, quality);
     }
+    // GAP-560: opaque projectile mesh bodies after the xray pass, before additive glow billboards.
+    calls += this._drawProjectileMeshes();
     // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
@@ -4614,10 +4830,65 @@ export class Renderer3D extends GLBase {
       }
     }
   }
-  _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null) {
+  _projectileMesh(type) {
+    if (!this._projMeshes) this._projMeshes = new Map();
+    let m = this._projMeshes.get(type);
+    if (!m && this.gl) {
+      m = mesh(this.gl, buildProjectileGeo(type));
+      this._projMeshes.set(type, m);
+    }
+    return m || null;
+  }
+  _drawProjectileMeshes() {
+    const list = this._projDraws;
+    if (!list || !list.length) return 0;
+    let calls = 0;
+    for (const item of list) {
+      const m = this._projectileMesh(item.meshType);
+      if (!m) continue;
+      const mat = M.chain(
+        M.translate(item.x, item.y, item.z),
+        M.rotY(item.yaw),
+        M.rotX(item.pitch),
+        item.yawSpin ? M.rotY(item.yawSpin) : IDENT,
+        item.roll ? M.rotZ(item.roll) : IDENT,
+        M.scale(item.scale),
+      );
+      this._draw(m, mat, item.tint, item.add);
+      calls++;
+    }
+    return calls;
+  }
+  _resolveProjectileEndpoints(fx, entities, byId) {
+    let source = null, target = null;
+    const sid = fx.ownerId ?? fx.sourceId ?? fx.unitId;
+    if (sid != null) source = byId.get(sid) || null;
+    if (fx.targetId != null) target = byId.get(fx.targetId) || null;
+    if (!source && entities.length) {
+      let bestD = Infinity;
+      for (const e of entities) {
+        if (!e.alive || (fx.team && e.team !== fx.team)) continue;
+        const d = Math.hypot(e.x - fx.x, e.y - fx.y);
+        const tol = Math.max((e.radius || 0.6) + 1.2, 2.0);
+        if (d <= tol && d < bestD) { bestD = d; source = e; }
+      }
+    }
+    if (!target && fx.toX != null && fx.toY != null && entities.length) {
+      let bestD = Infinity;
+      for (const e of entities) {
+        if (fx.team && e.team === fx.team) continue;
+        const d = Math.hypot(e.x - fx.toX, e.y - fx.toY);
+        const tol = Math.max((e.radius || 0.6) + 1.5, 2.2);
+        if (d <= tol && d < bestD) { bestD = d; target = e; }
+      }
+    }
+    return { source, target };
+  }
+  _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null, interp = 1) {
     let decalVis = 1;
     const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a * decalVis]; };
     const vfx = this.vfx;
+    this._projDraws = [];
 
     // 1. Render procedural decals (telegraphs, cracks, shield marks, moon emblems, swirls, shock rings)
     for (const d of vfx.decals) {
@@ -4917,6 +5188,9 @@ export class Renderer3D extends GLBase {
 
     // 6. Render remaining non-upgraded raw simulation effects (heal, projectiles, death, generic slash/zones)
     //    NO western magic circle is ever drawn for any hero cast!
+    const allEntities = world.entities || [];
+    let entitiesById = null;
+    const modelHeight = e => this.models?.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3;
     for (const fx of world.effects || []) {
       const k = clamp(fx.life / (fx.maxLife || .45), 0, 1), y = groundY(fx.x, fx.y);
       if (fx.kind === 'cast') {
@@ -4954,9 +5228,40 @@ export class Renderer3D extends GLBase {
         this._flat(fg, fx.x, fx.y, (fx.radius || 1.8) * (1.2 - k * .4), RING, col(fx.color || '#72f2a3', k * .9));
         for (let i = 0; i < 4; i++) { const a = fx.id + i * 1.6; this._bill(fa, fx.x + Math.cos(a) * .7, y + .4 + (1 - k) * 2.2 + i * .25, fx.y + Math.sin(a) * .7, .26, SPARK, col(fx.color || '#72f2a3', k)); }
       } else if (fx.kind === 'projectile') {
-        const t = 1 - k, x = lerp(fx.x, fx.toX ?? fx.x, t), z = lerp(fx.y, fx.toY ?? fx.y, t), h = y + 1.25, r = (fx.radius || .22) * 2.4, c = col(fx.color, 1);
-        this._bill(fa, x, h, z, r * 1.6, BLOB, [c[0], c[1], c[2], .55]); this._bill(fa, x, h, z, r * .9, SPARK, [1, 1, 1, .95]);
-        const bx = lerp(fx.x, fx.toX ?? fx.x, Math.max(0, t - .18)), bz = lerp(fx.y, fx.toY ?? fx.y, Math.max(0, t - .18)); this._ribbon(fa, bx, bz, x, z, h, r * .5, [c[0], c[1], c[2], .5]);
+        if (!entitiesById) {
+          entitiesById = new Map();
+          for (const e of allEntities) entitiesById.set(e.id, e);
+        }
+        const { source, target } = this._resolveProjectileEndpoints(fx, allEntities, entitiesById);
+        const pose = computeProjectilePose(fx, {
+          alpha: interp,
+          prevPos: fx.id != null ? this._projPrev?.get(fx.id) || null : null,
+          source,
+          target,
+          attachPoints: this.attachPoints,
+          modelHeight,
+        });
+        // GAP-559: visibility gate (ally team || owner visible || pointVisible)
+        if (!isProjectileVisible(fx, world, playerTeam, pose, source)) continue;
+        const c = col(fx.color, 1);
+        // GAP-560: queue 3D projectile mesh body (drawn in opaque mesh pass)
+        this._projDraws.push({
+          meshType: pose.def.mesh,
+          x: pose.x, y: pose.y, z: pose.z,
+          yaw: pose.yaw, pitch: pose.pitch, yawSpin: pose.yawSpin, roll: pose.roll,
+          scale: pose.scale,
+          tint: [c[0], c[1], c[2], 1],
+          add: [c[0] * 0.25, c[1] * 0.25, c[2] * 0.25],
+        });
+        // Supporting additive glow billboards & 3D arc-aligned trail ribbon
+        const r = (fx.radius || .22) * 2.2 * pose.def.glowScale * pose.scaleIn;
+        this._bill(fa, pose.x, pose.y, pose.z, r * 1.25, BLOB, [c[0], c[1], c[2], .42]);
+        this._bill(fa, pose.x, pose.y, pose.z, r * .6, SPARK, [1, 1, 1, .85]);
+        const tBack = Math.max(0, pose.T - .18);
+        const bx = lerp(pose.fromX, pose.toX, tBack), bz = lerp(pose.fromZ, pose.toZ, tBack);
+        const bArc = pose.arc > 0 ? 4 * tBack * (1 - tBack) * (1.6 + pose.dist * 0.16) * pose.arc : 0;
+        const by = lerp(pose.startY, pose.endY, tBack) + bArc;
+        this._ribbon3d(fa, bx, by, bz, pose.x, pose.y, pose.z, pose.def.trailW * pose.scaleIn, [c[0], c[1], c[2], .48]);
       } else if (fx.kind === 'beam') {
         if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'fighter_s2_dash' || fx.vfx === 'mage_s1_wave' || fx.vfx === 'assassin_s1_dash' || fx.vfx === 'assassin_s2_dagger' || fx.vfx === 'assassin_ult_blink' || fx.vfx === 'marksman_s1_arrow') continue;
         const c = col(fx.color, k * .85), w = Math.max(.25, (fx.radius || .6) * .55);
@@ -5250,10 +5555,58 @@ export class Renderer3D extends GLBase {
 }
 const IDENT = M.ident(), HIT_ADD = new Float32Array([.28, .26, .22]), STEALTH = new Float32Array([.5, .58, .9, 1]), VANISH_TINT = new Float32Array([.18, .16, .34, 1]);
 
-// Per-hero 3D showcase stage presets: bespoke facing stance + rotating action showcase (aligned with orig gB @1352105).
+// ---- HeroStage adaptive framing & action playback (GAP-503 / GAP-504, orig gB @1352105, cB @1347657) ----
+export const STAGE_CAMERA_FOV = 28; // degrees (orig gB k() @1352105)
+export const STAGE_CAMERA_MARGINS = Object.freeze({ side: 0.07, top: 0.06, bottom: 0.12 }); // orig Ac
+export const STAGE_PEDESTAL_CONSTRAINTS = Object.freeze({ top: 3.2, halfW: 1.2, baseY: 0.43 }); // orig a4
+
+// Per-hero yaw ranges (GAP-504, orig v3 @1347657: panyue [-.44,.44], chijin [-.38,.44], others [.25,.8])
+export const HERO_STAGE_YAW_RANGES = Object.freeze({
+  tank:     Object.freeze([-0.44, 0.44]),
+  fighter:  Object.freeze([-0.38, 0.44]),
+  mage:     Object.freeze([0.25, 0.80]),
+  marksman: Object.freeze([0.25, 0.80]),
+  assassin: Object.freeze([0.25, 0.80]),
+});
+
+// Per-hero external play(action) mapping (GAP-504, orig cB @1347657)
+export const HERO_STAGE_ACTIONS = Object.freeze({
+  tank: Object.freeze({
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.65 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 'dash',  dur: 0.65 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 'guard', dur: 0.80 }),
+    cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'leap',  dur: 1.00, leapHeight: 2.2 }),
+  }),
+  fighter: Object.freeze({
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.65 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.72 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 's2',   dur: 0.62 }),
+    cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'spin', dur: 1.70 }),
+  }),
+  mage: Object.freeze({
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.60 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.75 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 's2',   dur: 0.85 }),
+    cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'ult',  dur: 1.40 }),
+  }),
+  marksman: Object.freeze({
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.60 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.72 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 's2',   dur: 0.65 }),
+    cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'ult',  dur: 0.90 }),
+  }),
+  assassin: Object.freeze({
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.55 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.58 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 's2',   dur: 0.65 }),
+    cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'ult',  dur: 1.25 }),
+  }),
+});
+
+// Per-hero 3D showcase stage presets: v3-calibrated yaw ranges + fallback rotating action showcase (aligned with orig gB @1352105, v3 @1347657).
 export const HERO_STAGE_PRESETS = {
   tank: {
-    baseYaw: -0.22, swayAmp: 0.28, idleSpan: 3.2, cycleDur: 5.0, stanceGuard: true,
+    baseYaw: 0.0, swayAmp: 0.44, yawRange: HERO_STAGE_YAW_RANGES.tank, idleSpan: 3.2, cycleDur: 5.0, stanceGuard: true,
     actions: [
       { kind: 'attack', variant: 0 },
       { kind: 'skill', skill: 's2' },
@@ -5261,7 +5614,7 @@ export const HERO_STAGE_PRESETS = {
     ],
   },
   fighter: {
-    baseYaw: -0.16, swayAmp: 0.30, idleSpan: 3.2, cycleDur: 5.0,
+    baseYaw: 0.03, swayAmp: 0.41, yawRange: HERO_STAGE_YAW_RANGES.fighter, idleSpan: 3.2, cycleDur: 5.0,
     actions: [
       { kind: 'attack', variant: 0 },
       { kind: 'attack', variant: 1 },
@@ -5269,7 +5622,7 @@ export const HERO_STAGE_PRESETS = {
     ],
   },
   mage: {
-    baseYaw: -0.28, swayAmp: 0.24, idleSpan: 3.2, cycleDur: 5.2,
+    baseYaw: 0.525, swayAmp: 0.275, yawRange: HERO_STAGE_YAW_RANGES.mage, idleSpan: 3.2, cycleDur: 5.2,
     actions: [
       { kind: 'attack', variant: 0 },
       { kind: 'skill', skill: 's1' },
@@ -5277,7 +5630,7 @@ export const HERO_STAGE_PRESETS = {
     ],
   },
   marksman: {
-    baseYaw: 0.36, swayAmp: 0.24, idleSpan: 3.2, cycleDur: 5.0,
+    baseYaw: 0.525, swayAmp: 0.275, yawRange: HERO_STAGE_YAW_RANGES.marksman, idleSpan: 3.2, cycleDur: 5.0,
     actions: [
       { kind: 'attack', variant: 0 },
       { kind: 'skill', skill: 's1' },
@@ -5285,7 +5638,7 @@ export const HERO_STAGE_PRESETS = {
     ],
   },
   assassin: {
-    baseYaw: -0.34, swayAmp: 0.28, idleSpan: 3.2, cycleDur: 5.2,
+    baseYaw: 0.525, swayAmp: 0.275, yawRange: HERO_STAGE_YAW_RANGES.assassin, idleSpan: 3.2, cycleDur: 5.2,
     actions: [
       { kind: 'attack', variant: 0 },
       { kind: 'attack', variant: 1 },
@@ -5294,16 +5647,231 @@ export const HERO_STAGE_PRESETS = {
   },
 };
 
-// Per-hero offscreen 3D bust portrait cameras (aligned with orig fB @1348101, N8/xB @1355722, 1357185).
+// Per-hero offscreen 3D bust portrait cameras (GAP-506, aligned with orig fB @1348101: fov 24, channel/attack poses, head attach).
 export const HERO_PORTRAIT_CAMERA = {
-  tank:     { drop: 0.28, dist: 3.85, yaw: -16 * DEG, x:  0.04, fov: 25, bgTop: '#243140', bgBot: '#0d131f', rim: '#d9a441', pose: { guard: true, t: 1.3 } },
-  fighter:  { drop: 0.24, dist: 3.45, yaw: -14 * DEG, x: -0.02, fov: 25, bgTop: '#4a2020', bgBot: '#140b10', rim: '#e2a13a', pose: { t: 1.3 } },
-  mage:     { drop: 0.22, dist: 3.10, yaw: -20 * DEG, x:  0.03, fov: 24, bgTop: '#4e1830', bgBot: '#120a1a', rim: '#f0c060', pose: { t: 1.3 } },
-  marksman: { drop: 0.22, dist: 3.25, yaw:  24 * DEG, x:  0.04, fov: 25, bgTop: '#1b3a40', bgBot: '#0a161c', rim: '#c99a45', pose: { t: 1.3 } },
-  assassin: { drop: 0.22, dist: 3.10, yaw: -24 * DEG, x:  0.00, fov: 24, bgTop: '#2a223e', bgBot: '#0c0a16', rim: '#9fc2c8', pose: { atk: 0.16, atkVariant: 0, t: 1.3 } },
+  tank:     { drop: 0.30, dist: 3.80, yaw: -14 * DEG, x:  0.06, fov: 24, bgTop: '#243140', bgBot: '#0d131f', rim: '#d9a441', pose: { action: 'channel', guard: true, t: 1.3 } },
+  fighter:  { drop: 0.26, dist: 3.00, yaw: -12 * DEG, x: -0.08, fov: 24, bgTop: '#4a2020', bgBot: '#140b10', rim: '#e2a13a', pose: { t: 1.3 } },
+  mage:     { drop: 0.26, dist: 2.75, yaw: -18 * DEG, x:  0.04, fov: 24, bgTop: '#4e1830', bgBot: '#120a1a', rim: '#f0c060', pose: { t: 1.3 } },
+  marksman: { drop: 0.24, dist: 2.75, yaw:  26 * DEG, x:  0.06, fov: 24, bgTop: '#1b3a40', bgBot: '#0a161c', rim: '#c99a45', pose: { action: 'channel', t: 1.3 } },
+  assassin: { drop: 0.24, dist: 2.70, yaw: -22 * DEG, x:  0.00, fov: 24, bgTop: '#2a223e', bgBot: '#0c0a16', rim: '#9fc2c8', pose: { action: 'attack', atk: 0.17, atkVariant: 0, t: 1.3 } },
 };
 
-// Hero-select stage: one hero standing on a slate-and-gold round pedestal with per-hero showcase stances & rotating actions.
+// GAP-507 (orig N8 @1355722): 1.5x offscreen supersampling (192 -> 288) & composite layer parameters.
+export const PORTRAIT_SUPERSAMPLE = 1.5;
+export const PORTRAIT_COMPOSITE_SPEC = Object.freeze({
+  supersample: PORTRAIT_SUPERSAMPLE,
+  glowAlpha: 0.55,
+  slashCount: 5,
+  slashAlpha: 0.08,
+  bottomFadeAlpha: 0.50,
+});
+
+// CPU 16-joint kinematic evaluation (shared by GAP-503 skinned bbox sampling & GAP-506 posed head attach lookup).
+export function computeHeroJointMatrices(model, root, st = {}) {
+  const pose = applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp });
+  const P = model.pivots, parents = model.parents;
+  const W = {};
+  const rot = new Float32Array(16), loc = new Float32Array(16), off = new Float32Array(16);
+  let effRoot = new Float32Array(root);
+  const spinY = pose.rootSpinY || 0, flipX = pose.rootFlipX || 0, flipZ = pose.flipOffZ || 0;
+  const liftY = (model.id === 'marksman' && pose.action === 's2') ? (pose.liftY || 0) : 0;
+  if (spinY || flipX || flipZ || liftY) {
+    if (liftY || flipZ) M.mul(effRoot, M.translate(0, liftY, flipZ, off), effRoot);
+    if (spinY) M.mul(effRoot, M.rotY(spinY, off), effRoot);
+    if (flipX) M.mul(effRoot, M.pivot([0, model.spec?.hipY ?? 0.79, 0], M.rotX(flipX, rot), off), effRoot);
+  }
+  const ho = pose.hipsOffset || [0, 0, 0];
+  for (const j of model.joints) {
+    const p = parents[j], piv = P[j], r = pose.joints[j] || [0, 0, 0];
+    Q.toMat4(Q.fromEuler(r[0], r[1], r[2]), rot);
+    M.pivot(piv, rot, loc);
+    if (j === 'hips' && (ho[0] || ho[1] || ho[2])) M.mul(M.translate(ho[0], ho[1], ho[2], off), loc, loc);
+    W[j] = new Float32Array(16);
+    if (p) M.mul(W[p], loc, W[j]);
+    else M.mul(effRoot, loc, W[j]);
+  }
+  if (model.id === 'marksman' && (pose.bowScale ?? 1) !== 1) {
+    const k = pose.bowScale;
+    M.mul(W.weaponL, M.pivot(P.weaponL, M.scale(k, k, k), loc), W.weaponL);
+  }
+  return { pose, matrices: W };
+}
+
+function expandBoundsFromGeo(box, geo, mat) {
+  if (!geo?.buf || !(geo.n > 0)) return;
+  const b = geo.buf, n = geo.n;
+  for (let i = 0; i < n; i += VERTEX_STRIDE) {
+    const x = b[i], y = b[i + 1], z = b[i + 2];
+    const wx = mat[0] * x + mat[4] * y + mat[8] * z + mat[12];
+    const wy = mat[1] * x + mat[5] * y + mat[9] * z + mat[13];
+    const wz = mat[2] * x + mat[6] * y + mat[10] * z + mat[14];
+    if (wx < box.minX) box.minX = wx; if (wx > box.maxX) box.maxX = wx;
+    if (wy < box.minY) box.minY = wy; if (wy > box.maxY) box.maxY = wy;
+    if (wz < box.minZ) box.minZ = wz; if (wz > box.maxZ) box.maxZ = wz;
+  }
+}
+
+function newBoundsBox() {
+  return { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, minZ: Infinity, maxZ: -Infinity };
+}
+
+// GAP-503 (orig uB @1352105): sample skinned bounds across idle 9 yaws + attack 2 variants x 3 progresses x 3 yaws; clamp attack width to idle + 25%; apply pedestal constraints a4.
+export function sampleHeroStageBounds(model, heroId = model?.id || 'fighter', stageScale = null) {
+  const m = model || (HERO_BUILDERS[heroId] || HERO_BUILDERS.fighter)('blue');
+  const scale = stageScale ?? ((m.worldScale || 1.6) * 0.72);
+  const preset = HERO_STAGE_PRESETS[heroId] || HERO_STAGE_PRESETS.fighter;
+  const [yawMin, yawMax] = preset.yawRange || HERO_STAGE_YAW_RANGES[heroId] || [0.25, 0.80];
+  const baseYaw = (yawMin + yawMax) * 0.5;
+  const pedestalY = STAGE_PEDESTAL_CONSTRAINTS.baseY;
+
+  const samplePose = (box, poseSt, yaw) => {
+    const root = M.chain(M.translate(0, pedestalY, 0), M.rotY(yaw), M.scale(scale));
+    const { pose, matrices: W } = computeHeroJointMatrices(m, root, poseSt);
+    if (m.groups) {
+      for (const j of m.joints) expandBoundsFromGeo(box, m.groups[j], W[j]);
+    }
+    if (m.extras) {
+      if (m.id === 'marksman') {
+        const s = m.spec || HERO_SPECS.marksman, B = MARKSMAN_BOW_SPEC;
+        const bx = -s.shoulderX, by = s.handY, bz = 0.04, bendRad = (pose.bowBendDeg || 0) * DEG;
+        if (m.extras.bowUp) expandBoundsFromGeo(box, m.extras.bowUp, M.mul(W.weaponL, M.pivot([bx, by, bz + B.limbPivotZ], M.rotX(-bendRad))));
+        if (m.extras.bowDn) expandBoundsFromGeo(box, m.extras.bowDn, M.mul(W.weaponL, M.pivot([bx, by, bz - B.limbPivotZ], M.rotX(bendRad))));
+      } else if (m.id === 'fighter') {
+        const s = m.spec || HERO_SPECS.fighter, A = FIGHTER_AXE_SPEC;
+        const pBase = M.mul(W.head, M.translate(...A.plumePivot));
+        for (let i = 0; i < plumeRig.points.length - 1; i++) {
+          if (m.extras['plume' + i]) expandBoundsFromGeo(box, m.extras['plume' + i], M.mul(pBase, M.translate(...plumeRig.points[i])));
+        }
+        const tBase = M.mul(W.weaponR, M.translate(s.shoulderX, s.handY + A.tasselY, 0.04));
+        for (let i = 0; i < tasselRig.points.length - 1; i++) {
+          if (m.extras['tassel' + i]) expandBoundsFromGeo(box, m.extras['tassel' + i], M.mul(tBase, M.translate(...tasselRig.points[i])));
+        }
+      }
+    }
+  };
+
+  // 1. Idle: 9 yaw samples across [yawMin, yawMax]
+  const idleBox = newBoundsBox();
+  for (let i = 0; i < 9; i++) {
+    const yaw = lerp(yawMin, yawMax, i / 8);
+    samplePose(idleBox, { walk: 0, stride: 0, move: 0, atk: -1, t: 1.0, guard: !!preset.stanceGuard }, yaw);
+  }
+  const idleHalfW = Number.isFinite(idleBox.minX) ? Math.max(Math.abs(idleBox.minX), Math.abs(idleBox.maxX)) : STAGE_PEDESTAL_CONSTRAINTS.halfW;
+
+  // 2. Attack: 2 variants x 3 progresses x 3 yaws = 18 samples
+  const atkBox = newBoundsBox();
+  const atkYaws = [yawMin, baseYaw, yawMax];
+  const atkProgs = [0.25, 0.5, 0.75];
+  for (let variant = 0; variant < 2; variant++) {
+    for (const prog of atkProgs) {
+      for (const yaw of atkYaws) {
+        samplePose(atkBox, { walk: 0, stride: 0, move: 0, atk: prog, atkVariant: variant, t: 1.0 }, yaw);
+      }
+    }
+  }
+  const rawAtkHalfW = Number.isFinite(atkBox.minX) ? Math.max(Math.abs(atkBox.minX), Math.abs(atkBox.maxX)) : idleHalfW;
+  // orig uB: clamp attack width to idle + 25%
+  const clampedAtkHalfW = Math.min(rawAtkHalfW, idleHalfW * 1.25);
+
+  const halfW = Math.max(idleHalfW, clampedAtkHalfW, STAGE_PEDESTAL_CONSTRAINTS.halfW);
+  const minY = Math.min(0, Number.isFinite(idleBox.minY) ? idleBox.minY : 0, Number.isFinite(atkBox.minY) ? atkBox.minY : 0);
+  const maxY = Math.max(STAGE_PEDESTAL_CONSTRAINTS.top, Number.isFinite(idleBox.maxY) ? idleBox.maxY : 0, Number.isFinite(atkBox.maxY) ? atkBox.maxY : 0);
+  const halfZ = Math.max(
+    Number.isFinite(idleBox.minZ) ? Math.max(Math.abs(idleBox.minZ), Math.abs(idleBox.maxZ)) : 0,
+    Number.isFinite(atkBox.minZ) ? Math.max(Math.abs(atkBox.minZ), Math.abs(atkBox.maxZ)) : 0,
+    STAGE_PEDESTAL_CONSTRAINTS.halfW,
+  );
+  return { minY, maxY, halfW, halfZ, idleHalfW, rawAtkHalfW, clampedAtkHalfW, idleSamples: 9, attackSamples: 18 };
+}
+
+// GAP-503 (orig gB k() @1352105): compute adaptive fov=28 camera eye/target from bounds + margins Ac + aspect.
+export function computeStageCamera(bounds, aspect, { fov = STAGE_CAMERA_FOV, margins = STAGE_CAMERA_MARGINS } = {}) {
+  const safeAspect = Math.max(0.2, Number.isFinite(aspect) && aspect > 0 ? aspect : 1);
+  const tanV = Math.tan((fov * DEG) / 2);
+  const tanH = tanV * safeAspect;
+  const vFrac = Math.max(0.1, 1 - margins.top - margins.bottom);
+  const hFrac = Math.max(0.1, 1 - 2 * margins.side);
+  const boxH = Math.max(0.5, bounds.maxY - bounds.minY);
+  const distV = (boxH / (2 * vFrac)) / tanV;
+  const distH = (bounds.halfW / hFrac) / tanH;
+  const depthPad = Math.min(bounds.halfZ || STAGE_PEDESTAL_CONSTRAINTS.halfW, 1.5) * 0.5;
+  const baseDist = Math.max(distV, distH);
+  const dist = baseDist + depthPad;
+  const visHalfH = baseDist * tanV;
+  const midY = (bounds.minY + bounds.maxY) * 0.5;
+  const targetY = midY + (margins.top - margins.bottom) * visHalfH;
+  const eyeY = targetY + dist * 0.14;
+  return { fov, aspect: safeAspect, dist, distV, distH, eye: [0, eyeY, dist], target: [0, targetY, 0], bounds };
+}
+
+// GAP-506 (orig fB @1348101): posed head attach point (with headZ) & portrait camera derivation.
+export function computeHeroHeadAttach(model, heroId = model?.id || 'fighter', root = IDENT, poseSt = {}) {
+  const m = model || (HERO_BUILDERS[heroId] || HERO_BUILDERS.fighter)('blue');
+  const { matrices: W } = computeHeroJointMatrices(m, root, poseSt);
+  const anchor = MODEL_ATTACH_POINTS[heroId]?.head || ATTACH_POINTS.head;
+  const piv = m.pivots?.[anchor.joint] || m.pivots?.head || [0, 1.5, 0];
+  const off = anchor.offset || [0, 0.25, 0];
+  const mat = W[anchor.joint] || W.head || root;
+  const w = M.project(mat, piv[0] + off[0], piv[1] + off[1], piv[2] + off[2]);
+  return { x: w[0], y: w[1], z: w[2] };
+}
+
+export function computePortraitCamera(model, heroId = 'fighter', poseOverride = null) {
+  const id = HERO_PORTRAIT_CAMERA[heroId] ? heroId : 'fighter';
+  const cam = HERO_PORTRAIT_CAMERA[id];
+  const m = model || (HERO_BUILDERS[id] || HERO_BUILDERS.fighter)('blue');
+  const ws = m.worldScale || 1.6;
+  const capeAngles = { cape0: [0.10, 0, 0.04], cape1: [0.12, 0, 0.06], cape2: [0.10, 0, 0.05] };
+  const poseSt = { walk: 0, stride: 0, move: 0, atk: -1, t: 1.3, capeAngles, ...cam.pose, ...(poseOverride || {}) };
+  const root = M.chain(M.rotY(cam.yaw), M.scale(ws));
+  const head = computeHeroHeadAttach(m, id, root, poseSt);
+  const targetY = head.y - cam.drop;
+  const fov = cam.fov || 24;
+  const target = [cam.x, targetY, head.z];
+  const eye = [cam.x, targetY + 0.14, head.z + cam.dist];
+  return { id, cam, fov, ws, root, poseSt, head, target, eye };
+}
+
+// GAP-507 (orig N8 @1355722): composite supersampled 288x288 WebGL2 bust into 192x192 with linear gradient, glow 0.55, 5 white slashes 0.08, bottom fade 0.5.
+export function compositePortrait2D(ctx, srcCanvas, cam, size = 192, srcSize = Math.round(size * PORTRAIT_SUPERSAMPLE)) {
+  const bg = ctx.createLinearGradient(0, 0, 0, size);
+  bg.addColorStop(0, cam.bgTop);
+  bg.addColorStop(1, cam.bgBot);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, size, size);
+
+  const rimRgb = hex(cam.rim || '#e2a13a');
+  const r = Math.round(rimRgb[0] * 255), g = Math.round(rimRgb[1] * 255), b = Math.round(rimRgb[2] * 255);
+  const halo = ctx.createRadialGradient(size * 0.5, size * 0.42, size * 0.04, size * 0.5, size * 0.42, size * 0.56);
+  halo.addColorStop(0, `rgba(${r},${g},${b},${PORTRAIT_COMPOSITE_SPEC.glowAlpha})`);
+  halo.addColorStop(1, `rgba(${r},${g},${b},0)`);
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.strokeStyle = `rgba(255,255,255,${PORTRAIT_COMPOSITE_SPEC.slashAlpha})`;
+  ctx.lineWidth = Math.max(1, size * 0.012);
+  for (let i = 0; i < PORTRAIT_COMPOSITE_SPEC.slashCount; i++) {
+    const x0 = size * (-0.15 + i * 0.26);
+    ctx.beginPath();
+    ctx.moveTo(x0, size);
+    ctx.lineTo(x0 + size * 0.55, 0);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(srcCanvas, 0, 0, srcSize, srcSize, 0, 0, size, size);
+
+  const fade = ctx.createLinearGradient(0, size * 0.65, 0, size);
+  fade.addColorStop(0, 'rgba(8,14,27,0)');
+  fade.addColorStop(1, `rgba(8,14,27,${PORTRAIT_COMPOSITE_SPEC.bottomFadeAlpha})`);
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, size, size);
+}
+
+// Hero-select stage: one hero standing on a slate-and-gold round pedestal with adaptive bbox framing (GAP-503) & play() skill showcase (GAP-504).
 export class HeroStage extends GLBase {
   constructor(canvas) {
     super(canvas, { alpha: true, premultipliedAlpha: false });
@@ -5318,6 +5886,13 @@ export class HeroStage extends GLBase {
     this.footShadow=mesh(this.gl,shadow);
     this.pedestal = mesh(this.gl, g); this.heroId = 'fighter'; this.accent=hex(HERO_COLOR.fighter,1); this.clock = 0;
     this.actionIndex = 0;
+    this.activePlay = null;
+    this._playAttackVariant = 0;
+    this._lastPlayEndClock = null;
+    this._boundsCache = new Map();
+    this._lastAspect = 0;
+    this._lastFitHero = null;
+    this.stageCamera = null;
     this.stageCape = newCapeState();
     this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
   }
@@ -5327,12 +5902,85 @@ export class HeroStage extends GLBase {
       this.accent = hex(HERO_COLOR[id] || HERO_COLOR.fighter, 1);
       this.clock = 0;
       this.actionIndex = 0;
+      this.activePlay = null;
+      this._playAttackVariant = 0;
+      this._lastPlayEndClock = null;
+      this._lastFitHero = null;
       this.stageCape = newCapeState();
       this.stageBlend = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.14 };
     }
   }
+  // GAP-504 (orig cB @1347657): trigger hero-specific skill/attack animation with duration, attack variant increment, and auto-return to idle.
+  play(action) {
+    if (action == null || action === 'idle') {
+      this.activePlay = null;
+      this._lastPlayEndClock = this.clock || 0;
+      return null;
+    }
+    const norm = action === 0 || action === 's1' ? 'cast_s1'
+      : action === 1 || action === 's2' ? 'cast_s2'
+      : action === 2 || action === 'ult' ? 'cast_ult'
+      : String(action);
+    const heroMap = HERO_STAGE_ACTIONS[this.heroId] || HERO_STAGE_ACTIONS.fighter;
+    const spec = heroMap[norm] || (norm === 'leap' ? heroMap.cast_ult : norm === 'spin' ? heroMap.cast_ult : null);
+    if (!spec) return null;
+    const variant = spec.kind === 'attack' ? (this._playAttackVariant = (this._playAttackVariant || 0) + 1) - 1 : 0;
+    this.activePlay = { key: norm, ...spec, variant, elapsed: 0 };
+    if (this.stageBlend) this.stageBlend.blendT = 0;
+    return this.activePlay;
+  }
+  // GAP-503 (orig gB k() @1352105): compute/cache skinned bounds and adaptive camera for current hero + aspect.
+  fitCamera(aspect) {
+    const safeAspect = Math.max(0.2, Number.isFinite(aspect) && aspect > 0 ? aspect : 1);
+    const id = this.heroId || 'fighter';
+    if (!this._boundsCache) this._boundsCache = new Map();
+    let bounds = this._boundsCache.get(id);
+    if (!bounds) {
+      const model = this.gl ? this._hero(id, 'blue') : (HERO_BUILDERS[id] || HERO_BUILDERS.fighter)('blue');
+      bounds = sampleHeroStageBounds(model, id);
+      this._boundsCache.set(id, bounds);
+    }
+    this.stageCamera = computeStageCamera(bounds, safeAspect);
+    this._lastAspect = safeAspect;
+    this._lastFitHero = id;
+    return this.stageCamera;
+  }
+  resize(width, height) {
+    const w = Math.max(1, Math.round(width || 1)), h = Math.max(1, Math.round(height || 1));
+    if (this.canvas && (this.canvas.width !== w || this.canvas.height !== h)) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    return this.fitCamera(w / h);
+  }
   getShowcaseState(T = this.clock) {
     const preset = HERO_STAGE_PRESETS[this.heroId] || HERO_STAGE_PRESETS.fighter;
+    const yaw = preset.baseYaw + Math.sin(T * 0.5) * preset.swayAmp;
+    const yawVel = Math.cos(T * 0.5) * preset.swayAmp * 0.5;
+
+    if (this.activePlay) {
+      const ap = this.activePlay;
+      const actProg = clamp(ap.elapsed / Math.max(0.05, ap.dur), 0, 1);
+      const leapY = ap.leapHeight ? 4 * actProg * (1 - actProg) * ap.leapHeight : 0;
+      const poseSt = {
+        walk: 0, stride: 0, move: 0, t: T,
+        atk: ap.kind === 'attack' ? actProg : -1,
+        atkVariant: ap.variant ?? 0,
+        skill: ap.kind === 'skill' ? ap.skill : null,
+        skillProg: ap.kind === 'skill' ? actProg : 0,
+        spinAge: ap.anim === 'spin' ? ap.elapsed : undefined,
+        guard: ap.anim === 'guard',
+      };
+      return { preset, actSpec: ap, inAction: true, fromPlay: true, actProg, leapY, poseSt, yaw, yawVel };
+    }
+
+    // Hold idle after an explicit play() finishes before fallback auto-rotation resumes.
+    if (this._lastPlayEndClock != null && (T - this._lastPlayEndClock) < preset.idleSpan) {
+      const actSpec = preset.actions[0];
+      const poseSt = { walk: 0, stride: 0, move: 0, t: T, atk: -1, atkVariant: 0, skill: null, skillProg: 0, guard: !!preset.stanceGuard };
+      return { preset, actSpec, inAction: false, fromPlay: false, actProg: -1, leapY: 0, poseSt, yaw, yawVel };
+    }
+
     const cycleIdx = Math.floor(Math.max(0, T) / preset.cycleDur);
     const localT = ((T % preset.cycleDur) + preset.cycleDur) % preset.cycleDur;
     const actSpec = preset.actions[(cycleIdx + this.actionIndex) % preset.actions.length];
@@ -5346,17 +5994,27 @@ export class HeroStage extends GLBase {
       skillProg: inAction && actSpec.kind === 'skill' ? actProg : 0,
       guard: !inAction && !!preset.stanceGuard,
     };
-    const yaw = preset.baseYaw + Math.sin(T * 0.5) * preset.swayAmp;
-    const yawVel = Math.cos(T * 0.5) * preset.swayAmp * 0.5;
-    return { preset, actSpec, inAction, actProg, poseSt, yaw, yawVel };
+    return { preset, actSpec, inAction, fromPlay: false, actProg, leapY: 0, poseSt, yaw, yawVel };
   }
   draw(dt = 1 / 60) {
     const gl = this.gl, c = this.canvas, w = Math.max(1, Math.round(c.clientWidth * Math.min(devicePixelRatio || 1, 2))), h = Math.max(1, Math.round(c.clientHeight * Math.min(devicePixelRatio || 1, 2)));
+    const aspect = w / h;
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     this.clock += dt; const T = this.clock;
-    const proj = M.perspective(34 * Math.PI / 180, w / h, .5, 40);
+    if (this.activePlay) {
+      this.activePlay.elapsed += dt;
+      if (this.activePlay.elapsed >= this.activePlay.dur) {
+        this.activePlay = null;
+        this._lastPlayEndClock = T;
+      }
+    }
+    if (!this.stageCamera || this._lastFitHero !== this.heroId || Math.abs(aspect - this._lastAspect) > 1e-4) {
+      this.fitCamera(aspect);
+    }
+    const cam = this.stageCamera;
+    const proj = M.perspective(cam.fov * DEG, aspect, .5, 40);
     this.projY = proj[5];
-    this.eye = [0, 2.75, 7.1]; this.vp = M.mul(proj, M.lookAt(this.eye, [0, 1.42, 0]), new Float32Array(16));
+    this.eye = cam.eye; this.vp = M.mul(proj, M.lookAt(this.eye, cam.target), new Float32Array(16));
     gl.viewport(0, 0, w, h); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
     this._useMesh(0); this._draw(this.pedestal, M.rotY(T * .15));
     this._draw(this.innerRing,IDENT,this.accent);
@@ -5367,80 +6025,167 @@ export class HeroStage extends GLBase {
     const stageScale = (model.worldScale || 1.6) * 0.72;
     const sh = this.getShowcaseState(T);
     if (this.stageBlend.blendT < 1) this.stageBlend.blendT = Math.min(1, this.stageBlend.blendT + dt / Math.max(0.05, this.stageBlend.blendDur));
-    this._drawModel(model, M.chain(M.translate(0, .43, 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, cloth: this.stageCape, clothDt: dt, phase: .3, blendState: this.stageBlend });
+    this._drawModel(model, M.chain(M.translate(0, .43 + (sh.leapY || 0), 0), M.rotY(sh.yaw), M.scale(stageScale)), { ...sh.poseSt, cloth: this.stageCape, clothDt: dt, phase: .3, blendState: this.stageBlend });
     gl.bindVertexArray(null);
   }
 }
 
-// Offscreen WebGL2 3D bust portrait generator (same-source as HeroStage & 3D battle models; aligned with orig N8/xB @1355722, 1357185).
+// Offscreen WebGL2 3D bust portrait generator (GAP-506 / GAP-507 / GAP-508; aligned with orig fB @1348101, N8/xB @1355722, 1357185).
 const _portrait3DCache = new Map();
+let _portraitStageSingleton = null;
+const _portraitInFlight = new Set();
+
 class PortraitStage extends GLBase {
   constructor(canvas) {
     super(canvas, { alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true });
     this.clock = 1.3;
     this.outlinePx = 1.65;
   }
+  isLost() {
+    return !this.gl || (typeof this.gl.isContextLost === 'function' && this.gl.isContextLost());
+  }
   renderBust(heroId, size = 192) {
     const id = HERO_PORTRAIT_CAMERA[heroId] ? heroId : 'fighter';
-    const cam = HERO_PORTRAIT_CAMERA[id];
     const gl = this.gl;
-    if (this.canvas.width !== size || this.canvas.height !== size) {
-      this.canvas.width = size;
-      this.canvas.height = size;
+    // GAP-507: internal 1.5x supersampling (192 -> 288) before downsampling
+    const renderSize = Math.max(1, Math.round(size * PORTRAIT_SUPERSAMPLE));
+    if (this.canvas.width !== renderSize || this.canvas.height !== renderSize) {
+      this.canvas.width = renderSize;
+      this.canvas.height = renderSize;
     }
     const model = this._hero(id, 'blue');
-    const spec = model.spec || HERO_SPECS[id] || HERO_SPECS.fighter;
-    const ws = model.worldScale || 1.6;
-    const headY = (spec.headBaseY + spec.headH * 0.54) * ws;
-    const targetY = headY - cam.drop;
-    const proj = M.perspective((cam.fov || 25) * DEG, 1, 0.2, 24);
+    const pc = computePortraitCamera(model, id);
+    const proj = M.perspective(pc.fov * DEG, 1, 0.2, 24);
     this.projY = proj[5];
-    this.eye = [cam.x, targetY + 0.14, cam.dist];
-    this.vp = M.mul(proj, M.lookAt(this.eye, [cam.x, targetY, 0]), new Float32Array(16));
-    gl.viewport(0, 0, size, size);
+    this.eye = pc.eye;
+    this.vp = M.mul(proj, M.lookAt(this.eye, pc.target), new Float32Array(16));
+    gl.viewport(0, 0, renderSize, renderSize);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
     this._useMesh(0);
-    const capeAngles = { cape0: [0.10, 0, 0.04], cape1: [0.12, 0, 0.06], cape2: [0.10, 0, 0.05] };
-    const poseSt = { walk: 0, stride: 0, move: 0, atk: -1, t: 1.3, capeAngles, ...cam.pose };
-    this._drawModel(model, M.chain(M.rotY(cam.yaw), M.scale(ws)), poseSt);
+    this._drawModel(model, pc.root, pc.poseSt);
     gl.bindVertexArray(null);
     gl.finish();
 
-    // Composite crisp 3D bust onto styled radial backdrop + subtle vignette (same format as data URL img src)
     const comp = document.createElement('canvas');
     comp.width = size;
     comp.height = size;
     const ctx = comp.getContext('2d');
-    const bg = ctx.createRadialGradient(size * 0.5, size * 0.34, size * 0.06, size * 0.5, size * 0.5, size * 0.72);
-    bg.addColorStop(0, cam.bgTop);
-    bg.addColorStop(1, cam.bgBot);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, size, size);
-    const halo = ctx.createRadialGradient(size * 0.5, size * 0.38, size * 0.05, size * 0.5, size * 0.38, size * 0.46);
-    halo.addColorStop(0, cam.rim + '38');
-    halo.addColorStop(1, cam.rim + '00');
-    ctx.fillStyle = halo;
-    ctx.fillRect(0, 0, size, size);
-    ctx.drawImage(this.canvas, 0, 0, size, size);
-    const fade = ctx.createLinearGradient(0, size * 0.68, 0, size);
-    fade.addColorStop(0, 'rgba(8,14,27,0)');
-    fade.addColorStop(1, 'rgba(8,14,27,0.68)');
-    ctx.fillStyle = fade;
-    ctx.fillRect(0, 0, size, size);
+    compositePortrait2D(ctx, this.canvas, pc.cam, size, renderSize);
     return comp.toDataURL('image/png');
   }
   dispose() {
-    this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    this.gl?.getExtension?.('WEBGL_lose_context')?.loseContext();
   }
 }
 
-/** Render & cache WebGL2 3D same-source portraits for requested hero IDs in a single short-lived context (zero context leak). */
-export function renderHeroPortraits(heroIds = Object.keys(HERO_PORTRAIT_CAMERA), size = 192) {
+function getPortraitStage(size = 192, stageFactory = null) {
+  if (_portraitStageSingleton && !_portraitStageSingleton.isLost?.()) return _portraitStageSingleton;
+  if (typeof stageFactory === 'function') {
+    _portraitStageSingleton = stageFactory(size);
+    return _portraitStageSingleton;
+  }
   if (typeof document === 'undefined' || !webgl2Available()) return null;
+  const renderSize = Math.max(1, Math.round(size * PORTRAIT_SUPERSAMPLE));
+  const c = document.createElement('canvas');
+  c.width = renderSize; c.height = renderSize;
+  _portraitStageSingleton = new PortraitStage(c);
+  return _portraitStageSingleton;
+}
+
+export function disposePortraitStage() {
+  try { _portraitStageSingleton?.dispose?.(); } catch {}
+  _portraitStageSingleton = null;
+}
+
+export function clearPortraitCache() {
+  _portrait3DCache.clear();
+  _portraitInFlight.clear();
+}
+
+// GAP-508 (orig N8 @1355722 dh singleton + priority sync + requestIdleCallback(timeout 400)/setTimeout 60 batching).
+export function scheduleHeroPortraits(
+  heroIds = Object.keys(HERO_PORTRAIT_CAMERA),
+  { size = 192, priority = null, onPortrait = null, requestIdle = null, setTimer = null, stageFactory = null } = {},
+) {
+  const out = {};
+  const list = [...heroIds];
+  const ordered = priority && list.includes(priority) ? [priority, ...list.filter(id => id !== priority)] : list;
+  const missing = [];
+  for (const id of ordered) {
+    const key = `${id}:${size}`;
+    if (_portrait3DCache.has(key)) out[id] = _portrait3DCache.get(key);
+    else missing.push(id);
+  }
+  const renderOne = id => {
+    const key = `${id}:${size}`;
+    if (_portrait3DCache.has(key)) return _portrait3DCache.get(key);
+    const stage = getPortraitStage(size, stageFactory);
+    if (!stage) return null;
+    try {
+      const url = stage.renderBust(id, size);
+      if (url && url.startsWith('data:image/png')) {
+        _portrait3DCache.set(key, url);
+        out[id] = url;
+        onPortrait?.(id, url);
+        return url;
+      }
+    } catch {
+      disposePortraitStage();
+    }
+    return null;
+  };
+
+  // Current priority hero renders synchronously first.
+  const firstId = priority && missing.includes(priority) ? priority : null;
+  if (firstId) {
+    renderOne(firstId);
+  }
+  const queue = missing.filter(id => id !== firstId && !_portraitInFlight.has(`${id}:${size}`));
+  let cancelled = false;
+  let idx = 0;
+
+  const rIC = requestIdle ?? (typeof globalThis.requestIdleCallback === 'function' ? globalThis.requestIdleCallback.bind(globalThis) : null);
+  const sTO = setTimer ?? (typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null);
+
+  const scheduleNext = () => {
+    if (cancelled || idx >= queue.length) return;
+    const step = () => {
+      if (cancelled || idx >= queue.length) return;
+      const id = queue[idx++];
+      const key = `${id}:${size}`;
+      _portraitInFlight.delete(key);
+      renderOne(id);
+      scheduleNext();
+    };
+    if (rIC) rIC(step, { timeout: 400 });
+    else if (sTO) sTO(step, 60);
+    else step();
+  };
+
+  for (const id of queue) _portraitInFlight.add(`${id}:${size}`);
+  if (queue.length) scheduleNext();
+
+  return {
+    portraits: out,
+    pending: queue.slice(),
+    cancel() {
+      cancelled = true;
+      for (let i = idx; i < queue.length; i++) _portraitInFlight.delete(`${queue[i]}:${size}`);
+    },
+  };
+}
+
+/** Render & cache WebGL2 3D same-source portraits reusing a singleton PortraitStage (GAP-508). */
+export function renderHeroPortraits(heroIds = Object.keys(HERO_PORTRAIT_CAMERA), size = 192, options = null) {
+  if (options && (options.priority || options.onPortrait || options.idle)) {
+    const res = scheduleHeroPortraits(heroIds, { size, ...options });
+    return Object.keys(res.portraits).length ? res.portraits : null;
+  }
+  if (!options?.stageFactory && (typeof document === 'undefined' || !webgl2Available())) return null;
   const out = {};
   const missing = [];
   for (const id of heroIds) {
@@ -5449,11 +6194,9 @@ export function renderHeroPortraits(heroIds = Object.keys(HERO_PORTRAIT_CAMERA),
     else missing.push(id);
   }
   if (!missing.length) return out;
-  let stage = null;
   try {
-    const c = document.createElement('canvas');
-    c.width = size; c.height = size;
-    stage = new PortraitStage(c);
+    const stage = getPortraitStage(size, options?.stageFactory || null);
+    if (!stage) return Object.keys(out).length ? out : null;
     for (const id of missing) {
       const url = stage.renderBust(id, size);
       if (url && url.startsWith('data:image/png')) {
@@ -5463,13 +6206,12 @@ export function renderHeroPortraits(heroIds = Object.keys(HERO_PORTRAIT_CAMERA),
     }
     return Object.keys(out).length ? out : null;
   } catch {
+    disposePortraitStage();
     return Object.keys(out).length ? out : null;
-  } finally {
-    try { stage?.dispose(); } catch {}
   }
 }
 
-export function renderHeroPortrait(heroId, size = 192) {
-  const res = renderHeroPortraits([heroId], size);
+export function renderHeroPortrait(heroId, size = 192, options = null) {
+  const res = renderHeroPortraits([heroId], size, options);
   return res?.[heroId] || null;
 }

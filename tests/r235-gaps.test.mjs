@@ -78,7 +78,36 @@ test('GAP-137: unseen or invisible enemy deaths and missing victims do not leak 
   enemy.invisibleTimer = 0;
   play(event, p);
   assert.deepEqual(calls, [['kill', 'blue', enemy, p]]);
-  assert.match(app, /if\(e.type==='kill'\)\{recentKill=e;playKillSound\(e,p\);/);
+  assert.match(app, /if\(e.type==='kill'\)\{playKillSound\(e,p\);/);
+});
+
+test('GAP-137: HUD kill event dispatch preserves the visibility gate without duplicate cues', () => {
+  const { calls, p, enemy, ally } = killFixture();
+  const world = { events: [], getEntity: id => [p, enemy, ally].find(e => e.id === id) };
+  const feed = { prepend() {}, children: [] };
+  const ctx = {
+    p, world, lastEventId: 0, audio: { play: (...args) => calls.push(args) },
+    buildFeedRow: () => ({}), $: () => feed, setTimeout() {},
+    showKillBanner() {}, battle: { dataset: {} },
+  };
+  // Run the actual HUD event loop and its actual audio gate, not a mocked gate.
+  const dispatch = runInNewContext(section('function playKillSound(', 'function updateHUD(') +
+    '\n() => {\n' + section('let pendingAnnounces=[];', '  consumeHitShakes();') + '\n}', ctx);
+  const kill = (victimId, killerId = ally.id, team = 'blue') => {
+    world.events.push({ id: world.events.length + 1, type: 'kill', victimId, killerId, team });
+    dispatch();
+  };
+  kill(enemy.id); // Unseen enemy.
+  enemy.visibleTo.blue = true;
+  enemy.invisibleTimer = .2;
+  kill(enemy.id); // Visible flag alone cannot override invisibility.
+  kill(99); // Missing victim.
+  assert.deepEqual(calls, []);
+  enemy.invisibleTimer = 0;
+  kill(enemy.id);
+  assert.deepEqual(calls, [['kill', 'blue', enemy, p]]);
+  dispatch(); // Already consumed event must not replay the cue.
+  assert.deepEqual(calls, [['kill', 'blue', enemy, p]]);
 });
 
 test('GAP-137: personal death/kill remain immediate and other allied deaths are positional', () => {
@@ -102,10 +131,22 @@ test('GAP-156: player level event uses the existing dedicated level sound, not p
 });
 
 function boardFixture() {
-  const elements = new Map(), handlers = {}, docHandlers = {};
+  const elements = new Map(), handlers = {}, docHandlers = {}, timers = new Map();
+  let now = 0, nextTimer = 0;
+  const advance = ms => {
+    const end = now + ms;
+    for (;;) {
+      const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next || next[1].at > end) break;
+      now = next[1].at; timers.delete(next[0]); next[1].fn();
+    }
+    now = end;
+  };
   const $ = id => {
     if (!elements.has(id)) elements.set(id, {
-      hidden: true, innerHTML: '', textContent: '', attrs: {},
+      hidden: true, inert: false, innerHTML: '', textContent: '', attrs: {},
+      classList: { add() {}, remove() {} }, querySelectorAll: () => [],
+      focus() { ctx.document.activeElement = this; }, contains(el) { return el === this; },
       setAttribute(k, v) { this.attrs[k] = v; },
       addEventListener(k, fn) { this[k] = fn; },
       click() {},
@@ -116,37 +157,38 @@ function boardFixture() {
   const ctx = {
     $, world, screen: 'battle', modalType: null, pauseForModal: false, heldScoreboard: false,
     scoreboardPinned: false, aimSlot: null, flashAim: false, pressed: new Set(), autoAttackHeld: false,
-    document: { hidden: false, addEventListener: (k, fn) => { docHandlers[k] = fn; } },
+    document: { hidden: false, activeElement: null, getElementById: id => $('#' + id),
+      addEventListener: (k, fn) => { docHandlers[k] = fn; } },
+    setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, at: now + ms }); return id; },
+    clearTimeout(id) { timers.delete(id); }, escape: String,
     window: { addEventListener: (k, fn) => { handlers[k] = fn; } },
     canvas: { focus() {} }, joystick: null, clickSound() {}, boardHTML: () => 'board',
     audio: { syncAreaSounds() {} }, resize() {},
     battleState: () => ({ inputBlocked: false }),
-    showModal(type, html, opts) {
-      if (ctx.modalType) ctx.closeModal();
-      ctx.modalType = type; $('#overlay').hidden = false; $('#modal').innerHTML = html + opts.footer;
-    },
     openSettings() { ctx.modalType = 'settings'; },
     openShop() { ctx.modalType = 'shop'; },
   };
   runInNewContext([
     section('function battleLocked(', 'function syncBattleState('),
-    section('function closeModal(', "$('#overlay').addEventListener"),
+    section('// GAP-497: orig-ref X8', "$('#overlay').addEventListener"),
     section('function openScoreboard(', 'function showResult('),
     section("window.addEventListener('keydown',e=>{", 'const starCanvas'),
   ].join('\n'), ctx);
   function key(type, key) {
     handlers[type]({ key, repeat: false, target: { matches: () => false }, preventDefault() {} });
   }
-  return { $, ctx, key, hide() { ctx.document.hidden = true; docHandlers.visibilitychange(); } };
+  return { $, ctx, key, advance, hide() { ctx.document.hidden = true; docHandlers.visibilitychange(); } };
 }
 
 test('GAP-174: Tab is momentary, held scoreboard can be pinned, then keyup leaves it visible', () => {
-  const { $, ctx, key } = boardFixture();
+  const { $, ctx, key, advance } = boardFixture();
   key('keydown', 'Tab');
   assert.equal(ctx.modalType, 'scoreboard');
   assert.equal($('#scoreboard-pin').attrs['aria-pressed'], 'false');
   key('keyup', 'Tab');
   assert.equal(ctx.modalType, null);
+  // GAP-497 / X8 @1394926: wait for the real 180 ms leaving phase before reopening.
+  advance(180);
   key('keydown', 'Tab');
   $('#scoreboard-pin').click();
   assert.equal(ctx.scoreboardPinned, true);
@@ -176,7 +218,7 @@ test('GAP-174: HUD entry pins and Tab or visibility loss only releases the held 
 });
 
 test('GAP-174: Escape cancels aim, closes shop, dismisses pinned board, then opens settings', () => {
-  const { $, ctx, key } = boardFixture();
+  const { $, ctx, key, advance } = boardFixture();
   ctx.aimSlot = 0;
   ctx.modalType = 'shop';
   key('keydown', 'Escape');
@@ -188,6 +230,7 @@ test('GAP-174: Escape cancels aim, closes shop, dismisses pinned board, then ope
   key('keydown', 'Escape');
   assert.equal(ctx.modalType, null);
   assert.equal(ctx.scoreboardPinned, false);
+  advance(180);
   key('keydown', 'Escape');
   assert.equal(ctx.modalType, 'settings');
 });

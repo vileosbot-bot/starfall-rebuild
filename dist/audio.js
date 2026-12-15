@@ -113,6 +113,109 @@ export function reverbSendFor(key) {
   if (k.startsWith('monster_')) return .12;
   return .12;
 }
+// GAP-437 (ref: orig-ref/index.html Ny.setVolumes @97164, a1): uiBus & announcement loudness/gap/poly config.
+export const ANNOUNCE_BUS_SPEC = Object.freeze({ bus: 'ui', loud: -15, gap: .4, poly: 1, prio: 3, rev: .26 });
+export const SFX_REF_LOUD_DB = -12;
+export const dbToGain = db => Math.pow(10, db / 20);
+export function announceLoudGain(loudDb = ANNOUNCE_BUS_SPEC.loud, refDb = SFX_REF_LOUD_DB) {
+  const db = Number.isFinite(loudDb) ? loudDb : ANNOUNCE_BUS_SPEC.loud;
+  const ref = Number.isFinite(refDb) ? refDb : SFX_REF_LOUD_DB;
+  return dbToGain(db - ref);
+}
+const UI_BUS_KEYS = new Set(['ui', 'coin', 'coin_big', 'purchase', 'level_up']);
+export function busForKey(key) {
+  const k = resolveFxKey(key);
+  if (typeof k !== 'string') return 'sfx';
+  if (k.startsWith('ann_')) return 'announce';
+  if (UI_BUS_KEYS.has(k)) return 'ui';
+  return 'sfx';
+}
+// GAP-491 (ref: orig-ref/index.html RS @13732, kit.reseed(Date.now()) @117745): 2.5s crossfaded RMS-normalized noise buffer.
+export const NOISE_BUFFER_DURATION_SEC = 2.5;
+export const NOISE_CROSSFADE_SEC = .02;
+export const NOISE_TARGET_RMS = .35;
+let _noiseSeedSalt = 0;
+export function makeNoiseBuffer(ctx, color = 'white', seed = (Date.now() ^ (++_noiseSeedSalt * 2654435761)) >>> 0, duration = NOISE_BUFFER_DURATION_SEC, fadeSec = NOISE_CROSSFADE_SEC, targetRms = NOISE_TARGET_RMS) {
+  const sr = Number.isFinite(ctx?.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 44100;
+  const dur = Number.isFinite(duration) && duration > 0 ? duration : NOISE_BUFFER_DURATION_SEC;
+  const length = Math.max(1, Math.floor(sr * dur));
+  const fade = Math.min(Math.max(0, Math.floor(sr * (Number.isFinite(fadeSec) ? fadeSec : NOISE_CROSSFADE_SEC))), Math.floor(length / 4));
+  const buffer = ctx.createBuffer(1, length, sr);
+  const out = buffer.getChannelData(0);
+  const total = length + fade;
+  const raw = new Float32Array(total);
+  let s = (Number.isFinite(seed) ? (seed >>> 0) : 1) || 1;
+  let lastOut = 0;
+  for (let i = 0; i < total; i++) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const white = (s / 4294967296) * 2 - 1;
+    if (color === 'brown') {
+      lastOut = (lastOut + .02 * white) / 1.02;
+      raw[i] = lastOut;
+    } else {
+      raw[i] = white;
+    }
+  }
+  for (let i = 0; i < length; i++) {
+    if (i < fade && fade > 0) {
+      const alpha = i / fade;
+      out[i] = raw[i] * alpha + raw[length + i] * (1 - alpha);
+    } else {
+      out[i] = raw[i];
+    }
+  }
+  let sumSq = 0;
+  for (let i = 0; i < length; i++) sumSq += out[i] * out[i];
+  const rms = Math.sqrt(sumSq / length);
+  const goal = Number.isFinite(targetRms) && targetRms > 0 ? targetRms : NOISE_TARGET_RMS;
+  if (rms > 1e-6) {
+    const scale = goal / rms;
+    for (let i = 0; i < length; i++) out[i] *= scale;
+  }
+  return buffer;
+}
+// GAP-539 (ref: orig-ref/index.html L1.env @16522): linear attack (.002s default) + optional hold + setTarget(d/5+.00674) + .008s linear zero tail.
+export const ENV_DEFAULT_ATTACK_SEC = .002;
+export const ENV_DECAY_FLOOR_SEC = .00674;
+export const ENV_TAIL_SEC = .008;
+export function applyEnvelope(param, t, level, decaySec, opts = null) {
+  const attack = Math.max(0, Number.isFinite(opts?.attack) ? opts.attack : ENV_DEFAULT_ATTACK_SEC);
+  const hold = Math.max(0, Number.isFinite(opts?.hold) ? opts.hold : 0);
+  const decay = Math.max(.001, Number.isFinite(decaySec) ? decaySec : .1);
+  const tail = Math.max(0, Number.isFinite(opts?.tail) ? opts.tail : ENV_TAIL_SEC);
+  const peak = Math.max(.0002, level);
+  const tAttackEnd = t + attack;
+  const tDecayStart = tAttackEnd + hold;
+  const tc = decay / 5 + ENV_DECAY_FLOOR_SEC;
+  const tDecayEnd = tDecayStart + decay;
+  const tTailEnd = tDecayEnd + tail;
+  const hasLinear = typeof param?.linearRampToValueAtTime === 'function';
+  const hasTarget = typeof param?.setTargetAtTime === 'function';
+  if (hasLinear) {
+    param.setValueAtTime(0, t);
+    if (attack > 0) param.linearRampToValueAtTime(peak, tAttackEnd);
+    else param.setValueAtTime(peak, tAttackEnd);
+  } else {
+    param.setValueAtTime(.0001, t);
+    param.exponentialRampToValueAtTime?.(peak, tAttackEnd);
+  }
+  if (hold > 0) param.setValueAtTime(peak, tDecayStart);
+  if (hasTarget) {
+    param.setTargetAtTime(0, tDecayStart, tc);
+    if (tail > 0) {
+      const decayed = peak * Math.exp(-decay / tc);
+      if (hasLinear) {
+        param.setValueAtTime(decayed, tDecayEnd);
+        param.linearRampToValueAtTime(0, tTailEnd);
+      } else {
+        param.setValueAtTime(0, tTailEnd);
+      }
+    }
+  } else {
+    param.exponentialRampToValueAtTime?.(.0001, tDecayEnd);
+  }
+  return tTailEnd;
+}
 // GAP-138/139 (ref: orig-ref/index.html Ny.play @93457): per-key poly limit (throttled) and ZS=28 global voice cap with prio stealing (capped/stolen).
 export const MAX_VOICES = 28;
 export const POLY_LIMITS = Object.freeze({
@@ -181,6 +284,8 @@ export function resolveFxKey(key) {
 const ANN_VARIANT=new Set(['ann_first_blood','ann_double_kill','ann_triple_kill','ann_quadra_kill','ann_penta_kill','ann_killing_spree','ann_unstoppable','ann_legendary','ann_shutdown','ann_ace','ann_tower_destroyed','ann_epic_slain','ann_super_minions']);
 export const ANN_VARIANT_KEYS=Object.freeze([...ANN_VARIANT]);
 export function isEnemyVariant(key,team) { return team==='red'&&ANN_VARIANT.has(key); }
+// GAP-276 (ref: orig-ref/index.html @129500/@117000, ann_first_blood @23819): explicit v=0/1 timbre variant index for IT whitelist announcements.
+export function announceVariant(key,team) { return isEnemyVariant(key,team)?1:0; }
 // U-05: conservative per-sound defaults, not exact original values.
 export const JITTER_BY_KEY=Object.freeze({attack:.03,hit:.03,hit_physical:.03,hit_magic:.03,hit_crit:.03,cast:.02,kill:.01,death:.01,tower:.01,ui:0,coin:0,coin_big:0,purchase:0,level_up:0,execute:0,start:0,recall:0,victory:0,defeat:0});
 const SKILL_IMPACTS=new Set([
@@ -415,9 +520,11 @@ export function locate(dx,dy,range=DEFAULT_SOUND_RANGE,floor=0) {
 }
 
 // All layers of a cue share one spatial chain before the SFX bus.
+// GAP-492 (ref: orig-ref/index.html Ny.sweep/dispose @97836): return all created nodes so they disconnect when the voice ends.
 function spatialInput(ctx,target,{gain,pan,lp}) {
   const input=ctx.createGain();
   input.gain.value=gain;
+  const nodes=[input];
   let output=input;
   if(lp!==null) {
     const filter=ctx.createBiquadFilter();
@@ -425,6 +532,7 @@ function spatialInput(ctx,target,{gain,pan,lp}) {
     filter.frequency.value=lp;
     output.connect(filter);
     output=filter;
+    nodes.push(filter);
   }
   if(pan && typeof ctx.createStereoPanner==='function') {
     try {
@@ -432,10 +540,11 @@ function spatialInput(ctx,target,{gain,pan,lp}) {
       panner.pan.value=pan;
       output.connect(panner);
       output=panner;
+      nodes.push(panner);
     } catch { /* Some contexts expose the factory but cannot create a panner. */ }
   }
   output.connect(target);
-  return input;
+  return {input,nodes};
 }
 
 // Sustained layers stay below the existing casts and impact cues.
@@ -528,6 +637,9 @@ export class GameAudio {
     this.ctx=null;
     this.master=null;
     this.sfxGain=null;
+    this.uiBus=null;
+    this.announceBus=null;
+    this.limiter=null;
     this.routineGain=null;
     this.combatCompressor=null;
     this.recentSkills=new Map();
@@ -557,8 +669,13 @@ export class GameAudio {
     this.masterVolume=.8;
     this.sfxVolume=.9;
     this.musicVolume=.5;
+    this.uiVolume=this.sfxVolume;
+    this._uiVolumeExplicit=false;
+    this.ambienceVolume=1;
+    this.voiceVolume=1;
     this.volume=this.masterVolume;
     this.muted=false;
+    this.disposed=false;
     this.musicEnabled=true;
     this.track='menu';
     this.active=new Set();
@@ -575,11 +692,16 @@ export class GameAudio {
     this.trackFadeStart=0;
     this.trackFadeDur=0;
     this.rngState=20261206;
+    // GAP-491 (ref: orig-ref/index.html kit.reseed(Date.now()) @117745): randomize noise seed per instance.
+    this.noiseSeed=((Date.now()^(++_noiseSeedSalt*2654435761))>>>0)||1;
+    this._noiseRng=this.noiseSeed;
     this.noiseBuffer=null;
     this.brownNoiseBuffer=null;
     this.jitterRandom=Math.random;
     this.strums=new WeakMap();
     this.basicEffects=new WeakSet();
+    this.basicWindups=new WeakSet();
+    this.chargedWindups=new Map();
     this.skillEffects=new WeakSet();
     this.basicFlights=new Map();
     this.skillHits=new Map();
@@ -601,11 +723,27 @@ export class GameAudio {
     this.rngState=(Math.imul(this.rngState,1664525)+1013904223)>>>0;
     return this.rngState/4294967296;
   }
+  _noiseRand() {
+    this._noiseRng=(Math.imul(this._noiseRng,1664525)+1013904223)>>>0;
+    return this._noiseRng/4294967296;
+  }
+  // GAP-491 (ref: orig-ref/index.html kit.reseed(Date.now()) @117745): reseed noise PRNG and rebuild buffers if unlocked.
+  reseed(seed=Date.now()) {
+    const next=(Number.isFinite(seed)?(Math.floor(seed)>>>0):((Date.now()^(++_noiseSeedSalt*2654435761))>>>0))||1;
+    this.noiseSeed=next;
+    this._noiseRng=next;
+    if(this.ctx&&typeof this.ctx.createBuffer==='function') {
+      this.noiseBuffer=makeNoiseBuffer(this.ctx,'white',next);
+      this.brownNoiseBuffer=makeNoiseBuffer(this.ctx,'brown',(next^0x5bd1e995)>>>0);
+    }
+    return this.noiseSeed;
+  }
   stepDur(track=this.track) {
     const cfg=TRACK_CONFIG[track]||TRACK_CONFIG.menu;
     return 60/cfg.bpm/cfg.stepsPerBeat;
   }
   async unlock() {
+    if(this.disposed) return false;
     try {
       if(!this.ctx) {
         const AC=(typeof window!=='undefined'&&(window.AudioContext||window.webkitAudioContext))||globalThis.AudioContext||globalThis.webkitAudioContext;
@@ -618,6 +756,13 @@ export class GameAudio {
         this.musicGain=this.ctx.createGain();
         this.musicGain.gain.value=this.musicEnabled?this.musicVolume:0;
         this.sfxGain.connect(this.master);
+        // GAP-437 (ref: orig-ref/index.html Ny.setVolumes @97164, a1): dedicated uiBus + announceBus (-15dB loudness trim).
+        this.uiBus=this.ctx.createGain();
+        this.uiBus.gain.value=this.uiVolume;
+        this.uiBus.connect(this.master);
+        this.announceBus=this.ctx.createGain();
+        this.announceBus.gain.value=announceLoudGain();
+        this.announceBus.connect(this.uiBus);
         this.combatCompressor=this.ctx.createDynamicsCompressor();
         this.combatCompressor.threshold.value=-18;
         this.combatCompressor.knee.value=6;
@@ -678,6 +823,7 @@ export class GameAudio {
           this.sfxReverbSend.connect(this.reverb);
         }
         const limiter=this.ctx.createDynamicsCompressor();
+        this.limiter=limiter;
         limiter.threshold.value=-9; limiter.knee.value=6; limiter.ratio.value=8;
         limiter.attack.value=.003; limiter.release.value=.2;
         this.postGain=this.ctx.createGain(); this.postGain.gain.value=MASTER_CHAIN.postGain;
@@ -693,26 +839,9 @@ export class GameAudio {
           this.trimGain.connect(this.outputGain);
         }
         this.outputGain.connect(this.ctx.destination);
-        const length=Math.floor(this.ctx.sampleRate*.65);
-        this.noiseBuffer=this.ctx.createBuffer(1,length,this.ctx.sampleRate);
-        const data=this.noiseBuffer.getChannelData(0);
-        let seed=731;
-        for(let i=0;i<data.length;i++) { seed=(seed*1664525+1013904223)>>>0; data[i]=(seed/4294967296)*2-1; }
-        // GAP-142: brown noise buffer (integrated random walk with leak & normalization) for deep rumble/collapse cues.
-        const brownLen=Math.floor(this.ctx.sampleRate*1.2);
-        this.brownNoiseBuffer=this.ctx.createBuffer(1,brownLen,this.ctx.sampleRate);
-        const bdata=this.brownNoiseBuffer.getChannelData(0);
-        let bseed=1943, lastOut=0, peak=1e-4;
-        for(let i=0;i<bdata.length;i++) {
-          bseed=(Math.imul(bseed,1664525)+1013904223)>>>0;
-          const white=(bseed/4294967296)*2-1;
-          lastOut=(lastOut+.02*white)/1.02;
-          bdata[i]=lastOut;
-          const a=Math.abs(lastOut);
-          if(a>peak) peak=a;
-        }
-        const invPeak=1/peak;
-        for(let i=0;i<bdata.length;i++) bdata[i]*=invPeak;
+        // GAP-491 (ref: orig-ref/index.html RS @13732, kit.reseed(Date.now()) @117745): 2.5s crossfaded RMS-normalized white & brown noise buffers.
+        this.noiseBuffer=makeNoiseBuffer(this.ctx,'white',this.noiseSeed);
+        this.brownNoiseBuffer=makeNoiseBuffer(this.ctx,'brown',(this.noiseSeed^0x5bd1e995)>>>0);
       }
       if(shouldResumeAudio(this.ctx.state,globalThis.document?.hidden)) await this.ctx.resume();
       return this.ctx.state==='running';
@@ -725,12 +854,22 @@ export class GameAudio {
     this._gain();
     this._syncVoiceVolume();
   }
-  setVolumes({ master, sfx, music } = {}) {
+  // GAP-437 (ref: orig-ref/index.html Ny.setVolumes @97164): 6-channel volume control including independent uiBus.
+  setVolumes({ master, sfx, music, ui, ambience, voice } = {}) {
     if(master!==undefined) {
       this.masterVolume=clampVolume(master,this.masterVolume);
       this.volume=this.masterVolume;
     }
-    if(sfx!==undefined) this.sfxVolume=clampVolume(sfx,this.sfxVolume);
+    if(sfx!==undefined) {
+      this.sfxVolume=clampVolume(sfx,this.sfxVolume);
+      if(!this._uiVolumeExplicit) this.uiVolume=this.sfxVolume;
+    }
+    if(ui!==undefined) {
+      this.uiVolume=clampVolume(ui,this.uiVolume);
+      this._uiVolumeExplicit=true;
+    }
+    if(ambience!==undefined) this.ambienceVolume=clampVolume(ambience,this.ambienceVolume);
+    if(voice!==undefined) this.voiceVolume=clampVolume(voice,this.voiceVolume);
     if(music!==undefined) {
       const prev=this.musicVolume;
       this.musicVolume=clampVolume(music,this.musicVolume);
@@ -744,7 +883,7 @@ export class GameAudio {
     this._syncVoiceVolume();
   }
   setMuted(value) { this.muted=!!value; this._gain(); this._syncVoiceVolume(); }
-  _syncVoiceVolume(){this.voice?.setVolume(this.muted?0:this.masterVolume*this.sfxVolume);}
+  _syncVoiceVolume(){this.voice?.setVolume(this.muted?0:this.masterVolume*this.sfxVolume*this.voiceVolume);}
   sayAnnounce(key,team,delaySec){return this.voice?this.voice.say(key,team,delaySec):false;}
   _gain() {
     if(!this.ctx) return;
@@ -756,6 +895,7 @@ export class GameAudio {
   }
   _syncReverbGain(now) {
     if(this.sfxReverbSend) this.sfxReverbSend.gain.setTargetAtTime(this.sfxVolume*.35,now,MASTER_CHAIN.smoothing);
+    if(this.uiBus) this.uiBus.gain.setTargetAtTime(this.uiVolume,now,MASTER_CHAIN.smoothing);
   }
   setMusic(value) {
     const next=!!value;
@@ -870,13 +1010,19 @@ export class GameAudio {
     }
     this.musicActive.clear();
   }
-  // GAP-138/139 (ref: orig-ref/index.html Ny.play @93457): voice pool lifecycle, per-key poly cap and ZS=28 priority stealing.
+  // GAP-138/139/492 (ref: orig-ref/index.html Ny.play @93457, Ny.sweep): voice pool lifecycle, spatial node disconnect, per-key poly cap and ZS=28 priority stealing.
   _pruneVoices(now=this.ctx?.currentTime??0) {
     for(const voice of this.voices) {
       if(voice.stopped||(Number.isFinite(now)&&now>=voice.endAt-1e-9)) {
         this.voices.delete(voice);
-        try { voice.send?.disconnect?.(); } catch {}
+        voice.disconnectNodes?.();
       }
+    }
+  }
+  sweep(now=this.ctx?.currentTime??0) {
+    this._pruneVoices(now);
+    for(const entry of this.musicActive) {
+      if(Number.isFinite(entry.endAt)&&now>=entry.endAt-1e-9) this.musicActive.delete(entry);
     }
   }
   activeVoiceCount(key=null) {
@@ -913,12 +1059,17 @@ export class GameAudio {
     const audio=this;
     const voice={
       key, prio, startedAt:now, endAt:now+.05,
-      sources:new Set(), gains:new Set(), send:null, stopped:false,
+      sources:new Set(), gains:new Set(), nodes:[], send:null, stopped:false,
+      disconnectNodes() {
+        for(const n of this.nodes) { try { n?.disconnect?.(); } catch {} }
+        this.nodes.length=0;
+        if(this.send) { try { this.send.disconnect?.(); } catch {} this.send=null; }
+      },
       releaseIfDone() {
         if(this.sources.size===0&&!this.stopped) {
           this.stopped=true;
           audio.voices.delete(this);
-          try { this.send?.disconnect?.(); } catch {}
+          this.disconnectNodes();
         }
       },
       stop(at=audio.ctx?.currentTime??now) {
@@ -936,29 +1087,35 @@ export class GameAudio {
         }
         this.sources.clear();
         this.gains.clear();
-        try { this.send?.disconnect?.(); } catch {}
+        this.disconnectNodes();
       }
     };
     this.voices.add(voice);
     this.stats.played++;
     return voice;
   }
+  _busGain(bus) {
+    if(bus==='music') return this.musicMix||this.musicGain;
+    if(bus==='announce') return this.announceBus||this.uiBus||this.sfxGain;
+    if(bus==='ui') return this.uiBus||this.sfxGain;
+    return this.sfxGain;
+  }
   _tone(freq,duration=.15,type='sine',level=.2,delay=0,endFreq=null,bus='sfx',input=null,opts=null) {
     if(!this.ctx||this.ctx.state!=='running') return;
-    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
+    const isMusic=bus==='music';
+    const busGain=this._busGain(bus);
     const target=input||busGain||this.master;
     if(!target) return;
-    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
+    const busVol=isMusic?this.musicVolume:(bus==='ui'||bus==='announce')?this.uiVolume:this.sfxVolume;
+    const scaled=busGain?level:level*busVol;
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay;
     const oscillator=this.ctx.createOscillator(), envelope=this.ctx.createGain();
     oscillator.type=type;
     oscillator.frequency.setValueAtTime(Math.max(20,freq),t);
     if(endFreq) oscillator.frequency.exponentialRampToValueAtTime(Math.max(20,endFreq),t+duration);
-    const attack=opts?.attack??Math.min(.025,duration*.15);
-    envelope.gain.setValueAtTime(.0001,t);
-    envelope.gain.exponentialRampToValueAtTime(Math.max(.0002,scaled),t+attack);
-    envelope.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    const envEnd=applyEnvelope(envelope.gain,t,scaled,duration,opts);
+    const stopAt=Math.max(t+duration+.02,envEnd+.01);
     let filter=null;
     if(opts?.filterFreq&&typeof this.ctx.createBiquadFilter==='function') {
       filter=this.ctx.createBiquadFilter();
@@ -971,32 +1128,34 @@ export class GameAudio {
       oscillator.connect(envelope);
     }
     envelope.connect(target);
-    const send=bus==='sfx'?this._currentSend:null;
+    const send=!isMusic?this._currentSend:null;
     if(send) envelope.connect(send);
     this.active.add(oscillator);
-    const voice=bus==='sfx'?this._currentVoice:null;
+    const voice=!isMusic?this._currentVoice:null;
     if(voice) {
       voice.sources.add(oscillator);
       voice.gains.add(envelope);
-      voice.endAt=Math.max(voice.endAt,t+duration+.02);
+      voice.endAt=Math.max(voice.endAt,stopAt);
     }
-    const musicEntry=bus==='music'?{source:oscillator,gain:envelope}:null;
+    const musicEntry=isMusic?{source:oscillator,gain:envelope,endAt:stopAt}:null;
     if(musicEntry) this.musicActive.add(musicEntry);
     oscillator.onended=()=>{
       this.active.delete(oscillator);
       if(musicEntry) this.musicActive.delete(musicEntry);
       if(voice) { voice.sources.delete(oscillator); voice.gains.delete(envelope); voice.releaseIfDone(); }
-      oscillator.disconnect(); filter?.disconnect(); envelope.disconnect();
+      try { oscillator.disconnect?.(); filter?.disconnect?.(); envelope.disconnect?.(); } catch {}
     };
-    oscillator.start(t); oscillator.stop(t+duration+.02);
+    oscillator.start(t); oscillator.stop(stopAt);
   }
-  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null,endCutoff=null,color='white') {
+  _noise(duration=.12,level=.1,cutoff=1400,delay=0,bus='sfx',filterType='lowpass',input=null,endCutoff=null,color='white',opts=null) {
     const buffer=color==='brown'&&this.brownNoiseBuffer?this.brownNoiseBuffer:this.noiseBuffer;
     if(!this.ctx||!buffer||this.ctx.state!=='running') return;
-    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
+    const isMusic=bus==='music';
+    const busGain=this._busGain(bus);
     const target=input||busGain||this.master;
     if(!target) return;
-    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
+    const busVol=isMusic?this.musicVolume:(bus==='ui'||bus==='announce')?this.uiVolume:this.sfxVolume;
+    const scaled=busGain?level:level*busVol;
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay, source=this.ctx.createBufferSource(), filter=this.ctx.createBiquadFilter(), gain=this.ctx.createGain();
     source.buffer=buffer; filter.type=filterType;
@@ -1006,26 +1165,36 @@ export class GameAudio {
     } else {
       filter.frequency.value=cutoff;
     }
-    gain.gain.setValueAtTime(Math.max(.0002,scaled),t); gain.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    const envEnd=applyEnvelope(gain.gain,t,scaled,duration,opts);
+    const stopAt=Math.max(t+duration+.015,envEnd+.01);
     source.connect(filter); filter.connect(gain); gain.connect(target);
-    const send=bus==='sfx'?this._currentSend:null;
+    const send=!isMusic?this._currentSend:null;
     if(send) gain.connect(send);
     this.active.add(source);
-    const voice=bus==='sfx'?this._currentVoice:null;
+    const voice=!isMusic?this._currentVoice:null;
     if(voice) {
       voice.sources.add(source);
       voice.gains.add(gain);
-      voice.endAt=Math.max(voice.endAt,t+duration+.015);
+      voice.endAt=Math.max(voice.endAt,stopAt);
     }
-    const musicEntry=bus==='music'?{source,gain}:null;
+    const musicEntry=isMusic?{source,gain,endAt:stopAt}:null;
     if(musicEntry) this.musicActive.add(musicEntry);
     source.onended=()=>{
       this.active.delete(source);
       if(musicEntry) this.musicActive.delete(musicEntry);
       if(voice) { voice.sources.delete(source); voice.gains.delete(gain); voice.releaseIfDone(); }
-      source.disconnect(); filter.disconnect(); gain.disconnect();
+      try { source.disconnect?.(); filter.disconnect?.(); gain.disconnect?.(); } catch {}
     };
-    source.start(t); source.stop(t+duration+.015);
+    const bufDur=Number.isFinite(buffer?.duration)&&buffer.duration>0
+      ?buffer.duration
+      :(Number.isFinite(buffer?.length)&&this.ctx?.sampleRate>0?buffer.length/this.ctx.sampleRate:0);
+    if(bufDur>0) {
+      source.loop=true;
+      source.start(t,this._noiseRand()*bufDur);
+    } else {
+      source.start(t);
+    }
+    source.stop(stopAt);
   }
   // GAP-142 (ref: orig-ref/index.html IS @20827): ring, horn(zl), bell(en), timp(Lo), cym(rm), chord($3), fm primitives.
   _ring(freq,duration=.45,level=.1,delay=0,ratios=[1,2.02,2.76,4.18],bus='sfx',input=null) {
@@ -1056,16 +1225,18 @@ export class GameAudio {
   _chord(freqs,duration=.6,type='triangle',level=.1,delay=0,stagger=.025,bus='sfx',input=null) {
     freqs.forEach((f,i)=>this._tone(f,duration,type,level,delay+i*stagger,null,bus,input));
   }
-  _fm(carrierFreq,modFreq,modIndex,duration=.25,level=.12,delay=0,endFreq=null,bus='sfx',input=null) {
+  _fm(carrierFreq,modFreq,modIndex,duration=.25,level=.12,delay=0,endFreq=null,bus='sfx',input=null,opts=null) {
     if(!this.ctx||this.ctx.state!=='running') return;
     if(typeof this.ctx.createOscillator!=='function'||typeof this.ctx.createGain!=='function') {
-      this._tone(carrierFreq,duration,'sine',level,delay,endFreq,bus,input);
+      this._tone(carrierFreq,duration,'sine',level,delay,endFreq,bus,input,opts);
       return;
     }
-    const busGain=bus==='music'?this.musicMix||this.musicGain:this.sfxGain;
+    const isMusic=bus==='music';
+    const busGain=this._busGain(bus);
     const target=input||busGain||this.master;
     if(!target) return;
-    const scaled=busGain?level:level*(bus==='music'?this.musicVolume:this.sfxVolume);
+    const busVol=isMusic?this.musicVolume:(bus==='ui'||bus==='announce')?this.uiVolume:this.sfxVolume;
+    const scaled=busGain?level:level*busVol;
     if(scaled<=0) return;
     const t=this.ctx.currentTime+delay;
     const carrier=this.ctx.createOscillator(), mod=this.ctx.createOscillator();
@@ -1076,19 +1247,17 @@ export class GameAudio {
     mod.frequency.setValueAtTime(Math.max(1,modFreq),t);
     modGain.gain.setValueAtTime(Math.max(.001,modIndex),t);
     modGain.gain.exponentialRampToValueAtTime(.001,t+duration);
-    const attack=Math.min(.02,duration*.15);
-    env.gain.setValueAtTime(.0001,t);
-    env.gain.exponentialRampToValueAtTime(Math.max(.0002,scaled),t+attack);
-    env.gain.exponentialRampToValueAtTime(.0001,t+duration);
+    const envEnd=applyEnvelope(env.gain,t,scaled,duration,opts);
+    const stopAt=Math.max(t+duration+.02,envEnd+.01);
     mod.connect(modGain); modGain.connect(carrier.frequency);
     carrier.connect(env); env.connect(target);
-    const send=bus==='sfx'?this._currentSend:null;
+    const send=!isMusic?this._currentSend:null;
     if(send) env.connect(send);
     this.active.add(carrier); this.active.add(mod);
-    const voice=bus==='sfx'?this._currentVoice:null;
+    const voice=!isMusic?this._currentVoice:null;
     if(voice) {
       voice.sources.add(carrier); voice.sources.add(mod); voice.gains.add(env);
-      voice.endAt=Math.max(voice.endAt,t+duration+.02);
+      voice.endAt=Math.max(voice.endAt,stopAt);
     }
     let left=2;
     const done=src=>{
@@ -1096,13 +1265,13 @@ export class GameAudio {
       if(voice) voice.sources.delete(src);
       if(--left===0) {
         if(voice) { voice.gains.delete(env); voice.releaseIfDone(); }
-        carrier.disconnect(); mod.disconnect(); modGain.disconnect(); env.disconnect();
+        try { carrier.disconnect?.(); mod.disconnect?.(); modGain.disconnect?.(); env.disconnect?.(); } catch {}
       }
     };
     carrier.onended=()=>done(carrier);
     mod.onended=()=>done(mod);
     carrier.start(t); mod.start(t);
-    carrier.stop(t+duration+.02); mod.stop(t+duration+.02);
+    carrier.stop(stopAt); mod.stop(stopAt);
   }
   areaStart(id,key,mix={gain:1,pan:0}) {
     const ctx=this.ctx;
@@ -1163,12 +1332,12 @@ export class GameAudio {
     this.areaVoices.set(id,voice);
     return true;
   }
-  areaEnd(id) {
+  areaEnd(id,immediate=false) {
     const voice=this.areaVoices.get(id);
     if(!voice) return false;
     this.areaVoices.delete(id);
-    const now=this.ctx.currentTime;
-    const running=this.ctx.state==='running';
+    const now=this.ctx?.currentTime??0;
+    const running=!immediate&&this.ctx?.state==='running';
     const end=running?now+AREA_RELEASE_SEC:now;
     if(running) {
       const param=voice.envelope.gain;
@@ -1179,7 +1348,7 @@ export class GameAudio {
       param.linearRampToValueAtTime(0,end);
     }
     for(const source of voice.sources) {
-      source.stop(end);
+      try { source.stop(end); } catch {}
       if(!running) {
         this.active.delete(source);
         source.onended=null;
@@ -1203,9 +1372,10 @@ export class GameAudio {
           voice.panner?.pan.setTargetAtTime(mix.pan,now,smoothing);
         }
       };
-      if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)) {
-        const river=riverMix(player), jungle=jungleMix(player);
-        const brush=brushMix(player), base=baseMix(player);
+      if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)&&this.ambienceVolume>0) {
+        const amb=m=>this.ambienceVolume===1?m:{...m,gain:m.gain*this.ambienceVolume};
+        const river=amb(riverMix(player)), jungle=amb(jungleMix(player));
+        const brush=amb(brushMix(player)), base=amb(baseMix(player));
         if(river.gain>0) sync(RIVER_BED,'ambient_river',river,.12);
         if(jungle.gain>0) sync(JUNGLE_BED,'ambient_jungle',jungle,.12);
         if(brush.gain>0) sync(BRUSH_BED,'ambient_brush',brush,.12);
@@ -1290,12 +1460,12 @@ export class GameAudio {
     this.breathVoice=voice;
     return true;
   }
-  stopBreathVoice(fadeSec=.15) {
+  stopBreathVoice(fadeSec=.15,immediate=false) {
     const voice=this.breathVoice;
     if(!voice) return false;
     this.breathVoice=null;
     const now=this.ctx?.currentTime??0;
-    const running=this.ctx?.state==='running';
+    const running=!immediate&&this.ctx?.state==='running';
     const end=running?now+Math.max(.02,fadeSec):now;
     if(running) {
       const param=voice.envelope.gain;
@@ -1409,12 +1579,12 @@ export class GameAudio {
     this.recallVoice=voice;
     return true;
   }
-  stopRecallChannel(fadeSec=RECALL_FADE_SEC) {
+  stopRecallChannel(fadeSec=RECALL_FADE_SEC,immediate=false) {
     const voice=this.recallVoice;
     if(!voice) return false;
     this.recallVoice=null;
     const now=this.ctx?.currentTime??0;
-    const running=this.ctx?.state==='running';
+    const running=!immediate&&this.ctx?.state==='running';
     const end=running?now+Math.max(.02,fadeSec):now;
     if(running) {
       const param=voice.envelope.gain;
@@ -1451,6 +1621,9 @@ export class GameAudio {
   }
   _sfxAudible() {
     return this.ctx?.state==='running'&&!this.muted&&this.masterVolume>0&&this.sfxVolume>0;
+  }
+  _uiAudible() {
+    return this.ctx?.state==='running'&&!this.muted&&this.masterVolume>0&&this.uiVolume>0;
   }
   tickPlayerBeds(world) {
     const p=world.player;
@@ -1506,6 +1679,30 @@ export class GameAudio {
     this.battleEmotion=Math.max(0,peak-idleAfter*COMBAT_MUSIC_FALL_PER_SEC);
     this.setBattleMusicMix({exploration:1-.65*this.battleEmotion,battle:this.battleEmotion});
   }
+  // GAP-411 (ref: orig-ref/index.html ET/RT/CT @114399): trigger charge/swing at windup onset when _basicWindup is present.
+  _tickBasicWindups(world) {
+    for(const [id,entry] of this.chargedWindups) {
+      if(world.time>entry.at+.15) this.chargedWindups.delete(id);
+    }
+    for(const e of world.entities??[]) {
+      const windup=e._basicWindup;
+      if(!windup||!e.alive||this.basicWindups.has(windup)) continue;
+      this.basicWindups.add(windup);
+      if(e.type==='hero') {
+        const cues=BASIC_SOUNDS[e.heroId];
+        if(cues?.charge) {
+          this.play(cues.charge,e.team,e,world.player);
+          this.chargedWindups.set(e.id,{at:windup.at,audioAt:this.ctx?.currentTime??0,kind:'charge'});
+        } else if(cues?.swing) {
+          this.play(cues.swing,e.team,e,world.player);
+          this.chargedWindups.set(e.id,{at:windup.at,audioAt:this.ctx?.currentTime??0,kind:'swing'});
+        }
+      } else if(e.type==='monster'&&!(e.range>3)) {
+        this.play(MONSTER_SOUNDS.swing,'neutral',e,world.player);
+        this.chargedWindups.set(e.id,{at:windup.at,audioAt:this.ctx?.currentTime??0,kind:'swing'});
+      }
+    }
+  }
   playMageBasics(world) {
     this.playBasicLaunches(world,'mage');
   }
@@ -1531,12 +1728,15 @@ export class GameAudio {
       const cues=BASIC_SOUNDS[owner?.heroId];
       if(!cues?.fire || (onlyHero && owner.heroId!==onlyHero)) continue;
       this.basicEffects.add(fx);
-      // The projectile is the first available cue. Leave room for the charge
-      // before the release, within the simulation's minimum 50 ms flight.
-      this.basicFlights.set(job,(this.ctx?.currentTime??0)+BASIC_PHASE_DELAY_SEC);
-      this.play(cues.charge,fx.team,fx,world.player);
+      // GAP-411: if windup already fired charge at onset, emit fire immediately on projectile spawn; otherwise stagger by 35ms.
+      const charged=this.chargedWindups.get(owner.id);
+      const preCharged=!!(charged&&charged.kind==='charge'&&world.time<=charged.at+.15);
+      if(preCharged) this.chargedWindups.delete(owner.id);
+      const releaseDelay=preCharged?Math.max(0,charged.audioAt+BASIC_IMPACT_GAP_SEC-(this.ctx?.currentTime??0)):BASIC_PHASE_DELAY_SEC;
+      this.basicFlights.set(job,(this.ctx?.currentTime??0)+releaseDelay);
+      if(!preCharged) this.play(cues.charge,fx.team,fx,world.player);
       const note=owner.heroId==='mage'?this.strum(owner,world.time):null;
-      this.play(cues.fire,fx.team,fx,world.player,undefined,note,1,BASIC_PHASE_DELAY_SEC);
+      this.play(cues.fire,fx.team,fx,world.player,undefined,note,1,releaseDelay);
     }
   }
   playBattleEvents(world) {
@@ -1629,6 +1829,7 @@ export class GameAudio {
       if(this.soundPlayer) this._resetCombatMix();
       this.soundPlayer=world.player;
       this.basicFlights.clear();
+      this.chargedWindups.clear();
       this.skillHits.clear();
       this.seenMonsters.clear();
       this.executeTargets.clear();
@@ -1636,6 +1837,7 @@ export class GameAudio {
     }
     this.playBattleEvents(world);
     this._tickMonsterSpawns(world);
+    this._tickBasicWindups(world);
     this.playBasicLaunches(world);
     const effects=world.effects;
     let start=effects.length;
@@ -1673,13 +1875,18 @@ export class GameAudio {
         (slash.sourceId != null ? e.id === slash.sourceId : e.attackFlash===slash.maxLife && e.facing===slash.facing && Math.hypot(e.x-slash.x,e.y-slash.y)<1));
       if(!owner) continue;
       this.basicEffects.add(slash);
+      // GAP-411: if windup already played swing at onset, play hit directly at actual impact timestamp without replaying swing.
+      const swung=this.chargedWindups.get(owner.id);
+      const preSwung=!!(swung&&swung.kind==='swing'&&world.time<=swung.at+.15);
+      if(preSwung) this.chargedWindups.delete(owner.id);
       const swingCue=owner.type==='monster'?MONSTER_SOUNDS.swing:BASIC_SOUNDS[owner.heroId].swing;
-      this.play(swingCue,owner.team,slash,world.player);
+      if(!preSwung) this.play(swingCue,owner.team,slash,world.player);
+      const hitDelay=preSwung?Math.max(0,swung.audioAt+BASIC_IMPACT_GAP_SEC-(this.ctx?.currentTime??0)):BASIC_PHASE_DELAY_SEC;
       for(let k=start;k<i;k++) {
         const fx=effects[k];
         if(fx.kind==='hit' && fx.sourceId===owner.id && fx.x===slash.toX && fx.y===slash.toY && !this.basicEffects.has(fx)) {
-          // Swing and damage share a simulation tick, so stagger their audio.
-          impact(owner,fx,BASIC_PHASE_DELAY_SEC);
+          // Swing and damage share a simulation tick when no windup occurred; stagger fallback by 35ms.
+          impact(owner,fx,hitDelay);
           break;
         }
       }
@@ -1704,13 +1911,16 @@ export class GameAudio {
   }
   /** Effect names: ui, start, attack, cast, hit, hit_physical, hit_magic, hit_crit, cast_<hero>_<slot>, fx_*, monster_*, recall_channel, kill, death, tower, victory, defeat, recall, purchase and ann_* cues. */
   play(name,team='blue',position=null,listener=null,range=position?.soundRange??soundRange(name),strumIndex=null,gain=1,delaySec=0) {
+    if(this.disposed) return false;
     if(this.track==='battle'&&(name==='victory'||name==='defeat')) this.setTrack(name);
-    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.sfxVolume<=0||!this._sfxAudible()||!(gain>0)) return false;
     let key=resolveFxKey(name);
     if(typeof key==='string'&&key.startsWith('cast_')) {
       const m=key.match(/^cast_([a-z]+)_([a-z0-9]+)$/);
       if(m) key=skillSoundName(m[1],m[2]);
     }
+    const cueBus=busForKey(key);
+    const audible=cueBus==='ui'||cueBus==='announce'?this._uiAudible():this._sfxAudible();
+    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||!audible||!(gain>0)) return false;
     const floor=OBJECTIVE_SOUND_FLOORS.get(key)??OBJECTIVE_SOUND_FLOORS.get(name)??0;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range,floor):null;
     if(spatial && !(spatial.gain>.004)) return false;
@@ -1720,7 +1930,8 @@ export class GameAudio {
     const onset=now+delaySec;
     // Use audible onset and world-space proximity for overlapping skill cues.
     const positionedSkill=spatial&&(family==='cast'||SKILL_IMPACTS.has(key));
-    const cooldown=floor||strummed||positionedSkill?0:EFFECT_COOLDOWNS.get(key)??.08;
+    const defaultCooldown=cueBus==='announce'?ANNOUNCE_BUS_SPEC.gap:(EFFECT_COOLDOWNS.get(key)??.08);
+    const cooldown=floor||strummed||positionedSkill?0:defaultCooldown;
     if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) return false;
     let recent;
     if(positionedSkill) {
@@ -1753,11 +1964,14 @@ export class GameAudio {
     // Announcement ducking belongs to the queue. Settlement cues leave music alone.
     if(key==='kill'||key==='tower'||key==='fx_tank_ult_land') this.duck(.65,.24);
     const variant=isEnemyVariant(key,team);
+    const v=announceVariant(key,team);
     const pitch=strummed?1:resolvePitch(key,team,this.jitterRandom());
     const combatInput=group
       ? (group==='cast'||group==='impact'?this.combatCompressor:this.routineGain)
       : null;
-    const input=spatial?spatialInput(this.ctx,combatInput||this.sfxGain||this.master,spatial):combatInput;
+    const spatialChain=spatial?spatialInput(this.ctx,combatInput||this._busGain(cueBus)||this.master,spatial):null;
+    const input=spatialChain?spatialChain.input:combatInput;
+    if(spatialChain) voice.nodes.push(...spatialChain.nodes);
     // GAP-132: per-cue reverb send tap when Convolver bus is active.
     const sendLevel=reverbSendFor(key);
     let cueSend=null;
@@ -1770,22 +1984,24 @@ export class GameAudio {
     // Vary the filtered transient along with the oscillator on impact cues.
     const impactPitch=jitterFor(key)>=.03?pitch:1;
     const trackEnd=(delay,dur)=>{ voice.endAt=Math.max(voice.endAt,onset+delay+dur+.02); };
-    const noise=(duration,level,cutoff,delay=0,type='lowpass',endCutoff=null,color='white')=>{
+    const noise=(duration,level,cutoff,delay=0,type='lowpass',endCutoff=null,color='white',opts=null)=>{
       trackEnd(delay,duration);
-      if(endCutoff!==null||color!=='white') {
-        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,'sfx',type,input,endCutoff?endCutoff*impactPitch:null,color);
+      if(opts) {
+        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*impactPitch:null,color,opts);
+      } else if(endCutoff!==null||color!=='white') {
+        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input,endCutoff?endCutoff*impactPitch:null,color);
       } else {
-        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,'sfx',type,input);
+        this._noise(duration,level*gain,cutoff*impactPitch,delaySec+delay,cueBus,type,input);
       }
     };
     const tone=(f,d,t,v,delay=0,end=null,opts=null)=>{
       trackEnd(delay,d);
       const level=variantLevel(key,team,f,t,v)*gain;
       if(level>0) {
-        if(opts) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input,opts);
-        else this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,'sfx',input);
+        if(opts) this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,cueBus,input,opts);
+        else this._tone(f*pitch,d,t,level,delaySec+delay,end?end*pitch:null,cueBus,input);
       }
-      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35*gain,delaySec+delay,end?end*pitch/2:null,'sfx',input);
+      if(variant&&t==='triangle') this._tone(f*pitch/2,d,'sine',v*.35*gain,delaySec+delay,end?end*pitch/2:null,cueBus,input);
     };
     const pluck=(f,d,v,delay=0,end=null)=>{
       tone(f,d,'triangle',v,delay,end);
@@ -1793,31 +2009,31 @@ export class GameAudio {
     };
     const ring=(f,d,v,delay=0,ratios)=>{
       trackEnd(delay,d);
-      this._ring(f*pitch,d,v*gain,delaySec+delay,ratios,'sfx',input);
+      this._ring(f*pitch,d,v*gain,delaySec+delay,ratios,cueBus,input);
     };
     const horn=(f,d,v,delay=0,end=null)=>{
       trackEnd(delay,d);
-      this._horn(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+      this._horn(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,cueBus,input);
     };
     const bell=(f,d,v,delay=0)=>{
       trackEnd(delay,d);
-      this._bell(f*pitch,d,v*gain,delaySec+delay,'sfx',input);
+      this._bell(f*pitch,d,v*gain,delaySec+delay,cueBus,input);
     };
     const timp=(f,d,v,delay=0,end=null)=>{
       trackEnd(delay,d);
-      this._timp(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+      this._timp(f*pitch,d,v*gain,delaySec+delay,end?end*pitch:null,cueBus,input);
     };
     const cym=(d,v,cutoff=5200,delay=0)=>{
       trackEnd(delay,d);
-      this._cym(d,v*gain,cutoff*impactPitch,delaySec+delay,'sfx',input);
+      this._cym(d,v*gain,cutoff*impactPitch,delaySec+delay,cueBus,input);
     };
     const chord=(freqs,d,t='triangle',v=.1,delay=0,stagger=.025)=>{
       trackEnd(delay+freqs.length*stagger,d);
-      this._chord(freqs.map(n=>n*pitch),d,t,v*gain,delaySec+delay,stagger,'sfx',input);
+      this._chord(freqs.map(n=>n*pitch),d,t,v*gain,delaySec+delay,stagger,cueBus,input);
     };
     const fm=(c,m,idx,d,v,delay=0,end=null)=>{
       trackEnd(delay,d);
-      this._fm(c*pitch,m*pitch,idx,d,v*gain,delaySec+delay,end?end*pitch:null,'sfx',input);
+      this._fm(c*pitch,m*pitch,idx,d,v*gain,delaySec+delay,end?end*pitch:null,cueBus,input);
     };
     this._currentVoice=voice;
     this._currentSend=cueSend;
@@ -2085,54 +2301,81 @@ export class GameAudio {
         [130.81,196,261.63].forEach((n,i)=>tone(n,1.8,'sine',.15,.5+i*.13)); break;
       case 'defeat':
         [392,349.23,311.13,261.63,196].forEach((n,i)=>tone(n,.9,'triangle',.12,i*.2)); tone(65.41,1.6,'sine',.2,.2); break;
+      // GAP-276 (ref: orig-ref/index.html @129500/@117000, ann_first_blood @23819): explicit v=0/1 timbre variants across all 13 IT whitelist announcements.
       case 'ann_first_blood':
         tone(440,.14,'triangle',.16,0,659.25); tone(880,.36,'triangle',.15,.08);
         tone(1318.5,.32,'sine',.09,.22); tone(146.83,.34,'sine',.2); noise(.065,.06,2800);
-        cym(.24,.035,4800,.08); break;
+        if(!v) { ring(880,.38,.055,.14); cym(.24,.035,4800,.08); }
+        else { tone(98,.38,'sine',.14,.04,73.42); }
+        break;
       case 'ann_double_kill':
         tone(130.81,.16,'sine',.12,0,98); noise(.055,.05,2200,0,'bandpass');
         tone(523.25,.16,'triangle',.14,.045); tone(659.25,.38,'triangle',.16,.16);
-        tone(1046.5,.3,'sine',.08,.24); break;
+        tone(1046.5,.3,'sine',.08,.24);
+        if(!v) ring(1046.5,.28,.045,.2);
+        else tone(98,.26,'sine',.11,.12,82.41);
+        break;
       case 'ann_triple_kill':
         tone(130.81,.22,'sine',.14,0,98);
         [523.25,659.25,783.99].forEach((n,i)=>tone(n,i===2?.46:.17,'triangle',.15,i*.105));
         tone(1567.98,.34,'sine',.07,.22); noise(.11,.05,3200,.2);
-        bell(783.99,.42,.055,.21); break;
+        if(!v) bell(783.99,.42,.055,.21);
+        else horn(196,.38,.055,.18,164.81);
+        break;
       case 'ann_quadra_kill':
         tone(130.81,.25,'sine',.15,0,98);
         [440,554.37,659.25,880].forEach((n,i)=>tone(n,i===3?.62:.18,'triangle',.15,i*.1));
         tone(146.83,.58,'sine',.21,.28); tone(1318.5,.45,'sine',.08,.31); noise(.16,.065,2800,.29);
-        horn(440,.42,.06,.28); break;
+        if(!v) { ring(1318.5,.42,.05,.3); horn(440,.42,.06,.28); }
+        else horn(220,.48,.075,.28,185);
+        break;
       case 'ann_penta_kill':
         timp(110,.32,.17,0,82.41);
         [440,554.37,659.25,880,1108.73].forEach((n,i)=>tone(n,i===4?.95:.2,'triangle',.16,i*.1));
         chord([220,329.63,440,659.25],1.15,'sine',.11,.4,.03);
-        bell(1760,.65,.07,.46); tone(110,.9,'sine',.23,.4); cym(.4,.075,3400,.4); break;
+        tone(110,.9,'sine',.23,.4);
+        if(!v) { bell(1760,.65,.07,.46); cym(.4,.075,3400,.4); }
+        else { horn(164.81,.75,.09,.4,130.81); noise(.35,.07,900,.4,'lowpass',320,'brown'); }
+        break;
       case 'ann_killing_spree':
         tone(146.83,.18,'sine',.11,0,110); noise(.055,.04,2300,0,'bandpass');
         [587.33,587.33,739.99].forEach((n,i)=>tone(n,i===2?.4:.13,'triangle',.13,i*.11));
-        tone(293.66,.35,'sine',.14,.22); break;
+        tone(293.66,.35,'sine',.14,.22);
+        if(!v) ring(1174.66,.3,.045,.22);
+        else timp(110,.3,.12,.18,82.41);
+        break;
       case 'ann_unstoppable':
         tone(110,.22,'sine',.13,0,82.41); noise(.07,.045,2300,0,'bandpass');
         [587.33,659.25,739.99,880].forEach((n,i)=>tone(n,i===3?.55:.15,'triangle',.145,i*.095));
-        tone(220,.5,'sine',.18,.28); tone(1318.5,.35,'sine',.07,.3); break;
+        tone(220,.5,'sine',.18,.28); tone(1318.5,.35,'sine',.07,.3);
+        if(!v) bell(1318.5,.36,.05,.28);
+        else horn(196,.42,.065,.26,164.81);
+        break;
       case 'ann_legendary':
         timp(110,.28,.15,0,82.41);
         [523.25,659.25,783.99,987.77,1046.5].forEach((n,i)=>tone(n,i===4?.85:.18,'triangle',.15,i*.095));
-        bell(1567.98,.52,.065,.38); ring(2093,.48,.05,.45);
-        tone(130.81,.85,'sine',.21,.36); cym(.3,.06,3000,.36); break;
+        tone(130.81,.85,'sine',.21,.36);
+        if(!v) { bell(1567.98,.52,.065,.38); ring(2093,.48,.05,.45); cym(.3,.06,3000,.36); }
+        else { horn(146.83,.72,.085,.34,110); noise(.32,.07,850,.36,'lowpass',280,'brown'); }
+        break;
       case 'ann_shutdown':
         tone(783.99,.18,'triangle',.15,0,659.25); tone(523.25,.45,'triangle',.15,.12,392);
-        timp(130.81,.42,.2,.12,98); noise(.14,.09,1800,.06,'lowpass',720,'brown'); break;
+        timp(130.81,.42,.2,.12,98); noise(.14,.09,1800,.06,'lowpass',720,'brown');
+        if(!v) ring(1046.5,.28,.045,.08);
+        else horn(146.83,.38,.06,.12,110);
+        break;
       case 'ann_ace':
         [146.83,146.83,220].forEach((n,i)=>tone(n,i===2?1.25:.26,'triangle',.15,i*.22));
         chord([110,164.81,220,329.63],1.45,'sine',.13,.42,.04);
-        horn(220,.95,.09,.42);
-        tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38,'lowpass',240,'brown'); break;
+        tone(73.42,1.5,'sine',.25,0,65.41); noise(.45,.12,620,.38,'lowpass',240,'brown');
+        if(!v) { ring(880,.7,.055,.45); horn(220,.95,.09,.42); }
+        else horn(146.83,1.05,.1,.42,110);
+        break;
       case 'ann_tower_destroyed':
         timp(92,.33,.135,0,55); noise(.085,.05,850,0,'bandpass');
         tone(246.94,.24,'triangle',.13,.11); tone(369.99,.62,'triangle',.14,.32);
-        horn(246.94,.42,.065,.18,220);
+        if(!v) { horn(246.94,.42,.065,.18,220); bell(987.77,.42,.045,.36); }
+        else horn(185,.48,.075,.18,146.83);
         tone(493.88,.48,'sine',.075,.39); noise(.30,.04,480,.24,'lowpass',220,'brown'); break;
       case 'ann_match_start':
         [293.66,440,587.33,880].forEach((n,i)=>tone(n,i===3?.85:.24,'triangle',.14,i*.13));
@@ -2143,7 +2386,8 @@ export class GameAudio {
         tone(196,.42,'sine',.14,.22); break;
       case 'ann_super_minions':
         [220,261.63,329.63].forEach((n,i)=>tone(n,i===2?.62:.19,'triangle',.14,i*.14));
-        horn(164.81,.55,.07,.14);
+        if(!v) { horn(164.81,.55,.07,.14); ring(659.25,.42,.045,.28); }
+        else horn(130.81,.62,.08,.14,110);
         tone(110,.7,'sine',.22,0,98); noise(.16,.07,1100,.26,'lowpass',480,'brown'); break;
       case 'epic_roar':
         tone(76,.7,'triangle',.16,0,48); horn(76,.72,.14,0,48);
@@ -2160,7 +2404,10 @@ export class GameAudio {
         tone(349.23,.85,'sine',.11,.36,392); noise(.42,.085,900,.08,'lowpass',380,'brown'); break;
       case 'ann_epic_slain':
         [329.63,440,554.37,659.25].forEach((n,i)=>tone(n,i===3?.78:.17,'triangle',.15,i*.09));
-        tone(164.81,.85,'sine',.22,.24); bell(1318.5,.5,.07,.3); cym(.26,.07,2600,.26); break;
+        tone(164.81,.85,'sine',.22,.24);
+        if(!v) { bell(1318.5,.5,.07,.3); cym(.26,.07,2600,.26); }
+        else { horn(164.81,.65,.08,.24,130.81); noise(.28,.065,800,.26,'lowpass',300,'brown'); }
+        break;
       case 'ann_victory':
         timp(110,.38,.24,0,82.41);
         chord([329.63,493.88,659.25,987.77],.46,'triangle',.15,0,.035);
@@ -2281,8 +2528,10 @@ export class GameAudio {
   }
   /** Called from the render loop. Uses AudioContext time; no timers are needed. */
   update() {
-    if(!this.musicEnabled||!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
+    if(this.disposed||!this.ctx||this.ctx.state!=='running') return;
     const now=this.ctx.currentTime;
+    this.sweep(now);
+    if(!this.musicEnabled||this.muted||this.masterVolume<=0||this.musicVolume<=0) return;
     const s=this.stepDur();
     const score=TRACK_CONFIG[this.track].score;
     if(this.nextMusic<=0||this.nextMusic<now-.5) this.nextMusic=now;
@@ -2300,6 +2549,7 @@ export class GameAudio {
     this._resetCombatMix();
     this.executeTargets.clear();
     this.skillHits.clear();
+    this.chargedWindups.clear();
     this.seenMonsters.clear();
     this.beatPlayer=null;
     for(const voice of this.voices) voice.stop(this.ctx?.currentTime??0);
@@ -2307,5 +2557,36 @@ export class GameAudio {
     for(const source of this.active) { try { source.stop(); } catch {} }
     this.active.clear(); this.musicActive.clear(); this.nextMusic=0; this.musicStep=0; this.musicBar=0; this.last.clear();
     this._resetBattleMusic();
+  }
+  // GAP-492 (ref: orig-ref/index.html Ny.dispose @97836): tear down all voices, sustained loops, audio graph nodes, TTS and AudioContext.
+  dispose() {
+    if(this.disposed) return;
+    this.disposed=true;
+    for(const id of [...this.areaVoices.keys()]) this.areaEnd(id,true);
+    this.stopBreathVoice(0,true);
+    this.stopRecallChannel(0,true);
+    this.stop();
+    this.voice?.dispose?.();
+    const graphNodes=[
+      this.outputGain,this.waveshaper,this.trimGain,this.postGain,this.limiter,
+      this.master,this.sfxGain,this.uiBus,this.announceBus,this.combatCompressor,this.routineGain,
+      this.musicGain,this.musicMix,this.musicLowpass,this.explorationGain,this.battleLayerGain,
+      this.musicDelay,this.musicDelayLp,this.musicDelayFb,this.musicDelayWet,
+      this.reverb,this.reverbReturn,this.musicReverbSend,this.sfxReverbSend
+    ];
+    for(const node of graphNodes) { try { node?.disconnect?.(); } catch {} }
+    this.outputGain=this.waveshaper=this.trimGain=this.postGain=this.limiter=null;
+    this.master=this.sfxGain=this.uiBus=this.announceBus=this.combatCompressor=this.routineGain=null;
+    this.musicGain=this.musicMix=this.musicLowpass=this.explorationGain=this.battleLayerGain=null;
+    this.musicDelay=this.musicDelayLp=this.musicDelayFb=this.musicDelayWet=null;
+    this.reverb=this.reverbReturn=this.musicReverbSend=this.sfxReverbSend=null;
+    this.noiseBuffer=this.brownNoiseBuffer=null;
+    this.recentSkills.clear();
+    this.combatBursts.clear();
+    this.basicFlights.clear();
+    this.chargedWindups.clear();
+    const ctx=this.ctx;
+    this.ctx=null;
+    try { ctx?.close?.()?.catch?.(()=>{}); } catch {}
   }
 }

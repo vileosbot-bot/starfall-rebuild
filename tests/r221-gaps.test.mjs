@@ -221,10 +221,15 @@ test('GAP-044: every base minion variant winds up for .245s before damage or lau
       assert.equal(shots(w, m).length, 1);
       close(shot.at - start, .245 + dist / projectileSpeed);
       assert.equal(shot.targetId, target.id);
-      w.time = shot.at - .001;
+      assert.equal(shot.flight.speed, projectileSpeed);
+      // GAP-251: FW/OW @1890486, contact at half the target radius.
+      // Freeze the geometric deadline; shot.at is a mutable audio ETA.
+      const hitAt = start + .245 + (dist - target.radius * .5) / projectileSpeed;
+      w.time = hitAt - .001;
       w._processPending();
       assert.equal(target.hp, hp, 'flight has not completed');
-      w.time = shot.at;
+      assert.deepEqual(shots(w, m), [shot]);
+      w.time = hitAt;
       w._processPending();
       assert.ok(target.hp < hp, `${variant} damage releases at projectile impact`);
       assert.equal(shots(w, m).length, 0);
@@ -235,7 +240,7 @@ test('GAP-044: every base minion variant winds up for .245s before damage or lau
   }
 });
 
-test('GAP-044: siege at distance 8 hits at the first .05s frame after .245 + 8/14', () => {
+test('GAP-044/251: siege at distance 8 hits on the first frame reaching half the target radius', () => {
   const { w, m, target } = combat('siege', 8);
   target.stunTimer = 100;
   // Keep the target visible in this isolated time/flight fixture.
@@ -249,12 +254,22 @@ test('GAP-044: siege at distance 8 hits at the first .05s frame after .245 + 8/1
   const [shot] = shots(w, m);
   assert.ok(shot);
   close(shot.at - start, .245 + 8 / 14);
-  for (let i = 0; i < 11; i++) w.step(.05);
-  close(w.time - start, .8);
+  // GAP-251: the stationary melee target has radius .5, so contact is
+  // .245 + (8 - .25) / 14 = .798571...; the first .05s frame is .80.
+  close(target.radius, .5);
+  assert.equal(shot.flight.speed, 14);
+  for (let i = 0; i < 10; i++) w.step(.05);
+  close(w.time - start, .75);
   assert.equal(target.hp, hp);
+  assert.deepEqual(shots(w, m), [shot]);
+  w.step(.05);
+  close(w.time - start, .8);
+  assert.ok(target.hp < hp);
+  assert.equal(shots(w, m).length, 0);
+  const after = target.hp;
   w.step(.05);
   close(w.time - start, .85);
-  assert.ok(target.hp < hp);
+  assert.equal(target.hp, after, 'impact is not repeated on the old arrival frame');
 });
 
 test('GAP-044/046: stun or an invalid locked target cancels an unreleased windup', () => {
@@ -264,12 +279,15 @@ test('GAP-044/046: stun or an invalid locked target cancels an unreleased windup
     assert.ok(w._basicAttack(m, target));
     if (mode === 'stun') m.stunTimer = 1;
     if (mode === 'death') { target.alive = false; target.hp = 0; }
-    if (mode === 'retreat') target.x = 10;
+    // GAP-250: KW=2 is an inclusive windup tolerance, not acquisition range.
+    if (mode === 'retreat') target.x = m.x + m.range + target.radius + 2 + .01;
     if (mode === 'disarm') m._disarmUntil = w.time + 1;
     w.time += .245;
     w._buildGrid();
     w._tickMinion(m, .01);
     assert.equal(m._minionWindup, null, mode);
+    assert.equal(m.attackTimer, 0, mode);
+    assert.equal(m.attackFlash, 0, mode);
     assert.equal(shots(w, m).length, 0, mode);
     if (mode !== 'death') assert.equal(target.hp, hp);
     if (mode === 'stun') assert.equal(m.targetId, target.id, 'GAP-046 target retention');
