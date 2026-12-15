@@ -1608,7 +1608,7 @@ export function environmentQuality(quality) {
 }
 
 // GAP-186/189 & r130: tier-switchable real-time directional shadows (low falls back to blob),
-// lightweight quarter-res bloom (high on, medium/low off), and map atmosphere
+// lightweight quarter-res bloom (medium/high on), and map atmosphere
 // (river flow/reflection, jungle fog & lighting hierarchy, grass-wall wind sway, base glow).
 export const SHADOW_HALF_EXTENT = 26;
 export const MAP_TRIANGLE_BUDGET = 90000;
@@ -1629,10 +1629,21 @@ export const SCENERY_DENSITY_TIERS = Object.freeze({
   medium: Object.freeze({ foliage: resolveDisplayEffects('medium').foliage, props: resolveDisplayEffects('medium').props, sceneryRank: resolveDisplayEffects('medium').sceneryRank }),
   low:    Object.freeze({ foliage: resolveDisplayEffects('low').foliage,    props: resolveDisplayEffects('low').props,    sceneryRank: resolveDisplayEffects('low').sceneryRank }),
 });
+// orig-ref/index.html sI @678378 and quality presets @699636–700520.
+function renderTier(tier) {
+  const fx = resolveDisplayEffects(tier), high = tier === 'high';
+  return Object.freeze({
+    tier, shadow: fx.shadows, shadowSize: fx.shadowMapSize, shadowPcf: fx.shadows,
+    shadowType: fx.shadowType, shadowRadius: fx.shadowRadius,
+    shadowBias: high ? -0.0006 : -0.0005, normalBias: high ? 0.07 : 0.06,
+    shadowStrength: fx.shadows ? (high ? 0.44 : 0.38) : 0, blobFallback: !fx.shadows,
+    bloom: fx.post && fx.bloom > 0, bloomIntensity: fx.bloom, bloomLevels: fx.bloomLevels,
+    bloomThreshold: fx.bloomThreshold, bloomScale: 0.25,
+    ...ATMOSPHERE_TIERS[tier], ...MAP_DETAIL_TIERS[tier], ...SCENERY_DENSITY_TIERS[tier],
+  });
+}
 export const RENDER_TIERS = Object.freeze({
-  high:   Object.freeze({ tier: 'high',   shadow: true,  shadowSize: 1024, shadowPcf: true,  shadowStrength: 0.44, blobFallback: false, bloom: true,  bloomThreshold: 0.76, bloomIntensity: 0.48, bloomScale: 0.25, ...ATMOSPHERE_TIERS.high, ...MAP_DETAIL_TIERS.high, ...SCENERY_DENSITY_TIERS.high }),
-  medium: Object.freeze({ tier: 'medium', shadow: true,  shadowSize: 512,  shadowPcf: false, shadowStrength: 0.38, blobFallback: false, bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.medium, ...MAP_DETAIL_TIERS.medium, ...SCENERY_DENSITY_TIERS.medium }),
-  low:    Object.freeze({ tier: 'low',    shadow: false, shadowSize: 0,    shadowPcf: false, shadowStrength: 0,    blobFallback: true,  bloom: false, bloomThreshold: 0.76, bloomIntensity: 0,    bloomScale: 0.25, ...ATMOSPHERE_TIERS.low, ...MAP_DETAIL_TIERS.low, ...SCENERY_DENSITY_TIERS.low }),
+  high: renderTier('high'), medium: renderTier('medium'), low: renderTier('low'),
 });
 
 /** Deterministic nested density bucket in {0,1,2} for low (0.5) / medium (0.75) / high (1.0) without consuming PRNG. */
@@ -1730,9 +1741,9 @@ export function resolveRenderProfile({
   const base = { ...RENDER_TIERS[effectiveTier], qualityTier, fpsTier: fpsGrade, effectiveTier };
   if (typeof shadows === 'boolean') {
     if (shadows) {
-      base.shadow = true;
-      base.shadowSize = base.shadowSize || RENDER_TIERS.high.shadowSize;
-      base.shadowStrength = base.shadowStrength || RENDER_TIERS.high.shadowStrength;
+      base.shadow = base.shadowPcf = true;
+      base.shadowSize = base.shadowSize || RENDER_TIERS.medium.shadowSize;
+      base.shadowStrength = base.shadowStrength || RENDER_TIERS.medium.shadowStrength;
       base.blobFallback = false;
     } else {
       base.shadow = false;
@@ -1745,10 +1756,11 @@ export function resolveRenderProfile({
   if (typeof bloom === 'boolean') {
     if (bloom) {
       base.bloom = true;
-      base.bloomIntensity = base.bloomIntensity || RENDER_TIERS.high.bloomIntensity;
+      base.bloomIntensity ||= RENDER_TIERS.medium.bloomIntensity;
+      base.bloomLevels ||= RENDER_TIERS.medium.bloomLevels;
     } else {
       base.bloom = false;
-      base.bloomIntensity = 0;
+      base.bloomIntensity = base.bloomLevels = 0;
     }
   }
   if (typeof atmosphere === 'boolean') {
@@ -2438,7 +2450,7 @@ function applyTreeWind(geo, start, y, size) {
   }
 }
 
-const MESH_UNIFORMS = ['uWind', 'uGrassWind', 'uAtmo', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf'];
+const MESH_UNIFORMS = ['uWind', 'uGrassWind', 'uAtmo', 'uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uTint', 'uAdd', 'uMode', 'uEye', 'uTime', 'uViewport', 'uTeamCol', 'uTeamMix', 'uFlash', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius'];
 const SHADOW_UNIFORMS = ['uWind', 'uGrassWind', 'uCloth[0]', 'uClothActive', 'uLightVP', 'uM', 'uTime'];
 const OUTLINE_UNIFORMS = ['uCloth[0]', 'uClothActive', 'uVP', 'uM', 'uViewport', 'uProjY', 'uOutlinePx', 'uTint', 'uAdd', 'uEye', 'uTeamCol', 'uTeamMix', 'uOutlineCol', 'uFlash'];
 const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
@@ -2667,7 +2679,10 @@ class GLBase {
     gl.uniformMatrix4fv(u.uLightVP, false, this.lightVP);
     gl.uniform1f(u.uShadowStrength, sh.active ? sh.strength : 0);
     gl.uniform2f(u.uShadowTexel, sh.texel, sh.texel);
-    gl.uniform1i(u.uShadowPcf, sh.pcf ? 1 : 0);
+    gl.uniform1i(u.uShadowPcf, sh.pcf);
+    gl.uniform1f(u.uShadowBias, sh.bias ?? 0);
+    gl.uniform1f(u.uNormalBias, sh.normalBias ?? 0);
+    gl.uniform1f(u.uShadowRadius, sh.radius ?? 1);
     gl.activeTexture(gl.TEXTURE0);
   }
   _model(key, build, { outline = false } = {}) {
@@ -3355,7 +3370,6 @@ export class Renderer3D extends GLBase {
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.prevPos = new Map(); this._projPrev = new Map(); this._projDraws = []; this._projMeshes = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
-    this._shadowTarget = null; this._postTarget = null; this._postVao = null;
     this._detailVec = new Float32Array(4);
     this._postOverrides = {
       shadows: undefined, bloom: undefined, autoFpsTier: true,
@@ -3400,20 +3414,37 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uAtmo', 'uMapDetail']);
+    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
-    this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
-    this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
-    this.bloomBlurP = program(gl, POST_VS, BLOOM_BLUR_FS, ['uTex', 'uStep']);
-    this.bloomCompositeP = program(gl, POST_VS, BLOOM_COMPOSITE_FS, ['uScene', 'uBloom', 'uIntensity']);
-    this._postVao = gl.createVertexArray();
-    this._shadowTarget = null; this._postTarget = null;
+    this._initEffects();
     const trees = this._buildScenery();
     this._buildMapDetails();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
+  }
+  _initEffects() {
+    const gl = this.gl;
+    this._shadowTarget = null;
+    this._postTarget = null;
+    this._postVao = null;
+    this._shadowSize = 0;
+    this._postKey = null;
+    this.shadowP = this.bloomExtractP = this.bloomBlurP = this.bloomCompositeP = null;
+    try {
+      this.shadowP = program(gl, SHADOW_VS, SHADOW_FS, SHADOW_UNIFORMS);
+      this.bloomExtractP = program(gl, POST_VS, BLOOM_EXTRACT_FS, ['uScene', 'uTexel', 'uThreshold']);
+      this.bloomBlurP = program(gl, POST_VS, BLOOM_BLUR_FS, ['uTex', 'uStep']);
+      this.bloomCompositeP = program(gl, POST_VS, BLOOM_COMPOSITE_FS, ['uScene', 'uBloom[0]', 'uLevels', 'uIntensity']);
+      this._postVao = gl.createVertexArray();
+    } catch (error) {
+      console.warn('Using blob shadows without bloom', error);
+      for (const key of ['shadowP', 'bloomExtractP', 'bloomBlurP', 'bloomCompositeP']) {
+        if (this[key]) gl.deleteProgram(this[key].p);
+        this[key] = null;
+      }
+    }
   }
   _buildMapDetails() {
     this.baseTriangles = this.triangles || 0;
@@ -3456,17 +3487,24 @@ export class Renderer3D extends GLBase {
   setMapDetailOptions(opts = {}) { this.setPostOptions(opts); }
   get renderProfile() { return this._renderProfile; }
   _ensureShadowTarget(size) {
-    if (!(size > 0)) return null;
-    if (this._shadowTarget && this._shadowTarget.size === size) return this._shadowTarget;
-    if (this._shadowTarget) disposeShadowTarget(this.gl, this._shadowTarget);
-    this._shadowTarget = createShadowTarget(this.gl, size);
+    // Cache incomplete allocations too, until the request changes or GL is restored.
+    if (size !== this._shadowSize) {
+      disposeShadowTarget(this.gl, this._shadowTarget);
+      this._shadowSize = size;
+      this._shadowTarget = this.shadowP && size > 0 ? createShadowTarget(this.gl, size) : null;
+    }
     return this._shadowTarget;
   }
-  _ensurePostTarget(w, h, bloomScale) {
-    if (!(w > 1 && h > 1)) return null;
-    if (this._postTarget && this._postTarget.w === w && this._postTarget.h === h && this._postTarget.bloomScale === bloomScale) return this._postTarget;
-    if (this._postTarget) disposePostTarget(this.gl, this._postTarget);
-    this._postTarget = createPostTarget(this.gl, w, h, { antialias: this._antialias, bloomScale });
+  _ensurePostTarget(w, h, bloomScale, bloomLevels) {
+    const key = this._postVao && w > 1 && h > 1 && bloomLevels > 0
+      ? [w, h, bloomScale, bloomLevels].join('/') : null;
+    if (key !== this._postKey) {
+      disposePostTarget(this.gl, this._postTarget);
+      this._postKey = key;
+      this._postTarget = key ? createPostTarget(this.gl, w, h, {
+        antialias: this._antialias, bloomScale, bloomLevels,
+      }) : null;
+    }
     return this._postTarget;
   }
   _resolveFrameProfile(quality, options, dt) {
@@ -3505,16 +3543,22 @@ export class Renderer3D extends GLBase {
     const target = this._ensureShadowTarget(profile.shadowSize);
     if (!target) return { ok: false, calls: 0 };
     const gl = this.gl, S = this.shadowP;
-    const cx = this.targetX ?? this.camera.x, cz = this.targetZ ?? this.camera.y;
-    computeShadowVP(cx, cz, SHADOW_HALF_EXTENT, target.size, SUN_DIR, this.lightVP);
-    const pad = SHADOW_HALF_EXTENT + 12;
+    // fitShadow @679845: use the current lens, pan and aspect, including camera shake.
+    const corners = this.viewCorners();
+    const xs = corners.map(c => c.x), zs = corners.map(c => c.y);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+    const radius = Math.max(...corners.map(c => Math.hypot(c.x - cx, c.y - cz)));
+    // Reserve space for elevated casters and the texture edge fade. Quantize zoom.
+    const extent = Math.ceil((radius + 6) / 0.84);
+    computeShadowVP(cx, cz, extent, target.size, SUN_DIR, this.lightVP);
+    const pad = radius + 12;
     const nearShadow = (x0, x1, z0, z1) => x1 >= cx - pad && x0 <= cx + pad && z1 >= cz - pad && z0 <= cz + pad;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
     gl.viewport(0, 0, target.size, target.size);
     gl.colorMask(false, false, false, false);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true);
     gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
-    gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(2.0, 4.0);
     gl.clearDepth(1.0); gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(S.p);
     gl.uniformMatrix4fv(S.u.uLightVP, false, this.lightVP);
@@ -3552,11 +3596,11 @@ export class Renderer3D extends GLBase {
       }
     } finally {
       this._shadowPass = false;
-      gl.disable(gl.POLYGON_OFFSET_FILL);
       gl.colorMask(true, true, true, true);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
-    this._shadowState = { active: true, tex: target.tex, strength: profile.shadowStrength, texel: 1 / target.size, pcf: profile.shadowPcf ? 1 : 0 };
+    this._shadowState = { active: true, tex: target.tex, strength: profile.shadowStrength, texel: 1 / target.size, pcf: profile.shadowType === 'pcfsoft' ? 2 : 1,
+      bias: profile.shadowBias, normalBias: profile.normalBias, radius: profile.shadowRadius };
     return { ok: true, calls };
   }
   _applyBloomPass(post, profile) {
@@ -3579,7 +3623,7 @@ export class Renderer3D extends GLBase {
       gl.blitFramebuffer(0, 0, post.w, post.h, 0, 0, post.w, post.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
     // 1. Bright extract + 4-tap downsample to quarter resolution
-    gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomA.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, post.levels[0].a.fbo);
     gl.viewport(0, 0, post.bw, post.bh);
     const E = this.bloomExtractP;
     gl.useProgram(E.p);
@@ -3588,19 +3632,22 @@ export class Renderer3D extends GLBase {
     gl.uniform2f(E.u.uTexel, 1 / post.w, 1 / post.h);
     gl.uniform1f(E.u.uThreshold, profile.bloomThreshold);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    // 2. Two separable 9-tap linear-sampled Gaussian passes (H/V ping-pong)
+    // 2. Downsample the preceding blurred level during the horizontal pass.
     const B = this.bloomBlurP;
     gl.useProgram(B.p);
     gl.uniform1i(B.u.uTex, 0);
-    for (const spread of [1.0, 1.8]) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomB.fbo);
-      gl.bindTexture(gl.TEXTURE_2D, post.bloomA.tex);
-      gl.uniform2f(B.u.uStep, spread / post.bw, 0);
+    let source = post.levels[0].a;
+    for (const { a, b } of post.levels) {
+      gl.viewport(0, 0, a.w, a.h);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, b.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, source.tex);
+      gl.uniform2f(B.u.uStep, 1 / a.w, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomA.fbo);
-      gl.bindTexture(gl.TEXTURE_2D, post.bloomB.tex);
-      gl.uniform2f(B.u.uStep, 0, spread / post.bh);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, a.fbo);
+      gl.bindTexture(gl.TEXTURE_2D, b.tex);
+      gl.uniform2f(B.u.uStep, 0, 1 / a.h);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      source = a;
     }
     // 3. Composite bloom onto default framebuffer with highlight shoulder protection
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3608,12 +3655,17 @@ export class Renderer3D extends GLBase {
     const C = this.bloomCompositeP;
     gl.useProgram(C.p);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.scene.tex); gl.uniform1i(C.u.uScene, 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.bloomA.tex); gl.uniform1i(C.u.uBloom, 1);
+    post.levels.forEach(({ a }, i) => {
+      gl.activeTexture(gl.TEXTURE0 + 1 + i);
+      gl.bindTexture(gl.TEXTURE_2D, a.tex);
+    });
+    gl.uniform1iv(C.u['uBloom[0]'], [1, 2, 3, 4, post.levels.length === 5 ? 5 : 4]);
+    gl.uniform1i(C.u.uLevels, post.levels.length);
     gl.uniform1f(C.u.uIntensity, profile.bloomIntensity);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0); gl.bindVertexArray(null);
     gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
-    return 6;
+    return 2 + 2 * post.levels.length;
   }
   _syncMsaaTarget() {
     if (this.lost) return;
@@ -4326,13 +4378,15 @@ export class Renderer3D extends GLBase {
       shadowActive = sh.ok;
       calls += sh.calls;
     }
+    if (!profile.shadow) this._ensureShadowTarget(0);
     if (!shadowActive) {
       this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
     }
     const useBlobFallback = profile.blobFallback || !shadowActive;
 
     // Optional offscreen target for lightweight bloom (GAP-189: high tier on, medium/low off)
-    const postTarget = profile.bloom ? this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight, profile.bloomScale) : null;
+    const postTarget = this._ensurePostTarget(gl.drawingBufferWidth, gl.drawingBufferHeight,
+      profile.bloomScale, profile.bloom ? profile.bloomLevels : 0);
     this._battlePassForFrame = !!this._msaaTarget?.framebuffer;
     if (this._battlePassForFrame) this._beginBattlePass();
     else {

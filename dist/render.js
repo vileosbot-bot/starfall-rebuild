@@ -4,6 +4,7 @@ import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
 import { drawMinimap as drawSharedMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
+import { computeCameraLens } from './render3d.js';
 
 // Original, dependency-free 2.5D renderer. Ground coordinates match the simulation.
 const DEPTH = Math.sin(46 * Math.PI / 180);
@@ -228,7 +229,7 @@ export class Renderer {
   clearShake() {
     if (this.cameraShake) {
       this.cameraShake.trauma = 0;
-      this.cameraShake.time = 0;
+      // GAP-486: WL.update @671250 keeps the noise phase across camera resets.
       this.cameraShake.offset = { x: 0, y: 0, roll: 0 };
     }
     if (this.delayedShakes) this.delayedShakes.length = 0;
@@ -317,7 +318,12 @@ export class Renderer {
     if (step > 0 && this.delayedShakes?.length) this._stepDelayedShakes(step);
     if (!(s.trauma > 0)) { s.trauma = 0; s.offset = { x: 0, y: 0, roll: 0 }; return s.offset; }
     s.time += step;
-    const t = s.time, d = s.trauma * s.trauma, unit = .945 * Math.min(1, this.width / Math.max(1, this.height));
+    // GAP-123: orig-ref/index.html WL.update @671065; use the same base lens as WebGL.
+    // The Canvas projection converts the resulting world-unit offset to CSS pixels via scale.
+    const aspect = this.width / Math.max(1, this.height);
+    const { distance, fov } = computeCameraLens(aspect);
+    const unit = distance * Math.tan(fov / 2) * Math.min(1, aspect) / 10.4;
+    const t = s.time, d = s.trauma * s.trauma;
     const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
     const u = Math.sin(t * 53.7 + 2.1) * .6 + Math.sin(t * 29.9 + .4) * .4;
     const m = Math.sin(t * 44.3 + 4.2);
@@ -369,9 +375,21 @@ export class Renderer {
     return true;
   }
 
-  screenToWorld(px, py) { const o = this.cameraShake.offset; return { x: (px - this.originX - o.x * this.scale) / this.scale + this.camera.x, y: (py - this.originY - o.y * this.scale) / (this.scale * DEPTH) + this.camera.y }; }
+  // GAP-536: original WL.update @675055 / screenToGround @710857.
+  // Positive camera roll rotates the projected scene in the opposite direction.
+  screenToWorld(px, py) {
+    const o = this.cameraShake.offset, angle = o.roll || 0;
+    const x = px - this.originX - o.x * this.scale, y = py - this.originY - o.y * this.scale;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return { x: (c * x - s * y) / this.scale + this.camera.x, y: (s * x + c * y) / (this.scale * DEPTH) + this.camera.y };
+  }
   viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
-  worldToScreen(x, y) { const o = this.cameraShake.offset; return { x: (x - this.camera.x) * this.scale + this.originX + o.x * this.scale, y: (y - this.camera.y) * this.scale * DEPTH + this.originY + o.y * this.scale }; }
+  worldToScreen(x, y, includeRoll = true) {
+    const o = this.cameraShake.offset, angle = includeRoll ? -(o.roll || 0) : 0;
+    const dx = (x - this.camera.x) * this.scale, dy = (y - this.camera.y) * this.scale * DEPTH;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return { x: c * dx - s * dy + this.originX + o.x * this.scale, y: s * dx + c * dy + this.originY + o.y * this.scale };
+  }
   resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_OFFSET_Y; } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._syncRigFocus(); }
   follow() { this.manualTime = 0; }
@@ -598,7 +616,14 @@ export class Renderer {
       if (Math.abs(wall.reveal - target) < .001) wall.reveal = target;
     }
     ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.globalAlpha=1;ctx.fillStyle='#42674f';ctx.fillRect(0,0,this.width,this.height);
-    const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0);
+    // Rotate the entire battle layer once, including vertical sprites and air VFX.
+    // Internal painters request unrolled screen coordinates; input/culling use the public projection.
+    const roll = this.cameraShake.offset.roll || 0;
+    if (roll) {
+      const pivot = this.worldToScreen(this.camera.x, this.camera.y, false);
+      ctx.save();ctx.translate(pivot.x,pivot.y);ctx.rotate(-roll);ctx.translate(-pivot.x,-pivot.y);
+    }
+    const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0,false);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
     this._drawRiverMotion(ctx);
@@ -629,7 +654,7 @@ export class Renderer {
     for(const entry of objects){
       const e=entry.item;
       const vp=!entry.isDecoration&&e.type==='hero'?this.vfx.visualPos(e):{x:e.x,y:e.y,lift:0};
-      const s=this.worldToScreen(vp.x,vp.y);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
+      const s=this.worldToScreen(vp.x,vp.y,false);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
       if(entry.isDecoration){
         if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;
         this._decoration(ctx,e,quality,playerPos);
@@ -642,6 +667,7 @@ export class Renderer {
     for(const e of world.effects||[])if(!['ring','cast','heal','hit','text'].includes(e.kind))this._effect(ctx,e);
     this._drawFloatingTexts(ctx,world);
     for(const e of units)if(e.alive!==false&&visible(e))this._healthbar(ctx,e,e===p);
+    if(roll)ctx.restore();
     if(p&&p.alive===false){ctx.fillStyle='rgba(19,26,35,.22)';ctx.fillRect(0,0,this.width,this.height);}
     // A subtle peripheral shade helps the HUD and battlefield share one visual frame.
     const vignette=ctx.createRadialGradient(this.width*.5,this.height*.5,Math.min(this.width,this.height)*.22,this.width*.5,this.height*.5,Math.max(this.width,this.height)*.7);vignette.addColorStop(0,'rgba(9,20,25,0)');vignette.addColorStop(1,'rgba(9,20,25,.22)');ctx.fillStyle=vignette;ctx.fillRect(0,0,this.width,this.height);
@@ -1113,7 +1139,7 @@ export class Renderer {
 
   _drawVfxAir(c){
     const vfx=this.vfx;
-    const proj=(x,y,h=0)=>{const s=this.worldToScreen(x,y);return{x:s.x,y:s.y-h*this.scale*HEIGHT};};
+    const proj=(x,y,h=0)=>{const s=this.worldToScreen(x,y,false);return{x:s.x,y:s.y-h*this.scale*HEIGHT};};
     const drawPlate=(sx,sy,sz,col,col2)=>{
       c.save();c.translate(sx,sy);
       polygon(c,[[0,-sz*.9],[sz*.62,-sz*.55],[sz*.54,sz*.35],[0,sz*.9],[-sz*.54,sz*.35],[-sz*.62,-sz*.55]],col+'bb',col2||'#fff3cc',Math.max(1.5,sz*.08));
@@ -1296,7 +1322,7 @@ export class Renderer {
     const k=clamp(this.scale/32,.75,1.45);
     for(const ft of texts){
       const t=clamp(ft.age/Math.max(.001,ft.maxLife),0,1);
-      const s=this.worldToScreen(ft.x+ft.staggerX,ft.y);
+      const s=this.worldToScreen(ft.x+ft.staggerX,ft.y,false);
       const y=s.y-this.scale*(1.8+ft.liftY*.7+t*1.4);
       const elastic=ft.critical?(1+.48*(1-clamp(t/.2,0,1))):(1+.28*(1-clamp(t/.18,0,1)));
       const size=Math.round(ft.fontSizeBase*k*elastic);
@@ -1304,7 +1330,19 @@ export class Renderer {
       c.font=`${ft.italic?'italic ':''}${ft.critical?900:700} ${size}px "Segoe UI",sans-serif`;
       c.textAlign='center';c.textBaseline='bottom';c.lineWidth=ft.critical?4:3;
       c.strokeStyle=ft.critical?'rgba(42,14,4,.92)':'#27383bcc';
-      c.strokeText(ft.label,s.x,y);c.fillStyle=ft.color;c.fillText(ft.label,s.x,y);c.restore();
+      // GAP-314 (orig-ref/index.html @926782): the Canvas fallback also shows a coin with +N.
+      // Keep the existing floating-text lifetime/merge contract until the shared reward tests can be updated.
+      if(ft.dtype==='gold'){
+        const textWidth=c.measureText(ft.label).width, r=size*.29, gap=size*.17;
+        const cx=s.x-(textWidth+gap)*.5, cy=y-size*.45;
+        ellipse(c,cx,cy,r,r,'#ffd866','#694517',Math.max(1,size*.085));
+        ellipse(c,cx,cy,r*.55,r*.55,'#ffe9a6','#b17b27',Math.max(1,size*.06));
+        const textX=s.x+r+gap*.5;
+        c.strokeText(ft.label,textX,y);c.fillStyle=ft.color;c.fillText(ft.label,textX,y);
+      }else{
+        c.strokeText(ft.label,s.x,y);c.fillStyle=ft.color;c.fillText(ft.label,s.x,y);
+      }
+      c.restore();
     }
   }
 
@@ -1342,10 +1380,10 @@ export class Renderer {
   _effect(c,e){
     if(e.kind==='beam'&&(e.vfx==='tank_s1_dash'||e.vfx==='tank_ult_leap'||e.vfx==='fighter_s2_dash'||e.vfx==='mage_s1_wave'||e.vfx==='assassin_s1_dash'||e.vfx==='assassin_s2_dagger'||e.vfx==='assassin_ult_blink'||e.vfx==='marksman_s1_arrow'))return;
     if(e.kind==='slash'&&(e.vfx==='assassin_ult_strike'||e.vfx==='fighter_s1_slash'||e.vfx==='fighter_ult_tick'))return;
-    const s=this.worldToScreen(e.x,e.y),ratio=clamp((e.life??.3)/(e.maxLife||e.duration||.7),0,1),color=e.color||(PALETTE[e.team]||PALETTE.blue).glow;
+    const s=this.worldToScreen(e.x,e.y,false),ratio=clamp((e.life??.3)/(e.maxLife||e.duration||.7),0,1),color=e.color||(PALETTE[e.team]||PALETTE.blue).glow;
     c.save();c.globalAlpha=clamp(ratio*1.5,0,1);c.lineCap='round';
     if(e.kind==='projectile'||e.kind==='beam'){
-      const t=this.worldToScreen(e.toX??e.x,e.toY??e.y),k=e.kind==='beam'?1:1-ratio,x=s.x+(t.x-s.x)*k,y=s.y+(t.y-s.y)*k-this.scale*.9;
+      const t=this.worldToScreen(e.toX??e.x,e.toY??e.y,false),k=e.kind==='beam'?1:1-ratio,x=s.x+(t.x-s.x)*k,y=s.y+(t.y-s.y)*k-this.scale*.9;
       c.strokeStyle=color;c.lineWidth=e.kind==='beam'?this.scale*.14:Math.max(2,this.scale*.055);c.shadowColor=color;c.shadowBlur=9;c.beginPath();c.moveTo(e.kind==='beam'?s.x:x-(t.x-s.x)*.08,e.kind==='beam'?s.y-this.scale*.9:y-(t.y-s.y)*.08);c.lineTo(x,y);c.stroke();ellipse(c,x,y,this.scale*.08,this.scale*.08,'#fff4cf');
     }else if(e.kind==='slash'){
       const rr=(e.radius||1.4)*this.scale;c.translate(s.x,s.y-this.scale);c.scale(1,.65);c.beginPath();c.arc(0,0,rr,-Math.PI*.85+((1-ratio)*.4),Math.PI*.2+(1-ratio)*.4);c.strokeStyle=color;c.lineWidth=this.scale*.12*ratio;c.shadowColor=color;c.shadowBlur=12;c.stroke();
@@ -1360,7 +1398,7 @@ export class Renderer {
     if (e.type === 'minion' && e.hp >= e.maxHp) return;
     const hero = e.type === 'hero', structure = e.type === 'tower' || e.type === 'core';
     const pos = hero ? this.vfx.visualPos(e) : e;
-    const screen = this.worldToScreen(pos.x, pos.y), palette = PALETTE[e.team] || PALETTE.neutral;
+    const screen = this.worldToScreen(pos.x, pos.y, false), palette = PALETTE[e.team] || PALETTE.neutral;
     const raise = e.type === 'core' ? 5.4 : e.type === 'tower' ? 4.25 : hero ? 2.7 : (this.previous.get(e.id)?.barHeight ?? 2.2);
     const w = Math.round(hero ? clamp(this.scale * 1.75, 48, 78)
       : structure ? clamp(this.scale * 2, 60, 92) : clamp(this.scale * 1.2, 27, 50));
