@@ -1700,6 +1700,8 @@ function resultModel(match){
     rows:heroes.filter(h=>h.team===team).map(h=>({
       heroId:h.heroId,name:h.name,player:h.isPlayer,won:match.winner===team,
       slots:scoreboardRowState(h).slots,kda:[h.kills,h.deaths,h.assists].join(' / '),
+      // GAP-555: orig-ref/index.html result @1574280; same counters as boardHTML.
+      level:h.level,cs:h.cs??0,gold:Math.floor(h.goldEarned??h.gold??0),
       bars:metrics.map((key,i)=>({value:Math.round(h[key]),percent:maxima[i]?100*h[key]/maxima[i]:0}))
     }))
   }));
@@ -1712,13 +1714,28 @@ function resultBoardHTML(match){
     <div><small>对战时长</small><strong>${fmt(match.time)}</strong></div>
     <div><small>推塔</small><strong><b>${blue.towers}</b> / <b>${red.towers}</b></strong></div>
   </div>
+  <style>
+    /* GAP-555: settlement-only rules; preserve the existing table column indices. */
+    #overlay #modal.result-modal .result-table .score-avatar{position:relative}
+    #overlay #modal.result-modal .result-level{position:absolute;right:0;bottom:0;z-index:1;padding:0 2px;border-radius:3px;background:rgba(8,16,30,.78);color:#fff3cb;font-size:10px;line-height:12px;font-weight:700}
+    #overlay #modal.result-modal .result-count{white-space:nowrap;font-variant-numeric:tabular-nums}
+    @media(orientation:landscape) and (min-width:681px){
+      #overlay #modal.result-modal .result-meter{width:11%}
+    }
+    @media(orientation:portrait),(max-width:680px){
+      #overlay #modal.result-modal .result-cs{grid-area:4/1/5/4}
+      #overlay #modal.result-modal .result-gold{grid-area:4/4/5/7}
+      #overlay #modal.result-modal .result-count::before{content:attr(data-label);display:block;color:#a7bdda;font-size:10.5px}
+    }
+  </style>
   <table class="result-table" aria-label="对战数据"><thead><tr><th>英雄</th><th>装备</th><th>K / D / A</th>
-    ${labels.map(label=>`<th>${label}</th>`).join('')}<th>胜负</th></tr></thead>
+    ${labels.map(label=>`<th>${label}</th>`).join('')}<th>补刀</th><th>经济</th><th>胜负</th></tr></thead>
     ${teams.map(({team,rows})=>`<tbody class="${team}" aria-label="${team==='blue'?'蓝方':'红方'}">
       ${rows.map(row=>`<tr class="${row.player?'you':''}">
-        <th scope="row"><span class="score-avatar">${portrait(row.heroId)}</span>${escape(row.name)}${row.player?' · 你':''}</th>
+        <th scope="row"><span class="score-avatar">${portrait(row.heroId)}<span class="result-level" aria-label="等级 ${row.level}">${row.level}</span></span>${escape(row.name)}${row.player?' · 你':''}</th>
         <td><span class="score-slots">${boardSlots(row.slots)}</span></td><td>${row.kda}</td>
         ${row.bars.map(({value,percent},i)=>`<td class="result-meter" data-label="${labels[i]}">${value.toLocaleString('zh-CN')}<span><i style="width:${percent}%"></i></span></td>`).join('')}
+        <td class="result-count result-cs" data-label="补刀">${row.cs}</td><td class="result-count result-gold" data-label="经济">${row.gold.toLocaleString('zh-CN')}</td>
         <td><span class="result-badge ${row.won?'win':'loss'}">${row.won?'胜利':'失败'}</span></td>
       </tr>`).join('')}</tbody>`).join('')}
   </table>`;
