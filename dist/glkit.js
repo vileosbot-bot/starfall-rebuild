@@ -826,7 +826,7 @@ vec3 grassWallWind(vec2 p, float t, float bend, out float wave) {
 export const MESH_VS = `#version 300 es
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec4 aCol; layout(location=3) in vec4 aMat; layout(location=6) in float aPattern;
 uniform float uTime; uniform mat4 uVP, uM;
-uniform int uMode; uniform mediump vec4 uTint; uniform mediump vec3 uAdd; uniform mediump vec3 uEye; uniform mediump float uPull;
+uniform mediump int uMode; uniform mediump vec4 uTint; uniform mediump vec3 uAdd; uniform mediump vec3 uEye; uniform mediump float uPull;
 out vec3 vN; out vec4 vC; out vec3 vW; out vec4 vMat; out vec3 vL; out float vPattern;
 ${clothSkin}
 ${windGLSL}
