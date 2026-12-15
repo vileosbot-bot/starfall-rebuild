@@ -224,7 +224,8 @@ test('GAP-218: eligible long-distance defend recalls even with siege=true; other
   assert.deepEqual(walking.h.moveTarget,walking.anchor);
   const pushing = defend('push',0);
   assert.equal(pushing.h.recallTimer,0);
-  assert.equal(pushing.h.targetId,pushing.building.id);
+  // GAP-220: E1 @1814858 returns to the anchor before siege when gap > 17.
+  assert.deepEqual([pushing.h.targetId,pushing.h.moveTarget],[null,pushing.anchor]);
 });
 
 const monster = (x,alive = true) => ({ x, y: 0, radius: .5, alive, type: 'monster' });
