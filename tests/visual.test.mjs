@@ -620,7 +620,7 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
       s.hud();
       const towerDedup = { banner: readBanner(), sounds: [...played] };
 
-      // Cross-tick priority interruption: low (killing_spree 58) -> high (ace 90) interrupts; then lower (double_kill 70) is ignored.
+      // Cross-tick visual priority: ace interrupts killing_spree; lower double_kill queues behind ace.
       await resetMatch();
       cw = s.world;
       cw._event('announce', '程咬金 · 星芒乍现', 'blue', { key: 'killing_spree' });
@@ -637,7 +637,7 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
       const afterEndgameInterrupt = readBanner();
       const prioSounds = [...played];
 
-      // Same-batch multiple announces: double_kill (70) + penta_kill (85) -> penta_kill wins, single sound played.
+      // Same-batch visual priority: penta_kill wins; the muted audio spy still records both attempts.
       await resetMatch();
       cw = s.world;
       cw._event('announce', '程咬金 · 双杀', 'blue', { key: 'double_kill' });
@@ -794,10 +794,10 @@ test('announce banner: 18 mapped keys title/sub/tone, start/tower dedup, unmappe
     assert.equal(func.afterLowerIgnored.key, 'ace', 'lower-priority double_kill does not interrupt active ace');
     assert.equal(func.afterEndgameInterrupt.key, 'victory', 'priority-100 victory interrupts active ace (90)');
     assert.equal(func.afterEndgameInterrupt.priority, 100);
-    assert.deepEqual(func.prioSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_killing_spree', 'ann_ace', 'ann_victory']);
+    assert.deepEqual(func.prioSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_killing_spree', 'ann_ace', 'ann_double_kill', 'ann_victory'], 'muted rejected cues reserve no audio time (GAP-493)');
     assert.equal(func.sameBatch.key, 'penta_kill', 'same-batch higher priority penta_kill beats double_kill');
     assert.equal(func.sameBatch.count, 1);
-    assert.deepEqual(func.sameBatchSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_penta_kill']);
+    assert.deepEqual(func.sameBatchSounds.filter(x => x.name.startsWith('ann_')).map(x => x.name), ['ann_penta_kill', 'ann_double_kill'], 'muted rejected penta_kill lets the next candidate be attempted immediately (GAP-493)');
 
     // Auto-dismiss check
     assert.equal(func.beforeDismiss.wrapHidden, false);
