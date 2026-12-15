@@ -207,9 +207,10 @@ test('respect persists but permits a kill window or retaliation before expiry', 
 });
 
 test('lane positions settle at quiet anchors and heroes alternate harassment, trading and farming in a live match', t => {
-  // With N6 spawns and r212 movement, 302 produces no kiting. The original
-  // seed 1122 exercises both marksmen and all eight laners farm and trade.
-  const w = new World({ demo: true, seed: 1122, difficulty: 'normal' });
+  // GAP-512/513/514/516 change the seeded AI trajectory; under r296, red tank
+  // first trades at 251.35s in seed 1122, outside the unchanged 240s window.
+  // Seed 309 covers farm/trade for all eight laners and kiting for both marksmen.
+  const w = new World({ demo: true, seed: 309, difficulty: 'normal' });
   const heroes = w.entities.filter(e => e.type === 'hero' && e.lane !== 'jungle');
   const records = new Map(heroes.map(h => [h, { quiet: 0, actions: new Set() }]));
   let settled = 0, quiet = 0, traveling = 0, releases = 0, kites = 0, rangedApproaches = 0, rangedStops = 0, retreats = 0;
