@@ -3683,6 +3683,8 @@ export class World {
       return this._queueSummoner(h, { type: 'flash', dx: x - h.x, dy: y - h.y });
     const end = this._flashEnd(h, x, y);
     if (!end) return { ok: false, message: '该方向没有可用的闪现落点' };
+    // GAP-523: orig-ref/index.html Ga @1899204: cancel only an active windup.
+    if (h._basicWindup) this._cancelBasicWindup(h);
     this._cancelRecall(h); h.flashCooldown = 110;
     this._effect('ring', h, { life: .4, radius: 2.2, color: '#fff2b8' }); this._blink(h, end.x, end.y, 5, null, end);
     h.facing = angle; // A corrected landing can be off the aim axis.
@@ -3976,7 +3978,7 @@ export class World {
         this._pending.push({ kind: 'assassin_ult_strike', at: h._untargetableUntil, sourceId: h.id, targetId: chosen.id, damage, missingRatio: v('missingRatio'), vanish: v('vanish'), startX: h.x, startY: h.y });
       }
     }
-    if (this._pending.length > 256) this._pending.splice(0, this._pending.length - 256);
+    // GAP-526: orig-ref/index.html Oj @1918300 does not evict scheduled jobs.
     return { ok: true, message: def.name };
   }
   _lineTargets(h, start, end, width) {
@@ -4141,7 +4143,8 @@ export class World {
       // GAP-415: orig-ref/index.html thorns/cripple_aura exclude structure attackers.
       if (source.type !== 'tower' && source.type !== 'core') {
         if (target.items?.includes('guardian_plate') && !this._isEpicMonster(source)) { source._crippledUntil = this.time + 2; }
-        if (target.items?.includes('thorn_mail')) this._damage(target, source, amount * .18, 'magic', 'reflect', true);
+        // GAP-525: orig-ref/index.html thorns onDamageTaken @1935033 uses actual damage taken.
+        if (target.items?.includes('thorn_mail')) this._damage(target, source, (shield + hpDamage) * .18, 'magic', 'reflect', true);
       }
       // GAP-524: orig-ref/index.html Bo @1896146: absorbed shield + capped HP loss;
       // reflection may already have killed the attacker.
@@ -4393,16 +4396,25 @@ export class World {
   _releaseBasic(source, target, launchAt = this.time) {
     source.facing = Math.atan2(target.y - source.y, target.x - source.x);
     source._revealedUntil = this.time + 1.5;
-    let raw = source.ad, dtype = HERO_BY_ID.get(source.heroId)?.damageType || 'physical', critical = false;
-    const structure = target.type === 'tower' || target.type === 'core';
-    if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
-    if ((source.type === 'tower' || source.type === 'core') && target.type === 'minion') raw *= 1.4;
-    if (source.type === 'hero' && source.heroId !== 'marksman') {
-      critical = !structure && (source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance));
-      if (critical) raw *= source.critDamage;
-      source._critUntil = 0;
-    }
     const ranged = source.range > 3;
+    const liveHeroProjectile = ranged && source.type === 'hero';
+    // GAP-522: orig-ref/index.html aj/sS/rj @1900865 resolves ranged hero
+    // attack stats and crit at impact, not when the projectile is released.
+    // The immutable hero damage type is also the audio impact matching key.
+    // Keep it on the job without snapshotting damage or the crit result.
+    const dtype = HERO_BY_ID.get(source.heroId)?.damageType || 'physical';
+    let raw, critical;
+    if (!liveHeroProjectile) {
+      raw = source.ad; critical = false;
+      const structure = target.type === 'tower' || target.type === 'core';
+      if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
+      if ((source.type === 'tower' || source.type === 'core') && target.type === 'minion') raw *= 1.4;
+      if (source.type === 'hero' && source.heroId !== 'marksman') {
+        critical = !structure && (source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance));
+        if (critical) raw *= source.critDamage;
+        source._critUntil = 0;
+      }
+    }
     if (ranged) {
       const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : source.type === 'minion' && source.variant === 'siege' ? 14 : 18;
       const travel = Math.max(.05, distance(source, target) / speed);
@@ -4411,8 +4423,11 @@ export class World {
       // 'at' is only an ETA for tracked non-hero shots, never their impact gate.
       const visualTravel = Math.max(1e-6, launchAt + travel - this.time);
       const fx = this._effect('projectile', source, { toX: target.x, toY: target.y, life: visualTravel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
-      const job = { kind: 'basic', at: this.time + fx.maxLife, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical };
-      if (tracked) job.flight = { x: source.x, y: source.y, speed, lastAt: launchAt, source, fx };
+      const job = { kind: 'basic', at: this.time + fx.maxLife, sourceId: source.id, targetId: target.id };
+      if (tracked) {
+        Object.assign(job, { amount: raw, dtype, critical });
+        job.flight = { x: source.x, y: source.y, speed, lastAt: launchAt, source, fx };
+      } else job.dtype = dtype; // audio.js tickBattleSounds matches fx.dtype === job.dtype.
       this._pending.push(job);
     } else {
       this._applyBasic(source, target, raw, dtype, critical);
@@ -4470,15 +4485,21 @@ export class World {
       raw *= 1 + .25 * stacks;
       target._towerFocus.set(source.id, { stacks: Math.min(4, stacks + 1), until: this.time + 3 });
     }
-    if (source.heroId === 'marksman') {
-      if (target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target)) return;
+    // GAP-522: both ranged heroes settle from current stats. Explicit legacy
+    // damage packets (including non-hero flights) retain their supplied values.
+    if (source.heroId === 'marksman' || (source.type === 'hero' && raw === undefined)) {
+      if (this.winner || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target)) return;
       raw = source.ad;
+      dtype ??= HERO_BY_ID.get(source.heroId)?.damageType || 'physical';
+      critical = false;
       if (!structure) {
         critical = source._critUntil > this.time || (source.critChance > 0 && this.random() < source.critChance);
         if (critical) raw *= source.critDamage;
-        if (source._passiveStacks >= 5 && source._passiveUntil > this.time) raw += 20 + source.level * 4;
-        source._critUntil = 0;
+        if (source.heroId === 'marksman' && source._passiveStacks >= 5 && source._passiveUntil > this.time) raw += 20 + source.level * 4;
       }
+      // Preserve marksman's non-consumption on structures; other heroes
+      // consume the generic guaranteed-crit window on a resolved basic.
+      if (!structure || source.heroId !== 'marksman') source._critUntil = 0;
     }
     const heavyAxe = !structure && source.heroId === 'fighter' && source._empoweredUntil > this.time
       ? HERO_BY_ID.get('fighter').passive.values : null;
@@ -4816,10 +4837,6 @@ export class World {
       h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .03);
       restore.nextTick += .5;
       if (--restore.ticksLeft === 0) h._restore = null;
-    }
-    if (distance(h, MAP.fountains[h.team]) <= MAP.fountainRadius) {
-      h._fountainUntil = this.time + .3;
-      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .12 * dt); h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
     }
     if (h._dash) return this._tickDash(h, dt);
     if (h._roll) {
@@ -5273,7 +5290,16 @@ export class World {
       const d = distance(h,target);
       let score = 2-d/6 + (1-target.hp/target.maxHp)*2.2;
       if (['mage','marksman'].includes(target.heroId)) score += style.backline;
-      if (target.id === focus && h._focusMood) score += 1.5;
+      if (target.id === focus) {
+        // GAP-517: orig-ref/index.html inMood @1839161; SV focus slot = 3s.
+        // Only evaluating a live focus candidate starts/refreshes its window.
+        // Partial profiles may supply an already-decided mood (GAP-516).
+        if (profile.focus !== undefined && !(h._focusAt > this.time)) {
+          h._focusAt = this.time + 3;
+          h._focusMood = !!profile.focus && this.random() < profile.focus;
+        }
+        if (h._focusMood) score += 1.5;
+      }
       if (target.id === h._fightId && this.time < h._fightUntil+1) score += .8;
       if (target.id === h._forceFight) score += 10;
       if (target.targetId === h.id) score += .4;
@@ -5400,7 +5426,6 @@ export class World {
     if (wasFleeing && nearest && adv >= .55 &&
         distance(h,nearest) <= this._engageDist(h,nearest) &&
         !this._covering(h,nearest) && this._killDamageEstimate(h,nearest) >= nearest.hp+nearest.shield) h._forceFight = nearest.id;
-    if (!(h._focusAt > this.time)) { h._focusAt = this.time+3; h._focusMood = profile.focus && this.random()<profile.focus; }
     if (h._fleeUntil > this.time && !h._forceFight) {
       disengage(); h._shakenUntil = this.time + 4;
       h._gankId = null;
@@ -6556,8 +6581,10 @@ export class World {
       h.y = leap.startY + (leap.y - leap.startY) * t;
     }
     this._buildGrid();
-    if (!this.options.noSpawns) {
-      if (this.time + 1e-8 >= this.nextWave) this._spawnWave();
+    // GAP-527: orig-ref/index.html Fj @1916853 / CW @1884907.
+    // noSpawns remains the legacy master switch; the two specific flags are independent.
+    if (!this.options.noSpawns && !this.options.noWaves && this.time + 1e-8 >= this.nextWave) this._spawnWave();
+    if (!this.options.noSpawns && !this.options.noCamps) {
       for (const camp of this._camps) if (!camp.members.length && this.time + 1e-8 >= camp.spawnAt) this._spawnCamp(camp);
     }
     this._processPending();
@@ -6580,6 +6607,15 @@ export class World {
       if (this.winner) break;
     }
     this._separateBodies();
+    // GAP-520: orig-ref/index.html step @1938708 / hW @1877168 / YW @1895322.
+    // Heal using post-separation coordinates, including heroes not ticked if
+    // a core fell mid-frame. Dead heroes and enemy fountains never qualify.
+    for (const h of this.entities) {
+      if (!h.alive || h.type !== 'hero' || distance(h, MAP.fountains[h.team]) > MAP.fountainRadius) continue;
+      h._fountainUntil = this.time + .3;
+      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .12 * dt);
+      h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
+    }
     for (const [e, p] of prevPos) {
       if (e._teleportedAt === this.time) e._vx = e._vy = 0;
       else {
@@ -6603,6 +6639,5 @@ export class World {
     this.entities = this.entities.filter(e => e.type === 'hero' || e.type === 'tower' || e.type === 'core' || e.alive || this.time - e._deadAt < .6);
     this._timeSinceGrid += dt;
     if (this._timeSinceGrid >= .2) { this._timeSinceGrid = 0; this._updateVisibility(); }
-    if (this._pending.length > 512) this._pending.splice(0, this._pending.length - 512);
   }
 }
