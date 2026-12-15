@@ -185,9 +185,12 @@ test('GAP-252: fog alone is not untargetable; existing impact immunity still app
   }
 });
 
-test('GAP-251 scope: hero basic retains its original timed impact and fighter speed 6.3', () => {
+test('GAP-251 scope: hero basic retains its original timed impact after windup and fighter speed 6.3', () => {
   const { w, h, foe } = arena('marksman'), hp = foe.hp;
   assert.ok(w._basicAttack(h, foe));
+  assert.ok(h._basicWindup);
+  w.time = h._basicWindup.at;
+  w._advanceBasicWindup(h);
   const [job] = jobs(w, h);
   assert.equal(job.flight, undefined);
   w.time = job.at - .001;

@@ -431,6 +431,8 @@ function command(cmd,{quiet=false}={}){
     if(cmd.type==='cast'){
       const heroId=world.player.heroId;
       audio.play(skillSoundName(heroId,cmd.slot),world.player.team);
+      // GAP-545: tank S2 resolves during command(), before step() resets hitShakes.
+      audio.playPlayerSkillHits?.(world);
       advanceTutorial('skill');
     }else if(cmd.type==='recall')audio.play('recall');
     else if(cmd.type==='purchase'){audio.play('purchase');advanceTutorial('shop');}

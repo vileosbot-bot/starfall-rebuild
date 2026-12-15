@@ -62,11 +62,17 @@ test('GAP-026/028: no building crit and no RNG call at zero crit chance', () => 
   for (let i = 0; i < 3; i++) {
     Object.assign(h, { attackTimer: 0, _critUntil: w.time + 5 });
     assert.equal(w._basicAttack(h, t), true);
+    assert.ok(h._basicWindup);
+    w.time = h._basicWindup.at;
+    w._advanceBasicWindup(h);
     assert.equal(h._critUntil, 0);
   }
   Object.assign(h, { x: 0, y: 0, attackTimer: 0 });
   w._buildGrid();
   assert.equal(w._basicAttack(h, e), true);
+  assert.ok(h._basicWindup);
+  w.time = h._basicWindup.at;
+  w._advanceBasicWindup(h);
   assert.deepEqual(hits, Array.from({ length: 4 }, () => ({ raw: h.ad, critical: false })));
   assert.equal(calls, 0);
 });
@@ -273,7 +279,11 @@ test('GAP-025: a held attack order resumes exactly when the three-second spin en
   assert.equal(h.attackFlash, 0);
   const hp = e.hp;
   w.step(.001);
-  assert.ok(h.attackTimer > 0 && h.attackFlash > 0);
+  assert.ok(h.attackTimer > 0 && h.attackFlash > 0 && h._basicWindup);
+  assert.ok(e.hp >= hp);
+  const releaseAt = h._basicWindup.at;
+  while (w.time + 1e-8 < releaseAt) w.step(.05);
+  assert.equal(h._basicWindup, null);
   assert.ok(e.hp < hp);
 });
 

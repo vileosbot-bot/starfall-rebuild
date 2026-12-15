@@ -197,7 +197,8 @@ export const HEROES = [
     ],
     "attackType": "melee",
     "damageType": "physical",
-    "projectileSpeed": 0
+    "projectileSpeed": 0,
+    "attackWindup": 0.38
   },
   {
     "id": "fighter",
@@ -387,7 +388,8 @@ export const HEROES = [
     ],
     "attackType": "melee",
     "damageType": "physical",
-    "projectileSpeed": 0
+    "projectileSpeed": 0,
+    "attackWindup": 0.33
   },
   {
     "id": "mage",
@@ -573,7 +575,8 @@ export const HEROES = [
     ],
     "attackType": "ranged",
     "damageType": "magic",
-    "projectileSpeed": 24
+    "projectileSpeed": 24,
+    "attackWindup": 0.3
   },
   {
     "id": "marksman",
@@ -754,7 +757,8 @@ export const HEROES = [
     ],
     "attackType": "ranged",
     "damageType": "physical",
-    "projectileSpeed": 30
+    "projectileSpeed": 30,
+    "attackWindup": 0.28
   },
   {
     "id": "assassin",
@@ -939,7 +943,8 @@ export const HEROES = [
     ],
     "attackType": "melee",
     "damageType": "physical",
-    "projectileSpeed": 0
+    "projectileSpeed": 0,
+    "attackWindup": 0.3
   }
 ];
 
@@ -3443,6 +3448,27 @@ export class World {
     this._runPendingCast(h, true);
   }
 
+  _finishRoll(h, reason) {
+    // GAP-529 (orig-ref/index.html A6 @1903719 / iu): non-forced roll stops in place on interrupt without landing buffs.
+    const roll = h._roll;
+    if (!roll) return;
+    h._roll = null;
+    if (roll.castFx) { roll.castFx.toX = h.x; roll.castFx.toY = h.y; roll.castFx.endReason = reason; }
+    if (reason === 'interrupted') {
+      h._pendingCast = null; h.moving = false;
+      this._cancelRecall(h);
+      return;
+    }
+    h.hasteTimer = roll.hasteDur; h.hasteAmount = roll.haste; h._critUntil = this.time + roll.critWindow;
+    this._effect('ring', h, { team: h.team, radius: 1.4, color: '#7ef6be', life: .4, vfx: 'marksman_s2_land', heroId: 'marksman', slot: 1, unitId: h.id, facing: h.facing, critWindow: roll.critWindow });
+    const next = roll.next;
+    if (next && h.alive && h.stunTimer <= 0) {
+      if (next.type === 'flash') this._flash(h, h.x + next.dx, h.y + next.dy);
+      else this._cast(h, next.slot, next.x, next.y);
+    }
+    this._runPendingCast(h, true);
+  }
+
   _dashHit(h, d, e) {
     if (d.impact.kind === 'tank') return e.type === 'hero';
     const { damage, refund } = d.impact, castFx = d.castFx;
@@ -3477,11 +3503,13 @@ export class World {
     if (h.stunTimer > 0 && !['move', 'stop', 'attack'].includes(command.type)) return { ok: false, message: '当前受到控制' };
     switch (command.type) {
       case 'stop': {
+        if (h._basicWindup) this._cancelBasicWindup(h);
         this._stop(h); h._attackOrder = false; h.targetId = null; h._pendingCast = null;
         return { ok: true };
       }
       case 'move': {
         if (!Number.isFinite(command.x) || !Number.isFinite(command.y)) return { ok: false, message: '无效位置' };
+        if (h._basicWindup) this._cancelBasicWindup(h);
         this._cancelRecall(h); h._attackOrder = false; h.targetId = null; this._setGoal(h, command.x, command.y, true);
         this._effect('ring', { x: command.x, y: command.y, team: h.team }, { radius: .7, life: .45, color: '#b4f3c5' });
         return { ok: true };
@@ -3528,8 +3556,10 @@ export class World {
     return best;
   }
   _recall(h, radius, color) {
+    if (h._leap) return { ok: false, message: '跳跃中无法回城' };
     if (h.recallCooldown > 0) return { ok: false, message: `回城还有 ${Math.ceil(h.recallCooldown)} 秒` };
     if (h.recallTimer > 0) return { ok: false, message: '正在回城' };
+    if (h._basicWindup) this._cancelBasicWindup(h);
     this._stop(h); h._attackOrder = false; h.targetId = null;
     h.recallCooldown = 1; h.recallTimer = 5;
     this._effect('ring', h, { radius, life: 5, color, followId: h.id });
@@ -3547,7 +3577,7 @@ export class World {
     const p = h._pendingCast;
     if (!p || (summonerOnly && !p.type)) return;
     if (!h.alive || this.time > p.until || h.stunTimer > 0) { h._pendingCast = null; return; }
-    if (h._castingUntil > this.time || h._roll || h._dash || (p.type && h._leap)) return;
+    if (h._castingUntil > this.time || h._roll || h._dash || h._leap) return;
     h._pendingCast = null;
     if (p.type === 'heal') this._healAbility(h);
     else if (p.type === 'flash') this._flash(h, h.x + p.dx, h.y + p.dy);
@@ -3671,7 +3701,7 @@ export class World {
     if (h.cooldowns[slot] > 0) return { ok: false, message: `技能还有 ${Math.ceil(h.cooldowns[slot])} 秒` };
     if (h.stunTimer > 0) return { ok: false, message: '当前无法施放' };
     const cost = def.manaCosts[rank - 1]; if (h.mp < cost) return { ok: false, message: '法力不足' };
-    if (h._castingUntil > this.time || h._dash) {
+    if (h._castingUntil > this.time || h._dash || h._leap) {
       if (h._dash) delete h._dash.next;
       if (h._roll) delete h._roll.next;
       h._pendingCast = { slot, x, y, until: this.time + .6 };
@@ -3724,6 +3754,7 @@ export class World {
       }
       if (!chosen) return { ok: false, message: '瞄准范围内没有敌方英雄' };
     }
+    if (h._basicWindup) this._cancelBasicWindup(h);
     h.mp -= cost; h.cooldowns[slot] = def.cooldowns[rank - 1] * (1 - h.cdr); this._cancelRecall(h);
     (h._castAt ??= [-999,-999,-999])[slot] = this.time;
     h._revealedUntil = this.time + 1.5;
@@ -3823,7 +3854,7 @@ export class World {
         const rollEnd = this._dashEnd(h, x, y, def.range, false);
         castFx.toX = rollEnd.x; castFx.toY = rollEnd.y; castFx.dashSpeed = v('dashSpeed'); castFx.critWindow = v('critWindow'); castFx.hasteDur = v('hasteDur');
         h._roll = { end: rollEnd, speed: v('dashSpeed'),
-          haste: v('haste'), hasteDur: v('hasteDur'), critWindow: v('critWindow') };
+          haste: v('haste'), hasteDur: v('hasteDur'), critWindow: v('critWindow'), castFx };
         if (h.isPlayer) this.hitShakes.push({ x: rollEnd.x, y: rollEnd.y, kind: 'dash', heroId: 'marksman', amount: .08, critical: false, sourceId: h.id, targetId: h.id });
       } else {
         castFx.delay = v('delay'); castFx.duration = v('duration'); castFx.tick = v('tick');
@@ -3884,9 +3915,8 @@ export class World {
   // GAP-390: orig-ref/index.html A6 @1904066, Hm @1930626.
   // A normal roll is interrupted, not completed; its queued action is discarded.
   _interruptRoll(h) {
-    if (!h._roll) return;
-    h._roll = null; h._pendingCast = null; h.moving = false;
-    this._cancelRecall(h);
+    if (!h._roll || h._roll.forced) return;
+    this._finishRoll(h, 'interrupted');
   }
   _skillHit(h, e, amount, dtype, status = {}) {
     if (amount > 0) this._damage(h, e, amount, dtype, 'skill');
@@ -3926,7 +3956,8 @@ export class World {
     if (this._zones.length > 64) this._zones.shift();
   }
   _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false) {
-    if (this.winner && target.type === 'core') return 0;
+    // GAP-533: orig-ref/index.html Bo @1896100: over blocks all unit damage.
+    if (this.winner) return 0;
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source) {
@@ -4059,6 +4090,8 @@ export class World {
       target._starBlessed = false; // GAP-257: death removes the personal status, not the team timer.
       if (target._dash) this._finishDash(target, 'interrupted');
       target._dash = null;
+      if (target._roll) this._finishRoll(target, 'interrupted');
+      target._leap = null;
       target._passiveHits = target._empoweredUntil = 0;
       if (target.heroId === 'assassin') this.effects = this.effects.filter(fx => !(fx.shadow && fx.followId === target.id));
       if (target.heroId === 'marksman') {
@@ -4167,7 +4200,8 @@ export class World {
 
   _basicAttack(source, target) {
     const windupKey = source.type === 'minion' ? '_minionWindup' : '_basicWindup';
-    if (source.type !== 'hero' && (!source.alive || source[windupKey])) return false;
+    if (!source.alive || source[windupKey]) return false;
+    if (source.type === 'hero' && (source._dash || source._roll || source._leap)) return false;
     if (source.attackTimer > 0 || source.stunTimer > 0 || source._castingUntil > this.time || source._disarmUntil > this.time + 1e-8 || !this._validTarget(source, target)) return false;
     if (distance(source, target) > source.range + target.radius + .12) return false;
     let attackSpeed = source.attackSpeed;
@@ -4179,21 +4213,22 @@ export class World {
       attackSpeed += base * source._passiveStacks * def.passive.values.asPerStack;
     }
     source.attackTimer = 1 / Math.min(2.5, Math.max(.1, attackSpeed)); source.attackFlash = .24;
-    source.facing = Math.atan2(target.y - source.y, target.x - source.x); source._revealedUntil = this.time + 1.5;
+    source.facing = Math.atan2(target.y - source.y, target.x - source.x);
     if (source.type === 'hero') this._cancelRecall(source);
-    if (source.type !== 'hero') {
-      // GAP-044/062/104: orig-ref/index.html ij @1899475, ZV @1869481,
-      // tW @1870944, QV @1870181 / JV @1870573. Keep the existing minion
-      // state key for save/test compatibility; monsters and structures share release.
-      const structure = source.type === 'tower' || source.type === 'core';
-      source[windupKey] = { at: this.time + Math.min(source.attackTimer, .7) * (structure ? .3 : .35), targetId: target.id };
-      if (!structure) this._stop(source);
-      return true;
-    }
-    return this._releaseBasic(source, target);
+    else source._revealedUntil = this.time + 1.5;
+    // GAP-044/062/104/521: orig-ref/index.html ij @1899475, ZV @1869481,
+    // tW @1870944, QV @1870181 / JV @1870573, hero windups @44631/@46780/@48873/@51014/@53169.
+    // Keep the existing minion state key for save/test compatibility; heroes reveal on release.
+    const structure = source.type === 'tower' || source.type === 'core';
+    const windupRatio = source.type === 'hero'
+      ? (HERO_BY_ID.get(source.heroId)?.attackWindup ?? .3)
+      : (structure ? .3 : .35);
+    source[windupKey] = { at: this.time + Math.min(source.attackTimer, .7) * windupRatio, targetId: target.id };
+    if (!structure && source.type !== 'hero') this._stop(source);
+    return true;
   }
   _cancelBasicWindup(e) {
-    // GAP-250/062/105: orig-ref/index.html Ga @1899088: cancel and reset atkCd.
+    // GAP-250/062/105/521: orig-ref/index.html Ga @1899088: cancel and reset atkCd.
     const key = e.type === 'minion' ? '_minionWindup' : '_basicWindup';
     if (e[key]) e.attackFlash = 0;
     e[key] = null;
@@ -4205,9 +4240,10 @@ export class World {
     const windup = e[key];
     if (!windup) return false;
     const locked = this.getEntity(windup.targetId);
-    // GAP-250/062/105: orig-ref/index.html ij @1899475, $m/yy @1899088,
-    // Ga @1899204: every non-hero windup has KW=2 tolerance; structures are control-immune.
-    const controlled = !structure && (e.stunTimer > 0 || e._castingUntil > this.time || e._disarmUntil > this.time + 1e-8);
+    // GAP-250/062/105/521: orig-ref/index.html ij @1899475, $m/yy @1899088,
+    // Ga @1899204: windup has KW=2 tolerance; structures are control-immune.
+    const controlled = !structure && (e.stunTimer > 0 || e._castingUntil > this.time || e._disarmUntil > this.time + 1e-8 ||
+      (e.type === 'hero' && (e._dash || e._roll || e._leap)));
     if (!e.alive || controlled || !this._validTarget(e, locked) ||
         distance(e, locked) > e.range + locked.radius + 2 + 1e-8) {
       this._cancelBasicWindup(e);
@@ -4223,6 +4259,8 @@ export class World {
     return true;
   }
   _releaseBasic(source, target, launchAt = this.time) {
+    source.facing = Math.atan2(target.y - source.y, target.x - source.x);
+    source._revealedUntil = this.time + 1.5;
     let raw = source.ad, dtype = HERO_BY_ID.get(source.heroId)?.damageType || 'physical', critical = false;
     const structure = target.type === 'tower' || target.type === 'core';
     if (source.type === 'minion' && structure) raw *= MINIONS[source.variant].towerMult;
@@ -4237,11 +4275,11 @@ export class World {
       const speed = source.type === 'hero' ? HERO_BY_ID.get(source.heroId).projectileSpeed || 24 : source.type === 'tower' || source.type === 'core' ? 26 : source.type === 'minion' && source.variant === 'siege' ? 14 : 18;
       const travel = Math.max(.05, distance(source, target) / speed);
       const tracked = source.type !== 'hero';
-      // GAP-251/252: keep the launch pair recognized by audio.js playBasicLaunches.
+      // GAP-251/252/521: keep the launch pair recognized by audio.js playBasicLaunches.
       // 'at' is only an ETA for tracked non-hero shots, never their impact gate.
-      const visualTravel = tracked ? Math.max(1e-6, launchAt + travel - this.time) : travel;
+      const visualTravel = Math.max(1e-6, launchAt + travel - this.time);
       const fx = this._effect('projectile', source, { toX: target.x, toY: target.y, life: visualTravel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
-      const job = { kind: 'basic', at: tracked ? this.time + fx.maxLife : launchAt + travel, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical };
+      const job = { kind: 'basic', at: this.time + fx.maxLife, sourceId: source.id, targetId: target.id, amount: raw, dtype, critical };
       if (tracked) job.flight = { x: source.x, y: source.y, speed, lastAt: launchAt, source, fx };
       this._pending.push(job);
     } else {
@@ -4557,9 +4595,10 @@ export class World {
     this.effects = live;
   }
   _timers(e, dt) {
-    // Even a control shorter than dt interrupts a live charge before timers decay.
+    // Even a control shorter than dt interrupts live charges/rolls/hero windups before timers decay.
     if (e._dash && e.stunTimer > 0) this._finishDash(e, 'interrupted');
     if (e._roll && e.stunTimer > 0) this._interruptRoll(e);
+    if (e.type === 'hero' && e._basicWindup && e.stunTimer > 0) this._cancelBasicWindup(e);
     if (e._pendingCast?.type && e.stunTimer > 0) e._pendingCast = null;
     for (const key of ['attackTimer', 'attackFlash', 'stunTimer', 'hasteTimer', 'attackBuffTimer', 'reductionTimer', 'invulnerableTimer', 'invisibleTimer']) e[key] = Math.max(0, (e[key] || 0) - dt);
     if (e.slowTimer > 0 || e.slowAmount > 0 || e._slows?.length) {
@@ -4631,23 +4670,19 @@ export class World {
     if (h._roll) {
       const roll = h._roll, left = distance(h, roll.end), step = roll.speed * dt;
       if (step >= left) {
-        h.x = roll.end.x; h.y = roll.end.y; h._roll = null;
-        h.hasteTimer = roll.hasteDur; h.hasteAmount = roll.haste; h._critUntil = this.time + roll.critWindow;
-        this._effect('ring', h, { team: h.team, radius: 1.4, color: '#7ef6be', life: .4, vfx: 'marksman_s2_land', heroId: 'marksman', slot: 1, unitId: h.id, facing: h.facing, critWindow: roll.critWindow });
-        const next = roll.next;
-        if (next && h.stunTimer <= 0) {
-          if (next.type === 'flash') this._flash(h, h.x + next.dx, h.y + next.dy);
-          else this._cast(h, next.slot, next.x, next.y);
-        }
-        this._runPendingCast(h, true);
+        h.x = roll.end.x; h.y = roll.end.y;
+        this._finishRoll(h, 'arrived');
       } else {
         h.x += (roll.end.x - h.x) * step / left; h.y += (roll.end.y - h.y) * step / left;
       }
       h.moving = true; return;
     }
+    // GAP-528: orig-ref/index.html Cj @1914655 / py @1876082: leap owns hero movement exclusively.
+    if (h._leap) { h.moving = true; return; }
     const human = h.isPlayer && !this.options.demo;
     if (human && Math.hypot(this.input.x, this.input.y) > .05) {
       if (h.stunTimer > 0) return;
+      if (h._basicWindup) this._cancelBasicWindup(h);
       this._cancelRecall(h); this._stop(h); h._attackOrder = false; h.targetId = null;
       if (h.stunTimer <= 0 && !(h._castingUntil > this.time)) this._directMove(h, this.input.x, this.input.y, dt); return;
     }
@@ -4660,22 +4695,46 @@ export class World {
       }
       return;
     }
-    if (h.stunTimer > 0) return;
-    if (!human && !this.options.noBots) {
+    if (h.stunTimer > 0) {
+      if (h._basicWindup) this._cancelBasicWindup(h);
+      return;
+    }
+    // GAP-521: orig-ref/index.html $m @1899088: revalidate hero windup before movement and attack execution.
+    if (this._advanceBasicWindup(h)) return;
+    const target = this.getEntity(h.targetId);
+    if (h._attackOrder && this._validTarget(h, target)) {
+      if (distance(h, target) <= h.range + target.radius) { this._basicAttack(h, target); if (!h._kite) this._stop(h); }
+      // GAP-567: orig-ref/index.html act.attack @1796727 is a persistent attack order.
+      // Keep a live chase endpoint, except while an explicit kite path owns movement.
+      else if (human || !h._kite || !h.moveTarget) {
+        if (!human && h._anchor && target.type !== 'hero') {
+          // Keep the lane-order stand-off endpoint from _playLane.
+          const reach = (h.range + target.radius - .2) / distance(h, target);
+          this._setGoal(h, target.x + (h.x - target.x) * reach, target.y + (h.y - target.y) * reach);
+        } else this._setGoal(h, target.x, target.y);
+      }
+    } else if (h._attackOrder) { h.targetId = null; h._attackOrder = false; }
+    this._move(h, dt);
+  }
+  _runBots(dt) {
+    if (this.options.noBots) return;
+    const bots = this.entities.filter(h => h.type === 'hero' && h.alive && (!h.isPlayer || this.options.demo));
+    // GAP-515: orig-ref/index.html step @1939040, runBots before unit updates.
+    // Seeded per-tick direction; separate from the gameplay RNG so scheduling
+    // does not itself consume damage, aim or other gameplay random draws.
+    let order = (Math.round(this.time * 1e6) ^ this._seed) >>> 0;
+    order = Math.imul(order ^ (order >>> 16), 0x45d9f3b);
+    order = Math.imul(order ^ (order >>> 16), 0x45d9f3b);
+    if ((order ^ (order >>> 16)) >>> 31) bots.reverse();
+    for (const h of bots) {
+      if (!h.alive || h._leap) continue;
       h._think -= dt;
       if (h._think <= 0) {
         const difficulty = this._botDifficulty(h.team);
         h._think += BOT[difficulty].think;
         this._thinkHero(h, difficulty);
-        if (h._dash) return;
       }
     }
-    const target = this.getEntity(h.targetId);
-    if (h._attackOrder && this._validTarget(h, target)) {
-      if (distance(h, target) <= h.range + target.radius) { this._basicAttack(h, target); if (!h._kite) this._stop(h); }
-      else if (human) this._setGoal(h, target.x, target.y);
-    } else if (h._attackOrder) { h.targetId = null; h._attackOrder = false; }
-    this._move(h, dt);
   }
   _botDifficulty(team) {
     const selected = this.options.difficulty;
@@ -5129,10 +5188,14 @@ export class World {
     return false;
   }
   _thinkHero(h, difficulty) {
-    if (h._dodgeDir) this._stop(h);
+    // GAP-510: orig-ref/index.html think @1832588 senses before decisions.
+    // Busy movement/control keeps its existing action lock, not a frozen brain.
+    const actionLocked = h.stunTimer > 0 || h._dash || h._roll || h._leap || h._basicWindup || h.recallTimer > 0;
+    if (!actionLocked && h._dodgeDir) this._stop(h);
     const profile = BOT[difficulty], style = STYLE[h.heroId], base = MAP.fountains[h.team];
     const hp = h.hp / h.maxHp, mp = h.mp / h.maxMp;
     const sense = this._sense(h, profile), { foes, adv, danger } = sense;
+    if (actionLocked) return;
     const tower = sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range+.4 ? sense.foeStruct : null;
     const threatened = foes.some(e => distance(e, h) < 12);
     // GAP-204: survive @1841852 separates the attacking hero from the nearest enemy.
@@ -5247,7 +5310,9 @@ export class World {
       }
       const melee = sense.foes.filter(e => e.range<4 && distance(h,e)<e.range+2.4)
         .sort((a,b) => distance(h,a)-distance(h,b))[0];
-      if (melee && h.range >= 4 && h.attackTimer > profile.think*.7 && profile.orbwalk) {
+      // GAP-568: orig-ref/index.html attackCooldown @1865093, kite @1849700.
+      const attackCooldown = Math.max(0, h.attackTimer, (h._disarmUntil ?? 0) - this.time);
+      if (melee && h.range >= 4 && attackCooldown > profile.think*.7 && profile.orbwalk) {
         const d = distance(h,melee) || 1, home = distance(h,base) || 1;
         const dx = (h.x-melee.x)/d + .5*(base.x-h.x)/home, dy = (h.y-melee.y)/d + .5*(base.y-h.y)/home;
         const k = 2/(Math.hypot(dx,dy) || 1), point = { x: h.x+dx*k, y: h.y+dy*k };
@@ -5276,7 +5341,7 @@ export class World {
     const mode = h._task === 'jungle' ? 'lane' : h._task;
     const state = h._task === 'jungle' ? Object.values(brain.lanes).reduce((a,b) =>
       a.threat+a.foeHeroes*.5 >= b.threat+b.foeHeroes*.5 ? a : b) : brain.lanes[h._taskLane];
-    this._playLane(h,state,mode,sense,profile,difficulty);
+    this._playLane(h,state,mode,sense,profile,difficulty,dive);
   }
   // 原版 recallNow @1845842
   _recallNow(h, sense) {
@@ -5284,10 +5349,10 @@ export class World {
     if (sense.foes.some(e => distance(h,e) <= 14) ||
         (sense.foeStruct && distance(h,sense.foeStruct) <= sense.foeStruct.range + .4) ||
         h._dmgRate > 0 || sense.minions.some(e => e.targetId === h.id || distance(h,e) <= 7)) return false;
-    if (h.recallCooldown > 0 || h.stunTimer > 0 || h._roll || h._dash || h._castingUntil > this.time) return false;
+    if (h.recallCooldown > 0 || h.stunTimer > 0 || h._roll || h._dash || h._leap || h._castingUntil > this.time) return false;
     return this._recall(h, 2, '#89cfff').ok;
   }
-  _playLane(h,state,mode,sense,profile,difficulty) {
+  _playLane(h,state,mode,sense,profile,difficulty,diving = false) {
     const { adv } = sense, mp = h.mp/h.maxMp;
     if (!this.wave && mode === 'lane' && !Number.isFinite(state.allyFront)) { this._stop(h); return; }
     const anchor = this._laneAnchor(h,state,mode,sense,profile);
@@ -5307,7 +5372,7 @@ export class World {
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
     for (const e of sense.minions) {
       const approach = Math.max(0,distance(h,e)-e.radius-h.range);
-      if (approach > (h.range >= 4 ? 4.5 : 6) || this._unsafeApproach(h,e) ||
+      if (approach > (h.range >= 4 ? 4.5 : 6) || this._unsafeApproach(h,e,diving) ||
           sense.outnumbered && e.targetId !== h.id && e.targetId !== state.own.id ||
           h._respectUntil > this.time && sense.foes.some(f => distance(f,e)+h.range+e.radius < this._threatReach(f,h,h))) continue;
       const resist = 600/(600+e.armor), hit = h.ad*resist;
@@ -5331,11 +5396,12 @@ export class World {
       if (!(h._harassUntil > this.time)) {
         h._harassUntil = this.time+2.5; h._harass = this.random() < profile.harass+(mode === 'lane' ? 0 : .3);
       }
-      const poke = sense.foes.filter(e => distance(h,e)<=13.5 && !this._unsafeApproach(h,e)).sort((a,b) =>
+      // GAP-465: orig-ref/index.html oV @1813897; choose the skill target before the basic-hit safety gate.
+      const poke = sense.foes.filter(e => distance(h,e)<=13.5).sort((a,b) =>
         a.hp/a.maxHp-b.hp/b.maxHp + .03*(distance(h,a)-distance(h,b)))[0];
       if (poke && h._harass) {
         this._aiSkills(h,poke,true,difficulty,adv,this._pokeSlots(h),true);
-        if ((!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
+        if (!this._unsafeApproach(h,poke,diving) && (!wait || clear) && sense.aggro <= 3+Math.floor(h.level/3) && distance(h,poke)-poke.radius<=h.range+(h.range>=4?.8:.3) &&
           (h.range >= 4 ? h.attackTimer <= .25 : adv >= 1)) {
           h.targetId = poke.id; h._attackOrder = true; this._stop(h); return;
         }
@@ -5688,10 +5754,10 @@ export class World {
       (speed ? Math.min(h.range, Math.max(0, distance(h, e) - e.radius)) / speed : 0);
   }
   // 原版 safeToHit @1839297 的否定（GAP-340）：近敌泉水禁；无敌建筑/目标即建筑/
-  // 有兵线扛塔（tankers>0 且 tankHp>500 且塔不打我）则安全；否则按站位几何判。
-  _unsafeApproach(h, e) {
+  // 合法越塔或有兵线扛塔（tankers>0 且 tankHp>500 且塔不打我）则安全；否则按站位几何判。
+  _unsafeApproach(h, e, diving = false) {
     if (distance(e, MAP.fountains[OTHER[h.team]]) <= MAP.fountainRadius + 1.5) return true;
-    if (e.type === 'tower' || e.type === 'core') return false;
+    if (diving || e.type === 'tower' || e.type === 'core') return false;
     let foeStruct = null, foeDist = Infinity;
     for (const b of this._buildings) {
       if (!b.alive || b.team === h.team) continue;
@@ -5936,6 +6002,9 @@ export class World {
   // orig-ref/index.html oy @1810285 (GAP-223/224/225/226/227/228).
   // Keep basic attack selection and hero/lane combat independent of camp casting.
   _jungleSkills(h, target, difficulty, pack = [target]) {
+    // GAP-468: orig-ref/index.html dV @1819473 / hV @1820334, busy @1865244.
+    // Camp and epic decisions must reassess at the next think, never queue old aim.
+    if (h.stunTimer > 0 || h._dash || h._roll || h._castingUntil > this.time) return false;
     const mana = h.mp / h.maxMp;
     if (mana < .25) return false;
     // GAP-223: orig-ref oy @1810285; Fan Kuai only self-casts s2 for a nearby living monster.
@@ -6123,6 +6192,10 @@ export class World {
   }
   _tickStructure(e, dt) {
     e._think -= dt;
+    // GAP-534: orig-ref/index.html jW @1894200 / Ui / WW.
+    // Clear invalid current identity without advancing its normal acquisition clock.
+    // A valid but out-of-range target is not invalidated here.
+    if (e.targetId != null && !this._validTarget(e, this.getEntity(e.targetId))) e.targetId = null;
     // GAP-104/105: validate the locked target each tick before retargeting.
     const winding = this._advanceBasicWindup(e);
     if (!winding && e._think <= 1e-8) {
@@ -6287,12 +6360,15 @@ export class World {
       if (this.time + 1e-8 >= this.nextWave) this._spawnWave();
       for (const camp of this._camps) if (!camp.members.length && this.time + 1e-8 >= camp.spawnAt) this._spawnCamp(camp);
     }
-    this._processPending(); this._advanceZones();
+    this._processPending();
+    if (!this.winner) this._advanceZones();
     if (this._aiProjectiles) this._aiProjectiles = this._aiProjectiles.filter(p => p.at > this.time && this.getEntity(p.sourceId)?.alive);
-    if (!this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
+    if (!this.winner && !this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
     const prevPos = new Map(this.entities.filter(e => e.type === 'hero').map(e => [e, { x: e.x, y: e.y }]));
+    if (!this.winner) this._runBots(dt);
     const length = this.entities.length;
     for (let i = 0; i < length; i++) {
+      if (this.winner) break;
       const e = this.entities[i]; e.moving = false;
       if (e.alive) this._timers(e, dt);
       if (e.type === 'hero') this._tickHero(e, dt);
@@ -6308,12 +6384,17 @@ export class World {
       e._vx = (e.x - p.x) / dt;
       e._vy = (e.y - p.y) / dt;
     }
-    this._fountainAt = (this._fountainAt || 0) - dt;
-    if (this._fountainAt <= 0) {
-      this._fountainAt = .5;
-      for (const team of TEAMS) {
-        const base = MAP.fountains[team];
-        for (const e of this._near(base.x, base.y, MAP.fountainRadius)) if (e.team === OTHER[team]) this._damage(null, e, e.maxHp * .2, 'true', 'fountain');
+    if (!this.winner) {
+      // GAP-532: orig-ref/index.html YW @1895200: 30Hz strictly every 15 ticks (0.5s), tolerate float drift and carry overshoot.
+      const prevFountain = this._fountainAt;
+      this._fountainAt = (prevFountain || 0) - dt;
+      if (this._fountainAt <= 1e-8) {
+        const carry = prevFountain != null && this._fountainAt < -1e-8 ? this._fountainAt : 0;
+        this._fountainAt = Math.max(0, .5 + carry);
+        for (const team of TEAMS) {
+          const base = MAP.fountains[team];
+          for (const e of this._near(base.x, base.y, MAP.fountainRadius)) if (e.team === OTHER[team]) this._damage(null, e, e.maxHp * .2, 'true', 'fountain');
+        }
       }
     }
     this.entities = this.entities.filter(e => e.type === 'hero' || e.type === 'tower' || e.type === 'core' || e.alive || this.time - e._deadAt < .6);

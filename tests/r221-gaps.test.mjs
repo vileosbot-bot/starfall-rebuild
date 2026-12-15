@@ -294,14 +294,18 @@ test('GAP-044/046: stun or an invalid locked target cancels an unreleased windup
   }
 });
 
-test('r221 isolation: non-minions retain immediate attacks and use .25s navigation; fighter speed is 6.3', () => {
+test('r221 isolation: hero basic uses _basicWindup (GAP-521) without _minionWindup and uses .25s navigation; fighter speed is 6.3', () => {
   const { w, target } = combat('melee', 6);
   const h = w.player;
   Object.assign(h, { x: 5, y: 0, attackTimer: 0 });
   const hp = target.hp;
   assert.ok(w._basicAttack(h, target));
-  assert.ok(target.hp < hp, 'tank basic attack still settles synchronously');
+  assert.equal(target.hp, hp, 'GAP-521: hero basic attack waits for windup before impact');
+  assert.ok(h._basicWindup);
   assert.equal(h._minionWindup, undefined);
+  w.time = h._basicWindup.at;
+  w._advanceBasicWindup(h);
+  assert.ok(target.hp < hp, 'tank basic attack settles once windup finishes');
   w._setGoal(h, 0, 0, true);
   close(h._navAt, w.time + .25);
   assert.equal(HEROES.find(def => def.id === 'fighter').stats.speed, 6.3);
