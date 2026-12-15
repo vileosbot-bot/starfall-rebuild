@@ -15,20 +15,20 @@ function monster(x, y = 0) {
   return { x, y, radius: .5, type: 'monster', alive: true };
 }
 
-test('GAP-227: jungle attacks the weakest but aims s2 at the nearest living monster', () => {
+test('GAP-227: jungle attacks and aims s2 at the weakest when the nearest living monster is in range', () => {
   const { w, h } = scene();
   const camp = w._camps.find(c => c.count >= 2);
   Object.assign(camp, { x: 2, y: 0 });
   w._spawnCamp(camp);
   h._campId = camp.id;
   const [weak, near] = camp.members.map(id => w.getEntity(id));
-  Object.assign(weak, { hp: 1, x: 5 });
+  Object.assign(weak, { hp: 1, x: 5, y: 0 });
   Object.assign(near, { x: 0, y: 3 });
   const casts = [];
   w._cast = (_, ...args) => { casts.push(args); return { ok: true }; };
   assert.equal(w._jungleDecision(h, 'normal', {}), true);
   assert.equal(h.targetId, weak.id);
-  assert.deepEqual(casts, [[1, 0, 3]]);
+  assert.deepEqual(casts, [[1, 5, 0]]);
 });
 
 test('GAP-227/228: epic accepts exactly 25% mana and inclusive s2 radius', () => {
@@ -46,7 +46,7 @@ test('GAP-227/228: epic accepts exactly 25% mana and inclusive s2 radius', () =>
   assert.equal(h.cooldowns[0], 0);
 });
 
-for (const [x, expected] of [[.799, false], [.8, true], [4.101, true], [6, true], [6.001, false]]) {
+for (const [x, expected] of [[.799, false], [.8, false], [.801, true], [4.101, true], [6, true], [6.001, false]]) {
   test(`GAP-227: s1 distance ${x} with one monster`, () => {
     const { w, h } = scene();
     if (x <= 4.1) h.cooldowns[1] = 1;
@@ -69,14 +69,30 @@ test('GAP-227: s1 chooses the densest line and requires a clear path', () => {
   assert.deepEqual(casts, [[0, 5, 0]]);
 });
 
-test('GAP-228: other heroes retain generic jungle casting at 25% mana', () => {
-  const { w, h } = scene('mage');
+test('GAP-223/228: tank self-casts only s2 at 25% mana without generic delegation', () => {
+  const { w, h } = scene('tank');
+  const target = monster(3);
+  const casts = [];
+  w._aiSkills = () => assert.fail('tank must not delegate jungle casting to _aiSkills');
+  w._botCast = (...args) => { casts.push(args); return true; };
+  assert.equal(w._jungleSkills(h, target, 'normal'), true);
+  assert.deepEqual(casts, [[h, 1, h, 'normal']]);
+  h.mp--;
+  assert.equal(w._jungleSkills(h, target, 'normal'), false);
+  assert.deepEqual(casts, [[h, 1, h, 'normal']]);
+});
+
+test('GAP-228: generic jungle fallback retains its 25% mana gate for an unrecognized hero ID', () => {
+  const { w, h } = scene('tank');
+  // Synthetic ID exercises the fallback only; all five playable heroes have dedicated branches.
+  h.heroId = 'future-hero';
   const target = monster(3);
   const calls = [];
   w._aiSkills = (...args) => calls.push(args);
   w._jungleSkills(h, target, 'normal');
+  assert.deepEqual(calls, [[h, target, false, 'normal']]);
   h.mp--;
-  w._jungleSkills(h, target, 'normal');
+  assert.equal(w._jungleSkills(h, target, 'normal'), false);
   assert.deepEqual(calls, [[h, target, false, 'normal']]);
 });
 

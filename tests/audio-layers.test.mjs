@@ -288,7 +288,7 @@ test('player death muffles dry and delayed music, then restores cutoff on respaw
   await unlock(audio);
   const filter = audio.musicLowpass;
   assert.equal(filter.type, 'lowpass');
-  assert.equal(filter.frequency.value, 800, 'death before unlock applies at graph creation');
+  assert.equal(filter.frequency.value, 700, 'death before unlock applies at graph creation');
   assert.deepEqual(audio.musicGain.connections, [filter, audio.musicDelay]);
   assert.deepEqual(audio.musicDelayWet.connections, [audio.musicGain]);
   assert.deepEqual(filter.connections, [audio.master]);
@@ -301,7 +301,7 @@ test('player death muffles dry and delayed music, then restores cutoff on respaw
   world.player.alive = false;
   audio.tickBattleSounds(world);
   audio.play('defeat');
-  assert.deepEqual(filter.frequency.targets, [[24000, 1, .09], [800, 1, .09], [24000, 1, .09]]);
+  assert.deepEqual(filter.frequency.targets, [[20000, 1, .09], [700, 1, .09], [20000, 1, .09]]);
 });
 
 test('battle sound ticks use the actual simulation hero-hit and death state', async () => {
@@ -319,5 +319,5 @@ test('battle sound ticks use the actual simulation hero-hit and death state', as
   assert.equal(player.alive, false);
   world.step(1/30);
   audio.tickBattleSounds(world);
-  assert.equal(audio.musicLowpass.frequency.targets.at(-1)[0], 800);
+  assert.equal(audio.musicLowpass.frequency.targets.at(-1)[0], 700);
 });

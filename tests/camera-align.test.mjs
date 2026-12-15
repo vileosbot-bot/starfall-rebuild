@@ -36,17 +36,21 @@ test('wide camera uses 32 degrees, fixed distance and ground lead across resolut
   }
 });
 
-test('narrowing the viewport interpolates pitch, FOV and lead and pulls back in portrait', () => {
+test('narrowing the viewport interpolates pitch and lead and links FOV and distance to >=7.5 half-span', () => {
   const r = camera();
-  r.resize(337, 288); // midpoint of 16:9 and 9:16
+  r.resize(337, 288); // midpoint of 16:9 and 9:16; 27.5*tan(16°) > 7.5/aspect so FOV stays 32°
   close(r.pitchDegrees, 50);
-  close(2 * Math.atan(1 / r.projY) * 180 / Math.PI, 38);
+  close(2 * Math.atan(1 / r.projY) * 180 / Math.PI, 32);
+  close(r.distance, 27.5);
   center(r, hero.x, hero.y - 4.615);
+  r.resize(800, 1000); // aspect 0.8: widens FOV below 44° while keeping base distance 27.5
+  close(2 * Math.atan(1 / r.projY) * 180 / Math.PI, 2 * Math.atan((7.5 / .8) / 27.5) * 180 / Math.PI);
+  close(r.distance, 27.5);
   for (const width of [720, 540]) {
     r.resize(width, 1280);
     close(r.pitchDegrees, 54);
     close(2 * Math.atan(1 / r.proj[5]) * 180 / Math.PI, 44);
-    close(r.distance, 34.7, .01);
+    close(r.distance, 7.5 / (width / 1280) / Math.tan(22 * Math.PI / 180), .01);
     center(r, hero.x, hero.y - 6.36);
   }
   r.resize(1280, 720);
@@ -54,15 +58,18 @@ test('narrowing the viewport interpolates pitch, FOV and lead and pulls back in 
   center(r, hero.x, hero.y - 2.87);
 });
 
-test('reach follows the range-limited aim vector and eases back on cancel', () => {
+test('reach follows the range-limited aim vector at 7/s and eases back at 5/s on cancel', () => {
   const r = camera();
   const aim = { x: 18, y: 0, range: 4 };
-  r._stepReach(aim, hero, hero, [], Math.log(2) / 9);
+  r._stepReach(aim, hero, hero, [], Math.log(2) / 7);
   r._updateCamera();
   center(r, hero.x + .6, hero.y - 2.87 + .8);
   r._stepReach(aim, hero, hero, [], 2);
   r._updateCamera();
   center(r, hero.x + 1.2, hero.y - 2.87 + 1.6);
+  r._stepReach({ ...aim, cancel: true }, hero, hero, [], Math.log(2) / 5);
+  r._updateCamera();
+  center(r, hero.x + .6, hero.y - 2.87 + .8);
   r._stepReach({ ...aim, cancel: true }, hero, hero, [], 2);
   r._updateCamera();
   center(r, hero.x, hero.y - 2.87);

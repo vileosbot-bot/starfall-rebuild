@@ -81,7 +81,29 @@ const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
 function syncObjectiveHints(){const hide=!settings.objectiveHints;$('#objective').hidden=hide;$('#hud').classList.toggle('no-objective',hide);}
+// GAP-438 (orig-ref oG @1686300): both coach elements yield together.
+// Keep their existing responsive positions and settings-driven hidden state.
+function syncCoachYield(){
+  const hud=$('#hud'),kill=$('#kill-banner'),announce=$('#announce-banner-wrap');
+  const yielding=hud.classList.contains('has-kill-banner')||hud.classList.contains('has-announce-banner')||
+    !!(kill&&!kill.hidden)||!!(announce&&!announce.hidden);
+  for(const node of [$('#objective'),$('#tutorial')]){
+    node.style.opacity=yielding?'0':'';
+    node.inert=yielding;
+  }
+}
+function installCoachYield(){
+  const hud=$('#hud');
+  const observer=new MutationObserver(records=>{
+    if(records.some(({target})=>target===hud||target.id==='kill-banner'||target.id==='announce-banner-wrap'))syncCoachYield();
+  });
+  // r138's personal queue also changes banner visibility asynchronously.
+  observer.observe(hud,{attributes:true,subtree:true,attributeFilter:['class','hidden']});
+  syncCoachYield();
+}
 function saveSettings(){storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
+// GAP-289 (orig-ref @1592772): toast announcements are assertive.
+$('#toast')?.setAttribute?.('aria-live','assertive');
 let toastList=[],toastSeq=0;const toastTimers=new Map();
 function notify(message,kind='info'){
   if(!message)return;
@@ -137,6 +159,12 @@ function syncBattleState(){
   }
   battle.classList.toggle('is-over',isOver);
   battle.classList.toggle('is-locked',locked);
+  // GAP-367 (orig-ref @1781663): the two top-right actions also obey is-locked.
+  // Keep the established death/held-stick policy and leave pause/settings usable.
+  for(const id of ['scoreboard-button','fullscreen-button']){
+    const button=battle.querySelector?.('#'+id);
+    if(button){button.disabled=locked;button.inert=locked;}
+  }
   if(screen==='battle'&&world)battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';
 }
 function syncMatchPause(){
@@ -245,6 +273,7 @@ $('#back-home').addEventListener('click',()=>{clickSound();changeScreen('home');
 const difficultyNames={easy:'简单',normal:'普通',hard:'困难'};
 $$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficulty=btn.dataset.difficulty;clickSound();$$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b===btn)));$('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];}));
 $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
+installCoachYield();
 
 // WebGL2 first; the original Canvas2D renderer remains the fallback (or ?renderer=2d).
 function displayTier(){
@@ -341,11 +370,24 @@ function setupPlayerUI(){
   $('#fps').hidden=!settings.showFps;syncObjectiveHints();
 }
 
+// GAP-289 (orig-ref @1592772): consume reject and buff events without replaying
+// an already handled synchronous command rejection on the next HUD refresh.
+const handledRejectEvents=new WeakSet();
+function notifyBattleToast(e,p){
+  if(e.team!==p.team)return;
+  if(e.type==='reject'&&!handledRejectEvents.has(e))notify(e.text,'warn');
+  else if(e.type==='buff')notify(e.text,'good');
+}
 function command(cmd,{quiet=false}={}){
   const trade=cmd.type==='purchase'||cmd.type==='sell';
   if(!world||world.winner||world.paused||(!trade&&battleState().inputBlocked))return {ok:false};
+  const before=world.events?.at(-1);
   const r=world.command(cmd)||{ok:true};
-  if(!r.ok&&!quiet)notify(r.message||'暂时无法执行此操作','warn');
+  if(!r.ok){
+    const rejection=world.events?.at(-1);
+    if(rejection!==before&&rejection?.type==='reject')handledRejectEvents.add(rejection);
+    if(!quiet)notify(r.message||'暂时无法执行此操作','warn');
+  }
   if(r.ok){
     if(cmd.type==='cast'){
       const heroId=world.player.heroId;
@@ -1144,7 +1186,7 @@ function updateHUD(){
     // GAP-156: orig-ref/index.html fx_level_up @76042; use the existing dedicated local cue.
     if(e.type==='level'&&e.isPlayer){audio.play('level_up');announce(e.text);}
     if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
-    if(e.type==='buff'&&e.team===p.team)notify(e.text,'good');
+    if(e.type==='reject'||e.type==='buff')notifyBattleToast(e,p);
     if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
@@ -1317,6 +1359,7 @@ function openJournal(){
 $$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal,saves:()=>openSaveSlots()}[btn.dataset.action])()));
 $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
+  if(battleLocked())return;
   try{
     if(document.fullscreenElement){await document.exitFullscreen();return;}
     if(!canFullscreen(appRoot)){notify('当前浏览器不支持全屏显示','warn');return;}
@@ -1329,7 +1372,7 @@ function syncFullscreenButton(){
   button.setAttribute('aria-label',active?'退出全屏':'切换全屏');
   button.title=active?'退出全屏（Esc）':'切换全屏';
 }
-$('#fullscreen-button').addEventListener('click',()=>{clickSound();toggleBattleFullscreen();});
+$('#fullscreen-button').addEventListener('click',()=>{if(battleLocked())return;clickSound();toggleBattleFullscreen();});
 document.addEventListener('fullscreenchange',()=>{syncFullscreenButton();resize();});
 
 const quickButton=$('#quick-buy');
@@ -1464,7 +1507,7 @@ function resultBoardHTML(match){
 }
 // GAP-174: orig-ref/index.html @1627390/@1627660; hold and pin are separate.
 function openScoreboard({pinned=false}={}){
-  if(!world||world.winner)return;
+  if(battleLocked())return;
   showModal('scoreboard','<div id="board-content"></div>',{title:'双方战况',wide:'scoreboard-modal',footer:'<button type="button" class="secondary" id="scoreboard-pin" aria-pressed="false">固定战况</button>'});
   scoreboardPinned=pinned;
   const pin=$('#scoreboard-pin');
@@ -1481,7 +1524,7 @@ function openScoreboard({pinned=false}={}){
   updateScoreboard();
 }
 function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
-$('#scoreboard-button').addEventListener('click',()=>{clickSound();openScoreboard({pinned:true});});
+$('#scoreboard-button').addEventListener('click',()=>{if(battleLocked())return;clickSound();openScoreboard({pinned:true});});
 function showResult(){
   if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
