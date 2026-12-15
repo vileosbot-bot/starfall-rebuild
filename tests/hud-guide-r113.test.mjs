@@ -11,6 +11,18 @@ const text = (page, selector, value) => page.waitForFunction(
 const highlighted = (page, selector) => page.waitForFunction(
   selector => document.querySelector(selector).classList.contains('is-guide-target'), selector
 );
+// app.js: match_start lasts 2800ms, then schedules a separate 220ms exit timer.
+// fastForward fires each due timer at most once; advance the two phases separately.
+const finishOpeningAnnounce = async page => {
+  await page.clock.fastForward(2800);
+  await page.clock.fastForward(220);
+  await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => ({
+    hidden: document.querySelector('#announce-banner-wrap').hidden,
+    yielding: document.querySelector('#hud').classList.contains('has-announce-banner'),
+    inert: document.querySelector('#tutorial').inert
+  })), { hidden: true, yielding: false, inert: false });
+};
 const capture = async (page, name) => {
   if (!process.env.R113_SHOTS_DIR) return;
   const session = await page.context().newCDPSession(page);
@@ -27,7 +39,7 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
   if (!browser) return t.skip(skip);
   const server = await serveDist();
   try {
-    const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d', width: 844, height: 390 });
+    const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d', width: 844, height: 390, installClock: true });
     page.setDefaultTimeout(7000);
     await page.locator('#tutorial-toggle').check();
     await page.click('#home [data-action="settings"]');
@@ -82,7 +94,7 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
     await highlighted(page, '#attack-button');
     await page.evaluate(() => { window.__starfall.world.player.cs++; window.__starfall.hud(); });
     await text(page, '#tutorial-count', '1/2');
-    await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden' });
+    await finishOpeningAnnounce(page);
     await capture(page, 'guide-last-hit-844x390.png');
     await page.evaluate(() => { window.__starfall.world.player.cs++; window.__starfall.hud(); });
     await text(page, '#tutorial-steps', '3/6');
@@ -156,17 +168,24 @@ test('r113 jungle lesson counts only the player and clears highlights on skip an
   if (!browser) return t.skip(skip);
   const server = await serveDist();
   try {
-    const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d', width: 390, height: 844, touch: true });
+    const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d', width: 390, height: 844, touch: true, installClock: true });
     page.setDefaultTimeout(7000);
     await page.locator('#tutorial-toggle').check();
-    await page.evaluate(async () => {
+    const opening = await page.evaluate(async () => {
       const game = window.__starfall;
-      await game.start({ heroId: 'assassin', tutorial: true });
       game.freeze();
+      await game.start({ heroId: 'assassin', tutorial: true });
+      return {
+        time: game.world.time,
+        announces: game.world.events.filter(event => event.type === 'announce').map(event => event.key),
+        key: document.querySelector('#announce-banner')?.dataset.key,
+        hidden: document.querySelector('#announce-banner-wrap')?.hidden
+      };
     });
+    assert.deepEqual(opening, { time: 0, announces: ['match_start'], key: 'match_start', hidden: false });
     await text(page, '#tutorial-steps', '1/6');
     assert.match(await page.textContent('#tutorial-text'), /摇杆/);
-    await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden' });
+    await finishOpeningAnnounce(page);
     await page.click('#tutorial-next');
     await text(page, '#tutorial-title', '清理野怪');
     await text(page, '#tutorial-count', '0/1');

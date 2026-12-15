@@ -5,7 +5,7 @@ import { Renderer } from './render.js';
 import { Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { drawMinimap, miniToMap, createMinimapPeek } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG } from './portraits.js';
-import { GameAudio, skillSoundName, planAnnounceBatch, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
+import { GameAudio, skillSoundName, planAnnounceBatch, scheduleAnnounces, ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
@@ -802,27 +802,93 @@ function ensureAnnounceBannerWrap(){
   return wrap;
 }
 let announceSlots=[];const announceQueueTimers=new Set();
+let announceActiveSlot=null;
+const announceAudioQueue=[];
+// GAP-493: orig-ref/index.html playAnnounces @129500. Only a successful play
+// owns audible time. Queued entries are tentative and are removed on rejection.
+function announceWait(wait){
+  return Math.abs(wait-ANNOUNCE_MAX_WAIT_SEC)<=Number.EPSILON*ANNOUNCE_MAX_WAIT_SEC?ANNOUNCE_MAX_WAIT_SEC:wait;
+}
+function refreshAnnounceSlots(nowSec){
+  if(announceActiveSlot&&announceActiveSlot.endSec<=nowSec)announceActiveSlot=null;
+  announceSlots=announceActiveSlot?[announceActiveSlot]:[];
+  let wait=announceActiveSlot?announceActiveSlot.endSec-nowSec:0;
+  for(const {play} of announceAudioQueue){
+    wait=announceWait(wait+play.occupySec);
+    announceSlots.push({priority:play.entry.priority,endSec:nowSec+wait});
+  }
+}
+function refillAnnounceAudio(group,nowSec){
+  if(!group.remaining.length)return;
+  // A rejected cue does not count towards the two-success batch cap. Keep the
+  // original priority order, original admission deadline and FIFO between batches.
+  let i=0,wait=0;
+  while(i<announceAudioQueue.length&&announceAudioQueue[i].group===group){
+    wait=announceWait(wait+announceAudioQueue[i++].play.occupySec);
+  }
+  const count=ANNOUNCE_MAX_PER_BATCH-group.accepted-i;
+  if(count<=0)return;
+  const {plays}=scheduleAnnounces(group.remaining,group.receivedSec,nowSec+wait);
+  const replacements=[];
+  // Do not let a replacement with a longer duration push an already-admitted
+  // later batch beyond its own maximum wait. The rejected cue itself is gone.
+  for(const play of plays.slice(0,count)){
+    const nextWait=announceWait(wait+play.occupySec);
+    let projected=nextWait;
+    const fits=announceAudioQueue.slice(i).every(job=>{
+      const delay=announceWait(nowSec+projected-job.group.receivedSec);
+      projected=announceWait(projected+job.play.occupySec);
+      return delay<=ANNOUNCE_MAX_WAIT_SEC;
+    });
+    if(!fits)break;
+    replacements.push(play);wait=nextWait;
+  }
+  group.remaining=group.remaining.filter(entry=>!replacements.some(play=>play.entry===entry));
+  announceAudioQueue.splice(i,0,...replacements.map(play=>({play,group})));
+}
+function drainAnnounceAudio(){
+  for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();
+  if(screen!=='battle'){clearAnnounceAudio();return;}
+  const nowSec=performance.now()/1000;
+  refreshAnnounceSlots(nowSec);
+  while(!announceActiveSlot&&announceAudioQueue.length){
+    const {play,group}=announceAudioQueue.shift();
+    const spec=ANNOUNCE_BANNERS[play.key];
+    const team=announceTone(play.entry.event.team)==='foe'?'red':'blue';
+    if(!spec||!audio.play(spec.sound,team)){
+      refillAnnounceAudio(group,nowSec);
+      continue;
+    }
+    group.accepted++;
+    announceActiveSlot={priority:play.entry.priority,endSec:nowSec+announceWait(play.occupySec)};
+    if(!group.voiceDone)group.voiceDone=audio.sayAnnounce(play.key,team,ANNOUNCE_VOICE_DELAY_SEC);
+    if(play.duck)audio.duck(.5,play.occupySec);
+  }
+  // Rebuild from accepted sound plus the remaining jobs, so a failed slot cannot
+  // leave an idle gap or block a subsequent batch. Do not schedule WebAudio ahead
+  // of this cancellable timer: clearAnnounceAudio must still cancel queued SFX.
+  refreshAnnounceSlots(nowSec);
+  if(announceAudioQueue.length){
+    const delay=Math.max(1,Math.ceil((announceActiveSlot.endSec-nowSec)*1000));
+    const timer=setTimeout(()=>{announceQueueTimers.delete(timer);drainAnnounceAudio();},delay);
+    announceQueueTimers.add(timer);
+  }
+}
 function playAnnounceBatch(batch){
   // GAP-552: orig-ref banner @1638214. Visual backlog is independent of voice/SFX.
   for(const {event,pairedKill} of [...batch].sort((a,b)=>b.prio-a.prio))showAnnounceBanner(event,pairedKill);
   const entries=batch.map(({event,pairedKill,prio})=>({key:event.key,priority:prio,event,pairedKill}));
-  // 本地 play 不接收延迟，使用 performance.now 与 setTimeout 配合调度。
   const nowSec=performance.now()/1000;
-  const {interrupt,plays,slots}=planAnnounceBatch(entries,nowSec,announceSlots);
+  refreshAnnounceSlots(nowSec);
+  const {interrupt,plays}=planAnnounceBatch(entries,nowSec,announceSlots);
   if(interrupt)clearAnnounceAudio();
-  announceSlots=slots;
-  let voiceDone=false;
-  for(const play of plays){
-    const spec=ANNOUNCE_BANNERS[play.key];if(!spec)continue;
-    const team=announceTone(play.entry.event.team)==='foe'?'red':'blue';
-    if(!voiceDone)voiceDone=audio.sayAnnounce(play.key,team,play.delaySec+ANNOUNCE_VOICE_DELAY_SEC);
-    const fire=()=>{if(screen!=='battle')return;audio.play(spec.sound,team);if(play.duck)audio.duck(.5,play.occupySec);};
-    if(play.delaySec<=0)fire();
-    else{const timer=setTimeout(()=>{announceQueueTimers.delete(timer);fire();},play.delaySec*1000);announceQueueTimers.add(timer);}
-  }
+  const group={receivedSec:nowSec,accepted:0,voiceDone:false,remaining:entries.filter(entry=>!plays.some(play=>play.entry===entry))};
+  announceAudioQueue.push(...plays.map(play=>({play,group})));
+  drainAnnounceAudio();
 }
 function clearAnnounceAudio(){
   for(const timer of announceQueueTimers)clearTimeout(timer);announceQueueTimers.clear();announceSlots=[];
+  announceAudioQueue.length=0;announceActiveSlot=null;
   audio.voice?.stop();
 }
 const ANNOUNCE_PENDING_MAX=4;
@@ -1744,7 +1810,13 @@ window.addEventListener('keydown',e=>{
   }
   if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();$('#start').click();return;}
   if(screen==='selection'){
-    if(key==='enter'){startMatch();return;}
+    // GAP-498: orig-ref/index.html @1521493, Xx @1394866. A focused
+    // non-hero button owns Enter; only the general/hero-card shortcut starts.
+    if(key==='enter'){
+      const focusedButton=e.target.closest?.('button:focus-visible');
+      if(focusedButton&&!focusedButton.matches?.('.hero-card'))return;
+      e.preventDefault();startMatch();return;
+    }
     if(['arrowleft','arrowright','arrowup','arrowdown'].includes(key))cycleHero(['arrowleft','arrowup'].includes(key)?-1:1);return;
   }
   if(screen!=='battle'||!world||world.winner||world.paused)return;

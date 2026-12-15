@@ -49,12 +49,14 @@ export async function launch() {
   } catch (err) { return { skip: `Chromium could not start: ${String(err.message).split('\n')[0]}` }; }
 }
 /** Open the game in a fresh context and wait for the app module. */
-export async function openGame(browser, url, { width = 1280, height = 720, touch = false, query = '' } = {}) {
+export async function openGame(browser, url, { width = 1280, height = 720, touch = false, query = '', installClock = false } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, hasTouch: touch, isMobile: false });
   const page = await context.newPage(), errors = [];
   page.on('pageerror', e => errors.push(String(e.message || e)));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript(() => { try { localStorage.setItem('sf-rebuild-settings', JSON.stringify({ tutorial: false, muted: true, quality: 'high' })); } catch {} });
+  // Clock installation must precede navigation so app timers and RAF use the same clock.
+  if (installClock) await page.clock.install();
   await page.goto(url + query); await page.waitForFunction(() => !!window.__starfall, null, { timeout: 30000 });
   return { context, page, errors };
 }
