@@ -281,6 +281,29 @@ const contrastInk = hex => {
   const n = parseInt(m[1], 16);
   return (((n >> 16) & 255) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) > 140 ? '#0b1224' : '#f8f4e8';
 };
+// Guidance is keyed by the local HEROES ids, independent of the selected skill tab.
+const SELECTION_GUIDANCE = {
+  tank: {
+    roleBrief:'率先接敌、稳住战线，为身后的队友争取输出空间。',
+    tip:'确认队友能跟上再进场。Q 或 R 击飞后用 E 护盾承压；连续普攻时利用第三击的减速留人。'
+  },
+  fighter: {
+    roleBrief:'兼顾生存与近战伤害，适合在边路持续换血。',
+    tip:'用 E 缩短距离，技能之间穿插普攻触发回复。R 期间可以减伤，但仍要避开敌塔的持续火力。'
+  },
+  mage: {
+    roleBrief:'依赖法术射程与区域控制，在队友掩护下制造伤害。',
+    tip:'先用 E 聚拢目标再放 R，Q 可穿过兵线。用连续命中触发三层被动的眩晕，并留足撤退距离。'
+  },
+  marksman: {
+    roleBrief:'以远距离持续火力为主，需要安全的输出位置。',
+    tip:'在安全距离连续命中以维持攻速层数；保留 E 拉开距离，翻跃后一击必暴。用 R 限制敌人的走位。'
+  },
+  assassin: {
+    roleBrief:'游走寻找落单目标，擅长短时爆发而非正面抗伤。',
+    tip:'先从野区积累等级优势，等敌人交出控制技能再切入。优先攻击低血量目标，击杀或助攻后利用刷新的 Q、E 转火。'
+  }
+};
 function renderSelected(){
   const h=getHero(selectedHero),s=h.skills[detailSkill];$('#selection').style.setProperty('--hero',h.color);$('#selection').style.setProperty('--hero-ink',contrastInk(h.color));
   $('#stage-name').textContent=h.name;$('#stage-title').textContent=h.title;$('#stage-role').textContent=h.role;
@@ -289,10 +312,13 @@ function renderSelected(){
   else{$('#hero-stage-canvas').hidden=true;$('#hero-art').hidden=false;$('#hero-art').innerHTML=portraitSVG(h.id,{idPrefix:'stage',full:false});}
   const ratings={tank:[5,2,2,4],fighter:[4,4,3,3],mage:[2,5,2,4],marksman:[2,5,3,2],assassin:[2,5,5,3]}[h.id],st=h.stats;
   const isPassive = detailSkill === 'passive';
+  const guidance=SELECTION_GUIDANCE[h.id];
+  const roleBrief=guidance?.roleBrief?`<p class="selection-role-brief"><strong>队伍职责：</strong>${escape(guidance.roleBrief)}</p>`:'';
+  const heroTip=guidance?.tip?`<aside class="selection-hero-tip"><p><strong>实战建议：</strong>${escape(guidance.tip)}</p></aside>`:'';
   const description = isPassive
     ? `<h4>被动 · ${escape(h.passive.name)}</h4><p>${escape(h.passive.desc)}</p>`
     : `<h4>${escape(s.name)} <kbd>${s.key}</kbd> <em>${SLOT_NAMES[detailSkill]}</em></h4><div class="skill-tags">${skillTags(s,skillDisplay[h.id][detailSkill][1]).map(t=>`<i>${t}</i>`).join('')}</div><div class="skill-meta"><span>冷却 ${span(s.cooldowns||s.cooldown)} 秒</span><span>消耗 ${span(s.manaCosts||s.mana)}</span><span>${s.castType==='self'?'半径':'距离'} ${s.range} 米</span></div><p>${escape(s.description)}${skillNumbers(h,s)?'<br>'+escape(skillNumbers(h,s)):''}</p><p class="passive-line">被动 · ${escape(h.passive?.name||'')}</p>`;
-  $('#hero-detail').innerHTML=`<div class="detail-eyebrow"><span>定位 <b class="role-tag">${escape(h.role)}</b></span><span>路线 <b>${lanes[h.lane]||''}</b></span><span><b>${h.attackType==='ranged'?'远程':'近战'}</b></span><span class="detail-stars">难度 ${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></div><p class="hero-description">${escape(h.description)}</p><h4 class="detail-h">技能</h4><div class="detail-skills">${h.skills.map((k,i)=>`<button class="detail-skill ${i===detailSkill?'selected':''}" data-detail-skill="${i}" aria-pressed="${i===detailSkill}" aria-label="${escape(k.name)}">${iconSVG(skillDisplay[h.id][i][0],{color:h.color})}<kbd>${k.key||['Q','E','R'][i]}</kbd></button>`).join('')}<button type="button" class="detail-skill passive ${isPassive?'selected':''}" data-detail-skill="passive" aria-pressed="${isPassive}" aria-label="被动：${escape(h.passive.name)}" title="被动：${escape(h.passive.name)}">${iconSVG('magic',{color:'#e7bd55'})}<kbd>被动</kbd></button><span class="detail-skill mini" title="闪现">${iconSVG('flash',{color:'#ffe09a'})}</span><span class="detail-skill mini" title="疗伤">${iconSVG('heal',{color:'#a0eab4'})}</span></div><div class="skill-description">${description}</div><h4 class="detail-h">能力</h4><div class="ability">${radarSVG(ratings,['生存','输出','机动','控制'])}<div class="stat-grid"><span>生命<b>${st.hp}</b></span><span>法力<b>${st.mp}</b></span><span>物攻<b>${st.ad}</b></span><span>攻速<b>${st.attackSpeed.toFixed(2)}</b></span><span>护甲<b>${st.armor}</b></span><span>魔抗<b>${st.mr}</b></span><span>移速<b>${st.speed.toFixed(1)}</b></span><span>射程<b>${st.range.toFixed(1)}</b></span></div></div><p class="selection-note">2 级解锁二技能 · 4 级解锁大招 · 摧毁任意一路高地塔即可进攻敌方水晶。</p>`;
+  $('#hero-detail').innerHTML=`<div class="detail-eyebrow"><span>定位 <b class="role-tag">${escape(h.role)}</b></span><span>路线 <b>${lanes[h.lane]||''}</b></span><span><b>${h.attackType==='ranged'?'远程':'近战'}</b></span><span class="detail-stars">难度 ${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></div><p class="hero-description">${escape(h.description)}</p>${roleBrief}<h4 class="detail-h">技能</h4><div class="detail-skills">${h.skills.map((k,i)=>`<button class="detail-skill ${i===detailSkill?'selected':''}" data-detail-skill="${i}" aria-pressed="${i===detailSkill}" aria-label="${escape(k.name)}">${iconSVG(skillDisplay[h.id][i][0],{color:h.color})}<kbd>${k.key||['Q','E','R'][i]}</kbd></button>`).join('')}<button type="button" class="detail-skill passive ${isPassive?'selected':''}" data-detail-skill="passive" aria-pressed="${isPassive}" aria-label="被动：${escape(h.passive.name)}" title="被动：${escape(h.passive.name)}">${iconSVG('magic',{color:'#e7bd55'})}<kbd>被动</kbd></button><span class="detail-skill mini" title="闪现">${iconSVG('flash',{color:'#ffe09a'})}</span><span class="detail-skill mini" title="疗伤">${iconSVG('heal',{color:'#a0eab4'})}</span></div><div class="skill-description">${description}</div>${heroTip}<h4 class="detail-h">能力</h4><div class="ability">${radarSVG(ratings,['生存','输出','机动','控制'])}<div class="stat-grid"><span>生命<b>${st.hp}</b></span><span>法力<b>${st.mp}</b></span><span>物攻<b>${st.ad}</b></span><span>攻速<b>${st.attackSpeed.toFixed(2)}</b></span><span>护甲<b>${st.armor}</b></span><span>魔抗<b>${st.mr}</b></span><span>移速<b>${st.speed.toFixed(1)}</b></span><span>射程<b>${st.range.toFixed(1)}</b></span></div></div><p class="selection-note">2 级解锁二技能 · 4 级解锁大招 · 摧毁任意一路高地塔即可进攻敌方水晶。</p>`;
   $$('[data-detail-skill]').forEach(btn=>btn.addEventListener('click',()=>{const slot=btn.dataset.detailSkill;detailSkill=slot==='passive'?slot:Number(slot);clickSound();renderSelected();}));
 }
 function cycleHero(step){const i=HEROES.findIndex(h=>h.id===selectedHero);selectedHero=HEROES[(i+step+HEROES.length)%HEROES.length].id;detailSkill=0;renderRoster();renderSelected();audio.play('ui');}

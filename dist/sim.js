@@ -2688,10 +2688,26 @@ function getNavigation() {
   navigation = { cell, origin, n, clearance };
   return navigation;
 }
-function findPath(start, finish, radius, buildings, walkable) {
+// GAP-530: octile distance matches the costs of an eight-neighbour grid.
+const octile = (dx, dy) => Math.max(Math.abs(dx), Math.abs(dy)) +
+  (Math.SQRT2 - 1) * Math.min(Math.abs(dx), Math.abs(dy));
+const zonesClear = (a, b, zones) => !zones.some(z => segmentDistance(z, a, b) < z.r);
+function findPath(start, finish, radius, buildings, walkable, zones = []) {
+  const lineFree = (a, b) => clearLine(a, b, pathClearance(radius), buildings, radius) && zonesClear(a, b, zones);
   const safeFinish = { x: clamp(finish.x, -56.5, 56.5), y: clamp(finish.y, -56.5, 56.5) };
-  if (clearLine(start, safeFinish, pathClearance(radius), buildings, radius)) return { path: [safeFinish], incomplete: false };
+  if (lineFree(start, safeFinish)) return { path: [safeFinish], incomplete: false };
   const g = getNavigation(), { n, origin, cell } = g;
+  // Strategic danger zones are temporary: never stamp the shared building grid.
+  if (zones.length) {
+    walkable = walkable.slice();
+    for (const z of zones) {
+      for (let y = Math.max(0, Math.ceil((z.y-z.r-origin)/cell)); y < n && origin+y*cell <= z.y+z.r; y++) {
+        for (let x = Math.max(0, Math.ceil((z.x-z.r-origin)/cell)); x < n && origin+x*cell <= z.x+z.r; x++) {
+          if (Math.hypot(origin+x*cell-z.x, origin+y*cell-z.y) < z.r) walkable[y*n+x] = 0;
+        }
+      }
+    }
+  }
   const index = p => clamp(Math.round((p.y - origin) / cell), 0, n - 1) * n + clamp(Math.round((p.x - origin) / cell), 0, n - 1);
   const pos = i => ({ x: origin + (i % n) * cell, y: origin + Math.floor(i / n) * cell });
   // GAP-085 (orig-ref/index.html findPath @1856414): different search limits.
@@ -2725,13 +2741,17 @@ function findPath(start, finish, radius, buildings, walkable) {
     if (heap.length) { let i = 0; while (i * 2 + 1 < heap.length) { let c = i * 2 + 1; if (c + 1 < heap.length && heap[c + 1].cost < heap[c].cost) c++; if (heap[c].cost >= tail.cost) break; heap[i] = heap[c]; i = c; } heap[i] = tail; }
     return root.id;
   };
-  costs[first] = 0; push(first, distance(pos(first), pos(last)) / cell);
+  // GAP-530: orig-ref/index.html findPath @1856414, PV @1851478.
+  const lx = last % n, ly = Math.floor(last / n);
+  const estimate = (x, y) => octile(x-lx, y-ly);
+  const weight = 1.12;
+  costs[first] = 0; push(first, weight * estimate(first % n, Math.floor(first / n)));
   let found = first, closest = Infinity, expanded = 0;
   // GAP-086: orig-ref/index.html DV @1851465, on the existing .5-unit grid.
   while (heap.length && expanded < 40000) {
     const at = pop(); if (closed[at]) continue; closed[at] = 1; expanded++;
-    const ax = at % n, ay = Math.floor(at / n), lx = last % n, ly = Math.floor(last / n);
-    const heuristic = Math.hypot(ax - lx, ay - ly);
+    const ax = at % n, ay = Math.floor(at / n);
+    const heuristic = estimate(ax, ay); // partial endpoint minimises distance, not weighted f
     if (heuristic < closest) { closest = heuristic; found = at; }
     if (at === last) break;
     for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -2740,23 +2760,23 @@ function findPath(start, finish, radius, buildings, walkable) {
       if (x < 0 || x >= n || y < 0 || y >= n || !walkable[next] || closed[next]) continue;
       if (dx && dy && (!walkable[ay * n + x] || !walkable[y * n + ax])) continue;
       // GAP-384: exact node clearance no longer implies a clear edge.
-      if (!structuresClear(pos(at), pos(next), radius, buildings)) continue;
+      if (!structuresClear(pos(at), pos(next), radius, buildings) || (zones.length && !zonesClear(pos(at), pos(next), zones))) continue;
       const nc = costs[at] + (dx && dy ? Math.SQRT2 : 1);
       if (nc >= costs[next]) continue;
-      costs[next] = nc; parents[next] = at; push(next, nc + Math.hypot(x - lx, y - ly));
+      costs[next] = nc; parents[next] = at; push(next, nc + weight * estimate(x, y));
     }
   }
   const path = [];
   for (let at = found; at !== first && at >= 0; at = parents[at]) path.push(pos(at));
   path.reverse();
-  if (found === last && structuresClear(safeFinish, safeFinish, radius, buildings) && terrainFree(safeFinish.x, safeFinish.y, pathClearance(radius))) path.push(safeFinish);
+  if (found === last && structuresClear(safeFinish, safeFinish, radius, buildings) && terrainFree(safeFinish.x, safeFinish.y, pathClearance(radius)) && zonesClear(pos(last), safeFinish, zones)) path.push(safeFinish);
   if (!path.length) return { path: [], incomplete: found !== last };
   const smooth = []; let anchor = start;
   for (let i = 0; i < path.length;) {
     // GAP-421: orig-ref/index.html findPath @1856414: scan until the first blocked node.
     let end = i;
-    if (clearLine(anchor, path[i], pathClearance(radius), buildings, radius)) {
-      while (end + 1 < path.length && clearLine(anchor, path[end + 1], pathClearance(radius), buildings, radius)) end++;
+    if (lineFree(anchor, path[i])) {
+      while (end + 1 < path.length && lineFree(anchor, path[end + 1])) end++;
     }
     smooth.push(path[end]); anchor = path[end]; i = end + 1;
   }
@@ -2920,7 +2940,7 @@ export class World {
     this.score = { blue: 0, red: 0 }; this.input = { x: 0, y: 0 }; this.paused = false;
     this.wave = 0; this.nextWave = 10; this.nextWaveIn = 10;
     this._superAnnounced = new Set();
-    this._teams = { blue: {}, red: {} }; this._teamAt = 0;
+    this._teams = { blue: { nextUpdate: 0 }, red: { nextUpdate: 0 } }; this._teamAt = 0;
     this._id = 1; this._effectId = 1; this._eventId = 1; this._seed = (this.options.seed >>> 0) || 1;
     this._pending = []; this._zones = []; this._grid = new Map(); this._firstBlood = false;
     this._camps = MAP.camps.map(c => ({ ...c, spawnAt: c.firstSpawn, members: [] }));
@@ -3125,6 +3145,46 @@ export class World {
     e._navAt = this.time + .25 + (plan.incomplete ? 1 : 0); e._path = plan.path;
     if (!e._path.length) e._path = [{ x, y }];
     e._pathIndex = 0;
+  }
+  // GAP-519: strategic bot travel is a separate cache above ordinary movement.
+  // orig-ref/index.html travel @1833300, safePath @1863109.
+  _safePath(h, destination, margin = 1) {
+    const zones = [];
+    const addZone = (center, range, minimum) => {
+      const r = Math.min(range + margin, distance(h, center)-.4, distance(destination, center)-.4);
+      if (r > minimum) zones.push({ x: center.x, y: center.y, r });
+    };
+    for (const structure of this._buildings) {
+      if (structure.alive && structure.team !== h.team) addZone(structure, structure.range, structure.radius+1);
+    }
+    addZone(MAP.fountains[OTHER[h.team]], MAP.fountainRadius, 1);
+    if (clearLine(h, destination, pathClearance(h.radius), this._buildings, h.radius) && zonesClear(h, destination, zones)) {
+      return [{ x: destination.x, y: destination.y }];
+    }
+    const plan = findPath(h, destination, h.radius, this._buildings, this._buildingGrid(h.radius), zones);
+    // A nonempty partial route is useful; discard any unsafe initial connector.
+    if (plan.path.length && zonesClear(h, plan.path[0], zones)) return plan.path;
+    return null;
+  }
+  _travel(h, x, y, threshold = 5, diving = false) {
+    // Keep normal movement for explicit player orders, even in direct helper calls.
+    if (h.type !== 'hero' || (h.isPlayer && !this.options.demo)) {
+      this._setGoal(h, x, y);
+      return;
+    }
+    const destination = { x, y };
+    if (!h._trip || distance(destination, h._trip) > threshold || distance(h, h._trip) < 3 ||
+        !h._route?.length || this.time-h._routeAt > 4) {
+      h._trip = destination;
+      h._routeAt = this.time;
+      h._routeIdx = 0;
+      h._route = diving ? null : this._safePath(h, destination);
+    }
+    if (h._route?.length) {
+      while (h._routeIdx < h._route.length-1 && distance(h, h._route[h._routeIdx]) < 1.8) h._routeIdx++;
+      const point = h._route[h._routeIdx];
+      this._setGoal(h, point.x, point.y);
+    } else this._setGoal(h, h._trip.x, h._trip.y);
   }
   _stop(e) {
     e._dodgeDir = null; e.moveTarget = null; e._requestedGoal = null; e._path = []; e._pathIndex = 0; e.moving = false;
@@ -4910,6 +4970,10 @@ export class World {
         const difficulty = this._botDifficulty(h.team);
         // GAP-514: orig-ref/index.html runBots @1940476: nextThink=now+interval.
         h._think = BOT[difficulty].think;
+        // GAP-518: orig-ref/index.html brain.update @1823000, teamTick @1799595.
+        // Each side's first due think owns its refresh; observation is per think.
+        this._observeBots(h.team);
+        if (this.time >= (this._teams[h.team].nextUpdate ?? 0)) this._teamTick(h.team);
         this._thinkHero(h, difficulty);
       }
     }
@@ -4919,12 +4983,16 @@ export class World {
     if (selected === 'easy') return team === 'blue' ? 'novice' : 'easy';
     return team === 'blue' && selected === 'hard' ? 'hard' : 'normal';
   }
-  _teamTick() {
-    this._teamAt = this.time + .8;
+  _teamTick(onlyTeam) {
+    // No-arg manual refresh remains unconditional for tools/tests. _teamAt
+    // is its legacy timestamp only; live scheduling never reads it.
+    if (onlyTeam === undefined) this._teamAt = this.time + .8;
     const live = this.entities.filter(e => e.alive);
     const destroyed = this._buildings.filter(b => b.type === 'tower' && !b.alive).length;
-    for (const team of TEAMS) {
+    for (const team of onlyTeam === undefined ? TEAMS : [onlyTeam]) {
       const brain = this._teams[team], enemy = OTHER[team];
+      brain.lastUpdate = this.time;
+      brain.nextUpdate = this.time + .8;
       // GAP-516: orig-ref/index.html callFocus @1823141; expire at team refresh only.
       if (brain.focusId != null && brain.focusUntil <= this.time) brain.focusId = null;
       const roster = this.entities.filter(e => e.type === 'hero' && e.team === team);
@@ -4950,6 +5018,9 @@ export class World {
         const ownTowers = towers(team), foeTowers = towers(enemy);
         const own = ownTowers[0] || this._buildings.find(b => b.type === 'core' && b.team === team);
         const foe = foeTowers[0] || this._buildings.find(b => b.type === 'core' && b.team === enemy);
+        // Lightweight simulation fixtures may omit structures. Never fabricate
+        // a lane or dereference an absent core in an otherwise valid bot think.
+        if (!own || !foe) continue;
         const wave = live.filter(e => e.type === 'minion' && e.lane === lane);
         const allies = wave.filter(e => e.team === team), enemies = wave.filter(e => e.team === enemy && e.visibleTo[team]);
         const allyFront = Math.max(-Infinity, ...allies.map(e => laneProgress(e, lane, team)));
@@ -4968,6 +5039,7 @@ export class World {
         if (counts[lane] >= 3) { brain.massLane = lane; brain.massAt = this.time; }
       }
       const lanes = Object.values(brain.lanes);
+      if (lanes.length !== names.length) continue;
       if (brain.massAt === this.time) for (const l of lanes) if (l.lane !== brain.massLane) l.threatUntil = -1;
       const profile = BOT[this._botDifficulty(team)];
       const front = l => Number.isFinite(l.allyFront) ? l.allyFront - l.total / 2 : 0;
@@ -5525,7 +5597,7 @@ export class World {
       return;
     }
     disengage();
-    if (!this._teams[h.team].lanes) this._teamTick();
+    if (!this._teams[h.team].lanes) this._teamTick(h.team);
     const brain = this._teams[h.team];
     if (this._supportFight(h, sense, brain, profile)) return;
     if (h._task === 'epic') {
@@ -5538,7 +5610,7 @@ export class World {
         if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
         this._jungleSkills(h, e, difficulty);
       } else if (goal.action === 'stop') this._stop(h);
-      else this._setGoal(h, goal.x, goal.y);
+      else this._travel(h, goal.x, goal.y, 5, dive);
       return;
     }
     if (h._task === 'jungle' && this._jungleDecision(h, difficulty, sense)) return;
@@ -5571,7 +5643,7 @@ export class World {
     // GAP-218/220: orig-ref/index.html E1 @1814858: return to anchor before siege.
     if (gap > 17) {
       if (mode === 'defend' && gap > 60 && distance(MAP.fountains[h.team],anchor) < gap - 35 && this._recallNow(h,sense)) return;
-      this._setGoal(h,anchor.x,anchor.y); return;
+      this._travel(h,anchor.x,anchor.y,5,diving); return;
     }
     let kill, wait, push, lowest = Infinity, soonest = Infinity;
     for (const e of sense.minions) {
@@ -5625,7 +5697,7 @@ export class World {
       else this._stop(h);
     } else if (wait && !clear) {
       if (distance(h,wait)-wait.radius > h.range-.3) this._setGoal(h,wait.x,wait.y); else this._stop(h);
-    } else if (gap > 1.5) this._setGoal(h,anchor.x,anchor.y);
+    } else if (gap > 1.5) this._travel(h,anchor.x,anchor.y,5,diving);
     else this._stop(h);
   }
   // 原版 oy @1810285 逐英雄清线（GAP-338），候选直接取敌小兵集合（GAP-339）。
@@ -5892,7 +5964,7 @@ export class World {
       if (sense.advantageAt(ally)<1.05 || this._covering(h,ally,1)) { h._assistAt = this.time+3; return false; }
       h._assistId = ally.id; h._assistUntil = this.time+2.5;
     }
-    this._setGoal(h,ally.x,ally.y); return true;
+    this._travel(h,ally.x,ally.y,2.5); return true;
   }
   // 原版 hV @1820334：史诗接近/集结/等待判定按营地中心，攻击目标仍为怪（GAP-344/345）。
   _epicGoal(h, e, base, friends, need) {
@@ -5949,10 +6021,10 @@ export class World {
           const home = MAP.fountains[gank.team], k = 4/(distance(home,gank)||1);
           const flank = { x: gank.x+(home.x-gank.x)*k, y: gank.y+(home.y-gank.y)*k };
           const p = d>=10 && terrainFree(flank.x,flank.y,h.radius) && !this._covering(h,flank,2) ? flank : gank;
-          this._setGoal(h,p.x,p.y); return true;
+          this._travel(h,p.x,p.y); return true;
         }
       } else if (h._gankSpot && this.time-h._gankSeen <= 3.5) {
-        this._setGoal(h,h._gankSpot.x,h._gankSpot.y); return true;
+        this._travel(h,h._gankSpot.x,h._gankSpot.y); return true;
       }
     }
     h._gankId = null; h._gankAt = this.time+profile.gankCooldown*(gank.alive ? .6 : 1);
@@ -6319,7 +6391,7 @@ export class World {
     const pack = monsters(camp).sort((a,b) => a.hp-b.hp);
     const e = pack[0];
     if (!e || distance(h,camp)>9) {
-      if (distance(h,camp) > 4.5) this._setGoal(h,camp.x,camp.y); else this._stop(h);
+      if (distance(h,camp) > 4.5) this._travel(h,camp.x,camp.y); else this._stop(h);
     } else {
       h.targetId = e.id; h._attackOrder = true;
       if (distance(h,e) > h.range+e.radius) this._setGoal(h,e.x,e.y); else this._stop(h);
@@ -6590,7 +6662,6 @@ export class World {
     this._processPending();
     if (!this.winner) this._advanceZones();
     if (this._aiProjectiles) this._aiProjectiles = this._aiProjectiles.filter(p => p.at > this.time && this.getEntity(p.sourceId)?.alive);
-    if (!this.winner && !this.options.noBots && this.time + 1e-8 >= this._teamAt) this._teamTick();
     const prevPos = new Map(this.entities.filter(e => e.type === 'hero').map(e => [e, { x: e.x, y: e.y }]));
     if (!this.winner) this._runBots(dt);
     const length = this.entities.length;

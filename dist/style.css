@@ -278,6 +278,28 @@
   overflow-wrap:anywhere;
   word-break:break-word;
 }
+#selection .selection-role-brief,
+#selection .selection-hero-tip{
+  margin:6px 0 0;
+  font-size:12.5px;
+  line-height:1.55;
+  color:#c6d5ec;
+  overflow-wrap:anywhere;
+  min-width:0;
+}
+#selection .selection-role-brief strong,
+#selection .selection-hero-tip strong{
+  color:#f1dfac;
+}
+#selection .selection-hero-tip{
+  padding:7px 9px;
+  border-inline-start:2px solid rgba(226,182,78,.55);
+  border-radius:4px;
+  background:rgba(8,16,30,.30);
+}
+#selection .selection-hero-tip p{
+  margin:0;
+}
 #selection .detail-skills{
   display:flex;
   align-items:center;
@@ -488,6 +510,14 @@
     margin-top:4px;
     font-size:11.5px;
     line-height:1.45;
+  }
+  #selection .selection-role-brief,
+  #selection .selection-hero-tip{
+    font-size:11.5px;
+    line-height:1.45;
+  }
+  #selection .selection-hero-tip{
+    padding:6px 8px;
   }
   #selection .detail-skills{
     margin:6px 0 18px;

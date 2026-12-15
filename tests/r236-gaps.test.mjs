@@ -165,24 +165,53 @@ test('GAP-130: player death sets toneDead & 700Hz lowpass, respawn restores 2000
   assert.equal(audio.musicLowpass.frequency.events.at(-1)[1], 20000);
 });
 
-test('GAP-132: 2.4s Convolver reverb bus wires separate music & SFX sends plus per-cue send gain', async () => {
+test('GAP-132 / GAP-433: 2.4s Convolver reverb buses isolate music & SFX returns and preserve per-cue send gain', async () => {
   assert.equal(REVERB_DURATION_SEC, 2.4);
   const audio = await unlockFull();
   const { ctx } = audio;
-  assert.equal(ctx.convolvers.length, 1);
+  // GAP-433: sharing a convolver would mix the two wet tails before
+  // music-only slider/duck/lowpass, so they must be independently returned.
+  // Both use exactly the old 2-channel, 2.4-second impulse (same buffer).
+  assert.equal(ctx.convolvers.length, 2);
   assert.equal(audio.reverb, ctx.convolvers[0]);
-  assert.equal(audio.reverb.buffer.numberOfChannels, 2);
-  assert.equal(audio.reverb.buffer.length, Math.floor(ctx.sampleRate * 2.4));
+  assert.equal(audio.musicReverb, ctx.convolvers[1]);
+  assert.notEqual(audio.reverb, audio.musicReverb);
+  assert.equal(audio.musicReverb.buffer, audio.reverb.buffer);
+  for (const convolver of ctx.convolvers) {
+    assert.equal(convolver.buffer.numberOfChannels, 2);
+    assert.equal(convolver.buffer.length, Math.floor(ctx.sampleRate * 2.4));
+    const ch0 = convolver.buffer.getChannelData(0);
+    const earlyEnergy = ch0.slice(0, 1000).reduce((a, v) => a + Math.abs(v), 0);
+    const lateEnergy = ch0.slice(-1000).reduce((a, v) => a + Math.abs(v), 0);
+    assert.ok(earlyEnergy > lateEnergy * 10, 'impulse response decays exponentially over 2.4s');
+  }
 
-  const ch0 = audio.reverb.buffer.getChannelData(0);
-  const earlyEnergy = ch0.slice(0, 1000).reduce((a, v) => a + Math.abs(v), 0);
-  const lateEnergy = ch0.slice(-1000).reduce((a, v) => a + Math.abs(v), 0);
-  assert.ok(earlyEnergy > lateEnergy * 10, 'impulse response decays exponentially over 2.4s');
-
-  assert.ok(audio.musicLowpass.connections.includes(audio.musicReverbSend));
-  assert.deepEqual(audio.musicReverbSend.connections, [audio.reverb]);
+  assert.deepEqual(audio.musicReverbSend.connections, [audio.musicReverb]);
+  assert.equal(audio.musicReverbSend.gain.value, .28);
+  assert.deepEqual(audio.musicReverb.connections, [audio.musicReverbReturn]);
+  assert.equal(audio.musicReverbReturn.gain.value, .65);
+  assert.deepEqual(audio.musicReverbReturn.connections, [audio.musicMix]);
+  assert.deepEqual(audio.musicMix.connections, [audio.musicGain]);
+  assert.deepEqual(audio.musicGain.connections, [audio.musicLowpass]);
+  assert.deepEqual(audio.musicLowpass.connections, [audio.master]);
   assert.deepEqual(audio.sfxReverbSend.connections, [audio.reverb]);
   assert.deepEqual(audio.reverb.connections, [audio.reverbReturn]);
+  assert.deepEqual(audio.reverbReturn.connections, [audio.master]);
+  assert.equal(audio.reverbReturn.gain.value, .65);
+
+  // Real menu source: keep the direct dry route and a distinct reverb tap.
+  audio.update();
+  assert.ok(ctx.oscillators.length > 0);
+  for (const oscillator of ctx.oscillators) {
+    const envelope = oscillator.connections[0];
+    assert.equal(envelope.connections[0], audio.musicMix);
+    assert.ok(envelope.connections.includes(audio.musicReverbSend));
+  }
+  // Muting music must not change the SFX wet gain or its return path.
+  const sfxWet = audio.sfxReverbSend.gain.value;
+  audio.setVolumes({ music: 0 });
+  assert.equal(audio.musicGain.gain.value, 0);
+  assert.equal(audio.sfxReverbSend.gain.value, sfxWet);
   assert.deepEqual(audio.reverbReturn.connections, [audio.master]);
 
   // Dry cue (ui) has zero reverb send; announcement sends into sfxReverbSend.

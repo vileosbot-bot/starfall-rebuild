@@ -47,7 +47,11 @@ for (const [name, options] of [
   test(name + '时走向锚点', () => {
     const h = play(options);
     assert.equal(h.recallTimer, 0);
-    assert.deepEqual(h.moveTarget, options.anchor ?? MAP.fountains.blue);
+    // GAP-519: travel keeps the final anchor as trip; movement targets the
+    // currently selected route point (or the trip itself if safePath fails).
+    assert.deepEqual(h._trip, options.anchor ?? MAP.fountains.blue);
+    assert.equal(h._routeAt, 0);
+    assert.deepEqual(h.moveTarget, h._route?.[h._routeIdx] ?? h._trip);
   });
 }
 
