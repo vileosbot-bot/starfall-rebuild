@@ -144,6 +144,16 @@ test('muted slider edits synchronize labels and gains, and reset restores the sa
   change('muted','change',{checked:false});
   assert.equal(audio.outputGain.gain.value,.65);
   assert.equal(audio.voice.volume,.65*.45);
+  // GAP-543 (orig-ref Ny.play @94893): even a muted purchase preview
+  // consumes its 180 ms cooldown; unmuting must not reset that clock.
+  assert.equal(audio.last.get('purchase'),1);
+  change('sfx-volume','change',{});
+  assert.equal(previews,0,'same-time unmuted preview remains throttled');
+  audio.ctx.currentTime=1.179;
+  change('sfx-volume','change',{});
+  assert.equal(previews,0,'preview remains throttled at 179 ms');
+  assert.equal(audio.last.get('purchase'),1,'throttled retries do not extend cooldown');
+  audio.ctx.currentTime=1+.18;
   change('sfx-volume','change',{});
   assert.ok(previews>0);
   change('music','change',{checked:false});
