@@ -4,7 +4,7 @@ import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
 import { drawMinimap as drawSharedMinimap } from './minimap.js';
 import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
-import { computeCameraLens } from './render3d.js';
+import { computeCameraLens, CAMERA_DISTANCE_PRESETS, CAMERA_ZOOM_SMOOTH_RATE, normalizeCameraDistance } from './render3d.js';
 
 // Original, dependency-free 2.5D renderer. Ground coordinates match the simulation.
 const DEPTH = Math.sin(46 * Math.PI / 180);
@@ -199,6 +199,9 @@ export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
+    this.cameraDistance = 'medium';
+    this._zoomMul = this._zoomMulTarget = 1;
+    this._followOffsetY = this._followOffsetYTarget = CAMERA_FOLLOW_OFFSET_Y;
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 28;
     this.camera = { x: -47, y: 47 }; this.rig = { focus: this.camera }; this.manualTime = 0; this.hasCamera = false;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
@@ -216,8 +219,33 @@ export class Renderer {
   resize(width, height, dpr = 1) {
     this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, 1, 2);
     this.canvas.width = Math.round(this.width * this.dpr); this.canvas.height = Math.round(this.height * this.dpr);
-    this.scale = clamp(Math.min(this.width / 36, this.height / 23), 13, 52);
+    this._baseScale = clamp(Math.min(this.width / 36, this.height / 23), 13, 52);
+    this.setCameraDistance(this.cameraDistance, { immediate: true });
     this.originX = this.width * .5; this.originY = this.height * .51;
+  }
+
+  getCameraDistance() { return this.cameraDistance ?? 'medium'; }
+  setCameraDistance(preset, { immediate = false } = {}) {
+    this.cameraDistance = normalizeCameraDistance(preset);
+    const cfg = CAMERA_DISTANCE_PRESETS[this.cameraDistance];
+    this._zoomMulTarget = cfg.scale2dMul;
+    this._followOffsetYTarget = cfg.follow2dY;
+    if (immediate || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) this._stepCameraLens(0);
+  }
+  _applyScale() { this.scale = clamp(this._baseScale * this._zoomMul, 10, 62); }
+  _stepCameraLens(dt) {
+    if (this._zoomMulTarget == null || (dt > 0 && this._zoomMul === this._zoomMulTarget)) return;
+    const previous = this._followOffsetY ?? CAMERA_FOLLOW_OFFSET_Y;
+    if (dt > 0 && Math.abs(previous - this._followOffsetYTarget) >= 1e-4) {
+      const k = 1 - Math.exp(-dt * CAMERA_ZOOM_SMOOTH_RATE);
+      this._zoomMul += (this._zoomMulTarget - this._zoomMul) * k;
+      this._followOffsetY += (this._followOffsetYTarget - previous) * k;
+    } else {
+      this._zoomMul = this._zoomMulTarget;
+      this._followOffsetY = this._followOffsetYTarget;
+      if (this.hasCamera && !this.manualTime) this.camera.y += this._followOffsetY - previous;
+    }
+    this._applyScale();
   }
 
   get cameraShakeEnabled() { return this.cameraShake.enabled; }
@@ -321,7 +349,7 @@ export class Renderer {
     // GAP-123: orig-ref/index.html WL.update @671065; use the same base lens as WebGL.
     // The Canvas projection converts the resulting world-unit offset to CSS pixels via scale.
     const aspect = this.width / Math.max(1, this.height);
-    const { distance, fov } = computeCameraLens(aspect);
+    const { distance, fov } = computeCameraLens(aspect, this.cameraDistance);
     const unit = distance * Math.tan(fov / 2) * Math.min(1, aspect) / 10.4;
     const t = s.time, d = s.trauma * s.trauma;
     const h = Math.sin(t * 61.3) * .6 + Math.sin(t * 37.1 + 1.3) * .4;
@@ -390,7 +418,7 @@ export class Renderer {
     const c = Math.cos(angle), s = Math.sin(angle);
     return { x: c * dx - s * dy + this.originX + o.x * this.scale, y: s * dx + c * dy + this.originY + o.y * this.scale };
   }
-  resetCamera(player) { if (player) { this.camera.x = player.x; this.camera.y = player.y + CAMERA_FOLLOW_OFFSET_Y; } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
+  resetCamera(player) { this._stepCameraLens(0); if (player) { this.camera.x = player.x; this.camera.y = player.y + (this._followOffsetY ?? CAMERA_FOLLOW_OFFSET_Y); } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._syncRigFocus(); }
   follow() { this.manualTime = 0; }
 
@@ -600,9 +628,10 @@ export class Renderer {
     const {aim=null,pointer=null,showRanges=false,quality='high',dt:rawDt=1/60,minimap=undefined,minimapMarkers=undefined}=options;
     const dt=clampFrameDt(rawDt);
     const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
+    this._stepCameraLens(dt);
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){const targetY=p.y+CAMERA_FOLLOW_OFFSET_Y,dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    else if(p){const targetY=p.y+(this._followOffsetY??CAMERA_FOLLOW_OFFSET_Y),dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
     this._syncRigFocus();
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);

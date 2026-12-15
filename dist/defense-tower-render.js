@@ -1,6 +1,6 @@
 import { Renderer3D } from './render3d.js';
 import { MAP } from './sim.js';
-import { M, VERTEX_STRIDE, mesh } from './glkit.js';
+import { VERTEX_STRIDE, mesh } from './glkit.js';
 import { tower } from './models3d.js';
 
 export function selectHighDetailTowerSpecs(camera, limit = 4) {
@@ -42,6 +42,18 @@ function calibratedScale(source, dimensions) {
   return Math.min(sourceHeight / assetHeight, sourceRadius / assetRadius);
 }
 
+// gen_defense_tower.py:add_crystal shares the 3.91 socket plane with the crown.
+// Only crystal faces have a vertex above that plane. Keep the source buffer intact.
+export function splitTowerCrystal(data) {
+  const base = [], gem = [], n = VERTEX_STRIDE;
+  for (let i = 0; i < data.length; i += 3 * n) {
+    const top = Math.max(data[i + 1], data[i + n + 1], data[i + 2 * n + 1]);
+    (top > 3.92 ? gem : base).push(...data.subarray(i, i + 3 * n));
+  }
+  for (let i = 1; i < gem.length; i += n) gem[i] -= 3.91;
+  return { base: new Float32Array(base), gem: new Float32Array(gem) };
+}
+
 const originalUnit = Renderer3D.prototype._unit;
 if (typeof originalUnit !== 'function') {
   throw new Error('Renderer3D._unit is unavailable for defense tower integration');
@@ -78,42 +90,24 @@ Renderer3D.prototype._unit = function(e, st, p, T, fa, dt = 0, quality = 'high',
   );
 
   let replacement = null;
-  let fullDetail = false;
+
   if (selected && pack?.[e.team]) {
     replacement = this._defenseTowerMeshes?.get(e.team);
     if (!replacement) {
       this._defenseTowerMeshes ??= new Map();
-      replacement = mesh(this.gl, pack[e.team]);
+      const parts = splitTowerCrystal(pack[e.team]);
+      replacement = { base: mesh(this.gl, parts.base), gem: mesh(this.gl, parts.gem) };
       this._defenseTowerMeshes.set(e.team, replacement);
     }
-    fullDetail = true;
+    const scale = model.fullScale;
+    replacement = { ...replacement, scale, gemY: 3.91 * scale + .16 };
   } else if (assets?.pieces?.towerBase) {
     replacement = this._defenseTowerBaseMesh;
     if (!replacement) {
       replacement = mesh(this.gl, assets.load('towerBase'));
       this._defenseTowerBaseMesh = replacement;
     }
+    replacement = { ...model, base: replacement };
   }
-
-  if (!replacement) {
-    return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly);
-  }
-
-  const previousDraw = this._draw;
-  this._draw = function(geo, matrix, tint, hit) {
-    if (geo === model.base) {
-      if (fullDetail) {
-        return previousDraw.call(this, replacement, M.trs(e.x, 0, e.y, 0, model.fullScale), tint, hit);
-      }
-      return previousDraw.call(this, replacement, matrix, tint, hit);
-    }
-    if (fullDetail && geo === model.gem) return;
-    return previousDraw.call(this, geo, matrix, tint, hit);
-  };
-
-  try {
-    return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly);
-  } finally {
-    this._draw = previousDraw;
-  }
+  return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly, replacement);
 };
