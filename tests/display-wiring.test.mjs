@@ -580,7 +580,8 @@ test('battle settings apply all three tiers to the next draw without replacing t
     assert.deepEqual(current.overlaySize, [Math.round(current.width * 2), Math.round(current.height * 2)]);
     const actual = Math.max(0, ...current.supported.filter(n => n >= 2 && n <= requested));
     assert.equal(current.actual, actual);
-    assert.equal(current.usesTarget, actual > 0);
+    // Bloom keeps an offscreen target bound even when MSAA is unavailable.
+    assert.equal(current.usesTarget, quality === 'medium' || quality === 'high');
     assert.deepEqual(current.drawErrors, []);
   }
 
