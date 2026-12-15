@@ -364,8 +364,8 @@ test('understaffed drake candidates resume home assignments even with a two-hero
 });
 
 test('ten-minute match with player move orders exercises lane, retreat and objective decisions', () => {
-  // After r232–r235, 302 ends early. 301 lasts ten minutes and exercises advantage pushes and drake fights.
-  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(301, 'walk');
+  // r293 GAP-415/418: 301 ends normally at 562.75s; 302 reaches ten minutes with all existing coverage.
+  const { seconds, bots, orders, openingMoveSamples, waveSamples, maxWaveLead, phases, events } = auditMatch(302, 'walk');
   assert.equal(bots, 9);
   assert.ok(seconds >= 600 && orders > 0 && phases.late <= 600);
   assert.equal(openingMoveSamples, 0, 'laners wait for the wave even when a passing ally pushes them');

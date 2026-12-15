@@ -540,10 +540,12 @@ function spatialInput(ctx,target,{gain,pan,lp}) {
   input.gain.value=gain;
   const nodes=[input];
   let output=input;
-  if(lp!==null) {
+  // GAP-541: orig-ref Ny.play @94893 only filters below 16 kHz, Q=.5.
+  if(Number.isFinite(lp)&&lp<16000) {
     const filter=ctx.createBiquadFilter();
     filter.type='lowpass';
     filter.frequency.value=lp;
+    if(filter.Q)filter.Q.value=.5;
     output.connect(filter);
     output=filter;
     nodes.push(filter);
@@ -1220,7 +1222,8 @@ export class GameAudio {
       :(Number.isFinite(buffer?.length)&&this.ctx?.sampleRate>0?buffer.length/this.ctx.sampleRate:0);
     if(bufDur>0) {
       source.loop=true;
-      source.start(t,this._noiseRand()*bufDur);
+      // GAP-538: orig-ref L1.noise @18203 leaves a .3s offset margin.
+      source.start(t,this._noiseRand()*Math.max(0,bufDur-.3));
     } else {
       source.start(t);
     }
@@ -1971,7 +1974,7 @@ export class GameAudio {
     if(!PLAYABLE_CUES.has(key)) return false;
     const cueBus=busForKey(key);
     const audible=cueBus==='ui'||cueBus==='announce'?this._uiAudible():this._sfxAudible();
-    if(!this.ctx||this.ctx.state!=='running'||this.muted||this.masterVolume<=0||!audible||!(gain>0)) return false;
+    if(!this.ctx||this.ctx.state!=='running'||!(gain>0)) return false;
     const floor=OBJECTIVE_SOUND_FLOORS.get(key)??OBJECTIVE_SOUND_FLOORS.get(name)??0;
     const spatial=position&&listener?locate(position.x-listener.x,position.y-listener.y,range,floor):null;
     if(spatial && !(spatial.gain>.004)) return false;
@@ -2005,6 +2008,14 @@ export class GameAudio {
         this.stats.throttled++;
         return false;
       }
+    }
+    // GAP-543: orig-ref Ny.play @94893 consumes eligible cues even at zero gain.
+    // Keep GAP-493's false return for silent cues (the announcement queue must
+    // not reserve an audible slot); consume cooldown/merge without silent nodes.
+    if(!audible){
+      if(cooldown)this.last.set(key,now);
+      if(recent){recent.push({x:position.x,y:position.y,onset});this.recentSkills.set(key,recent);}
+      return false;
     }
     // GAP-138/139: enforce per-key poly cap and global ZS=28 voice pool with prio stealing.
     const voice=this._acquireVoice(key,now,voicePriorityFor(key));

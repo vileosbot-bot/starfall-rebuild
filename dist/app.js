@@ -191,7 +191,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -355,6 +355,7 @@ async function startMatch(options={}){
     renderer??=makeRenderer();
     resetBattlePerformance();renderTime=0;
     peek??=createMinimapPeek(renderer);
+    if(peek.pointerId!=null)followHero();
     renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
     lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
     resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
@@ -405,7 +406,7 @@ function setupPlayerUI(){
     warning.textContent=`${skill.name} · 法力不足`;
   });
   $('#inventory').innerHTML=Array.from({length:6},(_,i)=>`<button data-inventory="${i}" aria-label="装备栏 ${i+1}"></button>`).join('');
-  $$('#inventory button').forEach(btn=>btn.addEventListener('click',()=>{const id=world.player.items[Number(btn.dataset.inventory)];if(id)shopItemId=id;openShop();}));
+  $$('#inventory button').forEach(btn=>btn.addEventListener('click',openShop));
   const mates=world.entities.filter(e=>e.type==='hero'&&e.team===world.player.team&&!e.isPlayer);
   $('#team-strip').innerHTML=mates.map(m=>`<div class="ts-mate" data-mate="${m.id}">${portrait(m.heroId)}<i><b></b></i><em></em></div>`).join('');
   $('#fps').hidden=!settings.showFps;syncObjectiveHints();
@@ -534,10 +535,22 @@ bindPress($('#heal'),{down:()=>{audio.unlock();command({type:'heal'});},key:()=>
 bindPress($('#recall'),{down:()=>{audio.unlock();command({type:'recall'});},key:()=>command({type:'recall'})});
 function followHero(){
   if(!peek?.cancel())renderer?.follow();
+  setMinimapPeekVisual(false);
 }
 $('#camera-follow').addEventListener('click',()=>{followHero();canvas.focus({preventScroll:true});});
 joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
 const minimap=$('#minimap');
+// GAP-535: orig-ref mG @1705262 / CSS @1694569. Keep styling local to the
+// existing minimap node (hud.css and index.html are outside this batch).
+minimap.setAttribute?.('aria-label','按住拖动可观察战场');
+function setMinimapPeekVisual(active){
+  minimap.classList.toggle('is-peek',active);
+  if(minimap.style){
+    minimap.style.outline=active?'2px solid rgba(111,225,255,.9)':'';
+    minimap.style.outlineOffset=active?'1px':'';
+    minimap.style.boxShadow=active?'0 0 12px rgba(72,200,255,.6)':'';
+  }
+}
 function minimapPoint(e){
   const rect=minimap.getBoundingClientRect();
   if(!(rect.width>0&&rect.height>0))return null;
@@ -555,12 +568,16 @@ minimap.addEventListener('pointerdown',e=>{
   if(!peek||peek.pointerId!==null)return;
   if(e.pointerType==='mouse'&&e.button!==0)return;
   if(!peek.begin(e.pointerId,minimapPoint(e)))return;
+  setMinimapPeekVisual(true);
   try{minimap.setPointerCapture(e.pointerId);}catch{}
 });
 minimap.addEventListener('pointermove',e=>{
   if(e.pointerId===peek?.pointerId)peek.move(e.pointerId,minimapPoint(e));
 });
-function endPan(e){peek?.end(e.pointerId);}
+function endPan(e){
+  if(!peek||e.pointerId!==peek.pointerId)return;
+  peek.end(e.pointerId);setMinimapPeekVisual(false);
+}
 for(const type of ['pointerup','pointercancel','lostpointercapture'])minimap.addEventListener(type,endPan);
 
 function setKillBannerVisible(visible){
@@ -1152,11 +1169,7 @@ function dismissOpeningTips(){
 $('#close-tips').addEventListener('click',dismissOpeningTips);
 
 const autoBuyButton=$('#hud-autobuy');
-autoBuyButton.addEventListener('click',()=>{
-  shopCategory='推荐';
-  shopItemId=autoBuyButton.dataset.id;
-  openShop();
-});
+autoBuyButton.addEventListener('click',()=>openShop());
 
 // Manual recommendations are display-only; actual auto-purchase toasts keep their own lifetime.
 let recommendationWindow=null;
@@ -1352,7 +1365,19 @@ function updateHUD(){
   }
   let pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
-    if(['kill','tower','monster'].includes(e.type)){const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();setTimeout(()=>row.remove(),6500);}
+    if(['kill','tower','monster'].includes(e.type)){
+      const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();
+      // GAP-548: orig-ref feed @1691375 / kf-out @1690108.
+      setTimeout(()=>{
+        if(!row.isConnected)return;
+        row.classList.add('is-out');
+        if(!(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)){
+          if(row.animate)row.animate([{opacity:1,transform:'translateX(0)'},{opacity:0,transform:'translateX(12px)'}],{duration:400,easing:'ease-in',fill:'forwards'});
+          else{row.style.transition='opacity 400ms ease-in, transform 400ms ease-in';row.style.opacity='0';row.style.transform='translateX(12px)';}
+        }else row.style.opacity='0';
+        setTimeout(()=>row.remove(),420);
+      },6500);
+    }
     if(e.type==='kill'){playKillSound(e,p);
       if(e.victimId===p.id){showKillBanner(e,true);battle.dataset.deathBanner='1';}
       else{if(e.killerId===p.id||e.firstBlood)showKillBanner(e);}}
@@ -1547,7 +1572,24 @@ function openSettings(){
   $('#settings-done').addEventListener('click',closeModal);
   $('#quit-match')?.addEventListener('click',()=>showQuit());
 }
-function showQuit(){showModal('quit','<p style="color:#afc1d9;line-height:1.9">当前对局尚未结束。返回标题后可以重新选择英雄并开始新的一局。</p>',{title:'离开本局？',pause:true,footer:'<button class="secondary" id="stay-match">继续对战</button><button class="primary" id="confirm-quit">返回标题</button>'});$('#stay-match').addEventListener('click',closeModal);$('#confirm-quit').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});}
+function showQuit(){
+  // GAP-502: orig-ref @1493859 confirms in the existing paused settings dialog.
+  const btn=$('#quit-match')||$('#confirm-quit');
+  if(!btn||modalType!=='settings'||screen!=='battle'||!world||world.winner)return;
+  const now=performance.now();
+  if(Number(btn.dataset.confirmUntil)>now){
+    clearTimeout(btn.quitTimer);closeModal({immediate:true});world=null;changeScreen('home');return;
+  }
+  clearTimeout(btn.quitTimer);
+  btn.dataset.confirmUntil=String(now+3000);
+  // Keep the existing confirm-action ID, but on the same focused button.
+  btn.id='confirm-quit';btn.textContent='再点一次确认退出';btn.classList.add('danger');
+  btn.style.color='#ffb4a8';btn.style.borderColor='#a64b42';
+  btn.quitTimer=setTimeout(()=>{
+    delete btn.dataset.confirmUntil;btn.id='quit-match';btn.textContent='返回标题';btn.classList.remove('danger');
+    btn.style.color='';btn.style.borderColor='';
+  },3000);
+}
 
 function openHelp(tab='keys'){
   if(!['keys','touch','win'].includes(tab))tab='keys';
@@ -1608,7 +1650,11 @@ quickButton.addEventListener('click',()=>{
 let shopInventoryKey='',shopSellSelection=null;
 const shopCategories=[['全部','全部'],['推荐','推荐'],['attack','攻击'],['magic','法术'],['defense','防御'],['boots','移动']];
 function openShop(){
-  if(!world||world.winner)return;clickSound();aimSlot=null;shopSellSelection=null;showModal('shop','<div id="shop-prog" class="sf-hud__shop-prog"></div><div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
+  if(!world||world.winner)return;clickSound();aimSlot=null;shopSellSelection=null;
+  // GAP-501: orig-ref setOpen @1755984 resets the shop at every entrance.
+  const steps=buildSteps(world.player);
+  shopCategory='推荐';shopItemId=(steps.find(s=>s.next)||steps[0])?.item.id??ITEMS[0]?.id;
+  showModal('shop','<div id="shop-prog" class="sf-hud__shop-prog"></div><div class="shop-layout"><nav id="shop-categories" class="shop-categories" aria-label="装备分类"></nav><div class="shop-grid" id="shop-grid"></div><aside class="item-detail" id="item-detail"></aside></div><div class="shop-inventory" id="shop-inventory"></div><p class="setting-note" style="margin-top:22px">装备上限 6 件 · 鞋类可升级 · 出售返还 60% 金币</p>',{title:'装备商店',wide:'shop-modal'});renderShop();
 }
 // GAP-499: orig-ref @1745400/@1749513/@1750336. A slot selection never sells by itself.
 function selectedShopSale(player){
@@ -1904,12 +1950,13 @@ window.addEventListener('keyup',e=>{
     if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
   }
 });
-window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(world)world.input={x:0,y:0};});
+window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world)world.input={x:0,y:0};});
 function onVisibilityChange(){
   lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
   if(typeof interruptBattleSampling==='function')interruptBattleSampling();
   if(document.hidden){
+    if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();
     if(heldScoreboard){
       heldScoreboard=false;
       if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
