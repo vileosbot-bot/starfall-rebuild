@@ -5377,24 +5377,25 @@ export class Renderer3D extends GLBase {
     }
   }
   // ---- 2D overlay: health bars, names, floating numbers ------------------------
-  _nameSprite(text, size, fill) {
+  // GAP-566: orig-ref/index.html fz @910032 (padding, outline, weight, cache).
+  _nameSprite(text, size, fill, weight = 700) {
     const dpr = this.overlayDpr || this.dpr || 1;
-    const key = `${text}|${size}|${fill}|${dpr}`;
+    const key = `${text}|${size}|${fill}|${dpr}|${weight}`;
     let hit = this.nameCache.get(key);
     if (hit) return hit;
-    if (this.nameCache.size > 160) this.nameCache.clear();
-    const font = `700 ${size}px "Microsoft YaHei","PingFang SC",system-ui,sans-serif`;
+    if (this.nameCache.size >= 400) this.nameCache.clear();
+    const font = `${weight} ${size}px "Microsoft YaHei","PingFang SC",system-ui,sans-serif`;
     const mc = this._measureCtx || (this._measureCtx = document.createElement('canvas').getContext('2d'));
     mc.font = font;
     const tw = Math.ceil(mc.measureText(text).width);
-    const pad = Math.ceil(size * .24) + 3;
+    const pad = Math.ceil(size * .22) + 2;
     const w = tw + pad * 2, h = Math.ceil(size * 1.35) + pad;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     const g = canvas.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-    g.lineWidth = Math.max(2.5, size * .24); g.strokeStyle = 'rgba(6,10,20,.92)'; g.strokeText(text, w / 2, h / 2 + .5);
+    g.lineWidth = Math.max(2, size * .24); g.strokeStyle = 'rgba(6,10,20,.92)'; g.strokeText(text, w / 2, h / 2 + .5);
     g.fillStyle = fill; g.fillText(text, w / 2, h / 2 + .5);
     hit = { canvas, w, h };
     this.nameCache.set(key, hit);
