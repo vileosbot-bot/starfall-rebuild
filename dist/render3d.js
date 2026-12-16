@@ -1676,6 +1676,10 @@ export function stepCameraShake(state, dt, unit = 1) {
 }
 
 export function webgl2Available() {
+  // Reuse a real, live context rather than forcing a probe canvas through
+  // creation and context loss behind the selection stage's queued draws.
+  // Disposal or loss invalidates this hint; never pin an outage or a probe.
+  if (_portraitStageSingleton instanceof PortraitStage && !_portraitStageSingleton.isLost()) return true;
   try { const c = document.createElement('canvas'), gl = c.getContext('webgl2'); if (!gl) return false; gl.getExtension('WEBGL_lose_context')?.loseContext(); return true; } catch { return false; }
 }
 /** Height of the walkable surface: only the two spawn daises are raised. */

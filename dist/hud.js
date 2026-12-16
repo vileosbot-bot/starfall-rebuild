@@ -1532,10 +1532,15 @@ export function installMatchHud(document, readGame, portraitURL) {
     const vp = view?.visualViewport;
     if (!(vp?.width > 0 && vp.height > 0) || !panel.style) return;
     const x = Math.floor(vp.offsetLeft ?? 0), y = Math.floor(vp.offsetTop ?? 0);
-    panel.style.left = x + 'px';
-    panel.style.top = y + 'px';
-    panel.style.width = Math.ceil((vp.offsetLeft ?? 0) + vp.width) - x + 'px';
-    panel.style.height = Math.ceil((vp.offsetTop ?? 0) + vp.height) - y + 'px';
+    // If an axis needs no correction, let fixed inset:0 follow the layout
+    // viewport immediately. A same-width resize can precede the height event.
+    const layout = document.documentElement;
+    const fitX = (vp.offsetLeft ?? 0) === 0 && vp.width === layout?.clientWidth;
+    const fitY = (vp.offsetTop ?? 0) === 0 && vp.height === layout?.clientHeight;
+    panel.style.left = fitX ? '' : x + 'px';
+    panel.style.top = fitY ? '' : y + 'px';
+    panel.style.width = fitX ? '' : Math.ceil((vp.offsetLeft ?? 0) + vp.width) - x + 'px';
+    panel.style.height = fitY ? '' : Math.ceil((vp.offsetTop ?? 0) + vp.height) - y + 'px';
   }
   function refitVisiblePanel() { if (!panel.hidden) fitLoadingPanel(); }
   view?.visualViewport?.addEventListener?.('resize', refitVisiblePanel);
@@ -1567,7 +1572,11 @@ export function installMatchHud(document, readGame, portraitURL) {
     // including holds armed before portrait readiness. Keep meter ticks
     // at normal priority so they cannot crowd out paint or input.
     if (loading.hidden && !meter && view?.scheduler?.postTask) {
-      view.scheduler.postTask(task.run, { priority: 'user-blocking', delay: Math.ceil(delay) });
+      view.scheduler.postTask(() => {
+        // A scheduler wake is a hint, not the task's clock. Leave early
+        // wakes armed on the timer and RAF paths until the hold is due.
+        if (!hasClock || view.performance.now() >= task.due) task.run();
+      }, { priority: 'user-blocking', delay: Math.ceil(delay) });
     }
     return id;
   }
