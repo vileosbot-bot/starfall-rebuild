@@ -229,7 +229,7 @@ test('unknown zone styles use damage-type beds with a generic fallback',()=>{
 const ambience=(audio,cutoff)=>[...audio.areaVoices.values()].find(voice=>
   voice.sources.some(source=>source.loop&&source.next?.frequency?.value===cutoff));
 
-test('the frame sync fades river and jungle beds by position and permits overlap with skill zones',()=>{
+test('river and moving brush can overlap skill zones without a proximity loop from a nearby camp',()=>{
   const audio=fixture(), world=new World({noBots:true,noSpawns:true});
   const player=world.player;
   audio.syncAreaSounds(world);
@@ -251,24 +251,34 @@ test('the frame sync fades river and jungle beds by position and permits overlap
   const zone={style:'mage',x:player.x,y:player.y};
   world._zones.push(zone);
   audio.syncAreaSounds(world);
-  const jungle=ambience(audio,2100);
-  assert.ok(jungle);
-  assert.ok(jungle.level<river.level);
-  assert.equal(jungle.panner.next,audio.sfxGain);
+  // Inside the former jungle falloff around camp 2, but outside the brush.
+  assert.equal(ambience(audio,2100),undefined);
+  assert.equal(ambience(audio,3400),undefined);
+  assert.equal(audio.areaVoices.size,2);
   assert.ok(audio.areaVoices.has(zone));
   assert.equal(ambience(audio,950),river);
   const [,riverGain,,smoothing]=river.spatial.gain.events.at(-1);
   assert.ok(riverGain>0&&riverGain<1);
   assert.equal(smoothing,.12);
   assert.ok(river.panner.pan.events.at(-1)[1]>0);
-  const edgeGain=jungle.spatial.gain.value;
-  assert.ok(edgeGain>0&&edgeGain<1);
+
+  Object.assign(player,{x:-12,y:0,_vx:1,_vy:0});
+  audio.syncAreaSounds(world);
+  const brush=ambience(audio,3400);
+  assert.ok(brush);
+  assert.ok(brush.level<river.level);
+  assert.equal(brush.panner.next,audio.sfxGain);
+  assert.equal(ambience(audio,950),river);
+  assert.ok(audio.areaVoices.has(zone));
+  assert.equal(audio.areaVoices.size,3);
 
   Object.assign(player,MAP.camps[2]);
   audio.ctx.currentTime=2;
   audio.syncAreaSounds(world);
-  assert.equal(ambience(audio,2100),jungle);
-  assert.deepEqual(jungle.spatial.gain.events.at(-1),['target',1,2,.12]);
+  assert.equal(ambience(audio,2100),undefined);
+  assert.equal(ambience(audio,3400),undefined);
+  assert.ok(audio.areaVoices.has(zone));
+  assert.equal(audio.areaVoices.size,1);
   assert.equal(ambience(audio,950),undefined);
   assert.deepEqual(river.sources[0].stops,[2.25]);
   river.sources[0].finish();
@@ -277,7 +287,32 @@ test('the frame sync fades river and jungle beds by position and permits overlap
   Object.assign(player,MAP.fountains.blue);
   audio.syncAreaSounds(world);
   assert.equal(ambience(audio,2100),undefined);
-  assert.deepEqual(jungle.sources[0].stops,[2.25]);
+  assert.deepEqual(brush.sources[0].stops,[2.25]);
+});
+
+test('all 12 jungle camps stay quiet at rest, on movement and on stopping in the real World',()=>{
+  const camps=MAP.camps.filter(camp=>camp.side!=='neutral');
+  assert.equal(camps.length,12);
+  for(const camp of camps) {
+    const audio=fixture(), world=new World({heroId:'fighter',noBots:true,noSpawns:true});
+    const player=world.player;
+    Object.assign(player,{x:camp.x,y:camp.y});
+    const check=(phase,moving)=>{
+      step(world,audio);
+      const label=`camp ${camp.id}, ${phase}`;
+      assert.ok(Math.hypot(player.x-camp.x,player.y-camp.y)<camp.radius,label);
+      assert.equal(Math.hypot(player._vx,player._vy)>.25,moving,label);
+      assert.equal(isInBush(player),false,label);
+      // Test the whole mix, not just brushMix: the old 2100 Hz loop was independent.
+      assert.equal(audio.areaVoices.size,0,label);
+      assert.equal(audio.active.size,0,label);
+    };
+    check('idle',false);
+    assert.ok(world.command({type:'move',x:0,y:0}).ok);
+    check('moving',true);
+    assert.ok(world.command({type:'stop'}).ok);
+    check('stopped',false);
+  }
 });
 
 test('brush ambience stays silent outside polygon edges, starts when moving inside, and releases smoothly during attack',()=>{

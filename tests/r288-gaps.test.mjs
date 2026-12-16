@@ -15,6 +15,7 @@ async function camera(width=1280, height=720) {
 test('GAP-123: Canvas shake derives its scale from the shared 32-44 degree lens and aspect', async () => {
   for (const [width,height] of [[1280,720],[800,1000],[720,1280]]) {
     const r = await camera(width,height);
+    r.cameraDistance = 'near'; // Original 27.5 lens, including its portrait widening.
     const a = width/height, half = Math.max(27.5*Math.tan(16*Math.PI/180), 7.5/a);
     const unit = half * Math.min(1,a) / 10.4;
     r.shake(.5);

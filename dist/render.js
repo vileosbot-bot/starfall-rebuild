@@ -220,10 +220,11 @@ export class Renderer {
     this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, 1, 2);
     this.canvas.width = Math.round(this.width * this.dpr); this.canvas.height = Math.round(this.height * this.dpr);
     this._baseScale = clamp(Math.min(this.width / 36, this.height / 23), 13, 52);
-    this.setCameraDistance(this.cameraDistance, { immediate: true });
     this.originX = this.width * .5; this.originY = this.height * .51;
+    this.setCameraDistance(this.cameraDistance, { immediate: true });
   }
 
+  get rimExtent() { return 112; }
   getCameraDistance() { return this.cameraDistance ?? 'medium'; }
   setCameraDistance(preset, { immediate = false } = {}) {
     this.cameraDistance = normalizeCameraDistance(preset);
@@ -232,7 +233,26 @@ export class Renderer {
     this._followOffsetYTarget = cfg.follow2dY;
     if (immediate || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) this._stepCameraLens(0);
   }
-  _applyScale() { this.scale = clamp(this._baseScale * this._zoomMul, 10, 62); }
+  _applyScale() {
+    // The former 10 px floor collapsed medium and far on narrow phones.
+    // Leave room for 0.012 rad of roll and a shaken frame at either edge.
+    const halfX = this.width * .5 + this.height * .007;
+    const halfY = (this.height * .51 + this.width * .007) / DEPTH;
+    const floor = Math.max(halfX, halfY) / (this.rimExtent - 2);
+    // Lift the *base* uniformly on extreme aspect ratios. Clamping the
+    // final scale instead would merge all three presets into one there.
+    this.scale = Math.max(this._baseScale, floor / CAMERA_DISTANCE_PRESETS.far.scale2dMul) * this._zoomMul;
+    this._halfViewX = 1.5 + halfX / this.scale;
+    this._halfViewY = 1.5 + halfY / this.scale;
+    this._cameraLimitX = Math.min(this.bound, this.rimExtent - this._halfViewX);
+    this._cameraLimitY = Math.min(this.bound, this.rimExtent - this._halfViewY);
+    this._clampCamera();
+  }
+  _clampCamera() {
+    if (!this.camera || this._cameraLimitX == null) return;
+    this.camera.x = clamp(this.camera.x, -this._cameraLimitX, this._cameraLimitX);
+    this.camera.y = clamp(this.camera.y, -this._cameraLimitY, this._cameraLimitY);
+  }
   _stepCameraLens(dt) {
     if (this._zoomMulTarget == null || (dt > 0 && this._zoomMul === this._zoomMulTarget)) return;
     const previous = this._followOffsetY ?? CAMERA_FOLLOW_OFFSET_Y;
@@ -265,6 +285,7 @@ export class Renderer {
   getCameraShakeOffset() { const o = this.cameraShake.offset; return { x: o.x, y: o.y, roll: o.roll }; }
   _syncRigFocus() {
     if (!this.camera) return;
+    this._clampCamera();
     if (!this.rig) this.rig = { focus: this.camera };
     else if (!this.rig.focus) this.rig.focus = this.camera;
     else if (this.rig.focus !== this.camera) {
@@ -424,6 +445,20 @@ export class Renderer {
 
   _makeTerrain() {
     const r = this.terrainResolution, E = this.worldExtent;
+    // Cover the widened viewport with a low-resolution forest skirt. Keep
+    // the existing high-resolution cache (and its random stream) unchanged.
+    const R = this.rimExtent, leaves = random(5105);
+    this.rim = canvasOf(4 * R, 4 * R);
+    const rim = this.rim.getContext('2d');
+    rim.setTransform(2, 0, 0, 2, 2 * R, 2 * R);
+    rim.fillStyle = '#41684c'; rim.fillRect(-R, -R, 2 * R, 2 * R);
+    const shades = ['#203e36','#315241','#355d45','#406c48','#50784c'];
+    for (let i = 0; i < 2400; i++) {
+      const x = (2 * leaves() - 1) * R, y = (2 * leaves() - 1) * R;
+      if (Math.max(Math.abs(x), Math.abs(y)) < E - 4) continue;
+      const size = 1 + 3 * leaves();
+      ellipse(rim, x, y, size, size * .78, shades[Math.floor(leaves() * shades.length)]);
+    }
     this.terrain = canvasOf(2 * E * r, 2 * E * r);
     const c = this.terrain.getContext('2d'); c.setTransform(r, 0, 0, r, E * r, E * r);
     const rnd = random(220611), paths = Object.values(this.paths);
@@ -654,6 +689,10 @@ export class Renderer {
     }
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0,false);
     ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
+    if(this.rim && (Math.abs(this.camera.x)+this._halfViewX>E || Math.abs(this.camera.y)+this._halfViewY>E)){
+      const R=this.rimExtent;
+      ctx.drawImage(this.rim,-R,-R,R*2,R*2);
+    }
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
     this._drawRiverMotion(ctx);
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){

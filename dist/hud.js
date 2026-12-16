@@ -1246,6 +1246,92 @@ export function decorateResultModal(modal, world, portraitURL) {
   return true;
 }
 
+function boardComparisons(cmp) {
+  const leadLabel = cmp.gold.lead === 'even'
+    ? '经济均势'
+    : `${cmp.gold.lead === 'blue' ? '蓝' : '红'} +${formatCompactGold(cmp.gold.diff)}`;
+  return [
+    { key: 'kills', label: '击杀', data: cmp.kills, left: String(cmp.kills.blue), right: String(cmp.kills.red), note: '' },
+    { key: 'gold', label: '团队经济', data: cmp.gold, left: formatCompactGold(cmp.gold.blue), right: formatCompactGold(cmp.gold.red), note: leadLabel },
+    { key: 'towers', label: '推塔', data: cmp.towers, left: String(cmp.towers.blue), right: String(cmp.towers.red), note: '' }
+  ];
+}
+
+// Update the leading text node itself. In particular, assigning textContent to a
+// gold cell would also detach its comparison bar and replay its entrance.
+function boardText(el, value) {
+  const next = String(value);
+  if (el.firstChild?.nodeType !== 3) el.prepend(next);
+  else if (el.firstChild.data !== next) el.firstChild.data = next;
+}
+function boardPercent(el, key, percent) {
+  const value = `${percent}%`;
+  if (el.style.getPropertyValue(key) !== value) el.style.setProperty(key, value);
+}
+
+/** Patch an already decorated board. Only a new roster needs a fresh table. */
+export function refreshScoreboard(content, world, clock, boardSlots) {
+  const cmp = scoreboardCompareModel(world);
+  const tables = [...content.querySelectorAll('.score-table')];
+  if (!content.querySelector('.sb-compare') || tables.length !== 2) return false;
+  for (const table of tables) {
+    const models = cmp.heroes[table.dataset.team], rows = table.tBodies[0].rows;
+    if (models.length !== rows.length || models.some((m, i) => rows[i].dataset.scoreId !== String(m.id))) return false;
+  }
+  boardText(content.querySelector('time'), clock);
+  for (const s of boardComparisons(cmp)) {
+    const item = content.querySelector(`.sb-compare-item.is-${s.key}`);
+    boardText(item.querySelector('.is-blue'), s.left);
+    boardText(item.querySelector('.is-red'), s.right);
+    if (s.note) {
+      const label = item.querySelector('.sb-compare-label');
+      boardText(label, `${s.label} · ${s.note}`);
+      const classes = `sb-compare-label lead-${s.data.lead}`;
+      if (label.className !== classes) label.className = classes;
+    }
+    boardPercent(item.querySelector('.r146-dual-blue'), '--pct', s.data.bluePct);
+    boardPercent(item.querySelector('.r146-dual-red'), '--pct', s.data.redPct);
+  }
+  for (const table of tables) {
+    const team = table.dataset.team, heading = table.previousElementSibling;
+    boardText(heading.querySelector('strong'), `${team === 'blue' ? '蓝方 · 我方' : '红方 · 敌方'}　${cmp.kills[team]}`);
+    boardText(heading.querySelector('span'), `团队经济 ${cmp.gold[team].toLocaleString()}　推塔 ${cmp.towers[team]}`);
+    cmp.heroes[team].forEach((model, i) => {
+      const hero = world.getEntity(model.id), state = scoreboardRowState(hero);
+      const row = table.tBodies[0].rows[i];
+      const [name, level, kda, cs, items, damage, gold] = row.cells;
+      boardText(level, hero.level);
+      boardText(kda, `${hero.kills} / ${hero.deaths} / ${hero.assists}`);
+      boardText(cs, hero.cs || 0);
+      boardText(damage, model.damage.toLocaleString('zh-CN'));
+      boardPercent(damage, '--share', model.damagePercent);
+      boardText(gold, model.gold);
+      const bar = gold.querySelector('.sb-gold-bar');
+      bar.classList.toggle('is-leader', model.isGoldLeader);
+      boardPercent(bar.firstElementChild, '--p', model.percent);
+
+      row.classList.toggle('is-dead', state.dead);
+      let badge = name.querySelector('.score-respawn');
+      if (!state.dead) badge?.remove();
+      else {
+        if (!badge) {
+          badge = content.ownerDocument.createElement('span');
+          badge.className = 'score-respawn';
+          name.append(badge);
+        }
+        boardText(badge, state.respawnText);
+      }
+      const equipLabel = `装备 ${state.itemCount}/6`;
+      if (items.getAttribute('aria-label') !== equipLabel) items.setAttribute('aria-label', equipLabel);
+      const slots = items.querySelectorAll('.score-slot');
+      state.slots.forEach((id, slot) => {
+        if (slots[slot].dataset.scoreItem !== (id || '')) slots[slot].outerHTML = boardSlots([id], true);
+      });
+    });
+  }
+  return true;
+}
+
 /** Decorate #modal.scoreboard-modal with team comparison bars, per-row economy bars & hover metadata. */
 export function decorateScoreboardModal(modal, world, { animate = false } = {}) {
   if (!modal || !world || !modal.classList.contains('scoreboard-modal')) return false;
@@ -1264,15 +1350,7 @@ export function decorateScoreboardModal(modal, world, { animate = false } = {}) 
     const wrap = doc.createElement('div');
     wrap.className = 'sb-compare';
     wrap.setAttribute('aria-label', '双方关键指标对比');
-    const leadLabel = cmp.gold.lead === 'even'
-      ? '经济均势'
-      : `${cmp.gold.lead === 'blue' ? '蓝' : '红'} +${formatCompactGold(cmp.gold.diff)}`;
-    const specs = [
-      { key: 'kills', label: '击杀', data: cmp.kills, left: String(cmp.kills.blue), right: String(cmp.kills.red), note: '' },
-      { key: 'gold', label: '团队经济', data: cmp.gold, left: formatCompactGold(cmp.gold.blue), right: formatCompactGold(cmp.gold.red), note: leadLabel },
-      { key: 'towers', label: '推塔', data: cmp.towers, left: String(cmp.towers.blue), right: String(cmp.towers.red), note: '' }
-    ];
-    for (const s of specs) {
+    for (const s of boardComparisons(cmp)) {
       const item = doc.createElement('div');
       item.className = `sb-compare-item is-${s.key}`;
       const meta = doc.createElement('div');

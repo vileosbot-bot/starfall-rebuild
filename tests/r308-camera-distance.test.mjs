@@ -34,7 +34,13 @@ test('r308 legacy lens is exact and portrait half-spans stay distinct', () => {
       fov = Math.min(44 * Math.PI / 180, 2 * Math.atan(need / distance));
       distance = need / Math.tan(fov / 2);
     }
-    assert.deepEqual(computeCameraLens(aspect), { fov, distance });
+    assert.deepEqual(computeCameraLens(aspect, 'near'), { fov, distance });
+    const oldFarFov = Math.max(32 * Math.PI/180, Math.min(44*Math.PI/180, 2*Math.atan(9 / aspect / 35)));
+    const oldFarDist = Math.max(35, 9 / aspect / Math.tan(oldFarFov / 2));
+    close(computeCameraLens(aspect).fov, oldFarFov);
+    close(computeCameraLens(aspect).distance, oldFarDist);
+    close(computeCameraLens(aspect,'far').fov, oldFarFov);
+    close(computeCameraLens(aspect,'far').distance, oldFarDist * 1.25);
     assert.deepEqual(computeCameraLens(aspect, 'medium'), computeCameraLens(aspect));
     const lenses = presets.map(p => computeCameraLens(aspect, p));
     increasing(lenses.map(l => l.distance));
@@ -42,7 +48,7 @@ test('r308 legacy lens is exact and portrait half-spans stay distinct', () => {
     increasing(spans);
     if (aspect < 1) {
       assert.ok(spans[1] >= spans[0] * 1.15 && spans[2] >= spans[1] * 1.15);
-      spans.forEach((span, i) => close(span, [6.2, 7.5, 9][i]));
+      spans.forEach((span, i) => close(span, [7.5, 9, 11.25][i]));
     }
   }
 });
@@ -50,9 +56,11 @@ test('r308 legacy lens is exact and portrait half-spans stay distinct', () => {
 test('r308 exponential zoom, epic focus, resize, reset and frozen frames', () => {
   const r = camera();
   assert.equal(r.getCameraDistance(), 'medium');
+  assert.equal(r.distance, 35);
+  r.setCameraDistance('near', { immediate: true });
   assert.equal(r.distance, 27.5);
   close(r.pitchDegrees, 46); close(r.fov * 180 / Math.PI, 32); close(r.lead, -2.87);
-  r.setCameraDistance('far');
+  r.setCameraDistance('medium');
   assert.equal(r.distance, 27.5);
   const step = dt => { r._stepCameraLens(dt); r._updateCamera(); };
   step(.1);
@@ -63,13 +71,13 @@ test('r308 exponential zoom, epic focus, resize, reset and frozen frames', () =>
   assert.equal(r.distance, 35);
   r.tallK = 1; r._updateCamera(); close(r.distance, 37.8);
   r.tallK = 0;
-  r.setCameraDistance('near', { immediate: true });
-  assert.equal(r.distance, 22); close(r.pitchDegrees, 43);
-  r.setCameraDistance('far'); r.resize(344, 882);
-  close(r.pitchDegrees, 57); close(r.lead, -7.5);
+  r.setCameraDistance('far', { immediate: true });
+  assert.equal(r.distance, 43.75); close(r.pitchDegrees, 50);
+  r.resize(344, 882);
+  close(r.pitchDegrees, 57); close(r.lead, -9.375);
   close(r.distance, computeCameraLens(344/882, 'far').distance);
   r.setCameraDistance('near'); r.resetCamera();
-  close(r.pitchDegrees, 51); close(r.lead, -5.1);
+  close(r.pitchDegrees, 54); close(r.lead, -6.36);
 });
 
 test('r308 3D and 2D projection, hero size and minimap footprint', () => {
@@ -77,10 +85,13 @@ test('r308 3D and 2D projection, hero size and minimap footprint', () => {
     const r = camera(Type);
     if (Type === Renderer) {
       r.resetCamera({ x: 0, y: 0 });
+      assert.equal(r.camera.y, -2);
+      close(r.scale, 720 / 23 * .78);
+      r.setCameraDistance('near', { immediate: true });
       assert.equal(r.camera.y, CAMERA_FOLLOW_OFFSET_Y);
       assert.equal(r.camera.y, -1.65);
       assert.equal(r.scale, 720 / 23);
-      r.setCameraDistance('far'); r._stepCameraLens(.1);
+      r.setCameraDistance('medium'); r._stepCameraLens(.1);
       assert.ok(r.scale > 720 / 23 * .78 && r.scale < 720 / 23);
     }
     const sizes = [], areas = [];
@@ -95,6 +106,40 @@ test('r308 3D and 2D projection, hero size and minimap footprint', () => {
   }
 });
 
+test('far camera keeps all four edges and corners rendered, including roll and focus offsets', () => {
+  const flat = camera(Renderer), gl = camera();
+  for (const [w,h] of [[320,880], [882,344], [920,1000], [1200,900], [1812,2176], [3840,1080], [540,2560], [2560,540]]) {
+    flat.resize(w,h); gl.resize(w,h);
+    flat.setCameraDistance('near', { immediate:true });
+    const oldMiddle = flat.scale;
+    flat.setCameraDistance('medium', { immediate:true });
+    close(flat.scale, oldMiddle*.78);
+    const oldFar = flat.scale;
+    flat.setCameraDistance('far', { immediate:true });
+    close(oldFar / flat.scale, 1.25);
+    gl.setCameraDistance('far', { immediate:true });
+    for (const x of [-57.5,0,57.5]) for (const y of [-57.5,0,57.5]) {
+      if (!x && !y) continue;
+      flat.panTo(x,y);
+      gl.resetCamera({x,y});
+      gl.reachX = Math.sign(x) * 5;
+      gl.reachZ = Math.sign(y) * 5;
+      gl.tallK = 1.5;
+      gl._updateCamera();
+      assert.ok(Math.abs(gl.targetX) <= gl.bound && Math.abs(gl.targetZ-gl.groundOffset) <= gl.bound);
+      for (const sign of [-1,1]) {
+        flat.cameraShake.offset = { x:sign*.65, y:sign*.52, roll:sign*.012 };
+        const target = flat.worldToScreen(x,y);
+        assert.ok(target.x >= 0 && target.x <= w && target.y >= 0 && target.y <= h);
+        for (const point of flat.viewCorners()) {
+          assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y)) < flat.rimExtent,
+            JSON.stringify({w,h,x,y,sign,point}));
+        }
+      }
+    }
+  }
+});
+
 test('r308 reduced motion applies the lens without a draw', t => {
   const original = globalThis.matchMedia;
   t.after(() => {
@@ -104,17 +149,15 @@ test('r308 reduced motion applies the lens without a draw', t => {
   globalThis.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' });
   const r = camera(), flat = camera(Renderer);
   r.setCameraDistance('far'); flat.setCameraDistance('near');
-  assert.equal(r.distance, 35);
-  close(flat.scale, 720 / 23 * 1.22);
+  assert.equal(r.distance, 43.75);
+  close(flat.scale, 720 / 23);
 });
 
 test('r308 actual settings handlers migrate old saves and keep one storage key', () => {
   const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
   const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
   let stored = '{"cameraDistance":"invalid","muted":true}';
-  const zoom = {
-    children: presets.map(value => ({ value, setAttribute(k,v){ this[k]=v; } }))
-  };
+  const zoom = { setAttribute(k,v){ this[k]=v; } };
   const ctx = {
     CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
     localStorage: {
@@ -131,15 +174,31 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   assert.equal(api.settings.cameraDistance, 'medium');
   const old = { ...api.settings };
   delete old.cameraDistance;
+  delete old.cameraDistanceVersion;
+  for (const [prior, expected] of [['near','near'], ['medium','near'], ['far','medium']]) {
+    const legacy = { ...old, cameraDistance:prior };
+    stored = JSON.stringify(legacy);
+    const migrated = runInNewContext(code, { ...ctx });
+    assert.equal(migrated.settings.cameraDistance, expected);
+    const slot = api.validateSavedSettings(legacy);
+    assert.equal(slot.cameraDistance, expected);
+    assert.equal(slot.cameraDistanceVersion, 2);
+    assert.equal(api.validateSavedSettings(slot).cameraDistance, expected, 'slot migration must be idempotent');
+    migrated.chooseCameraDistance(expected);
+    assert.equal(runInNewContext(code, { ...ctx }).settings.cameraDistance, expected, 'reload must not shift twice');
+  }
   assert.equal(api.validateSavedSettings(old).cameraDistance, 'medium');
   assert.throws(() => api.validateSavedSettings({ ...old, quality:'bad' }), /损坏/);
   const checkSaved = preset => {
     assert.equal(ctx.renderer.getCameraDistance(), preset);
-    assert.deepEqual(zoom.children.map(b => b['aria-pressed']), presets.map(p => String(p === preset)));
+    assert.equal(zoom.value, preset);
+    assert.equal(zoom.textContent, {near:'近', medium:'中', far:'远'}[preset]);
+    assert.equal(zoom['aria-label'], '切换战场视角，当前'+zoom.textContent);
+    assert.equal(JSON.parse(stored).cameraDistanceVersion, 2);
     assert.equal(JSON.parse(stored).muted, true);
     assert.equal(runInNewContext(code, { ...ctx }).settings.cameraDistance, preset);
   };
-  for (const preset of ['far','near','medium']) {
+  for (const preset of ['near','far','medium']) {
     api.cycleCameraDistance();
     checkSaved(preset);
   }
@@ -221,8 +280,8 @@ test('r314 camera harness yields between recurring frames but preserves one-shot
   assert.deepEqual([recurring, once, frames.size, timers.size], [3, 1, 0, 0]);
 });
 
-function zoomReadiness({ id, preset }) {
-  const button = document.querySelector(`#camera-zoom button[value="${preset}"]`);
+function zoomReadiness({ id }) {
+  const button = document.querySelector('button#camera-zoom');
   if (!button) { delete window.r308ZoomProbe; return false; }
   const { x, y, width, height } = button.getBoundingClientRect();
   const style = getComputedStyle(button);
@@ -329,10 +388,10 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await page.goto(server.url + (mode === 'canvas2d' ? '?renderer=2d' : ''));
     const zoom = page.locator('#camera-zoom');
     const check = async preset => {
-      assert.equal(await zoom.getAttribute('aria-label'), '战场视角');
-      const active = zoom.locator('button[aria-pressed="true"]');
-      assert.equal(await active.getAttribute('value'), preset);
-      assert.equal(await active.textContent(), { near:'近', medium:'中', far:'远' }[preset]);
+      const label = { near:'近', medium:'中', far:'远' }[preset];
+      assert.equal(await zoom.getAttribute('aria-label'), '切换战场视角，当前' + label);
+      assert.equal(await zoom.getAttribute('value'), preset);
+      assert.equal(await zoom.textContent(), label);
       assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     };
     let loadingAttempt = 0;
@@ -406,7 +465,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       });
       assert.deepEqual(issues, [], width + 'x' + height);
       const metrics = {};
-      for (const preset of ['far', 'near', 'medium']) {
+      for (const preset of ['near', 'far', 'medium']) {
         await clickZoom(width, height, preset);
         await check(preset);
         metrics[preset] = await page.evaluate(() => {
@@ -422,7 +481,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       increasing(presets.map(p => metrics[p].size).reverse());
     }
     await page.setViewportSize({ width:1280, height:720 });
-    for (const preset of ['far','near','medium','far']) {
+    for (const preset of ['near','far','medium','near','far']) {
       await page.keyboard.press('v');
       await check(preset);
     }

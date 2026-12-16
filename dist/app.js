@@ -9,7 +9,7 @@ import { portraitSVG, portraitURL, iconSVG, enableHeroShowcase } from './portrai
 import { GameAudio, skillSoundName, planAnnounceBatch, scheduleAnnounces, ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
+import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 // Keep the HUD in the bundled entry, including standalone deployments.
@@ -38,8 +38,19 @@ const SETTINGS_KEY = 'sf-rebuild-settings';
 const rawSaved = storage.read(SETTINGS_KEY,{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
 const cameraPreset = typeof normalizeCameraDistance === 'function' ? normalizeCameraDistance : () => DEFAULT_SETTINGS.cameraDistance;
+// Unversioned settings and match slots used distances 22 / 27.5 / 35.
+// Preserve the closest physical view once; the new medium (35) must survive reloads.
+const CAMERA_DISTANCE_VERSION = 2;
+function readCameraDistance(values){
+  const {cameraDistance:value,cameraDistanceVersion:version}=values;
+  if(version==null){
+    if(value==='far')return 'medium';
+    if(value==='medium'||value==='near')return 'near';
+  }
+  return cameraPreset(value);
+}
 const settings = {
-  cameraDistance:cameraPreset(saved.cameraDistance),
+  cameraDistance:readCameraDistance(saved),cameraDistanceVersion:CAMERA_DISTANCE_VERSION,
   masterVolume:saved.masterVolume!==undefined?validVolume(saved.masterVolume,DEFAULT_SETTINGS.masterVolume):validVolume(saved.volume,DEFAULT_SETTINGS.masterVolume),
   sfxVolume:validVolume(saved.sfxVolume,DEFAULT_SETTINGS.sfxVolume),
   musicVolume:validVolume(saved.musicVolume,DEFAULT_SETTINGS.musicVolume),
@@ -114,9 +125,11 @@ function saveSettings(){
   storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 const cameraLabels={near:'近',medium:'中',far:'远'};
 function syncCameraDistanceUi(){
-  for(const button of $('#camera-zoom')?.children ?? []){
-    button.setAttribute('aria-pressed',String(button.value===settings.cameraDistance));
-  }
+  const button=$('#camera-zoom');
+  if(!button)return;
+  button.value=settings.cameraDistance;
+  button.textContent=cameraLabels[button.value];
+  button.setAttribute?.('aria-label','切换战场视角，当前'+button.textContent);
 }
 function cycleCameraDistance(){
   const order=CAMERA_DISTANCE_ORDER;
@@ -621,9 +634,8 @@ function followHero(){
   if(!peek?.cancel())renderer?.follow();
   setMinimapPeekVisual(false);
 }
-$('#camera-zoom').addEventListener('click',e=>{
-  if(!e.target.matches('button'))return;
-  chooseCameraDistance(e.target.value);
+$('#camera-zoom').addEventListener('click',()=>{
+  cycleCameraDistance();
   canvas.focus({preventScroll:true});
 });
 joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
@@ -1528,7 +1540,7 @@ $('#tutorial-next').addEventListener('click',()=>{tutorialStep++;showTutorial();
 function validateSavedSettings(values){
   const clean={};
   for(const [key,def] of Object.entries(DEFAULT_SETTINGS)){
-    if(key==='cameraDistance'){clean[key]=normalizeCameraDistance(values[key]);continue;}
+    if(key==='cameraDistance'){clean[key]=readCameraDistance(values);clean.cameraDistanceVersion=CAMERA_DISTANCE_VERSION;continue;}
     const value=values[key];
     if(typeof value!==typeof def||(typeof def==='number'&&(!Number.isFinite(value)||value<0||value>1))||
       (key==='quality'&&!['high','medium','low'].includes(value)))throw new Error('存档设置数据损坏');
@@ -1688,7 +1700,7 @@ function showQuit(){
 function openHelp(tab='keys'){
   if(!['keys','touch','win'].includes(tab))tab='keys';
   clickSound();showModal('help',`<div class="help-tabs"><button data-help="keys" class="${tab==='keys'?'active':''}">键盘鼠标</button><button data-help="touch" class="${tab==='touch'?'active':''}">触屏操作</button><button data-help="win" class="${tab==='win'?'active':''}">怎么赢</button></div><div id="help-content"></div>`,{title:'操作说明',pause:screen==='battle'});
-  const tables={keys:[['W A S D','移动英雄'],['右键','移动到地面，或追击并攻击目标'],['Space','普通攻击附近目标'],['Q / E / R','进入技能瞄准；点击释放，右键取消'],['F / G / B','闪现 / 疗伤 / 回城'],['P','打开或关闭装备商店'],['Tab','按住查看双方战况'],['C','镜头回到英雄'],['V','切换战场视角（近 / 中 / 远）'],['Esc','取消瞄准、关闭面板或暂停']],touch:[['左侧摇杆','拖动控制英雄移动'],['攻击键','点击或按住攻击附近目标'],['技能键','轻触智能施放；拖动瞄准后松手释放'],['闪现 / 疗伤 / 回城','使用通用技能，回城需要保持原地'],['小地图','按住观察战场，松开回到英雄'],['商店 / 金币','查看和购买装备'],['右上角暂停','暂停对局、调整设置']]};
+  const tables={keys:[['W A S D','移动英雄'],['右键','移动到地面，或追击并攻击目标'],['Space','普通攻击附近目标'],['Q / E / R','进入技能瞄准；点击释放，右键取消'],['F / G / B','闪现 / 疗伤 / 回城'],['P','打开或关闭装备商店'],['Tab','按住查看双方战况'],['C','镜头回到英雄'],['V','循环切换战场视角（远 → 中 → 近 → 远）'],['Esc','取消瞄准、关闭面板或暂停']],touch:[['左侧摇杆','拖动控制英雄移动'],['攻击键','点击或按住攻击附近目标'],['技能键','轻触智能施放；拖动瞄准后松手释放'],['闪现 / 疗伤 / 回城','使用通用技能，回城需要保持原地'],['小地图','按住观察战场，松开回到英雄'],['商店 / 金币','点钱袋买装备，点右侧的视角键切换远、中、近'],['右上角暂停','暂停对局、调整设置']]};
   // GAP-447: orig-ref sf-howto @1522697 has a figure and numbered instructions.
   // The diagrams use only existing control labels; no original artwork is copied.
   const figures={
@@ -1853,24 +1865,24 @@ function boardHTML(live=true){
   const roleIcons={坦克:'shield',战士:'sword',法师:'magic',射手:'bow',刺客:'dagger'};
   const head=live?`<div class="sb-head"><time>${fmt(world.time)}</time><small class="sb-hint">松开 Tab 关闭</small></div>`:'';
   return head+['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
-    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table"><thead><tr><th>英雄</th><th>等级</th><th><span class="sb-long">击杀 / 阵亡 / 助攻</span><span class="sb-short">K/D/A</span></th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
+    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table" data-team="${team}"><thead><tr><th>英雄</th><th>等级</th><th><span class="sb-long">击杀 / 阵亡 / 助攻</span><span class="sb-short">K/D/A</span></th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
       const state=scoreboardRowState(h);
       const roleIcon=roleIcons[h.role];
       const role=roleIcon?`<span class="sb-rolei" role="img" aria-label="${escape(h.role)}">${iconSVG(roleIcon,{size:14})}</span>`:'';
-      return `<tr class="${state.dead?'is-dead':''}">
+      return `<tr class="${state.dead?'is-dead':''}${h.isPlayer?' is-you':''}" data-score-id="${escape(h.id)}">
         <td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span>${role}<span class="score-name">${escape(h.name)}${h.isPlayer?'<span class="sb-long"> · 你</span>':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
         <td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td>
-        <td class="score-items" aria-label="装备 ${state.itemCount}/6"><span class="score-slots">${boardSlots(state.slots)}</span></td>
+        <td class="score-items" aria-label="装备 ${state.itemCount}/6"><span class="score-slots">${boardSlots(state.slots,true)}</span></td>
         <td>${Math.floor(h.goldEarned||h.gold)}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
   }).join('');
 }
-function boardSlots(slots){
+function boardSlots(slots,live=false){
   return slots.map(id=>{
     const item=id?getItem(id):null;
     const label=item?escape(item.name):'空装备栏';
-    return `<span class="score-slot${item?'':' is-empty'}" title="${label}" aria-label="${label}">${item?iconSVG(item.id,{color:item.color||'#e1cf95'}):''}</span>`;
+    return `<span class="score-slot${item?'':' is-empty'}" title="${label}" aria-label="${label}"${live?` data-score-item="${escape(id)}"`:''}>${item?iconSVG(item.id,{color:item.color||'#e1cf95'}):''}</span>`;
   }).join('');
 }
 function resultModel(match){
@@ -1945,7 +1957,14 @@ function openScoreboard({pinned=false}={}){
   });
   updateScoreboard();
 }
-function updateScoreboard(){if(modalType==='scoreboard')$('#board-content').innerHTML=boardHTML();}
+function updateScoreboard(){
+  if(modalType!=='scoreboard')return;
+  const board=$('#board-content');
+  // Mount once per open. Keep the table, portraits, selection and scroll on live ticks.
+  if(!board.firstElementChild||!refreshScoreboard(board,world,fmt(world.time),boardSlots)){
+    board.innerHTML=boardHTML();
+  }
+}
 $('#scoreboard-button').addEventListener('click',()=>{if(battleLocked())return;clickSound();openScoreboard({pinned:true});});
 function showResult(){
   if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);

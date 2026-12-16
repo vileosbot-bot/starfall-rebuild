@@ -6,28 +6,25 @@ import { launch, openGame, serveDist, startFrozen } from './browser-harness.mjs'
 
 const labels = { far: '远', medium: '中', near: '近' };
 
-test('r311 HUD exposes all presets and dispatches the chosen value directly', () => {
+test('r311 HUD exposes one cycle button beside the shop and shares the V handler', () => {
   const html = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(html + app, /camera-follow|setting-camera-distance/);
+  assert.doesNotMatch(html + app, /camera-follow|setting-camera-distance|camera-segments/);
   assert.equal(html.match(/id="camera-zoom"/g).length, 1);
-  const group = html.match(/<div [^>]*id="camera-zoom"[^>]*>(.*?)<\/div>/s)[1];
-  assert.doesNotMatch(group, /<input|slider|<select/);
-  const buttons = [...group.matchAll(/<button [^>]*value="(\w+)"[^>]*aria-pressed="(true|false)"[^>]*>(.*?)<\/button>/g)];
-  assert.deepEqual(buttons.map(([, value, pressed, text]) => [value, pressed, text]),
-    Object.entries(labels).map(([value, text]) => [value, String(value === 'medium'), text]));
-  let click;
-  const choices = [];
+  const tools = html.match(/<div class="mini-tools">(.*?)<\/div>/s)[1];
+  assert.equal(tools.match(/<button /g).length, 2, 'shop and one camera button');
+  assert.match(tools, /id="shop-bag".*?<\/button><button [^>]*id="camera-zoom"[^>]*value="medium"[^>]*aria-keyshortcuts="V">中<\/button>$/s);
+  assert.doesNotMatch(tools, /<input|slider|<select/);
+  let click, changes = 0, focuses = 0;
   const start = app.indexOf("$('#camera-zoom').addEventListener");
   runInNewContext(app.slice(start, app.indexOf("joystick=createJoystick", start)), {
     $: () => ({ addEventListener(type, fn) { assert.equal(type, 'click'); click = fn; } }),
-    chooseCameraDistance(value) { choices.push(value); }, canvas: { focus() {} }
+    cycleCameraDistance() { changes++; }, canvas: { focus() { focuses++; } }
   });
-  click({ target: { matches: () => false } });
-  for (const value of ['near', 'far', 'far', 'medium']) {
-    click({ target: { value, matches: selector => selector === 'button' } });
-  }
-  assert.deepEqual(choices, ['near', 'far', 'far', 'medium']);
+  click(); click();
+  assert.equal(changes, 2);
+  assert.equal(focuses, 2);
+  assert.match(app, /if\(key==='v'\)cycleCameraDistance\(\)/);
 });
 
 test('r311 touch switches camera inline on both outer screen orientations', async t => {
@@ -45,8 +42,9 @@ test('r311 touch switches camera inline on both outer screen orientations', asyn
   const hud = page.locator('.mini-tools #camera-zoom');
   const dialogs = page.locator('[role="dialog"]:visible,dialog:visible,[role="listbox"]:visible');
   const check = async (group, preset) => {
-    assert.deepEqual(await group.locator('button').allTextContents(), Object.values(labels));
-    assert.equal(await group.locator('button[aria-pressed="true"]').getAttribute('value'), preset);
+    assert.equal(await group.count(), 1);
+    assert.equal(await group.textContent(), labels[preset]);
+    assert.equal(await group.getAttribute('value'), preset);
     assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-settings')).cameraDistance), preset);
   };
@@ -55,7 +53,7 @@ test('r311 touch switches camera inline on both outer screen orientations', asyn
       path: `${process.env.R311_SHOTS}/${name}.png`, animations: 'disabled'
     });
   };
-  for (const [width, height] of [[882,344], [780,320], [320,780], [344,882]]) {
+  for (const [width, height] of [[882,344], [780,320], [320,780], [344,882], [1200,900], [844,390], [390,844], [920,1000]]) {
     await page.setViewportSize({ width, height });
     await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth &&
       window.__starfall.renderer.height === innerHeight, null, { polling: 50 });
@@ -68,7 +66,10 @@ test('r311 touch switches camera inline on both outer screen orientations', asyn
         if (b.width && b.height && rect.left < b.right && rect.right > b.left &&
             rect.top < b.bottom && rect.bottom > b.top) problems.push(node.id);
       }
-      for (const button of document.querySelectorAll('#shop-bag,#camera-zoom button')) {
+      const bag = document.querySelector('#shop-bag').getBoundingClientRect();
+      if (rect.left - bag.right < 4 || rect.left - bag.right > 12 ||
+          Math.abs(rect.top + rect.height/2 - bag.top - bag.height/2) > .5) problems.push('not beside the shop');
+      for (const button of document.querySelectorAll('#shop-bag,#camera-zoom')) {
         const b = button.getBoundingClientRect();
         if (b.width < 44 || b.height < 44) problems.push(button.value || button.id);
       }
@@ -76,14 +77,16 @@ test('r311 touch switches camera inline on both outer screen orientations', asyn
     });
     assert.deepEqual(issues, [], `${width}x${height}`);
     for (const preset of ['near', 'far', 'medium']) {
-      await hud.locator(`button[value="${preset}"]`).tap();
+      await hud.tap();
       await check(hud, preset);
       assert.equal(await dialogs.count(), 0);
       assert.equal(await page.locator('#overlay').isHidden(), true);
       await shot(`${width}x${height}-${preset}`);
     }
-    await page.keyboard.press('v');
-    await check(hud, 'far');
+    for (const preset of ['near','far']) {
+      await page.keyboard.press('v');
+      await check(hud, preset);
+    }
     await page.locator('#pause-button').tap();
     await page.locator('#settings-done').waitFor();
     assert.equal(await page.locator('#setting-camera-distance,#camera-follow').count(), 0);
@@ -93,6 +96,8 @@ test('r311 touch switches camera inline on both outer screen orientations', asyn
     await shot(`${width}x${height}-settings`);
     await page.locator('#settings-done').tap();
     await page.locator('#overlay').waitFor({ state: 'hidden' });
+    await hud.tap();
+    await check(hud, 'medium');
   }
   await page.evaluate(() => { window.__starfall.world.player.cooldowns[0] = 3; });
   await page.keyboard.press('q');
