@@ -5986,7 +5986,9 @@ export class World {
     }
     const candidates = this._near(h.x,h.y,reach).filter(e => e !== h && e.team === h.team && e.type === 'hero' &&
       this.time-e._lastSupportCombat < 5 && sense.visibleFoes.some(foe => distance(foe,e)<11));
-    const ally = candidates.filter(e => distance(h,e)>=7).sort((a,b) => distance(h,a)-distance(h,b))[0];
+    // GAP-571: break exact distance ties in allied hero order, not grid cell order.
+    const ally = candidates.filter(e => distance(h,e)>=7).sort((a,b) =>
+      distance(h,a)-distance(h,b) || this.entities.indexOf(a)-this.entities.indexOf(b))[0];
     if (!ally) return false;
     if (ally.id === h._assistId && h._assistUntil > this.time) {
       if (sense.advantageAt(ally) < .8) { h._assistUntil = 0; h._assistAt = this.time+3; return false; }
