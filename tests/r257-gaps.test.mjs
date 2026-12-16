@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {bannerTierTiming,markBannerOut,mergeKillBannerDeath} from '../dist/hud.js';
 
 const app=readFileSync(new URL('../dist/app.js',import.meta.url),'utf8');
 function section(start,end){
@@ -193,11 +194,15 @@ test('GAP-500 shared purchase handler gates paused/winner/insufficient gold/sell
 });
 
 function bannerHarness(){
-  const timer=clock(),wrap={hidden:true,innerHTML:'',querySelector:()=>({classList:classes()})},hud={classList:classes()},kill={hidden:true,dataset:{}},kbText={textContent:'敌方王昭君 击杀了你'};
+  let html='',banner=null;
+  const timer=clock(),wrap={hidden:true,get innerHTML(){return html;},
+    set innerHTML(value){html=value;banner=value?{id:'announce-banner',classList:classes(),style:{}}:null;},
+    querySelector:()=>banner},hud={classList:classes()},kill={hidden:true,dataset:{}},kbText={textContent:'敌方王昭君 击杀了你'};
   const player={id:1},world={player,events:[],getEntity:id=>({id,name:id===2?'王昭君':'程咬金'})},audioInputs=[];
-  const state={...timer,world,screen:'battle',battle:{dataset:{}},announceBannerTimer:null,announceBannerOutTimer:null,activeAnnounce:null,ANNOUNCE_OUT_MS:220,
+  const state={...timer,world,screen:'battle',battle:{dataset:{}},announceBannerTimer:null,announceBannerOutTimer:null,activeAnnounce:null,fallbackKillPending:null,
+    bannerTierTiming,markBannerOut,mergeKillBannerDeath,
     ANNOUNCE_BANNERS:{},ANNOUNCE_VOICE_DELAY_SEC:0,ensureAnnounceBannerWrap:()=>wrap,escape:String,extractActorName:s=>String(s).startsWith('王昭君')?'王昭君':String(s).startsWith('程咬金')?'程咬金':'',
-    buildAnnounceBannerSpec:e=>({key:e.key,title:e.key,tone:'ally',tier:e.tier??2,priority:e.priority??20,duration:100,subHTML:''}),
+    buildAnnounceBannerSpec:e=>({key:e.key,title:e.key,tone:'ally',tier:e.tier??2,priority:e.priority??20,subHTML:''}),
     $:s=>({'#hud':hud,'#announce-banner-wrap':wrap,'#kill-banner':kill,'#kb-text':kbText}[s]),
     audio:{voice:{stop(){}}},planAnnounceBatch:(entries)=>{audioInputs.push(entries.map(e=>e.key));return {interrupt:false,plays:[],slots:[]};}};
   runInNewContext(section('let announceSlots=[];','function shakeStrengthForPos('),state);
@@ -224,10 +229,22 @@ test('GAP-552 four pending visual slots evict lowest tier, replay after dwell, a
   const h=bannerHarness(),{state,timer,pending,push}=h;
   push('ace',90,4);push('weak',10,1);push('medium',40,2);push('double_kill',70,3);push('triple_kill',75,3);push('tower',45,2);
   assert.equal(state.activeAnnounce.key,'ace');assert.deepEqual(pending(),['medium','double_kill','triple_kill','tower']);
-  timer.advance(319);assert.equal(state.activeAnnounce.key,'ace');timer.advance(1);assert.equal(state.activeAnnounce.key,'triple_kill');
-  timer.advance(320);assert.equal(state.activeAnnounce.key,'double_kill');
-  push('victory',100,4);assert.equal(state.activeAnnounce.key,'victory');assert.deepEqual(pending(),[]);
-  timer.advance(320);assert.equal(state.activeAnnounce,null);assert.equal(h.wrap.hidden,true);
+  const fading=()=>h.wrap.querySelector()?.classList.contains('is-out');
+  timer.advance(2999);assert.equal(state.activeAnnounce.key,'ace');assert.equal(fading(),false);
+  timer.advance(1);assert.equal(fading(),true);assert.equal(h.wrap.querySelector().style.animationDuration,'240ms');
+  timer.advance(239);assert.equal(state.activeAnnounce.key,'ace');
+  timer.advance(1);assert.equal(state.activeAnnounce.key,'triple_kill');
+  timer.advance(2639);assert.equal(state.activeAnnounce.key,'triple_kill');assert.equal(fading(),true);
+  timer.advance(1);assert.equal(state.activeAnnounce.key,'double_kill');
+  assert.equal(push('victory',100,4),true);assert.deepEqual(pending(),['victory']);
+  timer.advance(1599);assert.equal(state.activeAnnounce.key,'double_kill');assert.equal(fading(),false);
+  timer.advance(1);assert.equal(fading(),true);
+  timer.advance(239);assert.equal(state.activeAnnounce.key,'double_kill');
+  timer.advance(1);assert.equal(state.activeAnnounce.key,'victory');assert.deepEqual(pending(),[]);
+  timer.advance(2999);assert.equal(fading(),false);
+  timer.advance(1);assert.equal(fading(),true);
+  timer.advance(239);assert.equal(h.wrap.hidden,false);
+  timer.advance(1);assert.equal(state.activeAnnounce,null);assert.equal(h.wrap.hidden,true);
 });
 
 test('GAP-552 visual batching keeps all audio entries and queues lower priorities without replaying audio on dequeue',()=>{
@@ -235,7 +252,9 @@ test('GAP-552 visual batching keeps all audio entries and queues lower prioritie
   const batch=[{event:{key:'double_kill',priority:70,tier:3,time:4},prio:70},{event:{key:'penta_kill',priority:85,tier:4,time:4},prio:85}];
   state.playAnnounceBatch(batch);assert.equal(state.activeAnnounce.key,'penta_kill');assert.deepEqual(pending(),['double_kill']);
   assert.deepEqual(JSON.parse(JSON.stringify(audioInputs)),[['double_kill','penta_kill']]);
-  timer.advance(320);assert.equal(state.activeAnnounce.key,'double_kill');assert.equal(audioInputs.length,1);
+  timer.advance(3239);assert.equal(state.activeAnnounce.key,'penta_kill');
+  assert.equal(h.wrap.querySelector().classList.contains('is-out'),true);
+  timer.advance(1);assert.equal(state.activeAnnounce.key,'double_kill');assert.equal(audioInputs.length,1);
   state.clearAnnounceBanner();assert.deepEqual(pending(),[]);assert.equal(state.activeAnnounce,null);assert.equal(h.wrap.hidden,true);
   timer.advance(500);assert.equal(h.wrap.hidden,true);
 });

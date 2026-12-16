@@ -95,9 +95,20 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
   const coreRemoved = Object.keys(MAP.cores).reduce((n, team) => n + core(team).base.count / 3, 0);
   const towerRemoved = MAP.towers.reduce((n, { team, tier }) => n + tower(team, tier).base.count / 3, 0);
   assert.equal(coreRemoved, 2 * 800);
-  assert.equal(towerRemoved, 6 * 432 + 12 * 464);
-  const bldgRemoved = coreRemoved + towerRemoved;
+  assert.equal(towerRemoved, 18 * 416);
+
+  // Packed manifests describe the historical fallback and replacement delta.
+  // The live fallback loses 672 tris; replacements then remove 672 fewer.
+  // Recalculate the live budget with both deltas without rewriting the manifests.
+  const historicalTowerRemoved = 6 * 432 + 12 * 464;
+  const bldgRemoved = coreRemoved + historicalTowerRemoved;
   const bldgNet = bldgAdded - bldgRemoved;
+  const liveSceneryTotal = sceneryTotal - (historicalTowerRemoved - towerRemoved);
+  const liveCombined = liveSceneryTotal + bldgAdded - coreRemoved - towerRemoved;
+  assert.equal(liveCombined, sceneryTotal + bldgNet, 'packed building total is unchanged');
+  assert.ok(liveSceneryTotal <= 85230, `no growth in the live procedural building scene: ${liveSceneryTotal}`);
+  assert.ok(liveCombined <= 84834, `no growth in the loaded packed-building scene: ${liveCombined}`);
+  assert.ok(liveCombined < 90000, `live scene including replacements stays below 90000: ${liveCombined}`);
 
   assert.ok(sceneryTotal < 90000, `scenery total ${sceneryTotal} leaves headroom below 90000`);
   assert.ok(sceneryTotal + bldgNet < 90000, `scenery + building net delta ${sceneryTotal + bldgNet} stays below 90000`);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { World, MAP } from '../dist/sim.js';
+import { bannerTierTiming, markBannerOut, mergeKillBannerDeath } from '../dist/hud.js';
 
 const fixture = () => new World({ heroId: 'fighter', noBots: true, noSpawns: true, autoBuy: false });
 
@@ -50,18 +51,29 @@ const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 function bannerHarness() {
   let now = 0, seq = 0;
   const tasks = new Map();
-  const classList = { add() {}, remove() {} };
-  const wrap = { hidden: true, innerHTML: '', querySelector: () => ({ classList }) };
+  const classList = () => {
+    const values = new Set();
+    return { add: key => values.add(key), remove: key => values.delete(key), contains: key => values.has(key) };
+  };
+  const hudClasses = classList();
+  let html = '', banner = null;
+  const wrap = {
+    hidden: true,
+    get innerHTML() { return html; },
+    set innerHTML(value) { html = value; banner = value ? { id: 'announce-banner', classList: classList(), style: {} } : null; },
+    querySelector: () => banner,
+  };
   const state = {
     world: { player: { id: 1 }, winner: null }, screen: 'battle', battle: { dataset: {} },
     announceBannerTimer: null, announceBannerOutTimer: null, activeAnnounce: null,
-    ANNOUNCE_OUT_MS: 220, performance: { now: () => now },
+    bannerTierTiming, markBannerOut, mergeKillBannerDeath, fallbackKillPending: null,
+    performance: { now: () => now },
     setTimeout(fn, ms) { const id = ++seq; tasks.set(id, { fn, at: now + ms }); return id; },
     clearTimeout(id) { tasks.delete(id); },
     audio: { voice: { stop() {} } }, escape: String,
     ensureAnnounceBannerWrap: () => wrap,
-    $: s => s === '#announce-banner-wrap' ? wrap : s === '#hud' ? { classList } : null,
-    buildAnnounceBannerSpec: e => ({ key: e.key, title: e.key, tone: 'ally', tier: e.tier, priority: e.priority, duration: 100, subHTML: '' })
+    $: s => s === '#announce-banner-wrap' ? wrap : s === '#hud' ? { classList: hudClasses } : null,
+    buildAnnounceBannerSpec: e => ({ key: e.key, title: e.key, tone: 'ally', tier: e.tier, priority: e.priority, subHTML: '' })
   };
   const start = app.indexOf('let announceSlots=[];'), end = app.indexOf('function shakeStrengthForPos(', start);
   assert.ok(start >= 0 && end > start);
@@ -89,13 +101,31 @@ for (const terminal of ['victory', 'defeat']) {
     assert.equal(h.push('tower_destroyed', 40, 2), true);
     assert.equal(h.pending(), 1);
     assert.equal(h.push(terminal), true);
-    assert.equal(h.pending(), 0);
+    assert.equal(h.pending(), 1, 'terminal replaces the lower backlog but waits for ace');
+    assert.equal(h.state.activeAnnounce.key, 'ace');
+    assert.equal(h.push(opposite), false);
+    assert.equal(h.push('match_start', 20, 1), false);
+    h.advance(2099);
+    assert.equal(h.state.activeAnnounce.key, 'ace');
+    assert.equal(h.wrap.querySelector().classList.contains('is-out'), false);
+    h.advance(1);
+    assert.equal(h.wrap.querySelector().classList.contains('is-out'), true);
+    assert.equal(h.wrap.querySelector().style.animationDuration, '240ms');
+    h.advance(239);
+    assert.equal(h.state.activeAnnounce.key, 'ace');
+    h.advance(1);
     assert.match(h.wrap.innerHTML, new RegExp(`data-key="${terminal}"`));
     assert.equal(h.push(opposite), false);
     assert.equal(h.push('match_start', 20, 1), false);
     assert.equal(h.state.activeAnnounce.key, terminal);
     assert.equal(h.pending(), 0);
-    h.advance(320);
+    h.advance(2999);
+    assert.equal(h.wrap.querySelector().classList.contains('is-out'), false);
+    h.advance(1);
+    assert.equal(h.wrap.querySelector().classList.contains('is-out'), true);
+    h.advance(239);
+    assert.equal(h.wrap.hidden, false);
+    h.advance(1);
     assert.equal(h.wrap.hidden, true);
     assert.equal(h.state.activeAnnounce, null);
     h.state.clearAnnounceBanner();

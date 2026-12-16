@@ -3529,47 +3529,52 @@ function radialMount(angle, radius=0, y=0) {
   return M.chain(M.translate(Math.sin(angle)*radius,y,Math.cos(angle)*radius),M.rotY(angle));
 }
 
+// GAP-564: orig-ref/index.html LN @978286 — stepped, four-sided shaft and two trim bands.
+export const TOWER_PROFILE = Object.freeze([
+  [.92,.61],[.92,1.25],[.78,1.25],[.78,2],[.62,2],[.62,2.75],[.54,2.75],[.54,3.6],
+].map(point=>Object.freeze(point)));
+export const TOWER_TRIM_HEIGHTS = Object.freeze([1.25,2.75]);
+export const TOWER_SHAFT_SIDES = 4;
+const TOWER_SQUARE = {seg:TOWER_SHAFT_SIDES,phase:0,smooth:false};
+const TOWER_FACE_K = Math.cos(TAU/8);
+
 export function tower(team, tier) {
   const base=new Geo(), gem=new Geo(), ruin=new Geo(), tc=TEAM[team];
+  // Preserve the existing tier coronet/gem socket, above the new fixed 3.6 shaft.
   const top=1.35+2.5*(1+(tier-1)*.08);
   const trim='#e4bd77', stone=STRUCTURE_STONE, dark=STRUCTURE_SHADE;
+  lathe(base.color(dark).mat(MAT.rock),TOWER_PROFILE,{...TOWER_SQUARE,caps:false,c0:dark,c1:stone});
   lathe(base.color(dark).mat(MAT.rock),[[1.75,0],[1.75,.16],[1.46,.30],[1.46,.42],
-    [1.23,.46],[1.19,.61],[.96,1.35],[.78,top]],{...OCTAGON,c0:dark,c1:stone});
-  const bands={smooth:false,phase:OCTAGON.phase,caps:false};
-  base.color(STRUCTURE_BRASS).mat(MAT.metal)
-    .cyl(1.48,1.48,.083,8,0,.30,0,bands)
-    .cyl(.932,.925,.10,8,0,1.96,0,bands);
-  lathe(base.color(stone).mat(MAT.rock),[[.77,top-.22],[1.04,top+.07],[1.20,top+.15],
-    [1.20,top+.31],[.96,top+.39]],OCTAGON);
-  base.color(STRUCTURE_BRASS).mat(MAT.metal).cyl(1.21,1.205,.078,8,0,top+.18,0,bands)
-    .cyl(.44,.34,.18,8,0,top+.39,0,{smooth:false});
-  for (let i=0;i<4;i++) {
-    const angle=(i+.5)*TAU/4, coronet=tier===1?.64:tier===2?.81:.96;
+    [1.23,.46],[.92,.61]],{...TOWER_SQUARE,c0:dark,c1:stone});
+  const bands={smooth:false,phase:TOWER_SQUARE.phase,caps:false};
+  base.color(STRUCTURE_BRASS).mat(MAT.metal).cyl(1.48,1.48,.083,4,0,.30,0,bands);
+  for (const y of TOWER_TRIM_HEIGHTS) {
+    const at=TOWER_PROFILE.findIndex(point=>point[1]===y);
+    const r=TOWER_PROFILE[at][0], shoulder=TOWER_PROFILE[at+1][0];
+    lathe(base.color(tc,.35).mat(MAT.metal),[[r,y-.04],[r+.02,y-.04],[r+.02,y+.04],[shoulder,y+.04]],
+      {...TOWER_SQUARE,caps:false});
+  }
+  lathe(base.color(stone).mat(MAT.rock),[[.54,3.6],[1.04,top+.07],[1.20,top+.15],
+    [1.20,top+.31],[.96,top+.39]],TOWER_SQUARE);
+  base.color(STRUCTURE_BRASS).mat(MAT.metal).cyl(1.21,1.205,.078,4,0,top+.18,0,bands)
+    .cyl(.44,.34,.18,4,0,top+.39,0,{smooth:false});
+  for (let i=0;i<TOWER_SHAFT_SIDES;i++) {
+    const angle=(i+.5)*TAU/TOWER_SHAFT_SIDES, coronet=tier===1?.64:tier===2?.81:.96;
     base.at(radialMount(angle)).color(dark).mat(MAT.rock);
-    tube(base,[[0,top+.23,.86],[0,top+.49,1.08],[0,top+coronet,1.05]],
+    tube(base,[[0,top+.23,.71],[0,top+.49,.90],[0,top+coronet,.87]],
       [.19,.16,.039],{seg:5,caps:false,c0:dark,c1:stone});
-    base.color(trim).mat(MAT.metal).box(.29,.075,.18,0,top+.43,1.08);
-    // GAP-565: orig-ref/index.html LN @978286, four emissive window strips (.35).
-    // Follow the actual octagonal shaft face rather than floating over its taper.
-    // Two real quad segments replace the four triangles of the former faceted inlay,
-    // retaining the tower replacement accounting (432/464 triangles per base).
-    const faceZ = y => lerp(.96,.78,clamp((y-1.35)/(top-1.35),0,1))*Math.cos(TAU/16)+.012;
+    base.color(trim).mat(MAT.metal).box(.29,.075,.18,0,top+.43,.90);
+    const ribHeight=tier===1?.38:tier===2?.53:.64;
+    base.color(dark).mat(MAT.rock).box(.11,ribHeight,.06,0,1.98-ribHeight,.78*TOWER_FACE_K+.014);
+    // GAP-565: LN @978286 — four team-colored emissive windows (.35).
+    // Put one strip above and below the 2.75 step; each follows its own flat face.
     const glow = team==='blue'?'#7fe7ff':team==='red'?'#ff9b73':'#ffe29d';
     base.color(glow,.35).mat(MAT.crystal).outline(0);
-    for (const [lo,hi] of [[1.93,2.61],[2.61,3.29]]) {
-      const z0=faceZ(lo), z1=faceZ(hi), w=.075;
-      base.quad([-w,lo,z0],[w,lo,z0],[w,hi,z1],[-w,hi,z1]);
+    for (const [lo,hi,radius] of [[2.02,2.69,.62],[2.81,3.29,.54]]) {
+      const z=radius*TOWER_FACE_K+.012,w=.075;
+      base.quad([-w,lo,z],[w,lo,z],[w,hi,z],[-w,hi,z]);
     }
     base.outline(1);
-  }
-  if (tier>1) {
-    // Higher tiers add cross-braces above the lower drum.
-    for (const angle of [0,TAU/2]) {
-      base.mat(MAT.rock);
-      const height=tier===3?1.23:.88;
-      extrude(base.color(dark),[[-.17,0],[.17,0],[.20,height*.66],[0,height],[-.20,height*.66]],
-        .18,{m:radialMount(angle,.81,top-1.18),sideColor:dark,capColor:stone});
-    }
   }
   base.at(null);
 

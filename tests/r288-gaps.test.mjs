@@ -139,12 +139,12 @@ test('GAP-379: fighter S2 retains both original ribbons and registers the shared
   assert.equal(v.particles.filter(p=>p.tag==='fighter_s2_start_dust').length,5);
 });
 
-test('GAP-565: procedural towers have four actual emissive faces, matching team colors and unchanged face counts', async () => {
+test('GAP-565: procedural towers have four actual emissive faces, matching team colors and the four-sided mesh budget', async () => {
   const {tower}=await import('../dist/models3d.js');
   const {MAT,VERTEX_STRIDE:S,hex}=await import('../dist/glkit.js');
   for(const team of ['blue','red']) for(const tier of [1,2,3]) {
     const {base}=tower(team,tier);
-    assert.equal(base.count/3,tier===1?432:464);
+    assert.equal(base.count/3,416);
     const expected=hex(team==='blue'?'#7fe7ff':'#ff9b73',.35), sides=new Map();
     for(let i=0;i<base.n;i+=S) {
       const b=base.buf;

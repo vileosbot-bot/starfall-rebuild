@@ -34,12 +34,12 @@ test('team variants share geometry but retain different vertex colors', () => {
   assert.ok(colorDifference);
 });
 
-test('old tower base and gem replacement accounting is unchanged', () => {
-  const oldLiveTriangles = MAP.towers.reduce((sum, e) => {
+test('procedural tower base and gem replacement accounting matches the four-sided towers', () => {
+  const liveTriangles = MAP.towers.reduce((sum, e) => {
     const model = tower(e.team, e.tier);
     return sum + model.base.count / 3 + model.gem.count / 3;
   }, 0);
-  assert.equal(oldLiveTriangles, 10680);
+  assert.equal(liveTriangles, 10008);
   assert.equal(assets.manifests.towerBase.triangles, 394);
   assert.equal(assets.manifests.towerBase.replacementMode, 'replace_pending_wire');
 });
