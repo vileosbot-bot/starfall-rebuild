@@ -884,6 +884,8 @@
   border:1px solid rgba(226,182,78,.64);border-radius:18px;background:rgba(11,20,40,.56);
   box-shadow:0 2px 6px #0004
 }
+/* Three 44px targets plus the 1px border on each side. */
+.settings-modal .camera-segments{width:134px;height:46px}
 .camera-segments button{
   padding:0;border:0;border-radius:inherit;background:transparent;color:#fff1c7;
   font-size:14px;font-weight:700;text-shadow:0 1px 3px #000
