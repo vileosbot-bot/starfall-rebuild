@@ -1521,7 +1521,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   const loading = find('#loading'), panel = find('#match-loading');
   const progress = find('#loading-progress'), percent = find('#loading-percent');
   const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
-  const track = find('#loading-track');
+  const track = find('#loading-track'), stage = find('#loading-stage');
   const view = document.defaultView;
   let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
   let middleTimer, middleFrame, deadlineTimer, deadlineFrame, interruptHold;
@@ -1587,6 +1587,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   function paintProgress(value) {
     if (hasClock && (shown !== value || value === 0)) shownAt = view.performance.now();
     shown = value;
+    setText(stage, value === 100 ? '准备就绪' : value >= 50 ? '点亮星辉与光影…' : '汇聚星辰…');
     setText(percent, `${value}%`);
     track?.style?.setProperty('--loaded', `${value}%`);
   }
@@ -1637,23 +1638,40 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (value === 0 || !hasClock) paintProgress(value);
   };
 
+  const laneNames = { top: '上路', mid: '中路', bot: '下路', jungle: '打野' };
+  function renderMatchInfo(hero, difficulty) {
+    const level = { easy: '简单', normal: '普通', hard: '困难' }[difficulty] || '普通';
+    setText(find('#loading-hero'), hero.name + ' · ' + hero.role);
+    setText(find('#loading-difficulty'), level);
+    setText(find('#loading-enemy'), level);
+  }
+
   function renderTeam(list, heroes) {
     // Preserve decoded preview images when the real match confirms the lineup.
     if (list.children?.length === heroes.length && heroes.every((hero, i) => {
       const card = list.children[i];
-      return card.firstChild.src === portraitURL(hero.heroId) && card.lastChild.textContent === hero.name &&
+      return card.firstChild.src === portraitURL(hero.heroId) && card.querySelector('.loading-name').textContent === hero.name &&
         card.classList.contains('is-player') === !!hero.isPlayer;
     })) return Array.from(list.children, card => card.firstChild);
     const cards = heroes.map(hero => {
       const card = document.createElement('li');
       const img = document.createElement('img');
-      const name = document.createElement('span');
+      const info = HEROES.find(h => h.id === hero.heroId);
       img.src = portraitURL(hero.heroId);
       img.alt = '';
-      name.textContent = hero.name;
-      card.classList.toggle('is-player', hero.isPlayer);
-      if (hero.isPlayer) name.setAttribute('aria-label', `${hero.name}（你）`);
-      card.append(img, name);
+      card.classList.toggle('is-player', !!hero.isPlayer);
+      function field(tag, className, text) {
+        const el = document.createElement(tag);
+        el.className = className;
+        el.textContent = text;
+        return el;
+      }
+      card.append(img,
+        field('b', 'loading-badge', hero.isPlayer ? '你' : 'AI'),
+        field('em', 'loading-role role-' + info.id, info.role),
+        field('span', 'loading-name', hero.name),
+        field('small', 'loading-title', info.title),
+        field('small', 'loading-lane lane-' + info.lane, laneNames[info.lane]));
       return card;
     });
     list.replaceChildren(...cards);
@@ -1670,9 +1688,10 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (!loading.hidden) {
       previousWorld = game.world;
       // Mirror the selected-first order in World while the renderer starts.
-      const selectedId = find('#roster [aria-selected="true"]')?.dataset?.hero;
-      const selected = selectedId && HEROES.find(hero => hero.id === selectedId);
-      const order = selected ? [selected, ...HEROES.filter(hero => hero !== selected)] : [];
+      const selectedId = find('#roster [aria-selected="true"]')?.dataset?.hero || 'fighter';
+      const selected = HEROES.find(hero => hero.id === selectedId) || HEROES[0];
+      renderMatchInfo(selected, find('[data-difficulty][aria-checked="true"]')?.dataset?.difficulty);
+      const order = [selected, ...HEROES.filter(hero => hero !== selected)];
       renderTeam(blue, order.map(hero => ({ ...hero, heroId: hero.id, isPlayer: hero === selected })));
       renderTeam(red, order.map(hero => ({ ...hero, heroId: hero.id })));
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
@@ -1686,6 +1705,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       return;
     }
     const match = game.world;
+    renderMatchInfo(HEROES.find(hero => hero.id === match.player.heroId), match.options?.difficulty);
     // Resume can toggle hidden twice in the same task.
     if (panel.hidden) {
       panel.hidden = false;

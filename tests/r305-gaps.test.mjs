@@ -30,7 +30,7 @@ function loader({ deliverFrames = true } = {}) {
   find('#loading-track').style = { setProperty(key, value) { assert.equal(key, '--loaded'); fill = value; } };
   Object.defineProperty(find('#loading-progress'), 'value', { set(value) { milestones.push(value); } });
   const ctx = {
-    document: { createElement: node, defaultView: {
+    HEROES, document: { createElement: node, defaultView: {
       performance: { now: () => now },
       requestAnimationFrame(fn) {
         const id = ++nextFrame;
@@ -64,7 +64,7 @@ function loader({ deliverFrames = true } = {}) {
   function start() { find('#loading').hidden = false; ctx.renderLoading(); }
   function finish() {
     game.screen = 'battle';
-    game.world = { player: {}, entities: ['blue','red'].map(team => ({ team, type: 'hero' })) };
+    game.world = { player: { heroId: 'mage' }, entities: ['blue','red'].map(team => ({ team, type: 'hero', heroId: 'mage' })) };
     find('#loading').hidden = true;
     ctx.renderLoading();
   }
@@ -77,7 +77,7 @@ function loader({ deliverFrames = true } = {}) {
 }
 
 test('1 · visible readout advances before world creation, during decode and on image failure', async () => {
-  assert.ok(html.indexOf('id="loading-percent"') < html.indexOf('class="loading-lineup"'));
+  assert.match(html, /class="loading-lineup"[\s\S]*id="loading-tip"[\s\S]*id="loading-stage"[\s\S]*id="loading-percent"[\s\S]*id="loading-track"/);
   const h = loader();
   h.start();
   const a = h.tick(40), b = h.tick(40);

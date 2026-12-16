@@ -1,3 +1,4 @@
+import { HEROES } from '../dist/sim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -234,12 +235,14 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
         contains: name => classes.has(name), toggle() {}
       },
       setAttribute() {}, replaceChildren() {},
-      append(...children) { this.firstChild = children[0]; },
+      append(...children) { this.children = children; this.firstChild = children[0]; },
+      querySelector(selector) { return this.children.find(el => '.' + el.className === selector); },
       decode: () => portraits === 'ready' ? Promise.resolve() : new Promise(() => {})
     };
   };
   const nodes = Object.fromEntries(['loading', 'match-loading', 'loading-progress', 'loading-percent',
-    'loading-blue', 'loading-red', 'loading-tip', 'loading-track'].map(id => ['#' + id, element()]));
+    'loading-blue', 'loading-red', 'loading-tip', 'loading-track', 'loading-hero', 'loading-stage',
+    'loading-difficulty', 'loading-enemy'].map(id => ['#' + id, element()]));
   const loading = nodes['#loading'], panel = nodes['#match-loading'];
   const progress = nodes['#loading-progress'], percent = nodes['#loading-percent'];
   let hidden = panel.hidden;
@@ -268,7 +271,7 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     }
   }
   const controller = runInNewContext(source.slice(start, end) + '\n({renderLoading})', {
-    HEROES: Array(5),
+    HEROES,
     document: {
       elementFromPoint: exposure && (() => exposure.covered ? null : panel),
       get hidden() { return exposure?.hidden; },
@@ -315,8 +318,8 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     controller.renderLoading();
     await advance(80);
     game.screen = 'battle';
-    game.world = { player: { lane: 'mid' }, entities: [
-      { type: 'hero', team: 'blue', isPlayer: true }, { type: 'hero', team: 'red' }
+    game.world = { player: { heroId: 'mage', lane: 'mid' }, entities: [
+      { type: 'hero', heroId: 'mage', team: 'blue', isPlayer: true }, { type: 'hero', heroId: 'mage', team: 'red' }
     ] };
     if (exposure) game.world.entities = Array.from({ length: 5 }, () => game.world.entities).flat();
     loading.hidden = true;

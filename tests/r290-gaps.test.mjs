@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { HEROES } from '../dist/sim.js';
+import { HEROES, World } from '../dist/sim.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -17,6 +17,7 @@ function fakeNode() {
     classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
       toggle(x, on) { if (on) classes.add(x); else classes.delete(x); } },
     addEventListener(type, cb) { this.handlers[type] = cb; },
+    querySelector(selector) { return this.children.find(el => '.' + el.className === selector); },
     prepend(node) { this.children.unshift(node); },
     append(...nodes) { this.children.push(...nodes); this.firstChild = this.children[0]; },
     replaceChildren(...nodes) { this.children = nodes; this.firstChild = nodes[0]; },
@@ -116,7 +117,7 @@ test('GAP-165: team and clock decoration is trapezoidal, translucent and does no
 function loadingHarness() {
   const find = nodes(), timers = new Map(); let now = 0, seq = 0;
   const game = { world: null, screen: 'selection' };
-  const ctx = { find, readGame: () => game, portraitURL: id => id, document: { createElement: fakeNode },
+  const ctx = { HEROES, find, readGame: () => game, portraitURL: id => id, document: { createElement: fakeNode },
     setText: (node, value) => { node.textContent = value; },
     setTimeout(fn, delay) { const id = ++seq; timers.set(id, { fn, at: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); } };
@@ -133,29 +134,68 @@ function loadingHarness() {
   const loading = find('#loading'), panel = find('#match-loading'), progress = find('#loading-progress');
   const start = () => { loading.hidden = false; ctx.renderLoading(); };
   const finish = async () => {
-    game.world = { player: { lane: 'jungle' }, entities: [
-      { type: 'hero', team: 'blue', name: 'blue', heroId: 'fighter', isPlayer: true },
+    game.world = { player: { heroId: 'assassin', lane: 'jungle' }, options: { difficulty: 'easy' }, entities: [
+      { type: 'hero', team: 'blue', name: '荆轲', heroId: 'assassin', isPlayer: true },
       { type: 'hero', team: 'red', name: 'red', heroId: 'tank' }
     ] }; game.screen = 'battle'; loading.hidden = true; ctx.renderLoading();
-    assert.equal(progress.value, 50); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(progress.value, 50);
+    assert.equal(find('#loading-stage').textContent, '点亮星辉与光影…');
+    assert.equal(find('#loading-percent').textContent, '50%');
+    assert.equal(find('#loading-hero').textContent, '荆轲 · 刺客');
+    assert.equal(find('#loading-difficulty').textContent, '简单');
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(progress.value, 100);
   };
   return { ctx, find, game, panel, progress, loading, tick, start, finish };
 }
 test('r331 selected hero and both teams are populated before world creation', () => {
   const h = loadingHarness();
-  h.ctx.HEROES = HEROES;
+  const html = read('index.html');
+  assert.match(html, /<h2>星陨高原<\/h2>/);
+  assert.match(html, /id="loading-subtitle">5v5 对战.*你的英雄：.*id="loading-hero".*对手难度：.*id="loading-difficulty"/);
+  h.find('[data-difficulty][aria-checked="true"]').dataset = { difficulty: 'hard' };
   h.find('#roster [aria-selected="true"]').dataset = { hero: 'mage' };
   h.start();
   assert.equal(h.game.world, null);
+  assert.equal(h.find('#loading-hero').textContent, '王昭君 · 法师');
+  assert.equal(h.find('#loading-difficulty').textContent, '困难');
+  assert.equal(h.find('#loading-enemy').textContent, '困难');
+  assert.equal(h.find('#loading-stage').textContent, '汇聚星辰…');
+  assert.equal(h.find('#loading-percent').textContent, '0%');
   assert.equal(h.panel.hidden, false);
   const expected = [...HEROES].sort((a,b) => Number(b.id === 'mage') - Number(a.id === 'mage'));
   for (const side of ['blue','red']) {
     const cards = h.find('#loading-'+side).children;
     assert.deepEqual(cards.map(card => card.firstChild.src), expected.map(hero => hero.id));
-    assert.deepEqual(cards.map(card => card.children[1].textContent), expected.map(hero => hero.name));
+    assert.equal(cards.length, 5);
+    const lanes = { top: '上路', mid: '中路', bot: '下路', jungle: '打野' };
+    cards.forEach((card, i) => {
+      const hero = expected[i];
+      assert.deepEqual(card.children.slice(1).map(el => el.textContent),
+        [side === 'blue' && i === 0 ? '你' : 'AI', hero.role, hero.name, hero.title, lanes[hero.lane]]);
+    });
     assert.deepEqual(cards.map(card => card.classList.contains('is-player')), expected.map(hero => side === 'blue' && hero.id === 'mage'));
   }
+});
+
+test('r333 matching World keeps the preview portraits and updates difficulty through completion', async () => {
+  const h = loadingHarness();
+  h.find('#roster [aria-selected="true"]').dataset = { hero: 'assassin' };
+  h.start();
+  assert.equal(h.find('#loading-difficulty').textContent, '普通');
+  const cards = () => ['blue','red'].flatMap(side => h.find('#loading-' + side).children);
+  const preview = cards();
+  h.game.world = new World({ heroId: 'assassin', difficulty: 'hard' });
+  h.game.screen = 'battle';
+  h.loading.hidden = true;
+  h.ctx.renderLoading();
+  assert.equal(cards().length, 10);
+  cards().forEach((card, i) => assert.equal(card.firstChild, preview[i].firstChild));
+  assert.equal(h.find('#loading-hero').textContent, '荆轲 · 刺客');
+  assert.equal(h.find('#loading-enemy').textContent, '困难');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.find('#loading-stage').textContent, '准备就绪');
+  assert.equal(h.find('#loading-percent').textContent, '100%');
 });
 
 test('GAP-184: real loading panel retains 0/50/100 milestones, then fades for exactly 400ms', async () => {

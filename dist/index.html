@@ -102,18 +102,22 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="loading" hidden aria-hidden="true"></div>
     <section id="match-loading" aria-label="对局加载" hidden>
-      <h2>正在前往星陨高原</h2>
-      <div class="loading-meter">
-        <span id="loading-track" aria-hidden="true"></span>
-        <progress id="loading-progress" max="100" value="0" aria-label="对局加载进度"></progress>
-        <b id="loading-percent" aria-hidden="true">0%</b>
-      </div>
+      <header>
+        <h2>星陨高原</h2>
+        <p id="loading-subtitle">5v5 对战 <i>◆</i> 你的英雄：<strong id="loading-hero"></strong> <i>◆</i> 对手难度：<strong id="loading-difficulty"></strong></p>
+      </header>
       <div class="loading-lineup">
-        <div><h3>己方 · 蓝方</h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
+        <div><h3><b>蓝色方</b> 我方</h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
         <b class="loading-vs">VS</b>
-        <div><h3>敌方 · 红方</h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
+        <div><h3>敌方 · AI <span id="loading-enemy"></span> <b>红色方</b></h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
       </div>
       <p id="loading-tip"></p>
+      <div class="loading-meter">
+        <span id="loading-stage">汇聚星辰…</span>
+        <progress id="loading-progress" max="100" value="0" aria-label="对局加载进度"></progress>
+        <b id="loading-percent" aria-hidden="true">0%</b>
+        <span id="loading-track" aria-hidden="true"></span>
+      </div>
     </section>
   </main>
   <noscript><p>游戏需要启用 JavaScript。请使用支持 JavaScript 的现代浏览器。</p></noscript>

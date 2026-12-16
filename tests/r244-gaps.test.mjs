@@ -99,19 +99,17 @@ test('GAP-181 world filter has original target and 600ms transition, with reduce
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{#battlefield,\.battle-overlay\{transition:none\}\}/);
 });
 
-test('GAP-182 loading VS halo and desktop card ratio retain compact overrides', () => {
-  assert.match(css, /\.loading-lineup li\{[^}]*aspect-ratio:10 \/ 19\.5/);
+test('GAP-182 loading VS halo and card sizing follow the visible panel', () => {
+  assert.match(css, /\.loading-lineup li\{[^}]*height:var\(--card-height\)/);
   assert.match(css, /\.loading-vs::before\{[^}]*border-radius:50%[^}]*pointer-events:none[^}]*animation:r244-vs-pulse 2\.4s/);
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{\.loading-vs::before\{animation:none\}\}/);
-  assert.match(css, /@media \(max-height:480px\) and \(orientation:landscape\)\{[\s\S]*?\.loading-lineup li\{aspect-ratio:10 \/ 13\}/);
-  assert.match(css, /#match-loading \.loading-lineup li\{aspect-ratio:10 \/ 11\}/);
+  assert.match(css, /@container .*?width < 560px.*?\{\s*\.loading-lineup\{grid-template-columns:100%/);
 });
 
-test('GAP-183 tip reserves space and percentage grows without replacing compact progress layout', () => {
-  assert.match(css, /#loading-tip\{[^}]*min-height:3em/);
-  assert.match(css, /\.loading-meter b\{[^}]*font-size:clamp\(16px,3vw,26px\)[^}]*color:#ffdf91/);
-  assert.match(css, /@media \(max-height:480px\) and \(orientation:landscape\)\{[\s\S]*?#loading-tip\{[^}]*min-height:2em/);
-  assert.match(css, /\.loading-meter b\{font-size:clamp\(14px,2\.2vw,18px\)\}/);
+test('GAP-183 tip reserves space and percentage sits above the glowing track', () => {
+  assert.match(css, /#loading-tip\{[^}]*min-height:1.5em/);
+  assert.match(css, /#loading-percent\{[^}]*font-size:1.2em/);
+  assert.match(css, /#loading-track::after\{[^}]*left:var\(--loaded,0%\)/);
 });
 
 test('GAP-557 separate polite statuses only publish distinct visible messages and reset on hide/end', () => {
@@ -148,7 +146,7 @@ test('r244 browser: real HUD publication, scorebar visibility, loading layout an
   if (!browser) return t.skip(skip);
   const server = await serveDist();
   try {
-    for (const [width, height, ratio] of [[1280, 720, '10 / 19.5'], [844, 390, '10 / 13'], [640, 320, '10 / 13'], [390, 844, '10 / 11']]) {
+    for (const [width, height] of [[1280, 720], [844, 390], [640, 320], [390, 844]]) {
       const tag = `${width}x${height}`;
       const { context, page, errors } = await openGame(browser, server.url, { width, height, touch: width < 1000, query: '?renderer=2d' });
       try {
@@ -186,13 +184,14 @@ test('r244 browser: real HUD publication, scorebar visibility, loading layout an
         const loading = await page.evaluate(() => {
           const panel = document.querySelector('#match-loading'); panel.hidden = false;
           const r = panel.getBoundingClientRect(), style = selector => getComputedStyle(document.querySelector(selector));
-          const result = { ratio: style('.loading-lineup li').aspectRatio, pulse: getComputedStyle(document.querySelector('.loading-vs'), '::before').animationDuration,
+          const card = document.querySelector('.loading-lineup li').getBoundingClientRect();
+          const result = { vertical: card.height > card.width, pulse: getComputedStyle(document.querySelector('.loading-vs'), '::before').animationDuration,
             passive: style('#match-loading').pointerEvents, progress: document.querySelector('#loading-progress').value,
             count: document.querySelectorAll('.loading-lineup li').length,
             fit: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
           panel.hidden = true; return result;
         });
-        assert.deepEqual(loading, { ratio, pulse: '2.4s', passive: 'auto', progress: 100, count: 10, fit: true }, tag);
+        assert.deepEqual(loading, { vertical: true, pulse: '2.4s', passive: 'auto', progress: 100, count: 10, fit: true }, tag);
         if (width === 1280) {
           // updateHUD runs even while simulation is frozen. Drive its source of
           // truth, not a transient DOM class that the next HUD tick removes.
