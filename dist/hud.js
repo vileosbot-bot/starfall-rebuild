@@ -1524,9 +1524,11 @@ export function installMatchHud(document, readGame, portraitURL) {
   const track = find('#loading-track');
   const view = document.defaultView;
   let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
+  let middleTimer, middleFrame;
   let shown = 0, target = 0;
   const portraitTimeout = 2200;
   const progressDuration = 900, minVisible = 1050, finalHold = 300, finalPaintTimeout = 500;
+  const middleHold = 180, middlePaintTimeout = 400;
   const hasClock = typeof view?.performance?.now === 'function';
 
   // Preserve native milestones for assistive technology. Interpolate only the
@@ -1536,7 +1538,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     setText(percent, `${value}%`);
     track?.style?.setProperty('--loaded', `${value}%`);
   }
-  function animateProgress(onComplete) {
+  function animateProgress(onComplete, onMiddle) {
     const start = view.performance.now();
     let last = start, value = shown;
     function draw() {
@@ -1548,12 +1550,15 @@ export function installMatchHud(document, readGame, portraitURL) {
       // Advance at the same rate as the normal 60fps meter, not per rendered
       // frame. Timers keep updating even if the battle renderer stops RAF.
       value = Math.min(ceiling, value + Math.max(0, now - last) * 100 / progressDuration);
-      paintProgress(Math.floor(value));
-      last = now;
-      if (shown === 100) {
-        onComplete?.();
+      // Completion owns the 100% paint: a late timer must not jump over the
+      // readable middle of the battle-stage meter.
+      if (value >= 100 && onComplete) {
+        onComplete();
         return;
       }
+      paintProgress(Math.floor(value));
+      if (shown >= 50) onMiddle?.();
+      last = now;
       progressTimer = setTimeout(draw, 16);
     }
     progressTimer = setTimeout(draw, 16);
@@ -1561,6 +1566,9 @@ export function installMatchHud(document, readGame, portraitURL) {
   function stopProgress() {
     clearTimeout(progressTimer);
     clearTimeout(completionTimer);
+    clearTimeout(middleTimer);
+    if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
+    middleFrame = undefined;
     clearTimeout(paintTimer);
     if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
     paintFrame = undefined;
@@ -1625,7 +1633,46 @@ export function installMatchHud(document, readGame, portraitURL) {
     }
     const started = hasClock ? view.performance.now() : 0;
     const current = () => id === loadId && readGame().world === match && readGame().screen === 'battle';
-    let fadeScheduled = false;
+    let fadeScheduled = false, completionRequested = false, middleStarted = false, middleReady = false;
+    // At normal speed 50..99 already spans several frames. If a slow first
+    // battle draw consumes the entire animation budget, preserve a real
+    // intermediate state and at least one paint opportunity before 100.
+    // The timer fallback keeps an unavailable RAF from blocking completion.
+    function noteMiddle() {
+      if (!current() || middleStarted) return;
+      middleStarted = true;
+      const since = view.performance.now();
+      function release() {
+        if (!current() || middleReady) return;
+        middleReady = true;
+        clearTimeout(middleTimer);
+        if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
+        middleFrame = undefined;
+        if (completionRequested) scheduleFade();
+      }
+      middleTimer = setTimeout(release, middlePaintTimeout);
+      if (view?.requestAnimationFrame) {
+        middleFrame = view.requestAnimationFrame(() => {
+          if (!current() || middleReady) return;
+          middleFrame = undefined;
+          clearTimeout(middleTimer);
+          // Release in a later task, never in the witnessing RAF itself.
+          middleTimer = setTimeout(release, Math.max(0, middleHold - (view.performance.now() - since)));
+        });
+      }
+    }
+    function requestCompletion() {
+      if (!current() || completionRequested) return;
+      completionRequested = true;
+      clearTimeout(progressTimer);
+      clearTimeout(completionTimer);
+      if (!middleStarted) {
+        // This also handles a watchdog firing before any meter tick ran.
+        paintProgress(Math.max(shown, 75));
+        noteMiddle();
+      }
+      if (middleReady) scheduleFade();
+    }
     function scheduleFade() {
       if (!current() || fadeScheduled) return;
       fadeScheduled = true;
@@ -1657,7 +1704,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         paintFrame = view.requestAnimationFrame(beginHold);
       } else beginHold();
     }
-    if (hasClock) animateProgress(scheduleFade);
+    if (hasClock) animateProgress(requestCompletion, noteMiddle);
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
     const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
@@ -1673,7 +1720,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       setProgress(100);
       // The last milestone independently arms a deadline. Even if progress
       // updates are throttled, the playable match cannot retain the panel.
-      if (hasClock) completionTimer = setTimeout(scheduleFade, progressDuration);
+      if (hasClock) completionTimer = setTimeout(requestCompletion, progressDuration);
       else scheduleFade();
     });
   }
