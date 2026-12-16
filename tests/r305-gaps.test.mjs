@@ -10,9 +10,9 @@ const read = file => readFileSync(new URL('../dist/' + file, import.meta.url), '
 const html = read('index.html'), css = read('hud.css'), hud = read('hud.js');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function loader() {
-  let now = 0, frame, fill;
-  const nodes = new Map(), timers = new Map(), images = [], milestones = [];
+function loader({ deliverFrames = true } = {}) {
+  let now = 0, nextFrame = 0, fill;
+  const nodes = new Map(), timers = new Map(), frames = new Map(), images = [], milestones = [];
   const game = { screen: 'selection' };
   const node = () => ({
     hidden: true, classList: { remove() {}, add() {}, toggle() {} },
@@ -32,8 +32,12 @@ function loader() {
   const ctx = {
     document: { createElement: node, defaultView: {
       performance: { now: () => now },
-      requestAnimationFrame(fn) { frame = fn; return 1; },
-      cancelAnimationFrame() { frame = null; }
+      requestAnimationFrame(fn) {
+        const id = ++nextFrame;
+        frames.set(id, fn);
+        return id;
+      },
+      cancelAnimationFrame(id) { frames.delete(id); }
     } },
     find, readGame: () => game, portraitURL: String,
     setText(el, value) { el.textContent = value; },
@@ -46,7 +50,14 @@ function loader() {
     while (ms > 50) { tick(50); ms -= 50; }
     now += ms;
     for (const [fn, at] of timers) if (at <= now) { timers.delete(fn); fn(); }
-    frame?.(now);
+    // Native RAF callbacks are one-shot. A callback requested by a RAF
+    // joins the next frame, not this batch. Replaying the old middle-witness
+    // callback every tick kept replacing r313's post-frame hold timer.
+    if (deliverFrames) for (const id of [...frames.keys()]) {
+      const callback = frames.get(id);
+      frames.delete(id);
+      callback?.(now);
+    }
     assert.equal(find('#loading-percent').textContent, fill);
     return parseInt(fill);
   }
@@ -62,7 +73,7 @@ function loader() {
     find('#loading').hidden = true;
     ctx.renderLoading();
   }
-  return { tick, start, finish, cancel, images, milestones, panel: find('#match-loading') };
+  return { tick, start, finish, cancel, images, milestones, panel: find('#match-loading'), timers, frames };
 }
 
 test('1 · visible readout advances before world creation, during decode and on image failure', async () => {
@@ -82,6 +93,10 @@ test('1 · visible readout advances before world creation, during decode and on 
   await flush();
   assert.equal(h.tick(500), 100);
   assert.deepEqual(h.milestones, [0, 50, 100]);
+  // Keep the original 500ms bound on the readout; also verify final cleanup.
+  assert.equal(h.tick(2000), 100);
+  assert.equal(h.panel.hidden, true);
+  assert.equal(h.timers.size + h.frames.size, 0);
 });
 
 test('1 · same-task resume, stale callbacks and timeout cannot hide or finish the wrong match', async () => {
@@ -113,7 +128,51 @@ test('1 · cancellation stops scheduled paints and invalidates outstanding decod
   assert.equal(h.tick(3000), shown);
   assert.equal(h.panel.hidden, true);
   assert.deepEqual(h.milestones, [0, 50]);
+  assert.equal(h.timers.size + h.frames.size, 0);
 });
+
+for (const outcome of ['decode rejection', 'portrait timeout']) {
+  test(`1 · ${outcome} reaches 100 and hides by the native-ready deadline without any RAF`, async () => {
+    const h = loader({ deliverFrames: false });
+    h.start();
+    assert.ok(h.tick(80) > 0);
+    h.finish();
+    const middle = h.tick(300);
+    assert.ok(middle > 0 && middle < 100);
+    let seenMiddle = middle >= 50;
+    if (outcome === 'decode rejection') {
+      h.images[0].resolve();
+      h.images[1].reject(new Error('broken image'));
+      await flush();
+    } else {
+      const pending = h.tick(1899);
+      assert.ok(pending >= 50 && pending < 100);
+      seenMiddle = true;
+      assert.deepEqual(h.milestones, [0, 50]);
+      assert.ok(h.tick(1) < 100);
+      await flush();
+    }
+    assert.deepEqual(h.milestones, [0, 50, 100]);
+    assert.equal(h.panel.hidden, false);
+    // The independent deadline is 2500ms from native 100, not another
+    // open-ended wait on the artificial RAF. Sample closure and completion.
+    let elapsed = 0, value = h.tick(0), previous = value, visibleFull = false;
+    seenMiddle ||= value >= 50 && value < 100;
+    while (!h.panel.hidden && elapsed < 2500) {
+      value = h.tick(50);
+      assert.ok(value >= previous, `${previous} -> ${value}`);
+      previous = value;
+      seenMiddle ||= !h.panel.hidden && value >= 50 && value < 100;
+      visibleFull ||= !h.panel.hidden && value === 100;
+      elapsed += 50;
+    }
+    assert.equal(seenMiddle && visibleFull, true);
+    assert.equal(value, 100);
+    assert.equal(h.panel.hidden, true);
+    assert.equal(h.timers.size + h.frames.size, 0);
+    assert.deepEqual(h.milestones, [0, 50, 100]);
+  });
+}
 
 test('7 · live hero damage uses one cross-team maximum, independent of gold and minions', () => {
   const entities = [

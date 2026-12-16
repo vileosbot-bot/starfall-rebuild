@@ -143,6 +143,140 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   }
 });
 
+// The simulation is already frozen in this UI test, but app.js still queues a
+// full high-tier software-GL draw on every RAF. Leave a real task/input window
+// after each self-rescheduling callback; one-shot RAFs (loader, startFrozen,
+// etc.) still run natively. No renderer/quality/geometry or event is mocked.
+function paceRecurringFrames() {
+  const request = window.requestAnimationFrame.bind(window);
+  const cancel = window.cancelAnimationFrame.bind(window);
+  const deferred = new Map();
+  let running, nextId = -1;
+  function run(callback, time) {
+    running = callback;
+    try { callback.call(window, time); }
+    finally { running = undefined; }
+  }
+  window.requestAnimationFrame = callback => {
+    if (callback !== running) return request(time => run(callback, time));
+    const id = nextId--;
+    const task = { timer: setTimeout(() => {
+      task.frame = request(time => {
+        deferred.delete(id);
+        run(callback, time);
+      });
+    }, 200) };
+    deferred.set(id, task);
+    return id;
+  };
+  window.cancelAnimationFrame = id => {
+    const task = deferred.get(id);
+    if (!task) return cancel(id);
+    clearTimeout(task.timer);
+    if (task.frame != null) cancel(task.frame);
+    deferred.delete(id);
+  };
+}
+
+test('r314 camera harness yields between recurring frames but preserves one-shot RAF and cancellation', () => {
+  let next = 0, recurring = 0, once = 0, handle;
+  const frames = new Map(), timers = new Map();
+  const window = {
+    requestAnimationFrame(fn) { frames.set(++next, fn); return next; },
+    cancelAnimationFrame(id) { frames.delete(id); }
+  };
+  runInNewContext(`(${paceRecurringFrames})()`, {
+    window,
+    setTimeout(fn, delay) { assert.equal(delay, 200); timers.set(++next, fn); return next; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  function drain(queue) {
+    for (const [id, fn] of [...queue]) {
+      if (queue.delete(id)) fn(16);
+    }
+  }
+  function frame() { recurring++; handle = window.requestAnimationFrame(frame); }
+  window.requestAnimationFrame(frame);
+  window.requestAnimationFrame(() => once++);
+  drain(frames);
+  assert.deepEqual([recurring, once, frames.size, timers.size], [1, 1, 0, 1]);
+  drain(timers);
+  drain(frames);
+  assert.deepEqual([recurring, once, frames.size, timers.size], [2, 1, 0, 1]);
+  window.cancelAnimationFrame(handle); // cancel before the native frame was requested
+  drain(timers);
+  drain(frames);
+  assert.equal(recurring, 2);
+  window.requestAnimationFrame(frame);
+  drain(frames);
+  drain(timers);
+  window.cancelAnimationFrame(handle); // cancel after native RAF was requested
+  drain(frames);
+  assert.deepEqual([recurring, once, frames.size, timers.size], [3, 1, 0, 0]);
+});
+
+function zoomReadiness(id) {
+  const button = document.querySelector('#camera-zoom');
+  if (!button) { delete window.r308ZoomProbe; return false; }
+  const { x, y, width, height } = button.getBoundingClientRect();
+  const style = getComputedStyle(button);
+  const after = {
+    x, y, width, height,
+    visible: width > 0 && height > 0 && style.visibility === 'visible' && style.display !== 'none',
+    enabled: !button.disabled && !button.closest('[inert]'),
+    hit: button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+  };
+  const now = performance.now();
+  const previous = window.r308ZoomProbe;
+  window.r308ZoomProbe = { id, button, time: now, sample: after };
+  if (previous?.id !== id || previous.button !== button ||
+      !after.visible || !after.enabled || !after.hit) return false;
+  if (JSON.stringify(previous.sample) !== JSON.stringify(after)) return false;
+  if (now - previous.time < 50) {
+    // Timer polling can fire fractionally early; retain the first
+    // stable observation rather than resetting its elapsed time.
+    window.r308ZoomProbe = previous;
+    return false;
+  }
+  return { before: previous.sample, after };
+}
+
+test('r314 zoom probe requires a fresh visible, enabled, stable hit pair', () => {
+  let now = 0, attached = false, blocked = false, x = 20, inert = false;
+  const button = {
+    getBoundingClientRect: () => ({ x, y: 20, width: 30, height: 30 }),
+    disabled: false, closest: () => inert ? {} : null, contains: target => target === button
+  };
+  const ctx = {
+    window: {}, performance: { now: () => now },
+    document: {
+      querySelector: () => attached ? button : null,
+      elementFromPoint: () => blocked ? null : button
+    },
+    getComputedStyle: () => ({ visibility: 'visible', display: 'grid' })
+  };
+  const sample = runInNewContext(`(${zoomReadiness})`, ctx);
+  const at = (time, id = 1) => { now = time; return sample(id); };
+  assert.equal(at(0), false); // missing DOM
+  attached = true;
+  assert.equal(at(1), false); // first observation
+  assert.equal(at(50), false); // less than 50ms apart
+  x = 21;
+  assert.equal(at(51), false); // geometry changed
+  blocked = true;
+  assert.equal(at(101), false); // overlay hits instead
+  blocked = false;
+  assert.equal(at(151), false); // recover, but need a second real hit
+  inert = true;
+  assert.equal(at(201), false);
+  inert = false;
+  assert.equal(at(251), false);
+  const stable = at(301);
+  assert.deepEqual(stable.before, stable.after);
+  assert.equal(stable.after.hit && stable.after.enabled && stable.after.visible, true);
+  assert.equal(at(351, 2), false); // a new click cannot reuse old samples
+});
+
 const views = [[1280,720], [844,390], [882,344], [640,320], [1812,2176], [390,844], [344,882], [320,780]];
 for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
   const { browser, skip } = await launch();
@@ -155,6 +289,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    if (mode === 'webgl2') await page.addInitScript(paceRecurringFrames);
     await page.goto(server.url + (mode === 'canvas2d' ? '?renderer=2d' : ''));
     const zoom = page.locator('#camera-zoom');
     const check = async preset => {
@@ -162,37 +297,31 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.equal(await zoom.locator('span').textContent(), { near:'近', medium:'中', far:'远' }[preset]);
       assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     };
-    // Frozen simulation still draws high-tier WebGL every RAF. On software GL,
-    // Playwright can spend the entire click timeout waiting for consecutive RAF
-    // stability samples. Check the actual hit target and stable geometry using
-    // timer-separated samples, then send a real mouse click (not force/DOM click).
-    const clickZoom = async () => {
-      const { before, after } = await zoom.evaluate(async button => {
-        const sample = () => {
-          const { x, y, width, height } = button.getBoundingClientRect();
-          const style = getComputedStyle(button);
-          return {
-            x, y, width, height,
-            visible: width > 0 && height > 0 && style.visibility === 'visible' && style.display !== 'none',
-            enabled: !button.disabled,
-            hit: button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
-          };
-        };
-        const deadline = performance.now() + 30000;
-        let before = sample();
-        for (;;) {
-          await new Promise(resolve => setTimeout(resolve, 50));
-          const after = sample();
-          if ((JSON.stringify(before) === JSON.stringify(after) && after.visible && after.enabled && after.hit) ||
-              performance.now() >= deadline) return { before, after };
-          before = after; // allow the existing button :active transform to settle
-        }
-      });
+    const startReadyFrozen = async () => {
+      await startFrozen(page);
+      // Do not begin the layout/hit checks while the real loading panel can
+      // still overlap the minimap. Exercise its existing close path.
+      await page.waitForFunction(() => document.querySelector('#match-loading')?.hidden === true,
+        null, { polling: 50, timeout: 7000 });
+    };
+    let probe = 0;
+    const clickZoom = async (width, height, expected) => {
+      // Avoid locator.evaluate's separate attaching/selector wait and its
+      // nested page-side 30s loop. One bounded, timer-polled readiness probe
+      // checks two actual DOM hit/geometry samples, then uses real input.
+      let handle;
+      try {
+        handle = await page.waitForFunction(zoomReadiness, ++probe, { polling: 50, timeout: 30000 });
+      } catch (error) {
+        throw new Error(`zoom not ready in ${mode} ${width}x${height} before switching to ${expected}: ${error.message}`, { cause: error });
+      }
+      const { before, after } = await handle.jsonValue();
+      await handle.dispose();
       assert.deepEqual(after, before, 'zoom geometry changed before click');
       assert.ok(after.visible && after.enabled && after.hit, JSON.stringify(after));
       await page.mouse.click(after.x + after.width / 2, after.y + after.height / 2);
     };
-    await startFrozen(page);
+    await startReadyFrozen();
     assert.equal(await page.locator('#battle').getAttribute('data-renderer'), mode);
     await check('medium');
     for (const [width, height] of views) {
@@ -216,7 +345,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.deepEqual(issues, [], width + 'x' + height);
       const metrics = {};
       for (const preset of ['far', 'near', 'medium']) {
-        await clickZoom();
+        await clickZoom(width, height, preset);
         await check(preset);
         metrics[preset] = await page.evaluate(() => {
           const r = window.__starfall.renderer;
@@ -236,7 +365,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       await check(preset);
     }
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-settings')).cameraDistance), 'far');
-    await page.reload(); await startFrozen(page); await check('far');
+    await page.reload(); await startReadyFrozen(); await check('far');
     await page.keyboard.press('Escape');
     const select = page.locator('#setting-camera-distance');
     assert.equal(await select.inputValue(), 'far');
@@ -244,7 +373,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await page.click('#settings-reset'); await check('medium');
     assert.equal(await select.inputValue(), 'medium');
     await page.evaluate(() => localStorage.setItem('sf-rebuild-settings', JSON.stringify({ cameraDistance:'invalid' })));
-    await page.reload(); await startFrozen(page); await check('medium');
+    await page.reload(); await startReadyFrozen(); await check('medium');
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
