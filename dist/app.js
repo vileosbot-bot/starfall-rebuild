@@ -392,7 +392,16 @@ function makeRenderer(){
     }
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
   }
-  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new Renderer(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
+  // Only the offscreen, write-once terrain bake needs a software surface.
+  // Keep thousands of tiny paths out of the present queue during match entry;
+  // the visible battle canvas keeps its normal accelerated context.
+  class BattleCanvas extends Renderer {
+    set terrain(surface) {
+      surface.getContext('2d',{willReadFrequently:true});
+      Object.defineProperty(this,'terrain',{value:surface,writable:true,configurable:true,enumerable:true});
+    }
+  }
+  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
 }
 async function startMatch(options={}){
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
