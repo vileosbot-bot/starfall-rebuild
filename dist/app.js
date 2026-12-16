@@ -111,23 +111,21 @@ function saveSettings(){
   storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 const cameraLabels={near:'近',medium:'中',far:'远'};
 function syncCameraDistanceUi(){
-  const button=$('#camera-zoom'),preset=settings.cameraDistance;
-  const label=cameraLabels[preset];
-  if(button?.dataset){
-    button.dataset.zoom=preset;
-    button.querySelector('span').textContent=label;
-    button.setAttribute('aria-label',`切换视角（当前：${label}）`);
-    button.title=`切换战场视角：${label}（V）`;
+  for(const group of [$('#camera-zoom'),$('#setting-camera-distance')]){
+    for(const button of group?.children??[]){
+      button.setAttribute('aria-pressed',String(button.value===settings.cameraDistance));
+    }
   }
-  const select=$('#setting-camera-distance');
-  if(select)select.value=preset;
 }
 function cycleCameraDistance(){
   const order=CAMERA_DISTANCE_ORDER;
-  settings.cameraDistance=order[(order.indexOf(settings.cameraDistance)+1)%order.length];
+  chooseCameraDistance(order[(order.indexOf(settings.cameraDistance)+1)%order.length]);
+  notify('视角：'+cameraLabels[settings.cameraDistance],'info',1200);
+}
+function chooseCameraDistance(preset){
+  settings.cameraDistance=preset;
   saveSettings();
   clickSound();
-  notify('视角：'+cameraLabels[settings.cameraDistance],'info',1200);
 }
 // GAP-289 (orig-ref @1592772): toast announcements are assertive.
 $('#toast')?.setAttribute?.('aria-live','assertive');
@@ -367,6 +365,7 @@ $('#start').addEventListener('click', () => {
 $('#back-home').addEventListener('click',()=>{clickSound();changeScreen('home');});
 const difficultyNames={easy:'简单',normal:'普通',hard:'困难'};
 $$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficulty=btn.dataset.difficulty;clickSound();$$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b===btn)));$('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];}));
+syncCameraDistanceUi();
 $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
 installCoachYield();
 
@@ -595,7 +594,11 @@ function followHero(){
   if(!peek?.cancel())renderer?.follow();
   setMinimapPeekVisual(false);
 }
-$('#camera-zoom')?.addEventListener('click',()=>{cycleCameraDistance();canvas.focus({preventScroll:true});});
+$('#camera-zoom').addEventListener('click',e=>{
+  if(!e.target.matches('button'))return;
+  chooseCameraDistance(e.target.value);
+  canvas.focus({preventScroll:true});
+});
 $('#camera-follow').addEventListener('click',()=>{followHero();canvas.focus({preventScroll:true});});
 joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
 const minimap=$('#minimap');
@@ -1575,7 +1578,7 @@ function openSettings(){
     <section class="setting-section" aria-labelledby="setting-group-assist"><h3 id="setting-group-assist">对战辅助</h3><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div></section>
-    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><div class="setting-row"><div><strong>战场视角</strong><small>调整战场镜头远近，战场左上角按钮或 V 键也可随时切换</small></div><select id="setting-camera-distance" aria-label="战场视角"><option value="near">近</option><option value="medium">中（默认）</option><option value="far">远</option></select></div></section>
+    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><div class="setting-row"><div><strong>战场视角</strong><small>默认中档，也可在战场左上角或按 V 切换</small></div><div class="camera-segments" id="setting-camera-distance" role="group" aria-label="战场视角">${$('#camera-zoom').innerHTML}</div></div></section>
     <section class="setting-section" aria-labelledby="setting-group-audio"><h3 id="setting-group-audio">声音</h3><div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div></section>
     <p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const saveEntry=document.createElement('button');
@@ -1605,7 +1608,6 @@ function openSettings(){
     }
     for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).checked=settings[prop];
     $('#setting-quality').value=settings.quality;
-    $('#setting-camera-distance').value=settings.cameraDistance;
   };
   for(const [id,prop,preview] of [['volume','masterVolume',true],['sfx-volume','sfxVolume',true],['music-volume','musicVolume',false]]){
     const input=$('#setting-'+id),valEl=$('#setting-'+id+'-val');
@@ -1620,11 +1622,10 @@ function openSettings(){
     }
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
   });
-  const distanceSelect=$('#setting-camera-distance');
-  distanceSelect.value=settings.cameraDistance;
-  distanceSelect.addEventListener('change',e=>{
-    settings.cameraDistance=e.target.value;
-    saveSettings();battleDisplayDirty=true;clickSound();
+  $('#setting-camera-distance').addEventListener('click',e=>{
+    if(!e.target.matches('button'))return;
+    chooseCameraDistance(e.target.value);
+    battleDisplayDirty=true;
   });
   $('#setting-quality').addEventListener('change', e=>{
     setDisplayQuality(e.target.value);
