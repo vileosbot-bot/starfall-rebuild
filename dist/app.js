@@ -2251,7 +2251,7 @@ function frame(now){
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
     if(!loading&&!resting)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
-    if(frozenCanvas&&(loading||drawBattle))frame.lastFrozenPaint=performance.now();
+    if(frozenCanvas&&(loading||drawBattle))frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():(Number.isFinite(now)?now:Date.now());
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else if(!loading){drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
@@ -2266,7 +2266,7 @@ window.__starfall={
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
   advance(seconds=0,clock=null){frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
-    if(!renderer.is3D)frame.lastFrozenPaint=performance.now();
+    if(!renderer.is3D)frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
   },
   hud:()=>updateHUD()
 };
