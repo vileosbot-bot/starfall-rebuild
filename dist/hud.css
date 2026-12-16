@@ -219,7 +219,8 @@
 .killfeed .feed-face.me{--ring:#b7f36b}
 .killfeed .feed-face img{display:block;width:100%;height:140%;object-fit:cover;object-position:top}
 .killfeed .feed-face.dead img{filter:grayscale(1) brightness(.6)}
-.killfeed .feed-assists{display:inline-flex;align-items:center;flex:none}
+/* GAP-550: keep the portraits.js assist-end "+" with the assist group before the killer. */
+.killfeed .feed-assists{display:inline-flex;align-items:center;flex:none;order:-1}
 .killfeed .feed-assists .feed-face{--sz:clamp(13px,calc(17 * var(--u)),17px);margin-left:-4px}
 .killfeed .feed-assists .feed-face:first-child{margin-left:0}
 .killfeed .feed-ico{flex:none;display:inline-flex;align-items:center;justify-content:center;width:clamp(12px,calc(15 * var(--u)),15px);height:clamp(12px,calc(15 * var(--u)),15px);color:#fff4d2}
@@ -229,6 +230,10 @@
 .killfeed .feed-tower.is-dead{filter:grayscale(1) brightness(.6);opacity:.75}
 .killfeed .feed-obj-name{font-weight:800}
 .killfeed .feed-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.killfeed .feed-row.has-faces>.feed-text{position:absolute;width:1px;height:1px;margin:-1px;padding:0;clip-path:inset(50%)}
+.killfeed .feed-row.is-out{animation:kf-out .4s ease-in forwards}
+@keyframes kf-out{from{opacity:1;transform:translateX(0)}to{opacity:0;transform:translateX(12px)}}
+@media(prefers-reduced-motion:reduce){.killfeed .feed-row.is-out{animation:none;opacity:0}}
 
 /* bottom-centre hero card */
 .hero-card-hud{position:absolute;left:50%;bottom:max(6px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:5px 10px 5px 7px;width:min(38vw,430px);min-width:250px;background:linear-gradient(rgba(16,26,48,.54),rgba(7,12,24,.64));border:1px solid rgba(226,182,78,.48);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.45)}
@@ -1308,6 +1313,8 @@
   #hud:has(#guide-arrow:not([hidden]),#tutorial:not([hidden])) .fps{
     position:absolute;left:calc(100% + 6px);top:30px;right:auto;bottom:auto;
   }
+  /* GAP-549: use the existing portrait guide state to show the two newest rows. */
+  #hud:has(#guide-arrow:not([hidden]),#tutorial:not([hidden])) .killfeed>.feed-row:nth-last-child(n+3){display:none}
 }
 /* GAP-294 · 结算 */
 .overlay:has(.result-modal){padding:6px}

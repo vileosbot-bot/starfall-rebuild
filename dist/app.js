@@ -1455,16 +1455,19 @@ function updateHUD(){
   let pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
     if(['kill','tower','monster'].includes(e.type)){
-      const row=buildFeedRow(e);$('#killfeed').prepend(row);while($('#killfeed').children.length>4)$('#killfeed').lastChild.remove();
+      const feed=$('#killfeed'),row=buildFeedRow(e);
+      if(row.classList.contains('has-faces')&&e.text){
+        row.setAttribute('role','img');
+        row.setAttribute('aria-label',e.text);
+      }
+      // GAP-547: new rows go at the bottom; evict the oldest, not the just-added row.
+      feed.append(row);
+      while(feed.children.length>4)feed.firstElementChild.remove();
       // GAP-548: orig-ref feed @1691375 / kf-out @1690108.
       setTimeout(()=>{
-        if(!row.isConnected)return;
+        if(!row.isConnected||row.parentElement!==feed)return;
         row.classList.add('is-out');
-        if(!(typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches)){
-          if(row.animate)row.animate([{opacity:1,transform:'translateX(0)'},{opacity:0,transform:'translateX(12px)'}],{duration:400,easing:'ease-in',fill:'forwards'});
-          else{row.style.transition='opacity 400ms ease-in, transform 400ms ease-in';row.style.opacity='0';row.style.transform='translateX(12px)';}
-        }else row.style.opacity='0';
-        setTimeout(()=>row.remove(),420);
+        setTimeout(()=>{if(row.parentElement===feed)row.remove();},420);
       },6500);
     }
     if(e.type==='kill'){playKillSound(e,p);

@@ -97,26 +97,44 @@ test('GAP-535: minimap feedback follows only the owning pointer and manual follo
   assert.match(app, /if\(document.hidden\)\{\s*if\(typeof peek!=='undefined'&&peek\?\.pointerId!=null\)followHero\(\)/);
 });
 
+function feedExpiryFixture(type) {
+  const timer = clock(), row = element();
+  const feed = {
+    children: [],
+    get firstElementChild() { return this.children[0]; },
+    append(child) { this.children.push(child); child.parentElement = this; },
+  };
+  row.classList.contains = key => row.classes.has(key);
+  row.parentElement = null;
+  Object.defineProperty(row, 'isConnected', { get: () => row.parentElement !== null });
+  row.remove = () => {
+    if (!row.isConnected) return;
+    feed.children.splice(feed.children.indexOf(row), 1);
+    row.parentElement = null;
+  };
+  row.animate = () => assert.fail('CSS owns the feed exit animation');
+  const code = section(app, "if(['kill','tower','monster'].includes(e.type)){", "    if(e.type==='kill'){playKillSound");
+  const append = () => runInNewContext(code, { ...timer, e: { type }, buildFeedRow: () => row, $: () => feed });
+  return { timer, row, append };
+}
+
 test('GAP-548: feed holds 6500ms, fades right for 400ms and removes after another 420ms', () => {
-  const timer = clock(), feed = { children: [], prepend(row) { this.children.unshift(row); row.isConnected = true; } };
-  const animate = [], row = element(); row.isConnected = false;
-  row.animate = (frames, options) => animate.push([frames, options]);
-  row.remove = () => { row.isConnected = false; feed.children = feed.children.filter(x => x !== row); };
-  const ctx = { ...timer, e: { type: 'kill' }, buildFeedRow: () => row, $: () => feed, matchMedia: () => ({ matches: false }) };
-  runInNewContext(section(app, "if(['kill','tower','monster'].includes(e.type)){", "    if(e.type==='kill'){playKillSound"), ctx);
+  const { timer, row, append } = feedExpiryFixture('kill');
+  const css = read('hud.css');
+  assert.match(css, /\.killfeed \.feed-row\.is-out\{animation:kf-out \.4s ease-in forwards\}/);
+  assert.match(css, /@keyframes kf-out\{from\{opacity:1;transform:translateX\(0\)\}to\{opacity:0;transform:translateX\(12px\)\}\}/);
+  append();
   timer.advance(6499); assert.ok(row.isConnected); assert.ok(!row.classes.has('is-out'));
-  timer.advance(1); assert.ok(row.classes.has('is-out')); assert.equal(animate.length, 1);
-  assert.equal(animate[0][0][1].opacity, 0); assert.equal(animate[0][0][1].transform, 'translateX(12px)'); assert.equal(animate[0][1].duration, 400);
+  timer.advance(1); assert.ok(row.classes.has('is-out'));
   timer.advance(419); assert.ok(row.isConnected); timer.advance(1); assert.ok(!row.isConnected);
 });
 
 test('GAP-548: reduced motion avoids animation and previously removed rows are ignored', () => {
-  const timer = clock(), feed = { children: [], prepend(row) { this.children.unshift(row); row.isConnected = true; } };
-  const row = element(); row.animate = () => assert.fail('reduced motion'); row.remove = () => { row.isConnected = false; };
-  const ctx = { ...timer, e: { type: 'tower' }, buildFeedRow: () => row, $: () => feed, matchMedia: () => ({ matches: true }) };
-  const code = section(app, "if(['kill','tower','monster'].includes(e.type)){", "    if(e.type==='kill'){playKillSound");
-  runInNewContext(code, ctx); timer.advance(6500); assert.equal(row.style.opacity, '0'); timer.advance(420); assert.equal(row.isConnected, false);
-  row.classes.clear(); runInNewContext(code, ctx); row.remove(); timer.advance(6920); assert.ok(!row.classes.has('is-out'));
+  const { timer, row, append } = feedExpiryFixture('tower');
+  assert.match(read('hud.css'), /@media\(prefers-reduced-motion:reduce\)\{\.killfeed \.feed-row\.is-out\{animation:none;opacity:0\}\}/);
+  append(); timer.advance(6500); assert.ok(row.classes.has('is-out')); assert.ok(row.isConnected);
+  timer.advance(419); assert.ok(row.isConnected); timer.advance(1); assert.ok(!row.isConnected);
+  row.classes.clear(); append(); row.remove(); timer.advance(6920); assert.ok(!row.classes.has('is-out'));
 });
 
 // Exercise actual audio implementation in a VM with only the unrelated simulation
