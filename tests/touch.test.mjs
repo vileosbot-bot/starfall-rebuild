@@ -61,6 +61,7 @@ test('multi-touch: joystick held + skill/flash/heal/recall taps work together', 
         return r;
       };
     });
+    await page.locator('#match-loading').waitFor({ state: 'hidden', timeout: 7000 });
     // touch-action must be none on every touch control so the browser never steals the gesture
     const actions = await page.evaluate(() => ['#joystick', '#flash', '#heal', '#recall', '#attack-button', '.sk-skill[data-skill="0"]', '#battlefield', '#minimap'].map(s => getComputedStyle(document.querySelector(s)).touchAction));
     assert.deepEqual([...new Set(actions)], ['none']);

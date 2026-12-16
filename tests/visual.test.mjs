@@ -218,6 +218,10 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     // ---- Canvas2D fallback keeps working when WebGL2 is not used ---------------------------------
     const f = await openGame(browser, server.url, { ...VIEW, query: '?renderer=2d' });
     await startFrozen(f.page, { heroId: 'fighter', seed: 1122, seconds: 2 });
+    // The fullscreen loading panel closes on a wall-clock timer independently of frozen sim time;
+    // wait for it to close and composite before sampling the rendered 2D battlefield.
+    await f.page.waitForFunction(() => document.querySelector('#match-loading').hidden, null, { timeout: 30000 });
+    await f.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const fallback = await f.page.evaluate(() => ({ kind: document.querySelector('#battle').dataset.renderer, is3D: !!window.__starfall.renderer.is3D, overlayHidden: document.querySelector('#battle-overlay').hidden, alive: window.__starfall.world.player.alive }));
     assert.deepEqual(fallback, { kind: 'canvas2d', is3D: false, overlayHidden: true, alive: true });
     const flat = await analyse(f.page, await f.page.screenshot()); assert.ok(flat.green > .15, `2D battlefield renders (${flat.green})`);

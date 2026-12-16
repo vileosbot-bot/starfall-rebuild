@@ -338,9 +338,16 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     let loadingAttempt = 0;
     const waitForLoading = async () => {
       const attempt = ++loadingAttempt;
-      let result;
+      // The observer is already a one-shot promise. Return its snapshot by
+      // value in the same protocol call, without RAF polling or a JSHandle.
+      let state, deadline;
       try {
-        result = await page.waitForFunction(observeLoadingClose, attempt, { timeout: 7000 });
+        state = await Promise.race([
+          page.evaluate(observeLoadingClose, attempt),
+          new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('loading exceeded 7000ms')), 7000);
+          })
+        ]);
       } catch (error) {
         // A stalled page must not turn timeout diagnostics into another
         // unbounded protocol wait. This does not extend the 7s readiness cap.
@@ -350,9 +357,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
           new Promise(resolve => { timer = setTimeout(() => resolve('probe unavailable'), 1000); })
         ]).finally(() => clearTimeout(timer));
         throw new Error(`${mode} loading not hidden: ${error.message}; last probe: ${JSON.stringify(evidence)}`, { cause: error });
-      }
-      const state = await result.jsonValue();
-      await result.dispose();
+      } finally { clearTimeout(deadline); }
       assert.deepEqual(state, { screen: 'battle', signalHidden: true, hidden: true,
         closing: false, native: 100, text: '100%', meter: '100%' });
     };

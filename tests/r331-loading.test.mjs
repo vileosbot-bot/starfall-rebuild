@@ -88,7 +88,9 @@ for (const [width,height,query=''] of [[1280,720],[390,844],[844,390],[320,880],
       await press('#enter-match');
       await page.waitForFunction(() => window.entry?.full != null ||
         (window.__starfall.screen === 'battle' && window.entry?.first), null, { polling:25, timeout:7000 });
-      await page.waitForFunction(() => window.__starfall.screen === 'battle', null, { timeout:7000 });
+      // Battle readiness is a state transition. Leave RAF to the independent
+      // visibility witness, even when software WebGL delays presentation.
+      await page.waitForFunction(() => window.__starfall.screen === 'battle', null, { polling:25, timeout:7000 });
       if (await page.evaluate(() => window.entry.open != null)) await page.keyboard.press('Escape');
       if (shots) await page.screenshot({ path:shots+'/'+tag+'.png' });
       await page.waitForFunction(() => window.entry?.hidden != null ||

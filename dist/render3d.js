@@ -3938,6 +3938,9 @@ export class Renderer3D extends GLBase {
     try {
       for (let frame = 0; frame < plan.frames; frame++) {
         this._beginBattlePass();
+        // Warm the real programs and meshes without shading two discarded
+        // full-resolution frames on the match-entry critical path.
+        gl.viewport(0, 0, Math.min(64, gl.drawingBufferWidth), Math.min(64, gl.drawingBufferHeight));
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
         this._atmoVec.fill(0);
         this._detailVec.fill(0);
@@ -3960,6 +3963,7 @@ export class Renderer3D extends GLBase {
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

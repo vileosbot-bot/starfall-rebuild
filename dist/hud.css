@@ -1113,6 +1113,11 @@
   .sf-hud__tips{bottom:calc(max(4px,env(safe-area-inset-bottom)) + 90px)}
   .toast{bottom:calc(max(6px,env(safe-area-inset-bottom)) + 130px)}
 }
+@media(orientation:landscape) and (max-height:530px) and (max-width:720px){
+  .kill-banner{min-width:min(38vw,200px);gap:4px;padding:2px 7px;font-size:11px;letter-spacing:.02em}
+  .kill-banner em{padding:1px 5px}
+  .kb-face{width:20px}
+}
 @media(orientation:portrait){
   .announcement{top:22%}
 }
@@ -1154,7 +1159,7 @@
   display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;justify-items:center;
   text-align:center;pointer-events:auto;touch-action:none;color:#eef3ff;text-shadow:0 1px 3px #000;
   background:radial-gradient(ellipse at 68% 85%,#46648766,transparent 57%),
-    linear-gradient(#030612,#0b142c 45%,#1e3854 76%,#090e21);
+    linear-gradient(#030612ed,#0b142ced 45%,#1e3854ed 76%,#090e21ed);
 }
 #match-loading::before,#match-loading::after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none}
 #match-loading::before{
