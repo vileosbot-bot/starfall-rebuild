@@ -1077,6 +1077,8 @@ export function scoreboardCompareModel(world) {
   const blueTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'red' && !e.alive).length;
   const redTowers = entities.filter(e => e && e.type === 'tower' && e.team === 'blue' && !e.alive).length;
 
+  const damageOf = h => Math.max(0, Math.round(Number(h.heroDamage) || 0));
+  const maxDamage = Math.max(0, ...heroes.map(damageOf));
   const maxGold = Math.max(0, ...heroes.map(goldOf));
   const teamMax = {
     blue: Math.max(0, ...blueHeroes.map(goldOf)),
@@ -1084,6 +1086,7 @@ export function scoreboardCompareModel(world) {
   };
   const mapHero = h => {
     const gold = goldOf(h);
+    const damage = damageOf(h);
     return {
       id: h.id,
       heroId: h.heroId,
@@ -1091,6 +1094,8 @@ export function scoreboardCompareModel(world) {
       team: h.team,
       isPlayer: Boolean(h.isPlayer),
       gold,
+      damage,
+      damagePercent: maxDamage ? Math.round(100 * damage / maxDamage) : 0,
       percent: maxGold > 0 ? Math.min(100, Math.round((100 * gold) / maxGold)) : 0,
       isGoldLeader: maxGold > 0 && gold === maxGold,
       isTeamLeader: teamMax[h.team] > 0 && gold === teamMax[h.team]
@@ -1298,6 +1303,13 @@ export function decorateScoreboardModal(modal, world, { animate = false } = {}) 
     const team = teamOrder[tIdx] || 'blue';
     table.dataset.team = team;
     const heroModels = cmp.heroes[team] || [];
+    const header = table.querySelector('thead tr');
+    if (header) {
+      const damage = doc.createElement('th');
+      damage.className = 'sb-damage';
+      damage.textContent = '对英雄伤害';
+      header.insertBefore(damage, header.lastElementChild);
+    }
     const trs = [...table.querySelectorAll('tbody tr')];
     trs.forEach((tr, rIdx) => {
       const cells = [...tr.querySelectorAll('td')];
@@ -1305,6 +1317,11 @@ export function decorateScoreboardModal(modal, world, { animate = false } = {}) 
       const goldCell = cells[cells.length - 1];
       const model = heroModels[rIdx];
       if (goldCell && model && !goldCell.querySelector('.sb-gold-bar')) {
+        const damage = doc.createElement('td');
+        damage.className = 'sb-damage';
+        damage.textContent = model.damage.toLocaleString('zh-CN');
+        damage.style.setProperty('--share', `${model.damagePercent}%`);
+        tr.insertBefore(damage, goldCell);
         goldCell.classList.add('sb-gold-cell');
         const bar = doc.createElement('span');
         bar.className = `sb-gold-bar${model.isGoldLeader ? ' is-leader' : ''}`;
@@ -1362,6 +1379,52 @@ function installSettleAndBoard(document, readGame, portraitURL) {
   return sync;
 }
 
+// Original 32-unit outlines in Q, E, R, passive order. Both screens use
+// iconSVG's existing canvas so button handlers and keyboard labels stay intact.
+const skillPaths = {
+  tank: [
+    'M3 10h6M2 16h7M4 22h6M12 7l9-3 8 4-2 12-7 8-7-8zM17 11l6 5-6 5',
+    'M16 3L4 8l2 12 10 9 10-9 2-12zM8 13l6 3m10-3-6 3M12 22l4-3 4 3',
+    'M8 4h16l-2 11-6 6-6-6zM16 7v9m-3-3 3 3 3-3M3 17l5 5-5 3 10 2m16-10-5 5 5 3-10 2',
+    'M16 3l7 7-7 8-7-8zM9 16c-11 6 25 6 14 0M5 19c-12 12 34 12 22 0'
+  ],
+  fighter: [
+    'M5 28L24 4M14 8Q24 13 28 22L18 25Q20 16 9 14zM5 23l5 5',
+    'M3 25Q6 8 26 5L15 13l5 1zM13 27l13-12-1 6 4-1-8 7',
+    'M5 18A12 12 0 0 1 24 7l-1-5m1 5-6 1M27 14A12 12 0 0 1 8 25l1 5m-1-5 6-1M10 18l9-9-1 6 5-1-9 9 1-6z',
+    'M5 26l5-7 4 4 6-9 3 4 5-12M21 8l7-2 1 7M4 16l8-11m-2 10 6-8'
+  ],
+  mage: [
+    'M3 22Q11 3 19 17T29 9M3 15Q9 3 16 9M7 25q5-9 10-3M23 3v9m-4-5h8',
+    'M28 13C25-2 3 3 4 17s22 14 21 1-16-10-14-1q2 6 7 2M15 15l3 4-4 2',
+    'M3 7l13 6 13-6-7 10-6 2-6-2zM16 3v6M4 21l12 7 12-7M16 19v5',
+    'M7 21V8l13-4v12M7 21a3 3 0 1 1-3-3h3M20 16a3 3 0 1 1-3-3h3M23 11q6 6-1 11M27 8q8 11-6 19'
+  ],
+  marksman: [
+    'M5 27L27 5l-2 8-6-6 8-2M5 21v6h6M3 9Q23 9 23 29L10 22z',
+    'M2 19L17 4l-2 8 14-4-11 10-8 2 4-5zM8 28l9-6 7-2-5 6z',
+    'M16 3v25m-4-6 4 6 4-6M4 6l4 18-5-5m5 5 2-7M28 6l-4 18 5-5m-5 5-2-7',
+    'M3 7h18l-4-4m4 4-4 4M7 16h22l-5-4m5 4-5 4M3 25h18l-4-4m4 4-4 4'
+  ],
+  assassin: [
+    'M2 24L22 4l-5 11 13-6-20 19 5-11zM4 14l6-7m12 18 6-7',
+    'M3 8l10 5 1 10-8-6zM16 2l4 10-4 8-4-8zM29 8l-10 5-1 10 8-6zM13 27h6',
+    'M5 4l11 6 10 14-4 2L8 12zM27 4l-11 6-10 14 4 2 14-14zM4 20l10 9m14-9-10 9',
+    'M5 19L20 4l7 1-1 7-15 15 2-10zM13 17l9-8M3 27l4-4m10 5 10-10'
+  ]
+};
+
+export function decorateSkillIcons(container, heroId) {
+  const paths = skillPaths[heroId];
+  if (!paths) return;
+  for (const button of container.querySelectorAll('[data-detail-skill], [data-skill]')) {
+    const slot = button.dataset.detailSkill ?? button.dataset.skill;
+    const path = paths[slot === 'passive' ? 3 : Number(slot)];
+    const svg = button.querySelector('svg');
+    if (svg && path) svg.innerHTML = `<path d="${path}" stroke="var(--skill-ink)" stroke-width="2.1"/>`;
+  }
+}
+
 // The app owns the match and the tutorial setting. Upgrade its existing HUD nodes
 // at the same boundaries it already publishes through the DOM.
 export function installMatchHud(document, readGame, portraitURL) {
@@ -1373,6 +1436,20 @@ export function installMatchHud(document, readGame, portraitURL) {
   const touch = document.defaultView.matchMedia('(pointer: coarse)');
   let world, goals, step = 0, active = false, highlighted = null;
   const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+
+  const detail = find('#hero-detail'), controls = find('#skill-controls');
+  if (detail) {
+    new MutationObserver(() => {
+      const selected = find('#roster [aria-selected="true"]');
+      decorateSkillIcons(detail, selected?.dataset.hero);
+    }).observe(detail, { childList: true });
+  }
+  if (controls) {
+    // The app labels each skill after installing its default SVG.
+    new MutationObserver(() => {
+      decorateSkillIcons(controls, readGame()?.world?.player.heroId);
+    }).observe(controls, { subtree: true, attributeFilter: ['aria-label'] });
+  }
 
   function resetGuide(match) {
     const { x, y, cs, _castAt } = match.player;
@@ -1444,18 +1521,49 @@ export function installMatchHud(document, readGame, portraitURL) {
   const loading = find('#loading'), panel = find('#match-loading');
   const progress = find('#loading-progress'), percent = find('#loading-percent');
   const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
-  let previousWorld, loadId = 0, closeTimer;
+  const track = find('#loading-track');
+  const view = document.defaultView;
+  let previousWorld, loadId = 0, closeTimer, decodeTimer, frame;
+  let shown = 0, target = 0;
+  const portraitTimeout = 2200;
+
+  // Preserve native milestones for assistive technology. Interpolate only the
+  // visible meter, never crossing a stage boundary before its signal.
+  function paintProgress(value) {
+    shown = value;
+    setText(percent, `${value}%`);
+    track?.style?.setProperty('--loaded', `${value}%`);
+  }
+  function animateProgress() {
+    const start = view.performance.now();
+    let last = start;
+    function draw(now) {
+      const elapsed = Math.max(0, now - start);
+      // A slow or missing portrait can consume the remaining wait budget.
+      const ceiling = target === 0 ? 48 * elapsed / (elapsed + 145)
+        : target + Math.max(0, 99 - target) * Math.min(1, elapsed / portraitTimeout);
+      paintProgress(Math.min(Math.floor(ceiling), shown + Math.max(1, Math.round((now - last) / 5))));
+      last = now;
+      if (shown < 100) frame = view.requestAnimationFrame(draw);
+    }
+    frame = view.requestAnimationFrame(draw);
+  }
+  function stopProgress() {
+    if (frame != null) view.cancelAnimationFrame(frame);
+    frame = undefined;
+    clearTimeout(decodeTimer);
+    clearTimeout(closeTimer);
+  }
   // GAP-184: orig-ref @1549152, is-closing fades out over .4s.
   // Keep the empty #loading element as the load-state signal, not the visual panel.
   function hideLoadingPanel() {
-    clearTimeout(closeTimer);
-    closeTimer = undefined;
+    stopProgress();
     panel.hidden = true;
     panel.classList.remove('is-closing');
   }
   const setProgress = value => {
-    progress.value = value;
-    setText(percent, `${value}%`);
+    target = progress.value = value;
+    if (value === 0 || !view?.requestAnimationFrame) paintProgress(value);
   };
 
   function renderTeam(list, team, match) {
@@ -1479,7 +1587,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     const game = readGame();
     if (!game) return;
     const id = ++loadId;
-    clearTimeout(closeTimer);
+    stopProgress();
     panel.classList.remove('is-closing');
     if (!loading.hidden) {
       previousWorld = game.world;
@@ -1488,6 +1596,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
+      if (view?.requestAnimationFrame) animateProgress();
       return;
     }
     if (game.screen !== 'battle' || game.world === previousWorld) {
@@ -1495,13 +1604,29 @@ export function installMatchHud(document, readGame, portraitURL) {
       return;
     }
     const match = game.world;
+    // Resume can toggle hidden twice in the same task.
+    if (panel.hidden) {
+      panel.hidden = false;
+      setProgress(0);
+      setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
+    }
+    if (view?.requestAnimationFrame) animateProgress();
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
-    Promise.allSettled([...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)]).then(() => {
+    const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
+    let settled = 0;
+    const ready = Promise.allSettled(images.map(image => image.finally(() => {
+      if (id === loadId && target < 100) target = 50 + Math.floor(46 * ++settled / images.length);
+    })));
+    // Portraits are optional once the world is playable.
+    const timeout = new Promise(resolve => { decodeTimer = setTimeout(resolve, portraitTimeout); });
+    Promise.race([ready, timeout]).then(() => {
       if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+      clearTimeout(decodeTimer);
       setProgress(100);
       closeTimer = setTimeout(() => {
         if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+        paintProgress(100);
         panel.classList.add('is-closing');
         closeTimer = setTimeout(() => {
           if (id === loadId) hideLoadingPanel();

@@ -4,7 +4,7 @@
 //   legHeight, shoulderWidth, defScale, sizeMult, worldScale, worldHeight, spec, team,
 //   teamColor, teamBaked, style }.
 // Model space: +Y up, +Z forward, feet at y = 0.
-import { Geo, M, Q, TAU, VERTEX_STRIDE, MAT, clamp, lerp, hex, shade, rng } from './glkit.js';
+import { Geo, mesh, M, Q, TAU, VERTEX_STRIDE, MAT, clamp, lerp, hex, shade, rng } from './glkit.js';
 import { attachment, markCloth, clothWeights, clothRig, solveCloth, CAPES } from './cloth3d.js';
 const DEG = Math.PI / 180;
 
@@ -3386,6 +3386,84 @@ function fieldMotion(variant, {speed, walk=0, t=0, blendState, move}) {
   sample.t=t;
   sample.walk=walk;
   return sample.amount;
+}
+
+// tools/blender/gen_ranged_minion.py builds each boot from four six-sided
+// rings. Split whole triangles once, keeping the robe and staff on the body.
+const bootPivots = {legL:[-.171,.41,.0516], legR:[.095,.41,-.0484]};
+// The export is offset on X. The right boot crosses zero at the sole.
+const bootMidX = (bootPivots.legL[0]+bootPivots.legR[0])/2;
+function rangedMeshes(gl, data) {
+  const parts = {body:[], legL:[], legR:[]};
+  const triangle = 3 * VERTEX_STRIDE;
+  if (!(data instanceof Float32Array) || data.length % triangle) return null;
+  for (let i=0; i<data.length; i+=triangle) {
+    let boot = true;
+    for (let j=i; j<i+triangle; j+=VERTEX_STRIDE) {
+      const y=data[j+1];
+      if (![0,.105,.19,.41].some(h=>Math.abs(y-h)<.0001)) boot=false;
+    }
+    const name = boot ? (data[i]<bootMidX ? 'legL' : 'legR') : 'body';
+    parts[name].push(...data.subarray(i,i+triangle));
+  }
+  // A changed export should fall back to the procedural soldier.
+  if (!parts.body.length || parts.legL.length!==44*triangle || parts.legR.length!==44*triangle) return null;
+  return Object.fromEntries(Object.entries(parts).map(([name, vertices]) =>
+    [name, mesh(gl, new Float32Array(vertices))]));
+}
+
+function drawRanged(renderer, model, root, st, material) {
+  const move=fieldMotion('ranged',st);
+  // Two cycles per 2π of accumulated walk for the short baked legs.
+  const phase=(st.walk || 0)*2;
+  const angle=.58*Math.sin(phase)*move;
+  const strike=st.atk>=0 ? Math.sin(Math.PI*clamp(st.atk,0,1)) : 0;
+  const part=renderer.partMatrix;
+  const body=M.mul(root,M.translate(0,0,.035*strike,part),renderer.bodyMatrix);
+  if (strike) M.mul(body,M.rotX(-.11*strike,part),body);
+  renderer._draw(model.meshes.body,body,...material);
+  for (const name of ['legL','legR']) {
+    const side=name==='legL' ? 1 : -1;
+    const a=side*angle;
+    M.pivot(bootPivots[name],M.rotX(a,part),part);
+    // The hexagonal soles extend .04 farther forward than their ankles.
+    // Plant the low edge of the supporting foot and lift only the swing foot.
+    part[13]+=groundLift(a,.41,.155*Math.sin(TAU/6))+.04*Math.sin(a)
+      +.085*move*Math.max(0,-side*Math.cos(phase));
+    renderer._draw(model.meshes[name],M.mul(body,part,part),...material);
+  }
+  return 3;
+}
+
+// Opt in once at renderer construction. Keep the original model cache,
+// shadow passes, attack poses and procedural fallback on the same instance.
+const animatedRenderers = new WeakSet();
+export function enableBattleAnimations(renderer) {
+  if (animatedRenderers.has(renderer)) return;
+  animatedRenderers.add(renderer);
+  renderer._rangedMinionAsset = function(team) {
+    const faction=team==='red' ? 'red' : 'blue';
+    const key='minion:ranged:boots:'+faction;
+    if (!this.models.has(key)) {
+      let data;
+      try { data=globalThis.BlenderAssetsExtra?.load('rangedMinion'+(faction==='red'?'Red':'Blue')); }
+      catch { data=null; }
+      const meshes=data && rangedMeshes(this.gl,data);
+      this.models.set(key, meshes ? {rig:'ranged-boots',variant:'ranged',team:faction,teamBaked:true,meshes,drawCalls:3} : null);
+    }
+    return this.models.get(key);
+  };
+  const draw=renderer._drawModel;
+  renderer._drawModel = function(model,root,st,...material) {
+    if (model.rig==='ranged-boots') return drawRanged(this,model,root,st,material.slice(0,5));
+    // applyFighterPose labels move <= .12 idle, but only engages the
+    // diagonal two-hand IK at <= .005. Close that gap during deceleration.
+    if (model.id==='fighter' && st.move>.005 && st.move<=.12 && st.atk<0 &&
+        !st.skill && !st.action && !st.dead && !st.stunned && !st.airborne) {
+      st={...st,move:0};
+    }
+    return draw.call(this,model,root,st,...material);
+  };
 }
 
 export function fieldUnitPose(variant, input) {

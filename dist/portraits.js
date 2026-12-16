@@ -135,12 +135,14 @@ function bodyFighter(g) { return `
     <path d="M164 52Q138 28 96 48Q128 48 154 58Z" fill="#cc3a26"/>
   </g>
   <!-- Bagua Xuanhua Wide Double-Bladed Axe (with blazing orange edge #ffb057 + brass Bagua boss + red axe tassel) -->
+  <g data-part="fighter-axe-carry" transform="translate(0 155)">
   <path d="M36 254L46 244L276 62L286 74L52 260Z" fill="#5a2c22" stroke="#9a6722" stroke-width="2"/>
   <path data-part="fighter-axe-blade" d="M214 60L236 34L272 36L302 68L290 116L254 138L242 118L266 98L268 78L246 70L232 90L208 88Z" fill="#c8ccd4" stroke="#676b76" stroke-width="3"/>
   <path data-part="fighter-axe-edge" d="M236 34L272 36L302 68L290 116L254 138" fill="none" stroke="#ffb057" stroke-width="5" stroke-linecap="round"/>
   <circle cx="254" cy="84" r="14" fill="#e2a13a" stroke="#ffd67a" stroke-width="2.5"/>
   <!-- Flowing red axe tassel hanging from collar -->
   <path data-part="fighter-axe-tassel" d="M222 104Q208 134 196 164Q216 148 228 124Q222 154 214 176Q234 150 236 112Z" fill="#e9613a" stroke="#8a2018" stroke-width="1.5"/>
+  </g>
   `; }
 function bodyMage(g) { return `
   <!-- Wang Zhaojun: crimson outbound cloak + plush snow-white fur collar & hat brim + double black chignon + crimson huadian + gold buyao beads + moon-white Quju robe + cradled pear Pipa (NO ice-blue crystal crown!) -->
@@ -302,6 +304,30 @@ function bodyAssassin(g) { return `
   <path d="M254 328L266 314L278 326L282 342L270 352L256 348Z" fill="#e2b690"/>
   `; }
 const BODIES={tank:bodyTank,fighter:bodyFighter,mage:bodyMage,marksman:bodyMarksman,assassin:bodyAssassin};
+// Use the stage clock so freeze, hero changes and disposal need no extra RAF.
+const rotatingStages = new WeakSet();
+export function enableHeroShowcase(stage, secondsPerTurn=12) {
+  if (!Number.isFinite(secondsPerTurn) || secondsPerTurn<=0) throw new RangeError('Invalid turn duration');
+  if (rotatingStages.has(stage)) return;
+  rotatingStages.add(stage);
+  const sample=stage.getShowcaseState;
+  const yawVel=2*Math.PI/secondsPerTurn;
+  stage.getShowcaseState=function(t=this.clock) {
+    const state=sample.call(this,t);
+    state.yaw=state.preset.baseYaw+t*yawVel;
+    state.yawVel=yawVel;
+    // Only suppress the unattended fighter demo. Explicit play() keeps
+    // its original animation, timing, leap and return-to-idle behaviour.
+    if (this.heroId==='fighter' && !state.fromPlay && state.inAction) {
+      state.inAction=false;
+      state.actProg=-1;
+      state.leapY=0;
+      state.poseSt={walk:0,stride:0,move:0,t,atk:-1,atkVariant:0,skill:null,skillProg:0,guard:false};
+    }
+    return state;
+  };
+}
+
 /** Hero illustration as an inline SVG. Every invocation namespaces its gradients. */
 export function portraitSVG(heroId, {idPrefix='',full=false}={}) {
   const id=CAST[heroId]?heroId:'mage', h=CAST[id];

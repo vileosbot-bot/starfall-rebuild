@@ -3138,12 +3138,17 @@ export class World {
       }
       return;
     }
+    this._planGoal(e);
+  }
+  _planGoal(e, via = null) {
+    const { x, y } = e.moveTarget;
     e._dodgeDir = null;
     e._navPlannedAt = this.time; e._navGoal = { x, y };
-    const plan = findPath(e, requested, e.radius, this._buildings, this._buildingGrid(e.radius));
+    const plan = findPath(via || e, e._requestedGoal || e.moveTarget, e.radius, this._buildings, this._buildingGrid(e.radius));
     e._navIncomplete = plan.incomplete;
     e._navAt = this.time + .25 + (plan.incomplete ? 1 : 0); e._path = plan.path;
     if (!e._path.length) e._path = [{ x, y }];
+    if (via) e._path.unshift(via);
     e._pathIndex = 0;
   }
   // GAP-519: strategic bot travel is a separate cache above ordinary movement.
@@ -3374,6 +3379,35 @@ export class World {
     // Preserve the building clearance check, including single-axis pushes.
     return !!((dx && this._offset(e, dx, 0)) || (dy && this._offset(e, 0, dy)));
   }
+  // r307: measure net travel after body separation, across repeated AI orders.
+  _checkBotProgress(h, start, dt) {
+    if (!h.alive || !h.moveTarget || h._walkAttemptAt !== this.time) {
+      h._walkWatch = null;
+      return;
+    }
+    const watch = h._walkWatch ??= { x: start.x, y: start.y, elapsed: 0 };
+    if (distance(h, watch) >= .25) { h._walkWatch = null; return; }
+    watch.elapsed += dt;
+    if (watch.elapsed + 1e-8 < 1) return;
+    h._walkWatch = null;
+    h._trip = h._route = null;
+    // A* ignores mobile bodies. Break head-on symmetry with a short, checked
+    // side step, then resume the order. Prefer room away from nearby bodies.
+    const next = h._path[h._pathIndex] || h.moveTarget;
+    const heading = Math.atan2(next.y-h.y, next.x-h.x);
+    const nearby = this.entities.filter(b => b !== h && hasBody(b) && distance(h, b) < 5);
+    let best = null, score = -Infinity;
+    for (const turn of [2, -2, 3, -3, 1, -1, 4]) {
+      const angle = heading + turn*Math.PI/4;
+      const p = { x: h.x + 1.5*Math.cos(angle), y: h.y + 1.5*Math.sin(angle) };
+      if (!clearLine(h, p, navRadius(h.radius), this._buildings, h.radius)) continue;
+      let room = 1;
+      for (const b of nearby) room = Math.min(room, distance(p, b)-(h.radius+b.radius)*BODY_SCALE);
+      const value = room - .3*Math.abs(Math.abs(turn)-2);
+      if (value > score) { best = p; score = value; }
+    }
+    this._planGoal(h, best);
+  }
   _move(e, dt) {
     if (e.stunTimer > 0 || e.recallTimer > 0 || e._castingUntil > this.time) return;
     if (e._dodgeDir) return this._directMove(e, e._dodgeDir.x, e._dodgeDir.y, dt);
@@ -3393,6 +3427,7 @@ export class World {
     const startX = e.x, startY = e.y;
     // GAP-092 (orig-ref/index.html Yk @1913244): consume the frame budget across waypoints.
     const frameBudget = this._moveSpeed(e)*dt;
+    if (frameBudget > 1e-9 && e.type === 'hero' && (!e.isPlayer || this.options.demo)) e._walkAttemptAt = this.time;
     let budget = frameBudget;
     while (budget > 1e-9 && e._pathIndex < e._path.length) {
       const goal = e._path[e._pathIndex];
@@ -6688,6 +6723,7 @@ export class World {
       h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .12 * dt);
     }
     for (const [e, p] of prevPos) {
+      if (e._walkWatch || e._walkAttemptAt === this.time) this._checkBotProgress(e, p, dt);
       if (e._teleportedAt === this.time) e._vx = e._vy = 0;
       else {
         e._vx = (e.x - p.x) / dt;

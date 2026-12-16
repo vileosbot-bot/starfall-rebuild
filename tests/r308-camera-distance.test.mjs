@@ -1,0 +1,222 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { M } from '../dist/glkit.js';
+import { CAMERA_DISTANCE_ORDER, Renderer3D, computeCameraLens, normalizeCameraDistance } from '../dist/render3d.js';
+import { Renderer, CAMERA_FOLLOW_OFFSET_Y } from '../dist/render.js';
+import { launch, serveDist, startFrozen } from './browser-harness.mjs';
+
+const presets = ['near', 'medium', 'far'];
+const close = (a, b, tolerance = 1e-6) => assert.ok(Math.abs(a - b) < tolerance, `${a} expected ${b}`);
+const increasing = ([a, b, c]) => assert.ok(a < b && b < c, `${a} < ${b} < ${c}`);
+function area(points) {
+  return Math.abs(points.reduce((sum, p, i) => {
+    const q = points[(i + 1) % points.length];
+    return sum + p.x * q.y - p.y * q.x;
+  }, 0)) / 2;
+}
+function camera(Type = Renderer3D) {
+  const r = Object.assign(Object.create(Type.prototype), {
+    canvas: {}, camera: { x: 0, y: 0 }, bound: 57.5, manualTime: 0,
+    view: M.ident(), vp: M.ident(), ivp: M.ident(), cameraShake: { offset: { x: 0, y: 0, roll: 0 } },
+  });
+  r.resize(1280, 720);
+  return r;
+}
+
+test('r308 legacy lens is exact and portrait half-spans stay distinct', () => {
+  for (const bad of ['ultra', null, 123, undefined, '__proto__']) assert.equal(normalizeCameraDistance(bad), 'medium');
+  for (const aspect of [16/9, 2.56, .83, 9/16, .39, 1, .65]) {
+    let fov = 32 * Math.PI / 180, distance = 27.5;
+    const need = 7.5 / aspect;
+    if (distance * Math.tan(fov / 2) < need) {
+      fov = Math.min(44 * Math.PI / 180, 2 * Math.atan(need / distance));
+      distance = need / Math.tan(fov / 2);
+    }
+    assert.deepEqual(computeCameraLens(aspect), { fov, distance });
+    assert.deepEqual(computeCameraLens(aspect, 'medium'), computeCameraLens(aspect));
+    const lenses = presets.map(p => computeCameraLens(aspect, p));
+    increasing(lenses.map(l => l.distance));
+    const spans = lenses.map(l => aspect * l.distance * Math.tan(l.fov / 2));
+    increasing(spans);
+    if (aspect < 1) {
+      assert.ok(spans[1] >= spans[0] * 1.15 && spans[2] >= spans[1] * 1.15);
+      spans.forEach((span, i) => close(span, [6.2, 7.5, 9][i]));
+    }
+  }
+});
+
+test('r308 exponential zoom, epic focus, resize, reset and frozen frames', () => {
+  const r = camera();
+  assert.equal(r.getCameraDistance(), 'medium');
+  assert.equal(r.distance, 27.5);
+  close(r.pitchDegrees, 46); close(r.fov * 180 / Math.PI, 32); close(r.lead, -2.87);
+  r.setCameraDistance('far');
+  assert.equal(r.distance, 27.5);
+  const step = dt => { r._stepCameraLens(dt); r._updateCamera(); };
+  step(.1);
+  close(r.distance, 35 - 7.5 / Math.E);
+  step(.5);
+  close(r.distance, 35, .02); close(r.pitchDegrees, 50, .011); close(r.lead, -3.5, .002);
+  step(0);
+  assert.equal(r.distance, 35);
+  r.tallK = 1; r._updateCamera(); close(r.distance, 37.8);
+  r.tallK = 0;
+  r.setCameraDistance('near', { immediate: true });
+  assert.equal(r.distance, 22); close(r.pitchDegrees, 43);
+  r.setCameraDistance('far'); r.resize(344, 882);
+  close(r.pitchDegrees, 57); close(r.lead, -7.5);
+  close(r.distance, computeCameraLens(344/882, 'far').distance);
+  r.setCameraDistance('near'); r.resetCamera();
+  close(r.pitchDegrees, 51); close(r.lead, -5.1);
+});
+
+test('r308 3D and 2D projection, hero size and minimap footprint', () => {
+  for (const Type of [Renderer3D, Renderer]) {
+    const r = camera(Type);
+    if (Type === Renderer) {
+      r.resetCamera({ x: 0, y: 0 });
+      assert.equal(r.camera.y, CAMERA_FOLLOW_OFFSET_Y);
+      assert.equal(r.camera.y, -1.65);
+      assert.equal(r.scale, 720 / 23);
+      r.setCameraDistance('far'); r._stepCameraLens(.1);
+      assert.ok(r.scale > 720 / 23 * .78 && r.scale < 720 / 23);
+    }
+    const sizes = [], areas = [];
+    for (const preset of presets) {
+      r.setCameraDistance(preset, { immediate: true });
+      const screen = r.worldToScreen(2, -3), point = r.screenToWorld(screen.x, screen.y);
+      close(point.x, 2, .05); close(point.y, -3, .05);
+      sizes.push(r.heroScreenFraction?.() ?? r.scale);
+      areas.push(area(r.viewCorners()));
+    }
+    increasing(sizes.reverse()); increasing(areas);
+  }
+});
+
+test('r308 reduced motion applies the lens without a draw', t => {
+  const original = globalThis.matchMedia;
+  t.after(() => {
+    if (original) globalThis.matchMedia = original;
+    else delete globalThis.matchMedia;
+  });
+  globalThis.matchMedia = query => ({ matches: query === '(prefers-reduced-motion: reduce)' });
+  const r = camera(), flat = camera(Renderer);
+  r.setCameraDistance('far'); flat.setCameraDistance('near');
+  assert.equal(r.distance, 35);
+  close(flat.scale, 720 / 23 * 1.22);
+});
+
+test('r308 actual settings handlers migrate old saves and keep one storage key', () => {
+  const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
+  const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
+  let stored = '{"cameraDistance":"invalid","muted":true}';
+  const label = {}, select = {}, zoom = { dataset:{}, querySelector:()=>label, setAttribute(k,v){ this[k]=v; } };
+  const ctx = {
+    CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
+    localStorage: {
+      getItem(key) { assert.equal(key, 'sf-rebuild-settings'); return stored; },
+      setItem(key, value) { assert.equal(key, 'sf-rebuild-settings'); stored = value; },
+    },
+    $: id => ({ '#camera-zoom':zoom, '#setting-camera-distance':select }[id] ?? {}),
+    audio:{ setVolumes(){}, setMuted(){}, setMusic(){} }, clickSound(){}, notify(){}, syncObjectiveHints(){},
+  };
+  const code = section('const clamp =', 'const fmt =') + section('const storage =', 'const audio = new GameAudio') +
+    section('function saveSettings()', '// GAP-289') + section('function validateSavedSettings(', 'function openSaveSlots(') +
+    '({settings, cycleCameraDistance, validateSavedSettings})';
+  const api = runInNewContext(code, ctx);
+  assert.equal(api.settings.cameraDistance, 'medium');
+  const old = { ...api.settings };
+  delete old.cameraDistance;
+  assert.equal(api.validateSavedSettings(old).cameraDistance, 'medium');
+  assert.throws(() => api.validateSavedSettings({ ...old, quality:'bad' }), /损坏/);
+  for (const [preset, text] of [['far','远'],['near','近'],['medium','中']]) {
+    api.cycleCameraDistance();
+    assert.equal(ctx.renderer.getCameraDistance(), preset);
+    assert.equal(select.value, preset);
+    assert.equal(zoom.dataset.zoom, preset);
+    assert.equal(label.textContent, text);
+    assert.equal(zoom['aria-label'], `切换视角（当前：${text}）`);
+    assert.equal(JSON.parse(stored).muted, true);
+    assert.equal(runInNewContext(code, { ...ctx }).settings.cameraDistance, preset);
+  }
+});
+
+const views = [[1280,720], [844,390], [882,344], [640,320], [1812,2176], [390,844], [344,882], [320,780]];
+for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
+  const { browser, skip } = await launch();
+  if (skip) return t.skip(skip);
+  let server;
+  try {
+    server = await serveDist();
+    // openGame seeds storage on every navigation. Keep real storage across reloads here.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.goto(server.url + (mode === 'canvas2d' ? '?renderer=2d' : ''));
+    const zoom = page.locator('#camera-zoom');
+    const check = async preset => {
+      assert.equal(await zoom.getAttribute('data-zoom'), preset);
+      assert.equal(await zoom.locator('span').textContent(), { near:'近', medium:'中', far:'远' }[preset]);
+      assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
+    };
+    await startFrozen(page);
+    assert.equal(await page.locator('#battle').getAttribute('data-renderer'), mode);
+    await check('medium');
+    for (const [width, height] of views) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth);
+      assert.ok(await zoom.isVisible());
+      const issues = await zoom.evaluate(button => {
+        const rect = button.getBoundingClientRect(), problems = [];
+        const bg = getComputedStyle(button).backgroundColor;
+        if (!(Number(bg.match(/[.0-9]+/g)?.[3]) < .65)) problems.push(bg);
+        if (rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight ||
+            rect.right > button.closest('.mini-wrap').getBoundingClientRect().right + .1) problems.push('bounds');
+        if (!button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))) problems.push('hit');
+        for (const node of document.querySelectorAll('#shop-bag,#camera-follow,#objective,#hud-autobuy,#quick-buy,#hero-card,#joystick')) {
+          const b = node.getBoundingClientRect();
+          if (b.width && b.height && rect.left < b.right && rect.right > b.left && rect.top < b.bottom && rect.bottom > b.top) problems.push(node.id);
+        }
+        return problems;
+      });
+      assert.deepEqual(issues, [], width + 'x' + height);
+      const metrics = {};
+      for (const preset of ['far', 'near', 'medium']) {
+        await zoom.click();
+        await check(preset);
+        metrics[preset] = await page.evaluate(() => {
+          const r = window.__starfall.renderer;
+          window.__starfall.advance(0, 1.5);
+          return { size: r.heroScreenFraction?.() ?? r.scale, corners: r.viewCorners() };
+        });
+        if (process.env.R308_SHOTS) await page.screenshot({
+          path: `${process.env.R308_SHOTS}/${mode}-${width}x${height}-${preset}.png`, animations: 'disabled'
+        });
+      }
+      increasing(presets.map(p => area(metrics[p].corners)));
+      increasing(presets.map(p => metrics[p].size).reverse());
+    }
+    await page.setViewportSize({ width:1280, height:720 });
+    for (const preset of ['far','near','medium','far']) {
+      await page.keyboard.press('v');
+      await check(preset);
+    }
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-settings')).cameraDistance), 'far');
+    await page.reload(); await startFrozen(page); await check('far');
+    await page.keyboard.press('Escape');
+    const select = page.locator('#setting-camera-distance');
+    assert.equal(await select.inputValue(), 'far');
+    await select.selectOption('near'); await check('near');
+    await page.click('#settings-reset'); await check('medium');
+    assert.equal(await select.inputValue(), 'medium');
+    await page.evaluate(() => localStorage.setItem('sf-rebuild-settings', JSON.stringify({ cameraDistance:'invalid' })));
+    await page.reload(); await startFrozen(page); await check('medium');
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+    await server?.close();
+  }
+});

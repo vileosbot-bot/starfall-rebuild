@@ -1543,6 +1543,50 @@ function edgeDist(x, y, poly) { let d = Infinity; for (let i = 0; i < poly.lengt
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 const RIVER = [{ x: -57, y: -57 }, { x: 0, y: 0 }, { x: 57, y: 57 }];
 
+// Match the painted water and the stone crossings, including the two curved lane ends.
+const DECK_HALF = 4.24, LANE_HALF = 3.9;
+export function isRiverSurface(x, z) {
+  if (polyDist(x, z, RIVER) > (MAP.riverWidth || 10.6) * .43) return false;
+  if (Math.abs(x + z) * Math.SQRT1_2 <= DECK_HALF) return false;
+  return polyDist(x, z, MAP.lanes.top) > LANE_HALF && polyDist(x, z, MAP.lanes.bot) > LANE_HALF;
+}
+
+// Narrow the grout and lower step faces without modifying the shared mesh.
+export function softenLaneSteps(source) {
+  const steps = source.slice();
+  for (let i = 0; i < steps.length; i += VERTEX_STRIDE) {
+    steps[i + 1] *= .45;
+    const row = Math.round(steps[i + 2] / .87);
+    steps[i + 2] += (steps[i + 2] - row * .87) * .045;
+  }
+  return steps;
+}
+
+// Shared cross sections meet at mitred corners. Keep the near bank below the wall.
+export function buildOuterTerraces(bound, addChunk) {
+  const random = rng(303), sections = [];
+  for (let side = 0; side < 4; side++) {
+    for (let i = 0; i < 24; i++) {
+      const u = (i + (i ? (random() - .5) * .56 : 0)) / 12 - 1;
+      const dx = [u, 1, -u, -1][side], dz = [-1, u, 1, -u][side];
+      const point = (offset, h) => [(bound + offset) * dx, h, (bound + offset) * dz];
+      const h = (.55 + random() * .95) * (dz > .78 ? .37 : 1);
+      sections.push([point(1.8, -.06), point(4.1 + random(), h),
+        point(5.3 + random() * 1.6, h * .82), point(9 + random() * 2, -.12)]);
+    }
+  }
+  for (let i = 0; i < sections.length; i++) {
+    const a = sections[i], b = sections[(i + 1) % sections.length];
+    const x = (a[1][0] + b[1][0]) / 2, z = (a[1][2] + b[1][2]) / 2;
+    const g = addChunk(x, z, 11);
+    g.resetStyle().mat(MAT.rock).color('#676652').quad(a[0], b[0], b[1], a[1]);
+    g.color(random() < .5 ? '#556e3f' : '#607844').quad(a[1], b[1], b[2], a[2]);
+    g.color('#43583d').quad(a[2], b[2], b[3], a[3]);
+    if (i % 6 === 2) addRiverBoulder(g, x, .05, z, 1.15, a[1][1] + .11, random() * TAU, '#66695a', '#84925c', 4);
+    g.resetStyle();
+  }
+}
+
 // The simulation advances at 30 Hz while rendering commonly runs at 60 Hz.
 // Keep a short movement hold across the intervening zero-displacement render
 // frames so the hero's gait blend does not alternate between moving and idle.
@@ -1665,14 +1709,29 @@ export function sceneryDrawCount(chunk, density = 1) {
   return counts.high;
 }
 
-/** GAP-110: orig-ref/index.html applyLens @670900 — widen FOV up to 44° and pull distance back so horizontal half-span >= 7.5. */
-export function computeCameraLens(aspect) {
+export const CAMERA_DISTANCE_ORDER = Object.freeze(['medium', 'far', 'near']);
+export const CAMERA_ZOOM_SMOOTH_RATE = 10;
+const sharedLens = { fov: CAMERA_FOV, maxFov: CAMERA_MAX_FOV };
+export const CAMERA_DISTANCE_PRESETS = Object.freeze({
+  near: Object.freeze({ ...sharedLens, distance: 22, pitchWide: 43 * DEG, pitchNarrow: 51 * DEG,
+    minHalfSpan: 6.2, leadWide: -2.30, leadNarrow: -5.10, tallDistScale: .13, scale2dMul: 1.22, follow2dY: -1.32 }),
+  medium: Object.freeze({ ...sharedLens, distance: CAMERA_DISTANCE, pitchWide: CAMERA_PITCH, pitchNarrow: 54 * DEG,
+    minHalfSpan: CAMERA_MIN_HALF_SPAN, leadWide: -2.87, leadNarrow: -6.36, tallDistScale: TALL_DIST_SCALE, scale2dMul: 1, follow2dY: -1.65 }),
+  far: Object.freeze({ ...sharedLens, distance: 35, pitchWide: 50 * DEG, pitchNarrow: 57 * DEG,
+    minHalfSpan: 9, leadWide: -3.50, leadNarrow: -7.50, tallDistScale: .08, scale2dMul: .78, follow2dY: -2 }),
+});
+export function normalizeCameraDistance(value) {
+  return CAMERA_DISTANCE_ORDER.includes(value) ? value : 'medium';
+}
+
+// GAP-110: widen FOV first, then pull back to preserve the horizontal half-span.
+export function computeCameraLens(aspect, preset = 'medium') {
   const a = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
-  let fov = CAMERA_FOV;
-  let distance = CAMERA_DISTANCE;
-  const needV = CAMERA_MIN_HALF_SPAN / a;
+  const cfg = CAMERA_DISTANCE_PRESETS[normalizeCameraDistance(preset)];
+  let { fov, distance } = cfg;
+  const needV = cfg.minHalfSpan / a;
   if (distance * Math.tan(fov / 2) < needV) {
-    fov = Math.min(CAMERA_MAX_FOV, 2 * Math.atan(needV / distance));
+    fov = Math.min(cfg.maxFov, 2 * Math.atan(needV / distance));
     distance = needV / Math.tan(fov / 2);
   }
   return { fov, distance };
@@ -1839,9 +1898,9 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
   if (fountainPos && Number.isFinite(fountainPos.x) && Number.isFinite(fountainPos.y)) {
     const pulse = 0.88 + 0.12 * Math.sin(t * 2.3 + (isBlue ? 0 : 1.5));
     const y = DAIS_H + 0.045;
-    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 1.32 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.15 * pulse * s] });
-    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.96 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.24 * pulse * s] });
-    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.24, color: [...goldCol, 0.20 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 0.91 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.065 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.86 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.11 * pulse * s] });
+    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.10, color: [...goldCol, 0.10 * pulse * s] });
     if (highDetail) {
       for (let i = 0; i < 6; i++) {
         const u = ((t * 0.28 + i / 6) % 1 + 1) % 1;
@@ -1851,10 +1910,10 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
         glow.push({
           kind: 'bill', sprite: i % 2 ? 'GLINT' : 'SPARK',
           x: fountainPos.x + Math.cos(a) * rad,
-          y: DAIS_H + 0.35 + u * 2.4,
+          y: DAIS_H + 0.35 + u * 1.65,
           z: fountainPos.y + Math.sin(a) * rad,
           r: (0.28 + 0.16 * (1 - u)) * (i % 2 ? 1.15 : 0.9),
-          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.52 * fade * s],
+          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.26 * fade * s],
         });
       }
     }
@@ -2083,8 +2142,8 @@ export function buildRiverBridgeAndShoreDetails({ addChunk, addGrassChunk, decal
   decal.resetStyle().at(bridgeMat);
   decal.color(hex('#ded8c6', 0.64));
   for (const side of [-1, 1]) decal.line(-5.0, side * 3.74, 5.0, side * 3.74, 0.26, 0.025);
-  decal.color(hex('#7e7869', 0.44));
-  for (const ux of (compact ? [-3.2, 0, 3.2] : [-4.2, -2.1, 0, 2.1, 4.2])) decal.line(ux, -3.62, ux, 3.62, 0.16, 0.024);
+  decal.color(hex('#7e7869', 0.18));
+  for (const ux of (compact ? [-3.2, 0, 3.2] : [-4.2, -2.1, 0, 2.1, 4.2])) decal.line(ux, -3.62, ux, 3.62, 0.09, 0.024);
   if (!compact) decal.color(hex('#d6b86a', 0.50)).ring(1.45, 1.68, 16, 0, 0.026, 0).star(1.42, 8, 0.08, 0, 0.027, 0, 0, 3);
   decal.at(null).resetStyle();
 
@@ -3296,7 +3355,7 @@ function maskCanvases(trees) {
   const soften = c => { let src = c; for (const n of [512, 256]) { const d = document.createElement('canvas'); d.width = d.height = n; const g = d.getContext('2d', { willReadFrequently: true }); g.imageSmoothingEnabled = true; g.drawImage(src, 0, 0, n, n); src = d; } return src; };
   const [ca, a] = mk(), [cb, b] = mk();
   const path = (g, pts, close) => { g.beginPath(); pts.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y))); if (close) g.closePath(); };
-  a.strokeStyle = '#f00'; a.lineWidth = 7.8 * k; for (const lane of Object.values(MAP.lanes)) { path(a, lane); a.stroke(); }
+  a.strokeStyle = '#f00'; a.lineWidth = 2 * LANE_HALF * k; for (const lane of Object.values(MAP.lanes)) { path(a, lane); a.stroke(); }
   a.lineCap = 'butt'; a.strokeStyle = '#0f0'; a.lineWidth = (MAP.riverWidth || 10.6) * .86 * k; path(a, RIVER); a.stroke();
   a.fillStyle = '#00f'; for (const poly of MAP.bushes || []) { path(a, poly, true); a.fill(); a.strokeStyle = '#00f'; a.lineWidth = .8 * k; a.stroke(); }
   // Low red values mark tracks. Draw all tracks in one stroke so junctions stay soft.
@@ -3341,7 +3400,10 @@ function maskCanvases(trees) {
 }
 
 // Preserve the existing high-detail ground and trim its grass layers on lower tiers.
-const BATTLE_GROUND_FS = GROUND_FS.replace(
+// Batch the forest floor beneath the masked terrain without sampling its textures.
+const BATTLE_GROUND_VS = GROUND_VS.replace('out vec2 vW;', 'out vec2 vW; flat out float floorY;')
+  .replace('vW = aPos.xz;', 'floorY = aPos.y; vW = aPos.xz;');
+export const BATTLE_GROUND_FS = GROUND_FS.replace(
   /^(  col \*= 0\.90[^\n]*\n)(  float speck = [^\n]*\n  col = [^\n]*\n  col = [^\n]*\n)/m,
   (_, coarse, fine) => `  if (uDetail >= 1) {
 ${coarse.trimEnd()}
@@ -3350,7 +3412,27 @@ ${coarse.trimEnd()}
 ${fine.trimEnd()}
   }
 `,
-);
+)
+.replace('in vec2 vW;', 'in vec2 vW; flat in float floorY;')
+.replace('void main(){', 'void main(){ if (floorY < 0.) { o = vec4(vec3(36.,61.,44.) / 255., 1.); return; }')
+// Reserve the full deck up to the parapets, even on the lowest detail tier.
+.replace('float shoulder =', `
+  bool crossing = abs(vW.x-vW.y)*.70710678 <= 5.3 &&
+                  (abs(vW.x+vW.y)*.70710678 <= ${DECK_HALF} || a.r >= .5);
+  if (crossing) { stone = 1.; a.g = 0.; }
+  float shoulder =`)
+// Keep irregular flagstones and wear, without periodic full-width risers.
+.replace(/    float axis = [^]*?    float wear =/, `    s *= 1. + road * (n1 - .5) * .06;
+    float wear =`)
+.replace('seam * 0.28', 'seam * 0.10')
+.replace('rib * 0.15', 'rib * 0.055')
+.replace('float pulseF = 0.88 + 0.12', 'float pulseF = 0.42 + 0.06')
+.replaceAll('Fnt / 34.0', 'Fnt / 20.0');
+
+// r307: bush membership is independent of enemy reveal and death fade.
+export function bushOpacity(e) {
+  return e.alive && e.type === 'hero' && e.inBush >= 0 ? .45 : 1;
+}
 
 export class Renderer3D extends GLBase {
   constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
@@ -3366,6 +3448,8 @@ export class Renderer3D extends GLBase {
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.reachX = 0; this.reachZ = 0; this.reachWantX = 0; this.reachWantZ = 0;
+    this.cameraDistance = 'medium';
+    this._lensTarget = null;
     this.tallWant = 0; this.tallK = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.state = new Map(); this.prevPos = new Map(); this._projPrev = new Map(); this._projDraws = []; this._projMeshes = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
@@ -3414,13 +3498,15 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
+    this.groundP = program(gl, BATTLE_GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this._initEffects();
     const trees = this._buildScenery();
     this._buildMapDetails();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
-    const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]); this.ground = mesh(gl, q);
+    const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]);
+    q.quad([-130, -.08, -130], [-130, -.08, 130], [130, -.08, 130], [130, -.08, -130]);
+    this.ground = mesh(gl, q);
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
@@ -3550,7 +3636,7 @@ export class Renderer3D extends GLBase {
     const cz = (Math.min(...zs) + Math.max(...zs)) / 2;
     const radius = Math.max(...corners.map(c => Math.hypot(c.x - cx, c.y - cz)));
     // Reserve space for elevated casters and the texture edge fade. Quantize zoom.
-    const extent = Math.ceil((radius + 6) / 0.84);
+    const extent = Math.min(48, Math.ceil((radius + 6) / 0.84));
     computeShadowVP(cx, cz, extent, target.size, SUN_DIR, this.lightVP);
     const pad = radius + 12;
     const nearShadow = (x0, x1, z0, z1) => x1 >= cx - pad && x0 <= cx + pad && z1 >= cz - pad && z0 <= cz + pad;
@@ -3904,11 +3990,32 @@ export class Renderer3D extends GLBase {
       const t0 = i / 5, t1 = (i + 1) / 5, x0 = lerp(ax, bx, t0), z0 = lerp(az, bz, t0), x1 = lerp(ax, bx, t1), z1 = lerp(az, bz, t1), nx = (bz - az) / (2 * B) * 1.3, nz = -(bx - ax) / (2 * B) * 1.3;
       const c = chunk(chunks, (x0 + x1) / 2, (z0 + z1) / 2); addWall(c.geo, [[x0, z0], [x1, z1], [x1 + nx, z1 + nz], [x0 + nx, z0 + nz]], .9, r, false); grow(c, x0, z0, 2); grow(c, x1, z1, 2);
     }
+    const outerRocks = [];
     for (let i = 0; i < 135; i++) { // side 2 is the south edge, nearest the camera: only low rocks there so nothing blocks the view
       const side = Math.floor(r() * 4), u = lerp(-EXTENT + 3, EXTENT - 3, r()), v = this.bound + EDGE + 2.4 + r() * 8, x = side === 0 ? u : side === 1 ? v : side === 2 ? u : -v, z = side === 0 ? -v : side === 1 ? u : side === 2 ? v : u;
       const c = chunk(chunks, x, z), g = tierGeo(c, x, z, 5); grow(c, x, z, 2);
-      if (side === 2 || z > this.bound - 6) { if (r() < .5) addRock(g, x, 0, z, .6 + r() * .8, r); } else plantTree(g, x, 0, z, 1 + r() * .7);
+      if (side === 2 || z > this.bound - 6) {
+        // Save addRock's three samples so later trees and grass keep their positions.
+        if (r() < .5) outerRocks.push({ g, x, z, size: .6 + r() * .8, rolls: [r(), r(), r()] });
+      } else plantTree(g, x, 0, z, 1 + r() * .7);
     }
+    // Simplify 12 outer rocks (76 to 12 faces each), starting with extra
+    // detail tiers and keeping the nearest low-tier silhouettes intact.
+    // The 768 saved triangles cover all four terraces.
+    const distance = p => Math.max(Math.abs(p.x), Math.abs(p.z));
+    const tier = p => sceneryDensityBucket(p.x, p.z, 5);
+    outerRocks.sort((a, b) => tier(b) - tier(a) || distance(b) - distance(a));
+    for (const [i, { g, x, z, size, rolls }] of outerRocks.entries()) {
+      if (i < 12) {
+        addRiverBoulder(g, x, 0, z, size * .8, size * .55, rolls[1] * TAU, '#737467', '#889361', 4);
+        g.resetStyle();
+      } else addRock(g, x, 0, z, size, () => rolls.shift());
+    }
+    buildOuterTerraces(this.bound, (x, z, radius) => {
+      const cell = chunk(chunks, x, z);
+      grow(cell, x, z, radius);
+      return cell.geo;
+    });
     // jungle dressing: rocks, red mushrooms, loose trees in open pockets (GAP-196: props 0.5 / 0.75 / 1)
     for (let i = 0; i < 2600; i++) {
       const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()), k = r(); if (!open(x, z, .2)) continue; const c = chunk(chunks, x, z); grow(c, x, z, 1.5);
@@ -3939,7 +4046,7 @@ export class Renderer3D extends GLBase {
     }
     // Bake the vertex-coloured pieces into the same culling cells as the terrain props.
     if (assets) {
-      const steps = assets.load('laneSteps');
+      const steps = softenLaneSteps(assets.load('laneSteps'));
       const bank = assets.load('riverBank');
       const place = (data, x, z, yaw, radius) => {
         const cell = chunk(chunks, x, z);
@@ -4002,28 +4109,42 @@ export class Renderer3D extends GLBase {
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
     if (displayTier) this._syncMsaaTarget();
     // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
-    if (!layoutChanged) return;
-    const aspect = this.width / this.height;
-    // GAP-110: orig-ref/index.html applyLens @670900 — widen FOV up to 44° and pull distance
-    // back to 7.5 / aspect / tan(fov/2) when narrow so horizontal half-span stays >= 7.5.
+    if (!layoutChanged && !this._lensTarget) return;
+    this.setCameraDistance(this.cameraDistance, { immediate: true });
+  }
+  getCameraDistance() { return this.cameraDistance ?? 'medium'; }
+  _computeLensTarget(aspect, preset) {
+    const cfg = CAMERA_DISTANCE_PRESETS[preset];
     const narrow = clamp((16 / 9 - aspect) / (16 / 9 - 9 / 16), 0, 1);
-    const lens = computeCameraLens(aspect);
-    this.fov = lens.fov;
-    this.baseDistance = lens.distance;
-    this.pitch = lerp(CAMERA_PITCH, 54 * DEG, narrow);
-    this.lead = lerp(-2.87, -6.36, narrow);
+    const { fov, distance } = computeCameraLens(aspect, preset);
+    return { fov, baseDistance: distance, pitch: lerp(cfg.pitchWide, cfg.pitchNarrow, narrow),
+      lead: lerp(cfg.leadWide, cfg.leadNarrow, narrow), tallDistScale: cfg.tallDistScale };
+  }
+  setCameraDistance(preset, { immediate = false } = {}) {
+    this.cameraDistance = normalizeCameraDistance(preset);
+    this._lensTarget = this._computeLensTarget(this.width / this.height, this.cameraDistance);
+    if (immediate || !this.proj || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this._stepCameraLens(0);
+      this._updateCamera();
+    }
+  }
+  _stepCameraLens(dt) {
+    const target = this._lensTarget;
+    if (!target) return;
+    const previousFov = this.fov;
+    const k = dt > 0 ? 1 - Math.exp(-dt * CAMERA_ZOOM_SMOOTH_RATE) : 1;
+    let done = true;
+    for (const key in target) {
+      const value = k === 1 ? target[key] : lerp(this[key], target[key], k);
+      this[key] = Math.abs(value - target[key]) < 1e-4 ? target[key] : value;
+      if (this[key] !== target[key]) done = false;
+    }
+    if (done) this._lensTarget = null;
     this.groundOffset = CAMERA_TARGET_HEIGHT / Math.tan(this.pitch);
-    const halfSpan = Math.tan(this.fov / 2);
-    this.distance = this.baseDistance * (1 + TALL_DIST_SCALE * (this.tallK || 0));
-    // Ground distance from viewport center to its bottom edge.
-    const groundDistance = this.distance + CAMERA_TARGET_HEIGHT / Math.sin(this.pitch);
-    this.nearGroundSpan = groundDistance * halfSpan / (Math.sin(this.pitch) + halfSpan * Math.cos(this.pitch));
-    // GAP-114: orig-ref/index.html applyLens @670900 (normal battle lens).
-    this.proj = M.perspective(this.fov, aspect, 2, 900);
-    this.projY = this.proj[5];
-    this.viewSpan = this.distance * 2 * halfSpan;
-    this.scale = this.height / this.viewSpan;
-    this._updateCamera();
+    if (dt <= 0 || this.fov !== previousFov) {
+      this.proj = M.perspective(this.fov, this.width / this.height, 2, 900);
+      this.projY = this.proj[5];
+    }
   }
   // GAP-119: orig-ref/index.html @714500 w() + update @671065 — set reach target, 7/s enter, 5/s reset.
   setReach(x = 0, z = 0) {
@@ -4094,7 +4215,7 @@ export class Renderer3D extends GLBase {
     if (this.baseDistance == null && Number.isFinite(this.distance)) this.baseDistance = this.distance;
     const tallK = this.tallK || 0;
     const baseDist = this.baseDistance ?? this.distance;
-    const d = this.distance = baseDist * (1 + TALL_DIST_SCALE * tallK);
+    const d = this.distance = baseDist * (1 + (this.tallDistScale ?? TALL_DIST_SCALE) * tallK);
     if (this.fov && this.height) {
       const halfSpan = Math.tan(this.fov / 2);
       const groundDistance = d + CAMERA_TARGET_HEIGHT / Math.sin(pitch);
@@ -4166,7 +4287,7 @@ export class Renderer3D extends GLBase {
     const t = Math.abs(dy) < 1e-6 ? 0 : -p0[1] / dy;
     return { x: clamp(p0[0] + (p1[0] - p0[0]) * t, -this.bound - 20, this.bound + 20), y: clamp(p0[2] + (p1[2] - p0[2]) * t, -this.bound - 20, this.bound + 20) };
   }
-  resetCamera(player) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.tallWant = 0; this.tallK = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this._projPrev?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._updateCamera(); }
+  resetCamera(player) { this.reachX = this.reachZ = 0; this.reachWantX = this.reachWantZ = 0; this.tallWant = 0; this.tallK = 0; if (player) { this.camera.x = player.x; this.camera.y = player.y; } this.hasCamera = true; this.manualTime = 0; this.prevPos?.clear(); this._projPrev?.clear(); this.cameraShake.trauma = 0; this.cameraShake.time = 0; this.cameraShake.offset = { x: 0, y: 0, roll: 0 }; this._stepCameraLens(0); this._updateCamera(); }
   snapshot(world) {
     if (!world?.entities) return;
     if (this.fxWorld !== world) { this.prevPos.clear(); this._projPrev?.clear(); }
@@ -4336,6 +4457,7 @@ export class Renderer3D extends GLBase {
     }
     this._stepReach(aim, p, pPos, world.entities, dt);
     this._detectTallFocus(p, pPos, world.entities, team);
+    this._stepCameraLens(dt);
     this._stepTallFocus(dt);
     this._stepShake(dt);
     this._updateCamera();
@@ -4372,7 +4494,7 @@ export class Renderer3D extends GLBase {
       if (e.type !== 'hero') continue;
       const vp = this.vfx.visualPos(e), ex = vp.active ? vp.x : e.x, ey = vp.active ? vp.y : e.y;
       envSnaps.push({ id: e.id, x: ex, y: ey, radius: e.radius || .6, alive: !!e.alive, moving: !!e.moving,
-        inRiver: polyDist(ex, ey, RIVER) <= (MAP.riverWidth || 10.6) / 2,
+        inRiver: isRiverSurface(ex, ey),
         bushId: (MAP.bushes || []).findIndex(poly => inside(ex, ey, poly)),
         motion: vp.active ? vp.kind : (e._roll ? 'roll' : null), vanished: !!vp.vanished });
     }
@@ -4525,7 +4647,18 @@ export class Renderer3D extends GLBase {
     for (const e of units) {
       if (isStructure(e)) continue;
       const st = this.state.get(e.id); if (!st || st.hidden) continue;
+      // r307: constant alpha also covers opaque mesh parts and outlines.
+      const opacity = bushOpacity(e);
+      if (opacity < 1) {
+        gl.enable(gl.BLEND);
+        gl.blendColor(0, 0, 0, opacity);
+        gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+      }
       calls += this._unit(e, st, p, T, fa, dt, quality);
+      if (opacity < 1) {
+        gl.disable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      }
     }
     // GAP-560: opaque projectile mesh bodies after the xray pass, before additive glow billboards.
     calls += this._drawProjectileMeshes();
@@ -4721,21 +4854,26 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
-  _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null, shadowOnly = false) {
+  _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null, shadowOnly = false, towerVariant = null) {
     const isHero = e.type === 'hero';
     const heroFlash = !shadowOnly && isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
     const hit = !shadowOnly && !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
     if (e.type === 'tower' || e.type === 'core') {
       if (xray) return 0;
-      const key = e.type + e.team + (e.tier || 0); let m = this.towerModels.get(key);
+      const key = e.type + e.team + (e.tier || 0); let m = towerVariant || this.towerModels.get(key);
       if (!m) { const src = e.type === 'tower' ? tower(e.team, e.tier || 1) : core(e.team); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
       const root = M.translate(e.x, 0, e.y, this.rootMatrix);
       if (!e.alive) { this._draw(m.ruin, root); return 1; }
-      this._draw(m.base, root, null, hit);
+      this._draw(m.base, m.scale ? M.trs(e.x, 0, e.y, 0, m.scale) : root, null, hit);
       const c = hex(tm), bob = Math.sin(T * 1.6 + e.id) * .12, shielded = e.protected ? .55 : 1;
       if (e.type === 'tower') {
-        this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob, e.y, root), M.rotY(T * .9 + e.id, this.partMatrix), root), [shielded, shielded, shielded, 1], hit);
-        if (!shadowOnly && fa) this._bill(fa, e.x, m.gemY + bob + .7, e.y, 1.7, BLOB, [c[0], c[1], c[2], .33 * shielded]);
+        const y = m.gemY + bob;
+        this._draw(m.gem, M.trs(e.x, y, e.y, T * .9 + e.id, m.scale || 1), [shielded, shielded, shielded, 1], hit);
+        if (!shadowOnly && fa) {
+          const center = y + (m.scale ? .30 * m.scale : .7);
+          this._bill(fa, e.x, center, e.y, 1.7, BLOB, [...c.slice(0, 3), (.30 + Math.sin(T * 2) * .05) * shielded]);
+          if (quality !== 'low') this._bill(fa, e.x, 2 * center - y, e.y, .68 + Math.sin(T * 3) * .12, SPARK, [1, 1, 1, .58 * shielded]);
+        }
       } else {
         this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob * .6, e.y, root), M.rotY(T * .35, this.partMatrix), root), null, hit);
         if (!shadowOnly && fa) {

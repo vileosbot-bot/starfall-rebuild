@@ -27,7 +27,7 @@ function nodes() {
   return key => { if (!map.has(key)) map.set(key, fakeNode()); return map.get(key); };
 }
 
-test('GAP-445: settings have the three original groups, retain 11 rows and live controls', () => {
+test('GAP-445: settings have the three original groups, retain 12 rows and live controls', () => {
   const $ = nodes(), writes = [], commands = [];
   const settings = { masterVolume: .8, sfxVolume: .9, musicVolume: .5, music: true,
     muted: false, quality: 'high', showFps: false, cameraShake: true,
@@ -45,9 +45,9 @@ test('GAP-445: settings have the three original groups, retain 11 rows and live 
   const groups = [...$('#modal').innerHTML.matchAll(/<section class="setting-section" aria-labelledby="([^"]+)"><h3 id="\1">([^<]+)<\/h3>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(groups.map(m => m[2]), ['对战辅助', '画面', '声音']);
   assert.deepEqual(groups.map(m => [...m[3].matchAll(/<strong>([^<]+)<\/strong>/g)].map(row => row[1])), [
-    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
+    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动', '战场视角'], ['主音量', '音效', '音乐', '背景音乐', '静音']
   ]);
-  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 11);
+  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 12);
   assert.match(groups[0][3], /id="tutorial-replay"/);
   $('#setting-autobuy').handlers.change({ target: { checked: false } });
   assert.equal(settings.autoBuy, false);
@@ -71,7 +71,7 @@ test('GAP-447: all three help tabs pair a decorative diagram with a numbered, co
   runInNewContext(section(app, 'function openHelp(', 'function openJournal('), ctx);
   ctx.openHelp();
   for (const [tab, count, expected] of [
-    ['keys', 9, ['W A S D', '右键', 'Space', 'Q / E / R', 'F / G / B', 'P', 'Tab', 'C', 'Esc']],
+    ['keys', 10, ['W A S D', '右键', 'Space', 'Q / E / R', 'F / G / B', 'P', 'Tab', 'C', 'V', 'Esc']],
     ['touch', 7, ['左侧摇杆', '攻击键', '技能键', '闪现 / 疗伤 / 回城', '小地图', '商店 / 金币', '右上角暂停']],
     ['win', 3, ['跟随兵线，获得成长', '推塔需要一步一步', '攻破高地，摧毁水晶']]
   ]) {
