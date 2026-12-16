@@ -391,7 +391,12 @@ function makeRenderer(){
 async function startMatch(options={}){
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
   const resumed=options.resume;
-  if(!resumed)await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,80)));
+  if(!resumed)await new Promise(resolve=>{
+    // Give the opening panel a paint opportunity even on a slow display,
+    // but don't strand match startup if animation frames are suspended.
+    const fallback=setTimeout(()=>{cancelAnimationFrame(frameId);resolve();},500);
+    const frameId=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,80);});
+  });
   try{
     audio.syncAreaSounds(null);
       resetDelayedShakes();renderTime=0;
@@ -2167,6 +2172,11 @@ function frame(now){
   const gapReset=elapsed>5;
   if(gapReset){if(typeof accumulator!=='undefined')accumulator=0;frame.lastAlpha=0;renderTime=0;interruptBattleSampling();}
   const dt=gapReset?0:Math.min(.15,elapsed);
+  // Software draws can occupy the main thread past the HUD's hard deadline,
+  // starving both its timers and its RAF watchdog. Leave the loading frames
+  // to the HUD. A frozen match already draws explicitly in advance().
+  const panel=document.getElementById?.('match-loading');
+  const loading=panel&&!panel.hidden&&(frozen||!panel.classList.contains('is-closing'));
   if(typeof viewportResizePending!=='undefined'&&viewportResizePending){viewportResizePending=false;setupStars();}
   // Legacy frame counters are present only in the older app-display harness.
   if(!gapReset&&typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){
@@ -2217,7 +2227,7 @@ function frame(now){
     const layoutPending=typeof battleLayoutDirty!=='undefined'&&battleLayoutDirty;
     const scalePending=typeof battleScaleDirty!=='undefined'&&battleScaleDirty;
     if(layoutPending||scalePending)drawBattle=true;
-    drawBattle=!!drawBattle&&!renderer.lost&&
+    drawBattle=!loading&&!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
     if(drawBattle){
@@ -2235,9 +2245,9 @@ function frame(now){
     else if(lastBattleDraw!==null)interruptBattleSampling();
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
-    drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+    if(!loading)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
-  }else{drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
+  }else if(!loading){drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
   audio.update();requestAnimationFrame(frame);
 }
