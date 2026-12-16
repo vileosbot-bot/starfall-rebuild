@@ -2595,14 +2595,16 @@ const OUTLINE_COLOR = new Float32Array(OUTLINE_DEFAULTS.color);
 
 // ---- Projectile 3D presentation (GAP-558 / GAP-559 / GAP-560, orig projectiles @881407, @888936) ----
 export const PROJECTILE_MAX_ANCHOR_HEIGHT = 3.2; // orig @888936: a.y + min(height * .5, 3.2)
+// GAP-561/562 (orig projectiles @881434, @881496, @888936): per-type echoes and dual ribbon.
+// These local visual tiers tune density and width; they are not projectile simulation values.
 export const PROJECTILE_DEFS = Object.freeze({
-  arrow:  Object.freeze({ id: 'arrow',  mesh: 'arrow',  scale: 1.00, arc: 0.18, yawSpin: 0.0,  rollSpeed: 10.0, glowScale: 0.90, trailW: 0.14 }),
-  orb:    Object.freeze({ id: 'orb',    mesh: 'orb',    scale: 1.00, arc: 0.12, yawSpin: 5.5,  rollSpeed: 3.5,  glowScale: 1.35, trailW: 0.22 }),
-  tower:  Object.freeze({ id: 'tower',  mesh: 'tower',  scale: 1.25, arc: 0.15, yawSpin: 4.0,  rollSpeed: 6.0,  glowScale: 1.50, trailW: 0.28 }),
-  core:   Object.freeze({ id: 'core',   mesh: 'core',   scale: 1.55, arc: 0.20, yawSpin: 4.5,  rollSpeed: 5.0,  glowScale: 1.80, trailW: 0.36 }),
-  siege:  Object.freeze({ id: 'siege',  mesh: 'siege',  scale: 1.20, arc: 0.55, yawSpin: 3.0,  rollSpeed: 7.5,  glowScale: 1.15, trailW: 0.24 }),
-  dagger: Object.freeze({ id: 'dagger', mesh: 'dagger', scale: 0.95, arc: 0.08, yawSpin: 14.0, rollSpeed: 0.0,  glowScale: 0.95, trailW: 0.14 }),
-  bolt:   Object.freeze({ id: 'bolt',   mesh: 'bolt',   scale: 0.85, arc: 0.14, yawSpin: 0.0,  rollSpeed: 8.0,  glowScale: 1.05, trailW: 0.16 }),
+  arrow:  Object.freeze({ id: 'arrow',  mesh: 'arrow',  scale: 1.00, arc: 0.18, yawSpin: 0.0,  rollSpeed: 10.0, glowScale: 0.90, trailW: 0.14, echoes: 3, echoGap: .045, ribbonWidth: .14, tail: '#ffc36a', tail2: '#fff2cf' }),
+  orb:    Object.freeze({ id: 'orb',    mesh: 'orb',    scale: 1.00, arc: 0.12, yawSpin: 5.5,  rollSpeed: 3.5,  glowScale: 1.35, trailW: 0.22, echoes: 2, echoGap: .075, ribbonWidth: .22, tail: '#55c4fa', tail2: '#d8f6ff' }),
+  tower:  Object.freeze({ id: 'tower',  mesh: 'tower',  scale: 1.25, arc: 0.15, yawSpin: 4.0,  rollSpeed: 6.0,  glowScale: 1.50, trailW: 0.28, echoes: 1, echoGap: .12,  ribbonWidth: .28, tail: '#dba84e', tail2: '#fff4d4' }),
+  core:   Object.freeze({ id: 'core',   mesh: 'core',   scale: 1.55, arc: 0.20, yawSpin: 4.5,  rollSpeed: 5.0,  glowScale: 1.80, trailW: 0.36, echoes: 1, echoGap: .14,  ribbonWidth: .36, tail: '#a480df', tail2: '#f9e9ff' }),
+  siege:  Object.freeze({ id: 'siege',  mesh: 'siege',  scale: 1.20, arc: 0.55, yawSpin: 3.0,  rollSpeed: 7.5,  glowScale: 1.15, trailW: 0.24, echoes: 2, echoGap: .09,  ribbonWidth: .24, tail: '#e38448', tail2: '#ffd8a1' }),
+  dagger: Object.freeze({ id: 'dagger', mesh: 'dagger', scale: 0.95, arc: 0.08, yawSpin: 14.0, rollSpeed: 0.0,  glowScale: 0.95, trailW: 0.14, echoes: 4, echoGap: .035, ribbonWidth: .14, tail: '#9a68ed', tail2: '#f1cdff' }),
+  bolt:   Object.freeze({ id: 'bolt',   mesh: 'bolt',   scale: 0.85, arc: 0.14, yawSpin: 0.0,  rollSpeed: 8.0,  glowScale: 1.05, trailW: 0.16, echoes: 0, echoGap: 0,    ribbonWidth: .16, tail: '#b89060', tail2: '#fff0c7' }),
 });
 
 export function resolveProjectileDef(fx, source = null) {
@@ -2713,6 +2715,21 @@ function entityRenderHeight(e, modelHeight = null) {
   return 2.5;
 }
 
+function projectileArcLift(T, dist, arc) {
+  return arc > 0 ? 4 * T * (1 - T) * (1.6 + dist * 0.16) * arc : 0;
+}
+function projectilePitch(T, startY, endY, dist, arc) {
+  const dy = (endY - startY) + (arc > 0 ? 4 * (1 - 2 * T) * (1.6 + dist * 0.16) * arc : 0);
+  return -Math.atan2(dy, Math.max(dist, 1e-4));
+}
+function projectilePoint(pose, T) {
+  return {
+    x: lerp(pose.fromX, pose.toX, T),
+    y: lerp(pose.startY, pose.endY, T) + projectileArcLift(T, pose.dist, pose.arc),
+    z: lerp(pose.fromZ, pose.toZ, T),
+  };
+}
+
 // GAP-558 & GAP-560 (orig projectiles @888936): prevPos->pos interpolation, start->target anchor height, arc parabola, scale-in, yaw/pitch/spin/roll.
 export function computeProjectilePose(fx, { alpha = 1, prevPos = null, source = null, target = null, attachPoints = null, def = null, modelHeight = null } = {}) {
   const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
@@ -2764,24 +2781,69 @@ export function computeProjectilePose(fx, { alpha = 1, prevPos = null, source = 
 
   const arc = fx.arc != null ? Math.max(0, Number(fx.arc) || 0) : (pDef.arc || 0);
   // orig @888936: 4 * T * (1 - T) * (1.6 + dist * 0.16) * arc
-  const arcLift = arc > 0 ? 4 * T * (1 - T) * (1.6 + dist * 0.16) * arc : 0;
+  const arcLift = projectileArcLift(T, dist, arc);
   const y = lerp(startY, endY, T) + arcLift;
 
   const dx = toX - fromX, dz = toZ - fromZ;
-  const dy = (endY - startY) + (arc > 0 ? 4 * (1 - 2 * T) * (1.6 + dist * 0.16) * arc : 0);
   const yaw = (dx * dx + dz * dz) > 1e-8 ? Math.atan2(dx, dz) : 0;
-  const pitch = -Math.atan2(dy, Math.max(dist, 1e-4));
+  const pitch = projectilePitch(T, startY, endY, dist, arc);
   // orig @888936: scale-in min(1, age * 12 + .3)
   const scaleIn = Math.min(1, age * 12 + 0.3);
-  const yawSpin = (fx.yawSpin ?? pDef.yawSpin ?? 0) * age;
-  const roll = fx.roll != null ? fx.roll : (fx.rollSpeed ?? pDef.rollSpeed ?? 0) * age;
+  const yawSpinRate = fx.yawSpin ?? pDef.yawSpin ?? 0;
+  const rollRate = fx.roll != null ? null : (fx.rollSpeed ?? pDef.rollSpeed ?? 0);
+  const yawSpin = yawSpinRate * age;
+  const roll = rollRate == null ? fx.roll : rollRate * age;
   const radiusScale = clamp((fx.radius || 0.22) / 0.22, 0.75, 1.8);
   const scale = pDef.scale * radiusScale * scaleIn;
 
   return {
     x, y, z, T, age, dist, startY, endY, arc, arcLift,
     yaw, pitch, yawSpin, roll, scaleIn, scale, def: pDef,
-    fromX, fromZ, toX, toZ,
+    fromX, fromZ, toX, toZ, maxLife, yawSpinRate, rollRate,
+  };
+}
+
+function projectileTrailHeadT(pose) {
+  const dx = pose.toX - pose.fromX, dz = pose.toZ - pose.fromZ;
+  const distSq = dx * dx + dz * dz;
+  if (distSq < 1e-8) return pose.T;
+  const projectedT = ((pose.x - pose.fromX) * dx + (pose.z - pose.fromZ) * dz) / distSq;
+  // An explicit fx.t can be ahead of interpolated fx.pos; never sample past
+  // the rendered head. Ignore round-off from projecting an on-curve point.
+  return projectedT + 1e-8 < pose.T ? Math.max(0, projectedT) : pose.T;
+}
+
+// GAP-561: sample the same resolved trajectory behind the interpolated head.
+export function computeProjectileEchoes(pose, def = pose?.def) {
+  const echoes = [];
+  if (!Number.isFinite(pose?.T) || !(def?.echoes > 0) || !(def.echoGap > 0)) return echoes;
+  const headT = projectileTrailHeadT(pose);
+  for (let k = 0; k < def.echoes; k++) {
+    const T = headT - (k + 1) * def.echoGap;
+    const alpha = .85 - k * .25;
+    if (T < 0 || alpha <= 0) break;
+    const age = Math.max(0, pose.age - (pose.T - T) * pose.maxLife);
+    const scaleIn = Math.min(1, age * 12 + .3);
+    echoes.push({
+      ...projectilePoint(pose, T), T, alpha, age, scaleIn,
+      yaw: pose.yaw,
+      pitch: projectilePitch(T, pose.startY, pose.endY, pose.dist, pose.arc),
+      yawSpin: pose.yawSpinRate * age,
+      roll: pose.rollRate == null ? pose.roll : pose.rollRate * age,
+      scale: pose.scale / pose.scaleIn * scaleIn * (.90 - k * .12),
+    });
+  }
+  return echoes;
+}
+
+// GAP-562: retain a legacy single-color trail for defs without a secondary color.
+export function resolveProjectileRibbon(def, color) {
+  const width = def?.ribbonWidth ?? def?.trailW ?? 0;
+  if (!(width > 0)) return null;
+  return {
+    width,
+    tail: def.tail || color || '#ffffff',
+    inner: def.tail2 ? { width: width * .45, color: def.tail2 } : null,
   };
 }
 
@@ -3566,7 +3628,7 @@ export class Renderer3D extends GLBase {
     this._lensTarget = null;
     this.tallWant = 0; this.tallK = 0;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
-    this.state = new Map(); this.prevPos = new Map(); this._projPrev = new Map(); this._projDraws = []; this._projMeshes = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
+    this.state = new Map(); this.prevPos = new Map(); this._projPrev = new Map(); this._projDraws = []; this._projEchoDraws = []; this._projMeshes = new Map(); this.nameCache = new Map(); this._nameCacheDpr = 0; this.vfx = new VfxController(); this.fxWorld = null; this.envFx = new EnvFxTracker(); this._blessing = null; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = 0; this._rewardFloats = [];
     this.attachPoints = new Map(); this.vfx.attachResolver = id => this.attachPoints.get(id) || null;
     this._detailVec = new Float32Array(4);
     this._postOverrides = {
@@ -4480,13 +4542,17 @@ export class Renderer3D extends GLBase {
     const dx = x1 - x0, dz = z1 - z0, l = Math.hypot(dx, dz) || 1, nx = -dz / l * w, nz = dx / l * w, u = UV[BLOB], um = (u[0] + u[2]) / 2;
     this._push(b, [[x0 - nx, y, z0 - nz], [x1 - nx, y, z1 - nz], [x1 + nx, y, z1 + nz], [x0 + nx, y, z0 + nz]], [um, u[1], um + .001, u[3]], c);
   }
-  _ribbon3d(b, x0, y0, z0, x1, y1, z1, w, c) { // camera-aligned 3D ribbon between two 3D endpoints
+  _ribbon3d(b, x0, y0, z0, x1, y1, z1, w, c, inner = null) { // camera-aligned 3D ribbon between two 3D endpoints
     const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, len = Math.hypot(dx, dy, dz) || 1;
     const vx = this.eye[0] - (x0 + x1) * .5, vy = this.eye[1] - (y0 + y1) * .5, vz = this.eye[2] - (z0 + z1) * .5;
     let nx = dy * vz - dz * vy, ny = dz * vx - dx * vz, nz = dx * vy - dy * vx;
     const nl = Math.hypot(nx, ny, nz) || 1; nx = nx / nl * w; ny = ny / nl * w; nz = nz / nl * w;
-    const u = UV[BLOB], um = (u[0] + u[2]) / 2;
-    this._push(b, [[x0 - nx, y0 - ny, z0 - nz], [x1 - nx, y1 - ny, z1 - nz], [x1 + nx, y1 + ny, z1 + nz], [x0 + nx, y0 + ny, z0 + nz]], [um, u[1], um + .001, u[3]], c);
+    const u = UV[BLOB], um = (u[0] + u[2]) / 2, uv = [um, u[1], um + .001, u[3]];
+    this._push(b, [[x0 - nx, y0 - ny, z0 - nz], [x1 - nx, y1 - ny, z1 - nz], [x1 + nx, y1 + ny, z1 + nz], [x0 + nx, y0 + ny, z0 + nz]], uv, c);
+    if (inner) {
+      const s = inner.width / w; nx *= s; ny *= s; nz *= s;
+      this._push(b, [[x0 - nx, y0 - ny, z0 - nz], [x1 - nx, y1 - ny, z1 - nz], [x1 + nx, y1 + ny, z1 + nz], [x0 + nx, y0 + ny, z0 + nz]], uv, inner.color);
+    }
   }
   _quad3d(b, cx, cy, cz, rx, ry, rz, ux, uy, uz, cell, c) { // arbitrary 3D oriented quad
     this._push(b, [
@@ -4793,8 +4859,16 @@ export class Renderer3D extends GLBase {
     }
     // GAP-560: opaque projectile mesh bodies after the xray pass, before additive glow billboards.
     calls += this._drawProjectileMeshes();
-    // additive glows, projectiles, beams
     gl.enable(gl.BLEND); gl.depthMask(false);
+    // GAP-561: depth-tested ghost meshes do not write depth. Sort far to near
+    // in view space so nearer ghosts blend over earlier ones.
+    if (this._projEchoDraws?.length) {
+      const v = this.view;
+      this._projEchoDraws.sort((a, b) => (a.x - b.x) * v[2] + (a.y - b.y) * v[6] + (a.z - b.z) * v[10]);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      calls += this._drawProjectileMeshes(this._projEchoDraws);
+    }
+    // additive glows, projectiles, beams
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.bindTexture(gl.TEXTURE_2D, this.atlas);
     this._flush(fa, true); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true); gl.bindVertexArray(null);
@@ -5211,8 +5285,7 @@ export class Renderer3D extends GLBase {
     }
     return m || null;
   }
-  _drawProjectileMeshes() {
-    const list = this._projDraws;
+  _drawProjectileMeshes(list = this._projDraws) {
     if (!list || !list.length) return 0;
     let calls = 0;
     for (const item of list) {
@@ -5260,7 +5333,7 @@ export class Renderer3D extends GLBase {
     let decalVis = 1;
     const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a * decalVis]; };
     const vfx = this.vfx;
-    this._projDraws = [];
+    this._projDraws = []; this._projEchoDraws = [];
 
     // 1. Render procedural decals (telegraphs, cracks, shield marks, moon emblems, swirls, shock rings)
     for (const d of vfx.decals) {
@@ -5625,15 +5698,25 @@ export class Renderer3D extends GLBase {
           tint: [c[0], c[1], c[2], 1],
           add: [c[0] * 0.25, c[1] * 0.25, c[2] * 0.25],
         });
-        // Supporting additive glow billboards & 3D arc-aligned trail ribbon
+        for (const echo of computeProjectileEchoes(pose)) {
+          if (!isProjectileVisible(fx, world, playerTeam, echo, source)) continue;
+          this._projEchoDraws.push({
+            ...echo, meshType: pose.def.mesh,
+            tint: [c[0], c[1], c[2], echo.alpha],
+            add: [c[0] * .25, c[1] * .25, c[2] * .25],
+          });
+        }
+        // Supporting additive glows and one arc-aligned ribbon with two layers.
         const r = (fx.radius || .22) * 2.2 * pose.def.glowScale * pose.scaleIn;
         this._bill(fa, pose.x, pose.y, pose.z, r * 1.25, BLOB, [c[0], c[1], c[2], .42]);
         this._bill(fa, pose.x, pose.y, pose.z, r * .6, SPARK, [1, 1, 1, .85]);
-        const tBack = Math.max(0, pose.T - .18);
-        const bx = lerp(pose.fromX, pose.toX, tBack), bz = lerp(pose.fromZ, pose.toZ, tBack);
-        const bArc = pose.arc > 0 ? 4 * tBack * (1 - tBack) * (1.6 + pose.dist * 0.16) * pose.arc : 0;
-        const by = lerp(pose.startY, pose.endY, tBack) + bArc;
-        this._ribbon3d(fa, bx, by, bz, pose.x, pose.y, pose.z, pose.def.trailW * pose.scaleIn, [c[0], c[1], c[2], .48]);
+        const ribbon = resolveProjectileRibbon(pose.def, fx.color);
+        if (ribbon) {
+          const back = projectilePoint(pose, Math.max(0, projectileTrailHeadT(pose) - .18));
+          const inner = ribbon.inner && { width: ribbon.inner.width * pose.scaleIn, color: col(ribbon.inner.color, .65) };
+          this._ribbon3d(fa, back.x, back.y, back.z, pose.x, pose.y, pose.z,
+            ribbon.width * pose.scaleIn, col(ribbon.tail, .48), inner);
+        }
       } else if (fx.kind === 'beam') {
         if (fx.vfx === 'tank_s1_dash' || fx.vfx === 'tank_ult_leap' || fx.vfx === 'fighter_s2_dash' || fx.vfx === 'mage_s1_wave' || fx.vfx === 'assassin_s1_dash' || fx.vfx === 'assassin_s2_dagger' || fx.vfx === 'assassin_ult_blink' || fx.vfx === 'marksman_s1_arrow') continue;
         const c = col(fx.color, k * .85), w = Math.max(.25, (fx.radius || .6) * .55);
