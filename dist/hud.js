@@ -1535,7 +1535,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   // tasks when the renderer monopolizes timer turns. Each task is consumed
   // once, and a task created in this pass is not run in the same pass.
   const loadingTasks = new Map();
-  function queueTask(callback, delay, frameEligible = true) {
+  function queueTask(callback, delay, { frameEligible = true, meter = false } = {}) {
     const task = {
       due: hasClock ? view.performance.now() + Math.max(0, delay) : Infinity,
       frameEligible,
@@ -1547,6 +1547,13 @@ export function installMatchHud(document, readGame, portraitURL) {
     };
     const id = setTimeout(task.run, delay);
     loadingTasks.set(id, task);
+    // Battle completion can outlive both RAF and ordinary timer turns.
+    // Race the same one-shot task on the browser's prioritized queue,
+    // including holds armed before portrait readiness. Keep meter ticks
+    // at normal priority so they cannot crowd out paint or input.
+    if (loading.hidden && !meter && view?.scheduler?.postTask) {
+      view.scheduler.postTask(task.run, { priority: 'user-blocking', delay: Math.ceil(delay) });
+    }
     return id;
   }
   function cancelTask(id) {
@@ -1591,9 +1598,9 @@ export function installMatchHud(document, readGame, portraitURL) {
       if (shown >= 50) onMiddle?.();
       if (panel.hidden) return;
       last = now;
-      progressTimer = queueTask(draw, 16);
+      progressTimer = queueTask(draw, 16, { meter: true });
     }
-    progressTimer = queueTask(draw, 16);
+    progressTimer = queueTask(draw, 16, { meter: true });
   }
   function stopProgress() {
     for (const id of loadingTasks.keys()) cancelTask(id);
@@ -1680,11 +1687,16 @@ export function installMatchHud(document, readGame, portraitURL) {
       cancelTask(deadlineTimer);
       deadlineTimer = queueTask(enforceDeadline, Math.max(0, Math.ceil(deadline - view.performance.now())));
     }
+    // Keep each wake-up one-shot. A frame scheduler may defer recurring
+    // callbacks through a timer, which would stall both recovery paths.
+    function armFrame() {
+      deadlineFrame = view.requestAnimationFrame(() => watchFrame());
+    }
     function watchFrame() {
-      deadlineFrame = undefined;
       if (!current() || expire()) return;
+      deadlineFrame = undefined;
       serviceLoadingTasks();
-      if (current() && !expire()) deadlineFrame = view.requestAnimationFrame(watchFrame);
+      if (current() && !expire()) armFrame();
     }
     function noteMiddle() {
       if (!current() || middleStarted || expire()) return;
@@ -1717,7 +1729,7 @@ export function installMatchHud(document, readGame, portraitURL) {
           // Do not let the RAF task pump run this zero-delay task in the
           // witnessing batch. If timers starve, the NEXT native RAF may
           // start the hold instead, after that batch's paint opportunity.
-          middleTimer = queueTask(beginMiddleHold, 0, false);
+          middleTimer = queueTask(beginMiddleHold, 0, { frameEligible: false });
           middleFrame = view.requestAnimationFrame(beginMiddleHold);
         });
       }
@@ -1786,7 +1798,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         paintFrame = view.requestAnimationFrame(() => {
           if (!current() || holding || expire()) return;
           cancelTask(paintTimer);
-          paintTimer = queueTask(beginHold, 0, false);
+          paintTimer = queueTask(beginHold, 0, { frameEligible: false });
           paintFrame = view.requestAnimationFrame(beginHold);
         });
       } else beginHold();
@@ -1794,7 +1806,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (hasClock) {
       armDeadline();
       animateProgress(requestCompletion, noteMiddle, expire);
-      if (view?.requestAnimationFrame) deadlineFrame = view.requestAnimationFrame(watchFrame);
+      if (view?.requestAnimationFrame) armFrame();
     }
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
@@ -1813,8 +1825,13 @@ export function installMatchHud(document, readGame, portraitURL) {
       // budget. Both a timer and the independent RAF pump enforce it.
       if (hasClock) {
         deadline = Math.min(deadline, view.performance.now() + closeDeadline);
+        if (expire()) return;
         armDeadline();
-        completionTimer = queueTask(requestCompletion, progressDuration);
+        // Decoding runs alongside the meter. A late ready signal must not
+        // start a second 900ms wait or depend on another meter tick.
+        const remaining = started + progressDuration - view.performance.now();
+        if (remaining <= 0) requestCompletion();
+        else completionTimer = queueTask(requestCompletion, remaining);
       } else scheduleFade();
     });
   }

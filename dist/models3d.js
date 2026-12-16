@@ -3648,10 +3648,10 @@ export function core(team) {
 }
 
 // ---- scenery (appended to static batches by the renderer) ----------------------
-// Fourteen alternating radii trace seven scallops around a low, flat lip.
-function canopyLobe(g,x,y,z,radius,height,phase,color) {
+// Alternating radii trace seven scallops on full crowns, three on distant ones.
+function canopyLobe(g,x,y,z,radius,height,phase,color,segments) {
   const vertex = (i,upper) => {
-    const angle = phase+i*TAU/14, dx=Math.cos(angle), dz=Math.sin(angle);
+    const angle = phase+i*TAU/segments, dx=Math.cos(angle), dz=Math.sin(angle);
     const radial = (i%2 ? .84 : 1) * (upper ? .72 : 1);
     const lift = upper ? .65 : 0;
     const p=[x+dx*radius*radial,y+height*lift,z+dz*radius*radial];
@@ -3661,14 +3661,14 @@ function canopyLobe(g,x,y,z,radius,height,phase,color) {
     return {p,n:[dx*lateral/len,vertical/len,dz*lateral/len]};
   };
   const down=[0,-1,0], up=[0,1,0], crown=[x,y+height,z], base=[x,y,z];
-  for (let i=0;i<14;i++) {
+  for (let i=0;i<segments;i++) {
     const a=vertex(i,false), b=vertex(i+1,false), c=vertex(i+1,true), d=vertex(i,true);
     g.color(shade(color,.76)).tri(base,a.p,b.p,down,down,down);
     g.color(color).tri(a.p,c.p,b.p,a.n,c.n,b.n).tri(a.p,d.p,c.p,a.n,d.n,c.n)
       .tri(d.p,crown,c.p,d.n,up,c.n);
   }
 }
-export function addTree(g,x,y,z,s,r) {
+export function addTree(g,x,y,z,s,r,segments=14) {
   const leaf=shade(hex('#416f3d'),.9+r()*.22), root=M.trs(x,y,z,r()*TAU,s);
   g.at(root).color('#314932').ring(0,.47,10,0,.022,0);
   const start=g.n;
@@ -3680,9 +3680,9 @@ export function addTree(g,x,y,z,s,r) {
   if (r()<.20) {
     for (let i=0;i<3;i++) g.color(shade(leaf,.84+i*.12)).cyl(1.04-i*.22,0,1.27-i*.12,11,-.1,1.04+i*.57,0);
   } else {
-    canopyLobe(g,-.09,1.16,0,1.04,1.04,0,shade(leaf,.85));
-    canopyLobe(g,.14,1.75,.09,.90,.92,.48,leaf);
-    canopyLobe(g,-.13,2.25,-.07,.67,.74,.2,shade(leaf,1.16));
+    canopyLobe(g,-.09,1.16,0,1.04,1.04,0,shade(leaf,.85),segments);
+    canopyLobe(g,.14,1.75,.09,.90,.92,.48,leaf,segments);
+    canopyLobe(g,-.13,2.25,-.07,.67,.74,.2,shade(leaf,1.16),segments);
   }
   g.at(null);
 }
