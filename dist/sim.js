@@ -2933,6 +2933,10 @@ function decodeSaveGraph(nodes) {
   return values[0];
 }
 
+// Transient, bounded audio mailbox. Save data contains gameplay, not past cues.
+const playerHealthEvents = new WeakMap();
+const PLAYER_HEALTH_EVENT_LIMIT = 16;
+
 export class World {
   constructor(options = {}) {
     this.options = { difficulty: 'normal', heroId: 'mage', seed: 1122, demo: false, ...options };
@@ -3036,6 +3040,19 @@ export class World {
   _event(type, text, team, extra = {}) {
     this.events.push({ id: this._eventId++, time: this.time, type, text, team, ...extra });
     if (this.events.length > 200) this.events.splice(0, this.events.length - 200);
+  }
+  get playerHealthEvents() { return playerHealthEvents.get(this); }
+  _recordPlayerHealth(kind, amount, maxHp) {
+    let events = playerHealthEvents.get(this);
+    if (!events) playerHealthEvents.set(this, events = []);
+    const event = { kind, amount, maxHp, time: this.time };
+    for (let i = events.length - 1; i >= 0 && events[i].time === this.time; i--) {
+      if (events[i].kind !== kind) continue;
+      if (amount / maxHp > events[i].amount / events[i].maxHp) events[i] = event;
+      return;
+    }
+    events.push(event);
+    if (events.length > PLAYER_HEALTH_EVENT_LIMIT) events.shift();
   }
   _effect(kind, e, details = {}) {
     const effect = { id: this._effectId++, kind, x: e.x, y: e.y, team: e.team || 'neutral', life: .45, maxLife: .45, radius: e.radius || 1, ...details };
@@ -3757,6 +3774,24 @@ export class World {
     h._restore = { nextTick: this.time + .5, ticksLeft: 10 };
     this._effect('heal', h, { life: 1, radius: 1.8, color: '#72f2a3' }); return { ok: true };
   }
+  _heal(h, amount, restore = null) {
+    const before = h.hp;
+    h.hp = Math.min(h.maxHp, before + amount);
+    if (h !== this.player) return;
+    const effective = Math.min(amount, h.maxHp - before);
+    if (!(effective > 0)) return;
+    // GAP-546: one Restore application heals in 3% ticks. Count only its
+    // actual recovery, not the fountain/regen between ticks, and cue once.
+    if (restore) {
+      if (restore.healCueSent) return;
+      restore.healCueAmount = (restore.healCueAmount ?? 0) + effective;
+      if (restore.healCueAmount < h.maxHp * .04) return;
+      restore.healCueSent = true;
+      this._recordPlayerHealth('heal', restore.healCueAmount, h.maxHp);
+    } else if (effective >= h.maxHp * .04) {
+      this._recordPlayerHealth('heal', effective, h.maxHp);
+    }
+  }
   _mobilityAngle(h, x, y) {
     if (Number.isFinite(x) && Number.isFinite(y) && Math.hypot(x - h.x, y - h.y) > 1e-8)
       return Math.atan2(y - h.y, x - h.x);
@@ -4195,6 +4230,8 @@ export class World {
       this._effect('ring', target, { team: target.team, color: '#ffc44e', radius: 2.2, life: .45, vfx: 'tank_shield_break', heroId: 'tank', unitId: target.id });
     }
     const hpDamage = Math.min(target.hp, Math.max(0, amount - shield)); target.hp = Math.max(0, target.hp - (amount - shield));
+    // GAP-544: receive audio uses actual HP lost, not shield loss or overkill.
+    if (target === this.player && hpDamage / target.maxHp >= .008) this._recordPlayerHealth('hurt', hpDamage, target.maxHp);
     // Track actual HP lost after mitigation, shields and the overkill cap.
     if (target.type === 'hero') {
       target.damageTaken += hpDamage;
@@ -4243,7 +4280,7 @@ export class World {
       }
       // GAP-524: orig-ref/index.html Bo @1896146: absorbed shield + capped HP loss;
       // reflection may already have killed the attacker.
-      if (source.alive && source.lifesteal > 0 && !structure) source.hp = Math.min(source.maxHp, source.hp + (shield + hpDamage) * source.lifesteal);
+      if (source.alive && source.lifesteal > 0 && !structure) this._heal(source, (shield + hpDamage) * source.lifesteal);
     }
     if (target.type === 'hero' && target.alive && target.hp > 0 && target.hp / target.maxHp < .35 && target.items.includes('starweave_cloak') && this.time >= target._shieldProcAt) {
       this._addShield(target, 'starweave', 600 + target.level * 60, 4); target._shieldProcAt = this.time + 60;
@@ -4329,7 +4366,7 @@ export class World {
         for (const h of [killer, ...assists]) if (h.heroId === 'assassin') {
           h.cooldowns[0] = h.cooldowns[1] = 0;
           if (h.alive) {
-            h.hp = Math.min(h.maxHp, h.hp + h.maxHp * HERO_BY_ID.get('assassin').passive.values.healHpRatio);
+            this._heal(h, h.maxHp * HERO_BY_ID.get('assassin').passive.values.healHpRatio);
             const shadow = this.effects.find(fx => fx.shadow && fx.followId === h.id);
             if (shadow) shadow.life = shadow.maxLife;
             else this._effect('heal', h, { followId: h.id, shadow: true, life: 3, color: h.color });
@@ -4607,7 +4644,7 @@ export class World {
     this._damage(source, target, raw, dtype, 'attack', false, critical, bonusMagic);
     if (heavyAxe && source.alive) {
       source._empoweredUntil = 0;
-      source.hp = Math.min(source.maxHp, source.hp + source.maxHp * heavyAxe.healHpRatio);
+      this._heal(source, source.maxHp * heavyAxe.healHpRatio);
       this._effect('heal', source, { life: .4, color: '#86e89e' });
     }
     if (source.heroId === 'marksman' && source.alive) {
@@ -4928,7 +4965,7 @@ export class World {
     if (h.items.includes('undying_heart') && this.time - h._lastSupportCombat >= 5 && this.time - h.lastHitTime >= 5) h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .02 * dt);
     const restore = h._restore;
     if (restore && this.time + 1e-9 >= restore.nextTick) {
-      h.hp = Math.min(h.maxHp, h.hp + h.maxHp * .03);
+      this._heal(h, h.maxHp * .03, restore);
       h.mp = Math.min(h.maxMp, h.mp + h.maxMp * .03);
       restore.nextTick += .5;
       if (--restore.ticksLeft === 0) h._restore = null;

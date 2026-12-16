@@ -167,7 +167,7 @@ export function makeReverbImpulse(ctx, duration = REVERB_DURATION_SEC, decay = 2
   return buffer;
 }
 export const REVERB_SEND = Object.freeze({
-  ui: 0, coin: 0, coin_big: 0, heartbeat: 0,
+  ui: 0, coin: 0, coin_big: 0, heartbeat: 0, player_hurt: 0, player_hurt_heavy: 0, fx_heal: 0,
   attack: .08, hit: .08, hit_physical: .08, hit_magic: .12, hit_crit: .18,
   purchase: .08, execute: .2, recall: .24, recall_channel: .28,
   kill: .26, death: .3, tower: .32, level_up: .28, start: .38,
@@ -293,6 +293,7 @@ export function applyEnvelope(param, t, level, decaySec, opts = null) {
 export const MAX_VOICES = 28;
 export const POLY_LIMITS = Object.freeze({
   ui: 3, coin: 4, coin_big: 2, purchase: 2, level_up: 2, heartbeat: 1,
+  player_hurt: 1, player_hurt_heavy: 1, fx_heal: 1,
   recall: 1, recall_channel: 1, execute: 2, kill: 2, death: 1, tower: 2,
   start: 1, victory: 1, defeat: 1, epic_roar: 1, epic_fall: 1, core_destroyed: 1,
   attack: 4, hit: 4, hit_physical: 4, hit_magic: 4, hit_crit: 3, cast: 3,
@@ -317,7 +318,8 @@ export function voicePriorityFor(key) {
   if (k === 'victory' || k === 'defeat' || k === 'core_destroyed' || k === 'ann_victory' || k === 'ann_defeat' || k === 'ann_penta_kill' || k === 'ann_ace') return 100;
   if (k.startsWith('ann_')) return 90;
   if (k === 'epic_roar' || k === 'epic_fall' || k === 'fx_drake_breath' || k === 'fx_drake_breath_warn' || k === 'kill' || k === 'death' || k === 'tower' || k === 'start' || k === 'level_up' || k === 'execute') return 80;
-  if (k.includes('_ult') || k === 'recall_channel') return 70;
+  if (k.includes('_ult') || k === 'recall_channel' || k === 'player_hurt_heavy') return 70;
+  if (k === 'player_hurt') return 60;
   if (k.startsWith('fx_') || k.startsWith('cast_') || k === 'cast' || k === 'hit_crit' || k === 'recall' || k === 'purchase' || k === 'heartbeat') return 60;
   if (k.startsWith('atk_') || k.startsWith('monster_') || k === 'attack') return 45;
   if (k === 'hit' || k === 'hit_physical' || k === 'hit_magic') return 35;
@@ -538,6 +540,7 @@ const OBJECTIVE_SOUND_FLOORS = new Map([['epic_roar',.3],['epic_fall',.3],['core
 // These families enumerate every dispatch case below; aliases are resolved first.
 const PLAYABLE_CUES = new Set([
   'ui','coin','coin_big','start','heartbeat','execute','attack','hit','skill_hit',
+  'player_hurt','player_hurt_heavy','fx_heal',
   'hit_physical','hit_magic','hit_crit','cast','recall_channel','kill','death','tower',
   'recall','purchase','level_up','victory','defeat','epic_roar','epic_fall','core_destroyed',
   'fx_drake_breath_warn','fx_drake_breath',
@@ -560,12 +563,13 @@ const EXECUTE_THRESHOLD = HEROES.find(hero=>hero.id==='assassin').passive.values
 const EFFECT_COOLDOWNS = new Map(Object.entries({
   attack:.10,hit:.10,hit_physical:.09,hit_magic:.09,hit_crit:.09,cast:.14,
   ui:.05,tower:.45,kill:.35,death:.6,purchase:.18,level_up:.3,coin:.06,coin_big:.15,
-  execute:.35,fx_mage_ult_meteor:.07
+  execute:.35,fx_mage_ult_meteor:.07,player_hurt:.16,fx_heal:.20
 }));
 
 function combatGroup(key) {
   if(typeof key!=='string') return null;
   const k=resolveFxKey(key);
+  if(k==='fx_heal') return null; // Local feedback is independent of the skill impact burst budget.
   if(k==='hit_crit'||k.startsWith('fx_')) return 'impact';
   if(k==='cast'||k.startsWith('cast_')) return 'cast';
   if(k==='attack'||k.endsWith('_swing')) return 'swing';
@@ -829,6 +833,7 @@ export class GameAudio {
     this.basicFlights=new Map();
     this.skillHits=new Map();
     this.skillConfirmations=new WeakSet();
+    this.playerHealthSeen=new WeakSet();
     this.seenMonsters=new Set();
     this.monstersSeeded=false;
     this.lastObjectiveEvent=0;
@@ -2062,6 +2067,22 @@ export class GameAudio {
       this.play('skill_hit',player.team);
     }
   }
+  _playPlayerHealthSounds(world) {
+    const events=world.playerHealthEvents, player=world.player;
+    if(!events?.length||!player) return;
+    let hurt=0, heal=false;
+    for(const event of events) {
+      if(this.playerHealthSeen.has(event)) continue;
+      this.playerHealthSeen.add(event);
+      if(event.kind==='hurt') hurt=Math.max(hurt,event.amount/event.maxHp);
+      else if(event.kind==='heal') heal=true;
+    }
+    // GAP-544: strongest actual loss, not a sum of simultaneous small hits.
+    // The existing variation slot carries intensity for the light synthesis.
+    if(hurt>=.1) this.play('player_hurt_heavy',player.team,null,null,undefined,null,Math.min(1,.7+hurt*1.5));
+    else if(hurt>=.008) this.play('player_hurt',player.team,null,null,undefined,Math.min(1,hurt*10),Math.min(1,.55+hurt*4));
+    if(heal) this.play('fx_heal',player.team,null,null,undefined,null,.8);
+  }
   tickBattleSounds(world) {
     this._tickBattleMusic(world);
     this.tickPlayerBeds(world);
@@ -2077,7 +2098,10 @@ export class GameAudio {
       this.seenMonsters.clear();
       this.executeTargets.clear();
       this.lastObjectiveEvent=0;
+      this.last.delete('player_hurt');
+      this.last.delete('fx_heal');
     }
+    this._playPlayerHealthSounds(world);
     this.playBattleEvents(world);
     this._tickMonsterSpawns(world);
     this._tickBasicWindups(world);
@@ -2178,9 +2202,10 @@ export class GameAudio {
     const onset=now+delaySec;
     // Use audible onset and world-space proximity for overlapping skill cues.
     const positionedSkill=spatial&&(family==='cast'||SKILL_IMPACTS.has(key));
-    const defaultCooldown=cueBus==='announce'?ANNOUNCE_BUS_SPEC.gap:(EFFECT_COOLDOWNS.get(key)??.08);
+    const cooldownKey=key==='player_hurt_heavy'?'player_hurt':key;
+    const defaultCooldown=cueBus==='announce'?ANNOUNCE_BUS_SPEC.gap:(EFFECT_COOLDOWNS.get(cooldownKey)??.08);
     const cooldown=floor||strummed||positionedSkill?0:defaultCooldown;
-    if(cooldown&&now<(this.last.get(key)??-Infinity)+cooldown) {
+    if(cooldown&&now<(this.last.get(cooldownKey)??-Infinity)+cooldown) {
       this.stats.throttled++;
       return false;
     }
@@ -2207,14 +2232,14 @@ export class GameAudio {
     // Keep GAP-493's false return for silent cues (the announcement queue must
     // not reserve an audible slot); consume cooldown/merge without silent nodes.
     if(!audible){
-      if(cooldown)this.last.set(key,now);
+      if(cooldown)this.last.set(cooldownKey,now);
       if(recent){recent.push({x:position.x,y:position.y,onset});this.recentSkills.set(key,recent);}
       return false;
     }
     // GAP-138/139: enforce per-key poly cap and global ZS=28 voice pool with prio stealing.
     const voice=this._acquireVoice(key,now,voicePriorityFor(key));
     if(!voice) return false;
-    if(cooldown) this.last.set(key,now);
+    if(cooldown) this.last.set(cooldownKey,now);
     if(recent) {
       recent.push({x:position.x,y:position.y,onset});
       this.recentSkills.set(key,recent);
@@ -2342,6 +2367,16 @@ export class GameAudio {
       case 'hit': tone(108,.085,'triangle',.14,0,62); noise(.08,.07,1500); break;
       case 'skill_hit':
         tone(1046.5,.055,'sine',.105,0,1396.91); tone(1567.98,.075,'triangle',.055,.025,2093); break;
+      case 'player_hurt': {
+        const intensity=clampVolume(strumIndex,0);
+        tone(205-55*intensity,.08,'triangle',.17,0,108-30*intensity);
+        noise(.05,.075,2350-850*intensity,0,'bandpass'); break;
+      }
+      case 'player_hurt_heavy':
+        tone(96,.14,'triangle',.24,0,42); tone(62,.13,'sine',.15,0,35);
+        noise(.095,.115,850,0,'lowpass',330,'brown'); break;
+      case 'fx_heal':
+        tone(523.25,.12,'sine',.13); tone(659.25,.12,'sine',.105,.04); tone(783.99,.14,'triangle',.075,.08); break;
       // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
       case 'hit_physical':
         tone(220,.055,'triangle',.14,0,115); tone(1320,.045,'sine',.055,0,880);
