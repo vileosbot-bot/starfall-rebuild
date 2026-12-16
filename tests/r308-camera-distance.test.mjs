@@ -287,6 +287,34 @@ test('r314 zoom probe requires a fresh visible, enabled, stable hit pair', () =>
 });
 
 const views = [[1280,720], [844,390], [882,344], [640,320], [1812,2176], [390,844], [344,882], [320,780]];
+// Capture the actual hide in the mutation microtask, before the next software
+// draw. A timer poll can miss that window even when the HUD closed on time.
+function observeLoadingClose(attempt) {
+  const panel = document.querySelector('#match-loading');
+  const probe = window.r315LoadingProbe = { attempt, started: performance.now() };
+  return new Promise(resolve => {
+    const observer = new MutationObserver(sample);
+    function sample() {
+      const state = {
+        screen: window.__starfall.screen,
+        signalHidden: document.querySelector('#loading').hidden,
+        hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
+        native: document.querySelector('#loading-progress').value,
+        text: document.querySelector('#loading-percent').textContent,
+        meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
+      };
+      Object.assign(probe, state, { sampled: performance.now() });
+      if (state.hidden) {
+        observer.disconnect();
+        resolve(state);
+      }
+    }
+    observer.observe(panel, { attributes: true, attributeFilter: ['hidden', 'class'] });
+    observer.observe(document.querySelector('#loading-track'), { attributes: true, attributeFilter: ['style'] });
+    sample();
+  });
+}
+
 for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
   const { browser, skip } = await launch();
   if (skip) return t.skip(skip);
@@ -313,26 +341,9 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     let loadingAttempt = 0;
     const waitForLoading = async () => {
       const attempt = ++loadingAttempt;
-      await page.evaluate(attempt => {
-        window.r315LoadingProbe = { attempt, started: performance.now() };
-      }, attempt);
-      // Do not begin the layout/hit checks while the real loading panel can
-      // still overlap the minimap. Exercise its existing close path.
       let result;
       try {
-        result = await page.waitForFunction(() => {
-          const panel = document.querySelector('#match-loading');
-          const state = {
-            screen: window.__starfall.screen,
-            signalHidden: document.querySelector('#loading').hidden,
-            hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
-            native: document.querySelector('#loading-progress').value,
-            text: document.querySelector('#loading-percent').textContent,
-            meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
-          };
-          Object.assign(window.r315LoadingProbe, state, { sampled: performance.now() });
-          return state.hidden ? state : false;
-        }, null, { polling: 50, timeout: 7000 });
+        result = await page.waitForFunction(observeLoadingClose, attempt, { timeout: 7000 });
       } catch (error) {
         // A stalled page must not turn timeout diagnostics into another
         // unbounded protocol wait. This does not extend the 7s readiness cap.
