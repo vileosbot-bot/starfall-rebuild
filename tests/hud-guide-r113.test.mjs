@@ -49,24 +49,54 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
     await page.click('[data-hero="fighter"]');
     await page.evaluate(() => {
       const progress = document.querySelector('#loading-progress');
-      window.r113Progress = [];
-      new MutationObserver(() => window.r113Progress.push(progress.value)).observe(progress, { attributeFilter: ['value'] });
+      const panel = document.querySelector('#match-loading');
+      const state = window.r113Loading = { progress: [], ready: null };
+      new MutationObserver(() => {
+        state.progress.push(progress.value);
+        if (progress.value !== 100 || state.ready) return;
+        // Witness the actual DOM at native ready. A rAF-polled wait followed
+        // by several host round trips can miss an already valid loading panel.
+        const { left, right, top, bottom, width, height } = panel.getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        state.ready = {
+          progress: state.progress.slice(),
+          blue: [...document.querySelectorAll('#loading-blue li span')].map(el => el.textContent),
+          red: [...document.querySelectorAll('#loading-red li span')].map(el => el.textContent),
+          player: document.querySelector('#loading-blue .is-player span')?.textContent,
+          passive: style.pointerEvents,
+          visible: !panel.hidden && !panel.classList.contains('is-closing') &&
+            width > 0 && height > 0 && style.display !== 'none' && style.visibility === 'visible',
+          fits: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight
+        };
+      }).observe(progress, { attributeFilter: ['value'] });
     });
+    async function waitLoading(predicate) {
+      try {
+        await page.waitForFunction(predicate, null, { polling: 50 });
+      } catch (error) {
+        const evidence = await page.evaluate(() => ({
+          screen: window.__starfall.screen,
+          native: document.querySelector('#loading-progress').value,
+          percent: document.querySelector('#loading-percent').textContent,
+          loadingSignalHidden: document.querySelector('#loading').hidden,
+          panelHidden: document.querySelector('#match-loading').hidden,
+          closing: document.querySelector('#match-loading').classList.contains('is-closing'),
+          progress: window.r113Loading.progress, ready: !!window.r113Loading.ready
+        })).catch(e => ({ unavailable: String(e) }));
+        throw new Error(`${error.message}; loading evidence: ${JSON.stringify(evidence)}`, { cause: error });
+      }
+    }
     await page.click('#enter-match');
-    await page.waitForFunction(() => document.querySelector('#loading-progress').value === 100);
-    assert.ok(await page.isVisible('#match-loading'));
-    await capture(page, 'loading-844x390.png');
-    const actual = await page.evaluate(() => ({
-      progress: window.r113Progress,
-      blue: [...document.querySelectorAll('#loading-blue li span')].map(el => el.textContent),
-      red: [...document.querySelectorAll('#loading-red li span')].map(el => el.textContent),
-      player: document.querySelector('#loading-blue .is-player span').textContent,
-      passive: getComputedStyle(document.querySelector('#match-loading')).pointerEvents,
-      fits: (() => {
-        const { left, right, top, bottom } = document.querySelector('#match-loading').getBoundingClientRect();
-        return left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
-      })()
-    }));
+    // The failure at old line 56 waited for native 100 using default RAF
+    // polling, not for the later fade. Preserve the 7s timeout and predicate.
+    await waitLoading(() => window.r113Loading.ready != null &&
+      document.querySelector('#loading-progress').value === 100);
+    const actual = await page.evaluate(() => window.r113Loading.ready);
+    assert.ok(actual.visible);
+    if (process.env.R113_SHOTS_DIR) {
+      assert.ok(await page.isVisible('#match-loading'));
+      await capture(page, 'loading-844x390.png');
+    }
     const fighter = HEROES.find(hero => hero.id === 'fighter');
     const expected = [fighter, ...HEROES.filter(hero => hero !== fighter)].map(hero => hero.name);
     assert.deepEqual(actual.blue, expected);
@@ -75,7 +105,12 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
     assert.deepEqual(actual.progress, [0, 50, 100]);
     assert.equal(actual.passive, 'none');
     assert.equal(actual.fits, true);
-    await page.locator('#match-loading').waitFor({ state: 'hidden' });
+    await waitLoading(() => {
+      const panel = document.querySelector('#match-loading');
+      return panel.hidden && !panel.classList.contains('is-closing');
+    });
+    assert.equal(await page.isVisible('#match-loading'), false);
+    assert.deepEqual(await page.evaluate(() => window.r113Loading.progress), [0, 50, 100]);
 
     await page.evaluate(() => {
       const game = window.__starfall;

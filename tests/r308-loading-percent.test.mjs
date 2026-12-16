@@ -84,7 +84,8 @@ for (const [width, height] of [[320, 880], [844, 390], [390, 844]]) {
           // One tick of sampling phase plus rounding covers timer/frame ordering.
           const maxDelta = Math.max(15, Math.ceil((elapsed + 16) / 9) + 1);
           assert.ok(values[i] >= values[i - 1] && values[i] - values[i - 1] <= maxDelta,
-            JSON.stringify({ previous: frames[i - 1], current: f, maxDelta }));
+            JSON.stringify({ previous: frames[i - 1], current: f, elapsedMs: elapsed,
+              deltaPoints: values[i] - values[i - 1], maxDeltaPoints: maxDelta }));
         }
       }
       assert.ok(values[0] < 50);
@@ -183,7 +184,7 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
       timer.callback();
       await flush();
     }
-    now = until;
+    now = Math.max(now, until);
   }
   async function enter() {
     loading.hidden = false;
@@ -198,10 +199,15 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     await advance(0);
   }
   const block = ms => { now += ms; };
-  const sampleFrame = () => schedule(() => frames.push({
-    time: now, value: parseInt(percent.textContent, 10), screen: game.screen,
-    hidden: panel.hidden, closing: panel.classList.contains('is-closing')
-  }), rafDelay);
+  const sampleFrame = (drawWork = 0) => schedule(() => {
+    frames.push({
+      time: now, value: parseInt(percent.textContent, 10), screen: game.screen,
+      hidden: panel.hidden, closing: panel.classList.contains('is-closing')
+    });
+    // Other callbacks/render work in the same RAF batch can block its
+    // eventual paint. A timer posted from RAF cannot run until this work ends.
+    now += drawWork;
+  }, rafDelay);
   return { advance, enter, block, sampleFrame, frames, game, panel, progress, percent, milestones, paints, timers, controller, loading };
 }
 
@@ -275,10 +281,15 @@ test('r312 overdue first battle tick and watchdog retain a middle frame before c
   // Gate and test sample run in the same RAF batch; completion must be a
   // later task, not change the text inside the witnessing RAF callback.
   assert.deepEqual(clock.frames, [{ time: 1280, value: 75, screen: 'battle', hidden: false, closing: false }]);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(199);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(1);
   assert.equal(clock.percent.textContent, '100%');
   const first = clock.paints.find(p => p.screen === 'battle' && !p.hidden && p.value >= 50 && p.value < 100);
   const final = clock.paints.find(p => p.value === 100);
   assert.ok(final.time - first.time >= 180);
+  assert.ok(final.time - clock.frames[0].time >= 200);
   await clock.advance(900);
   assert.equal(clock.panel.hidden, true);
   assert.equal(clock.timers.size, 0);
@@ -330,6 +341,122 @@ test('r312 changing matches cancels a pending middle gate', async () => {
   assert.equal(clock.panel.hidden, false);
   assert.equal(clock.panel.classList.contains('is-closing'), false);
   await clock.advance(2180);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('r313 slow 139ms witnessing RAF cannot consume the middle hold or violate the original rate', async () => {
+  // The CI diagnostic had 75% sampled 139ms after its update and a 25-point
+  // increase 180.6ms after that update (old allowed delta: 23 points).
+  const clock = loadingClock({ rafDelay: 139 });
+  await clock.enter();
+  clock.block(1000);
+  await clock.advance(0);
+  assert.equal(clock.percent.textContent, '75%');
+  clock.sampleFrame();
+  await clock.advance(139);
+  assert.equal(clock.frames[0].value, 75);
+  await clock.advance(41.6);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(160);
+  assert.equal(clock.percent.textContent, '100%');
+  const middle = clock.paints.find(p => p.screen === 'battle' && p.value === 75);
+  const final = clock.paints.find(p => p.value === 100);
+  const allowed = Math.max(15, Math.ceil((final.time - middle.time + 16) / 9) + 1);
+  assert.ok(final.value - middle.value <= allowed);
+  assert.ok(final.time - clock.frames[0].time >= 200);
+  await clock.advance(1200);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('r313 fast witnessing RAF still waits for a rate-valid 75-to-100 transition', async () => {
+  const clock = loadingClock({ rafDelay: 16 });
+  await clock.enter();
+  clock.block(1000);
+  await clock.advance(0);
+  assert.equal(clock.percent.textContent, '75%');
+  clock.sampleFrame();
+  await clock.advance(216); // first paint opportunity + 200ms hold
+  assert.equal(clock.percent.textContent, '75%'); // 25 points still need more time
+  await clock.advance(24);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(1);
+  assert.equal(clock.percent.textContent, '100%');
+  const middle = clock.paints.find(p => p.screen === 'battle' && p.value === 75);
+  const final = clock.paints.find(p => p.value === 100);
+  assert.equal(final.time - middle.time, 241); // 25 * 9ms + publication allowance
+  await clock.advance(1200);
+  assert.equal(clock.panel.hidden, true);
+});
+
+test('r313 a blocked remainder of the witnessing RAF batch cannot spend the readable hold', async () => {
+  const clock = loadingClock({ rafDelay: 139 });
+  await clock.enter();
+  clock.block(1000);
+  await clock.advance(0);
+  clock.sampleFrame(120);
+  await clock.advance(139);
+  await clock.advance(0); // drain tasks overdue during the expensive frame
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(199);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(1);
+  assert.equal(clock.percent.textContent, '100%');
+  const final = clock.paints.find(p => p.value === 100);
+  assert.ok(final.time - clock.frames[0].time >= 120 + 200);
+  await clock.advance(1200);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('r313 native-ready deadline cannot restart the serial fade chain after a long main-thread block', async () => {
+  const clock = loadingClock();
+  await clock.enter();
+  assert.equal(clock.progress.value, 100);
+  clock.block(7000); // no JS work is possible here, including any timeout
+  await clock.advance(0);
+  // At the first available tasks after the absolute deadline, the panel
+  // must be gone rather than starting a fresh middle/paint/hold/fade chain.
+  assert.equal(clock.percent.textContent, '100%');
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  assert.equal(clock.timers.size, 0);
+
+  const late = loadingClock();
+  await late.enter();
+  await late.advance(900);
+  assert.equal(late.percent.textContent, '100%');
+  assert.equal(late.panel.hidden, false);
+  late.block(1700); // late final-paint/hold callbacks must not add fresh waits
+  await late.advance(0);
+  assert.equal(late.panel.hidden, true);
+  assert.equal(late.panel.classList.contains('is-closing'), false);
+  assert.equal(late.timers.size, 0);
+});
+
+test('r313 a closing panel remains nonpersistent when the 400ms hide callback is overdue', async () => {
+  const clock = loadingClock();
+  await clock.enter();
+  await clock.advance(1700);
+  assert.equal(clock.panel.classList.contains('is-closing'), true);
+  assert.equal(clock.panel.hidden, false);
+  clock.block(7000);
+  await clock.advance(0);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  assert.equal(clock.timers.size, 0);
+});
+
+test('r313 the absolute deadline is cancelled for a new load generation', async () => {
+  const clock = loadingClock();
+  await clock.enter();
+  await clock.advance(1900);
+  await clock.enter();
+  await clock.advance(600); // crosses the previous generation's deadline
+  assert.equal(clock.panel.hidden, false);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  await clock.advance(1900);
   assert.equal(clock.panel.hidden, true);
   assert.equal(clock.timers.size, 0);
 });

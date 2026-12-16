@@ -1524,16 +1524,17 @@ export function installMatchHud(document, readGame, portraitURL) {
   const track = find('#loading-track');
   const view = document.defaultView;
   let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
-  let middleTimer, middleFrame;
-  let shown = 0, target = 0;
+  let middleTimer, middleFrame, deadlineTimer;
+  let shown = 0, target = 0, shownAt = 0;
   const portraitTimeout = 2200;
   const progressDuration = 900, minVisible = 1050, finalHold = 300, finalPaintTimeout = 500;
-  const middleHold = 180, middlePaintTimeout = 400;
+  const middleHold = 200, middlePaintTimeout = 400, closeDeadline = 2500;
   const hasClock = typeof view?.performance?.now === 'function';
 
   // Preserve native milestones for assistive technology. Interpolate only the
   // visible meter, never crossing a stage boundary before its signal.
   function paintProgress(value) {
+    if (hasClock && (shown !== value || value === 0)) shownAt = view.performance.now();
     shown = value;
     setText(percent, `${value}%`);
     track?.style?.setProperty('--loaded', `${value}%`);
@@ -1542,6 +1543,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     const start = view.performance.now();
     let last = start, value = shown;
     function draw() {
+      if (panel.hidden) return;
       const now = view.performance.now();
       const elapsed = Math.max(0, now - start);
       // A slow or missing portrait can consume the remaining wait budget.
@@ -1558,6 +1560,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       }
       paintProgress(Math.floor(value));
       if (shown >= 50) onMiddle?.();
+      if (panel.hidden) return;
       last = now;
       progressTimer = setTimeout(draw, 16);
     }
@@ -1566,6 +1569,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   function stopProgress() {
     clearTimeout(progressTimer);
     clearTimeout(completionTimer);
+    clearTimeout(deadlineTimer);
     clearTimeout(middleTimer);
     if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
     middleFrame = undefined;
@@ -1632,49 +1636,80 @@ export function installMatchHud(document, readGame, portraitURL) {
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
     }
     const started = hasClock ? view.performance.now() : 0;
-    const current = () => id === loadId && readGame().world === match && readGame().screen === 'battle';
+    const current = () => id === loadId && readGame().world === match && readGame().screen === 'battle' && !panel.hidden;
     let fadeScheduled = false, completionRequested = false, middleStarted = false, middleReady = false;
-    // At normal speed 50..99 already spans several frames. If a slow first
-    // battle draw consumes the entire animation budget, preserve a real
-    // intermediate state and at least one paint opportunity before 100.
-    // The timer fallback keeps an unavailable RAF from blocking completion.
+    let deadline = Infinity;
+    // A single absolute deadline, armed at native ready, is independent of
+    // the serial middle/paint/hold/fade timers. An overdue callback must not
+    // start another full phase after the main thread resumes.
+    function expire() {
+      if (!current() || !hasClock || view.performance.now() < deadline) return false;
+      paintProgress(100);
+      hideLoadingPanel();
+      return true;
+    }
     function noteMiddle() {
-      if (!current() || middleStarted) return;
+      if (!current() || middleStarted || expire()) return;
       middleStarted = true;
-      const since = view.performance.now();
       function release() {
-        if (!current() || middleReady) return;
+        if (!current() || middleReady || expire()) return;
         middleReady = true;
         clearTimeout(middleTimer);
         if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
         middleFrame = undefined;
-        if (completionRequested) scheduleFade();
+        if (completionRequested) finishWhenPaced();
       }
+      // If no RAF arrives, keep the timer-only path bounded. Otherwise start
+      // the readable hold in a task *after* the witnessing RAF, not when the
+      // DOM text was assigned (or before the rest of that frame has drawn).
       middleTimer = setTimeout(release, middlePaintTimeout);
       if (view?.requestAnimationFrame) {
         middleFrame = view.requestAnimationFrame(() => {
-          if (!current() || middleReady) return;
+          if (!current() || middleReady || expire()) return;
           middleFrame = undefined;
           clearTimeout(middleTimer);
-          // Release in a later task, never in the witnessing RAF itself.
-          middleTimer = setTimeout(release, Math.max(0, middleHold - (view.performance.now() - since)));
+          middleTimer = setTimeout(() => {
+            if (!current() || middleReady || expire()) return;
+            middleTimer = setTimeout(release, middleHold);
+          }, 0);
         });
       }
     }
+    function finishWhenPaced() {
+      if (!current() || fadeScheduled || expire()) return;
+      // The watchdog may have stopped the meter at 75 (or an earlier
+      // ordinary value). Its final jump must obey the same 1% / 9ms rate
+      // as draw(), not just the minimum middle hold. Leave one meter tick
+      // for publication/observer ordering on large catch-up jumps.
+      const delta = 100 - shown;
+      const elapsed = Math.max(0, view.performance.now() - shownAt);
+      const wait = delta > 15 ? delta * progressDuration / 100 + 16 - elapsed : 0;
+      if (wait > 0) completionTimer = setTimeout(finishWhenPaced, wait);
+      else scheduleFade();
+    }
+    function publishMiddle() {
+      if (!current() || expire()) return;
+      const elapsed = Math.max(0, view.performance.now() - shownAt);
+      const reachable = shown + Math.max(15, Math.floor((elapsed - 16) * 100 / progressDuration));
+      // A watchdog firing just after a partial tick must not introduce
+      // another large jump to 75 in the same turn.
+      if (reachable < 50) {
+        completionTimer = setTimeout(publishMiddle, (50 - shown) * progressDuration / 100 + 16 - elapsed);
+        return;
+      }
+      paintProgress(Math.max(shown, Math.min(75, reachable)));
+      noteMiddle();
+    }
     function requestCompletion() {
-      if (!current() || completionRequested) return;
+      if (!current() || completionRequested || expire()) return;
       completionRequested = true;
       clearTimeout(progressTimer);
       clearTimeout(completionTimer);
-      if (!middleStarted) {
-        // This also handles a watchdog firing before any meter tick ran.
-        paintProgress(Math.max(shown, 75));
-        noteMiddle();
-      }
-      if (middleReady) scheduleFade();
+      if (!middleStarted) publishMiddle();
+      if (middleReady) finishWhenPaced();
     }
     function scheduleFade() {
-      if (!current() || fadeScheduled) return;
+      if (!current() || fadeScheduled || expire()) return;
       fadeScheduled = true;
       clearTimeout(progressTimer);
       clearTimeout(completionTimer);
@@ -1683,7 +1718,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       // but never make the fade depend on another animation frame arriving.
       let holding = false;
       function beginHold() {
-        if (!current() || holding) return;
+        if (!current() || holding || expire()) return;
         holding = true;
         clearTimeout(paintTimer);
         if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
@@ -1692,7 +1727,7 @@ export function installMatchHud(document, readGame, portraitURL) {
           ? Math.max(finalHold, minVisible - (view.performance.now() - started))
           : minVisible;
         closeTimer = setTimeout(() => {
-          if (!current()) return;
+          if (!current() || expire()) return;
           panel.classList.add('is-closing');
           closeTimer = setTimeout(() => {
             if (current()) hideLoadingPanel();
@@ -1720,8 +1755,15 @@ export function installMatchHud(document, readGame, portraitURL) {
       setProgress(100);
       // The last milestone independently arms a deadline. Even if progress
       // updates are throttled, the playable match cannot retain the panel.
-      if (hasClock) completionTimer = setTimeout(requestCompletion, progressDuration);
-      else scheduleFade();
+      if (hasClock) {
+        deadline = view.performance.now() + closeDeadline;
+        function enforceDeadline() {
+          if (!current()) return;
+          if (!expire()) deadlineTimer = setTimeout(enforceDeadline, Math.ceil(deadline - view.performance.now()));
+        }
+        deadlineTimer = setTimeout(enforceDeadline, closeDeadline);
+        completionTimer = setTimeout(requestCompletion, progressDuration);
+      } else scheduleFade();
     });
   }
 
