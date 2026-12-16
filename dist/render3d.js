@@ -1898,9 +1898,9 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
   if (fountainPos && Number.isFinite(fountainPos.x) && Number.isFinite(fountainPos.y)) {
     const pulse = 0.88 + 0.12 * Math.sin(t * 2.3 + (isBlue ? 0 : 1.5));
     const y = DAIS_H + 0.045;
-    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 0.91 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.065 * pulse * s] });
-    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.86 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.11 * pulse * s] });
-    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.10, color: [...goldCol, 0.10 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: fountainPos.x, y, z: fountainPos.y, r: DAIS_R * 0.91 * (0.97 + 0.03 * pulse), color: [...mainCol, 0.018 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: y + 0.01, z: fountainPos.y, r: DAIS_R * (0.86 + 0.035 * Math.sin(t * 1.8)), color: [...rimCol, 0.04 * pulse * s] });
+    ground.push({ kind: 'flat', sprite: 'RING', x: fountainPos.x, y: 0.04, z: fountainPos.y, r: DAIS_R * 1.10, color: [...goldCol, 0.035 * pulse * s] });
     if (highDetail) {
       for (let i = 0; i < 6; i++) {
         const u = ((t * 0.28 + i / 6) % 1 + 1) % 1;
@@ -1913,7 +1913,7 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
           y: DAIS_H + 0.35 + u * 1.65,
           z: fountainPos.y + Math.sin(a) * rad,
           r: (0.28 + 0.16 * (1 - u)) * (i % 2 ? 1.15 : 0.9),
-          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.26 * fade * s],
+          color: [...(i % 3 === 0 ? goldCol : rimCol), 0.08 * fade * s],
         });
       }
     }
@@ -1921,10 +1921,10 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
   if (coreAlive && corePos && Number.isFinite(corePos.x) && Number.isFinite(corePos.y)) {
     const pulse = 0.86 + 0.14 * Math.sin(t * 2.0 + (isBlue ? 0.6 : 2.1));
     const waveU = ((t * 0.38) % 1 + 1) % 1;
-    glow.push({ kind: 'flat', sprite: 'BLOB', x: corePos.x, y: 0.06, z: corePos.y, r: 7.4 * (0.96 + 0.04 * pulse), color: [...mainCol, 0.22 * pulse * s] });
-    glow.push({ kind: 'flat', sprite: 'RING', x: corePos.x, y: 0.075, z: corePos.y, r: 3.6 + waveU * 3.4, color: [...rimCol, 0.28 * (1 - waveU) * s] });
-    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.1, z: corePos.y, r: 6.4 * (0.95 + 0.05 * pulse), color: [...mainCol, 0.22 * pulse * s] });
-    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.6, z: corePos.y, r: 3.0 * pulse, color: [...rimCol, 0.26 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'BLOB', x: corePos.x, y: 0.06, z: corePos.y, r: 7.4 * (0.96 + 0.04 * pulse), color: [...mainCol, 0.055 * pulse * s] });
+    glow.push({ kind: 'flat', sprite: 'RING', x: corePos.x, y: 0.075, z: corePos.y, r: 3.6 + waveU * 3.4, color: [...rimCol, 0.09 * (1 - waveU) * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.1, z: corePos.y, r: 4.4 * (0.95 + 0.05 * pulse), color: [...mainCol, 0.055 * pulse * s] });
+    glow.push({ kind: 'bill', sprite: 'BLOB', x: corePos.x, y: 4.6, z: corePos.y, r: 3.0 * pulse, color: [...rimCol, 0.065 * pulse * s] });
     if (highDetail) {
       for (let i = 0; i < 5; i++) {
         const a = t * 0.65 + i * TAU / 5;
@@ -1935,7 +1935,7 @@ export function evaluateBaseAuraPlan(time, team, corePos, fountainPos, strength 
           y: 2.8 + (i % 3) * 0.85 + bob,
           z: corePos.y + Math.sin(a) * 2.55,
           r: 0.42 + 0.10 * Math.sin(t * 3.2 + i),
-          color: [...(i % 2 ? rimCol : goldCol), 0.62 * s],
+          color: [...(i % 2 ? rimCol : goldCol), 0.18 * s],
         });
       }
     }
@@ -3426,7 +3426,7 @@ ${fine.trimEnd()}
     float wear =`)
 .replace('seam * 0.28', 'seam * 0.10')
 .replace('rib * 0.15', 'rib * 0.055')
-.replace('float pulseF = 0.88 + 0.12', 'float pulseF = 0.42 + 0.06')
+.replace('float pulseF = 0.88 + 0.12', 'float pulseF = 0.12 + 0.03')
 .replaceAll('Fnt / 34.0', 'Fnt / 20.0');
 
 // r307: bush membership is independent of enemy reveal and death fade.
@@ -4877,8 +4877,8 @@ export class Renderer3D extends GLBase {
       } else {
         this._draw(m.gem, M.mul(M.translate(e.x, m.gemY + bob * .6, e.y, root), M.rotY(T * .35, this.partMatrix), root), null, hit);
         if (!shadowOnly && fa) {
-          this._bill(fa, e.x, m.gemY + 2.6, e.y, 5.2, BLOB, [c[0], c[1], c[2], .3 + Math.sin(T * 2) * .05]);
-          this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.5 + Math.sin(T * 3) * .15, SPARK, [1, 1, 1, .75]);
+          this._bill(fa, e.x, m.gemY + 2.6, e.y, 3.6, BLOB, [c[0], c[1], c[2], .07 + Math.sin(T * 2) * .01]);
+          this._bill(fa, e.x, m.gemY + 4.4, e.y, 1.1 + Math.sin(T * 3) * .1, SPARK, [1, 1, 1, .2]);
         }
       }
       return 2;

@@ -1523,36 +1523,84 @@ export function installMatchHud(document, readGame, portraitURL) {
   const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
   const track = find('#loading-track');
   const view = document.defaultView;
-  let previousWorld, loadId = 0, closeTimer, decodeTimer, frame;
-  let shown = 0, target = 0;
+  let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
+  let middleTimer, middleFrame, deadlineTimer, deadlineFrame;
+  let shown = 0, target = 0, shownAt = 0;
   const portraitTimeout = 2200;
+  const progressDuration = 900, minVisible = 1050, finalHold = 300, finalPaintTimeout = 500;
+  const middleHold = 200, middlePaintTimeout = 400, closeDeadline = 2500;
+  const hasClock = typeof view?.performance?.now === 'function';
+
+  // Keep the native timer path, but also let a battle RAF service overdue
+  // tasks when the renderer monopolizes timer turns. Each task is consumed
+  // once, and a task created in this pass is not run in the same pass.
+  const loadingTasks = new Map();
+  function queueTask(callback, delay, frameEligible = true) {
+    const task = {
+      due: hasClock ? view.performance.now() + Math.max(0, delay) : Infinity,
+      frameEligible,
+      run() {
+        if (loadingTasks.get(id) !== task) return;
+        cancelTask(id);
+        callback();
+      }
+    };
+    const id = setTimeout(task.run, delay);
+    loadingTasks.set(id, task);
+    return id;
+  }
+  function cancelTask(id) {
+    loadingTasks.delete(id);
+    clearTimeout(id);
+  }
+  function serviceLoadingTasks() {
+    const now = view.performance.now();
+    const due = [...loadingTasks.values()].filter(task => task.frameEligible && task.due <= now);
+    due.sort((a, b) => a.due - b.due);
+    for (const task of due) task.run();
+  }
 
   // Preserve native milestones for assistive technology. Interpolate only the
   // visible meter, never crossing a stage boundary before its signal.
   function paintProgress(value) {
+    if (hasClock && (shown !== value || value === 0)) shownAt = view.performance.now();
     shown = value;
     setText(percent, `${value}%`);
     track?.style?.setProperty('--loaded', `${value}%`);
   }
-  function animateProgress() {
+  function animateProgress(onComplete, onMiddle, onExpire) {
     const start = view.performance.now();
-    let last = start;
-    function draw(now) {
+    let last = start, value = shown;
+    function draw() {
+      if (panel.hidden || onExpire?.()) return;
+      const now = view.performance.now();
       const elapsed = Math.max(0, now - start);
       // A slow or missing portrait can consume the remaining wait budget.
       const ceiling = target === 0 ? 48 * elapsed / (elapsed + 145)
         : target + Math.max(0, 99 - target) * Math.min(1, elapsed / portraitTimeout);
-      paintProgress(Math.min(Math.floor(ceiling), shown + Math.max(1, Math.round((now - last) / 5))));
+      // Advance at the same rate as the normal 60fps meter, not per rendered
+      // frame. Timers keep updating even if the battle renderer stops RAF.
+      value = Math.min(ceiling, value + Math.max(0, now - last) * 100 / progressDuration);
+      // Completion owns the 100% paint: a late timer must not jump over the
+      // readable middle of the battle-stage meter.
+      if (value >= 100 && onComplete) {
+        onComplete();
+        return;
+      }
+      paintProgress(Math.floor(value));
+      if (shown >= 50) onMiddle?.();
+      if (panel.hidden) return;
       last = now;
-      if (shown < 100) frame = view.requestAnimationFrame(draw);
+      progressTimer = queueTask(draw, 16);
     }
-    frame = view.requestAnimationFrame(draw);
+    progressTimer = queueTask(draw, 16);
   }
   function stopProgress() {
-    if (frame != null) view.cancelAnimationFrame(frame);
-    frame = undefined;
-    clearTimeout(decodeTimer);
-    clearTimeout(closeTimer);
+    for (const id of loadingTasks.keys()) cancelTask(id);
+    for (const frame of [middleFrame, paintFrame, deadlineFrame]) {
+      if (frame != null) view.cancelAnimationFrame(frame);
+    }
+    middleFrame = paintFrame = deadlineFrame = undefined;
   }
   // GAP-184: orig-ref @1549152, is-closing fades out over .4s.
   // Keep the empty #loading element as the load-state signal, not the visual panel.
@@ -1563,7 +1611,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   }
   const setProgress = value => {
     target = progress.value = value;
-    if (value === 0 || !view?.requestAnimationFrame) paintProgress(value);
+    if (value === 0 || !hasClock) paintProgress(value);
   };
 
   function renderTeam(list, team, match) {
@@ -1596,7 +1644,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
-      if (view?.requestAnimationFrame) animateProgress();
+      if (hasClock) animateProgress();
       return;
     }
     if (game.screen !== 'battle' || game.world === previousWorld) {
@@ -1610,7 +1658,144 @@ export function installMatchHud(document, readGame, portraitURL) {
       setProgress(0);
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
     }
-    if (view?.requestAnimationFrame) animateProgress();
+    const started = hasClock ? view.performance.now() : 0;
+    const current = () => id === loadId && readGame().world === match && readGame().screen === 'battle' && !panel.hidden;
+    let fadeScheduled = false, completionRequested = false, middleStarted = false, middleReady = false;
+    // The portrait timeout itself can be overdue. Anchor the hard deadline
+    // at battle entry, then only tighten it when native readiness arrives.
+    // The budget is at most 2200 + 2500ms, never restarted by a late decode.
+    let deadline = hasClock ? started + portraitTimeout + closeDeadline : Infinity;
+    function expire() {
+      if (!current() || !hasClock || view.performance.now() < deadline) return false;
+      if (target < 100) setProgress(100);
+      paintProgress(100);
+      hideLoadingPanel();
+      return true;
+    }
+    function enforceDeadline() {
+      if (!current() || expire()) return;
+      deadlineTimer = queueTask(enforceDeadline, Math.ceil(deadline - view.performance.now()));
+    }
+    function armDeadline() {
+      cancelTask(deadlineTimer);
+      deadlineTimer = queueTask(enforceDeadline, Math.max(0, Math.ceil(deadline - view.performance.now())));
+    }
+    function watchFrame() {
+      deadlineFrame = undefined;
+      if (!current() || expire()) return;
+      serviceLoadingTasks();
+      if (current() && !expire()) deadlineFrame = view.requestAnimationFrame(watchFrame);
+    }
+    function noteMiddle() {
+      if (!current() || middleStarted || expire()) return;
+      middleStarted = true;
+      let holding = false;
+      function release() {
+        if (!current() || middleReady || expire()) return;
+        middleReady = true;
+        cancelTask(middleTimer);
+        if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
+        middleFrame = undefined;
+        if (completionRequested) finishWhenPaced();
+      }
+      // If no RAF arrives, keep the timer-only path bounded. Otherwise start
+      // the readable hold in a task *after* the witnessing RAF, not when the
+      // DOM text was assigned (or before the rest of that frame has drawn).
+      function beginMiddleHold() {
+        if (!current() || middleReady || holding || expire()) return;
+        holding = true;
+        cancelTask(middleTimer);
+        if (middleFrame != null) view.cancelAnimationFrame(middleFrame);
+        middleFrame = undefined;
+        middleTimer = queueTask(release, middleHold);
+      }
+      middleTimer = queueTask(release, middlePaintTimeout);
+      if (view?.requestAnimationFrame) {
+        middleFrame = view.requestAnimationFrame(() => {
+          if (!current() || middleReady || expire()) return;
+          cancelTask(middleTimer);
+          // Do not let the RAF task pump run this zero-delay task in the
+          // witnessing batch. If timers starve, the NEXT native RAF may
+          // start the hold instead, after that batch's paint opportunity.
+          middleTimer = queueTask(beginMiddleHold, 0, false);
+          middleFrame = view.requestAnimationFrame(beginMiddleHold);
+        });
+      }
+    }
+    function finishWhenPaced() {
+      if (!current() || fadeScheduled || expire()) return;
+      // The watchdog may have stopped the meter at 75 (or an earlier
+      // ordinary value). Its final jump must obey the same 1% / 9ms rate
+      // as draw(), not just the minimum middle hold. Leave one meter tick
+      // for publication/observer ordering on large catch-up jumps.
+      const delta = 100 - shown;
+      const elapsed = Math.max(0, view.performance.now() - shownAt);
+      const wait = delta > 15 ? delta * progressDuration / 100 + 16 - elapsed : 0;
+      if (wait > 0) completionTimer = queueTask(finishWhenPaced, wait);
+      else scheduleFade();
+    }
+    function publishMiddle() {
+      if (!current() || expire()) return;
+      const elapsed = Math.max(0, view.performance.now() - shownAt);
+      const reachable = shown + Math.max(15, Math.floor((elapsed - 16) * 100 / progressDuration));
+      // A watchdog firing just after a partial tick must not introduce
+      // another large jump to 75 in the same turn.
+      if (reachable < 50) {
+        completionTimer = queueTask(publishMiddle, (50 - shown) * progressDuration / 100 + 16 - elapsed);
+        return;
+      }
+      paintProgress(Math.max(shown, Math.min(75, reachable)));
+      noteMiddle();
+    }
+    function requestCompletion() {
+      if (!current() || completionRequested || expire()) return;
+      completionRequested = true;
+      cancelTask(progressTimer);
+      cancelTask(completionTimer);
+      if (!middleStarted) publishMiddle();
+      if (middleReady) finishWhenPaced();
+    }
+    function scheduleFade() {
+      if (!current() || fadeScheduled || expire()) return;
+      fadeScheduled = true;
+      cancelTask(progressTimer);
+      cancelTask(completionTimer);
+      paintProgress(100);
+      // Preserve a paint opportunity for the 100% label before its hold,
+      // but never make the fade depend on another animation frame arriving.
+      let holding = false;
+      function beginHold() {
+        if (!current() || holding || expire()) return;
+        holding = true;
+        cancelTask(paintTimer);
+        if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
+        paintFrame = undefined;
+        const delay = hasClock
+          ? Math.max(finalHold, minVisible - (view.performance.now() - started))
+          : minVisible;
+        closeTimer = queueTask(() => {
+          if (!current() || expire()) return;
+          panel.classList.add('is-closing');
+          closeTimer = queueTask(() => {
+            if (current()) hideLoadingPanel();
+          }, 400);
+        }, delay);
+      }
+      if (view?.requestAnimationFrame) {
+        paintTimer = queueTask(beginHold, finalPaintTimeout);
+        paintFrame = view.requestAnimationFrame(() => {
+          if (!current() || holding || expire()) return;
+          cancelTask(paintTimer);
+          paintTimer = queueTask(beginHold, 0, false);
+          paintFrame = view.requestAnimationFrame(beginHold);
+        });
+      } else beginHold();
+    }
+    if (hasClock) {
+      armDeadline();
+      animateProgress(requestCompletion, noteMiddle, expire);
+      if (view?.requestAnimationFrame) deadlineFrame = view.requestAnimationFrame(watchFrame);
+    }
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
     const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
@@ -1619,19 +1804,18 @@ export function installMatchHud(document, readGame, portraitURL) {
       if (id === loadId && target < 100) target = 50 + Math.floor(46 * ++settled / images.length);
     })));
     // Portraits are optional once the world is playable.
-    const timeout = new Promise(resolve => { decodeTimer = setTimeout(resolve, portraitTimeout); });
+    const timeout = new Promise(resolve => { decodeTimer = queueTask(resolve, portraitTimeout); });
     Promise.race([ready, timeout]).then(() => {
-      if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
-      clearTimeout(decodeTimer);
+      if (!current()) return;
+      cancelTask(decodeTimer);
       setProgress(100);
-      closeTimer = setTimeout(() => {
-        if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
-        paintProgress(100);
-        panel.classList.add('is-closing');
-        closeTimer = setTimeout(() => {
-          if (id === loadId) hideLoadingPanel();
-        }, 400);
-      }, 800);
+      // Native ready may shorten, but never extend, the battle-entry
+      // budget. Both a timer and the independent RAF pump enforce it.
+      if (hasClock) {
+        deadline = Math.min(deadline, view.performance.now() + closeDeadline);
+        armDeadline();
+        completionTimer = queueTask(requestCompletion, progressDuration);
+      } else scheduleFade();
     });
   }
 

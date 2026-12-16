@@ -146,7 +146,7 @@ test('GAP-184: real loading panel retains 0/50/100 milestones, then fades for ex
   await h.finish();
   assert.equal(h.find('#loading-blue').children.length, 1);
   assert.equal(h.find('#loading-red').children.length, 1);
-  h.tick(799); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.tick(1049); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.tick(1); assert.equal(h.panel.classList.contains('is-closing'), true);
   h.tick(399); assert.equal(h.panel.hidden, false);
   h.tick(1); assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
@@ -155,13 +155,13 @@ test('GAP-184: real loading panel retains 0/50/100 milestones, then fades for ex
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{#match-loading\.is-closing\{animation:none;opacity:0\}\}/);
 });
 test('GAP-184: a new loading cycle cancels a stale fade; failed/aborted load hides and resets', async () => {
-  const h = loadingHarness(); h.start(); await h.finish(); h.tick(800);
+  const h = loadingHarness(); h.start(); await h.finish(); h.tick(1050);
   assert.equal(h.panel.classList.contains('is-closing'), true);
   h.start(); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.tick(400); assert.equal(h.panel.hidden, false); assert.equal(h.progress.value, 0);
   h.game.screen = 'selection'; h.loading.hidden = true; h.ctx.renderLoading();
   assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
-  h.start(); await h.finish(); h.tick(800); h.ctx.hideLoadingPanel();
+  h.start(); await h.finish(); h.tick(1050); h.ctx.hideLoadingPanel();
   assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.start(); h.tick(400); assert.equal(h.panel.hidden, false);
   assert.match(hud, /if \(battle\.hidden && loading\.hidden\) \{\s*\+\+loadId;\s*hideLoadingPanel\(\);/);

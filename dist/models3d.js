@@ -3615,16 +3615,16 @@ export function core(team) {
       [.37,.33,.26,.12],{seg:6,scaleX:.84,c0:dark,c1:stone});
     base.color(gold).mat(MAT.metal).box(.47,.11,.48,0,1.21,.14)
       .box(.29,.09,.32,0,2.15,-.05);
-    base.color(tc,.74).mat(MAT.crystal).crystal(.21,.74,5,0,2.40,-.24,.30);
+    base.color(tc,.26).mat(MAT.crystal).crystal(.21,.74,5,0,2.40,-.24,.30);
     base.at(null);
   }
 
   // Faceted shoulders step in towards the tip. The bright lower facet stays exposed at each angle.
-  lathe(gem.color(tc,.63).mat(MAT.crystal),[[0,0],[1.30,1.87],[1.17,2.80],
-    [.56,4.62],[0,5.2]],{seg:6,caps:false,smooth:false,c0:hex(tc,.63),c1:hex('#e4f1ff',.75)});
+  lathe(gem.color(tc,.23).mat(MAT.crystal),[[0,0],[1.30,1.87],[1.17,2.80],
+    [.56,4.62],[0,5.2]],{seg:6,caps:false,smooth:false,c0:hex(tc,.23),c1:hex('#a9c6e1',.28)});
   for (let i=0;i<3;i++) {
     const m=M.chain(radialMount(.6+i*TAU/3,1.03,.16),M.rotX(.39));
-    gem.at(m).color(tc,.66).crystal(.43,2.20,5,0,0,0,.30);
+    gem.at(m).color(tc,.24).crystal(.43,2.20,5,0,0,0,.30);
   }
   gem.at(null);
   torusBand(gem.mat(MAT.metal),1.73,1.73,.058,{seg:14,tubeSeg:4,
@@ -3742,12 +3742,12 @@ export function addWall(g, pts, h, r, planted = true) { // stone block wall arou
 // Spawn platform: low round grey stone dais with gold ring, blue ring and star inlay.
 export function addSpawnDais(g, decal, x, z, R, h, team) {
   const tc = TEAM[team];
-  g.color('#9d9a92').cyl(R + .5, R, h, 40, x, 0, z).color('#c2beb3').ring(0, R, 40, x, h + .001, z);
-  for (let i = 0; i < 16; i++) { const a = i * TAU / 16; g.color(i % 2 ? '#b3afa4' : '#cdc9bd').ring(R * .58, R * .8, 3, x, h + .003, z, a, a + TAU / 16); }
+  g.color('#686965').cyl(R + .5, R, h, 40, x, 0, z).color('#82847f').ring(0, R, 40, x, h + .001, z);
+  for (let i = 0; i < 16; i++) { const a = i * TAU / 16; g.color(i % 2 ? '#767974' : '#8b8c84').ring(R * .58, R * .8, 3, x, h + .003, z, a, a + TAU / 16); }
   const y = h + .012;
-  decal.color(hex('#e9c15a', 1)).ring(R * .86, R * .93, 48, x, y, z).ring(R * .26, R * .3, 32, x, y, z);
-  decal.color(hex(tc, .95)).ring(R * .5, R * .56, 48, x, y, z).color(hex(tc, .35)).ring(R * .3, R * .5, 40, x, y - .003, z);
-  decal.color(hex('#f4d88a', 1)).star(R * .84, 8, .09, x, y + .002, z, 0, 3).star(R * .48, 5, .08, x, y + .003, z);
+  decal.color(hex('#d8ad58', .45)).ring(R * .86, R * .93, 48, x, y, z).ring(R * .26, R * .3, 32, x, y, z);
+  decal.color(hex(tc, .44)).ring(R * .5, R * .56, 48, x, y, z).color(hex(tc, .16)).ring(R * .3, R * .5, 40, x, y - .003, z);
+  decal.color(hex('#e0c17d', .4)).star(R * .84, 8, .09, x, y + .002, z, 0, 3).star(R * .48, 5, .08, x, y + .003, z);
   for (let i = 0; i < 24; i++) { const a = i * TAU / 24; decal.line(x + Math.cos(a) * R * .93, z + Math.sin(a) * R * .93, x + Math.cos(a) * R * .99, z + Math.sin(a) * R * .99, .07, y); }
 }
 // Monster camp marking: red pentagram outline, ring and tick dots on dark earth.
