@@ -5127,9 +5127,10 @@ export class World {
         if (h._defendUntil > this.time) { h._task = 'defend'; h._taskLane = h._defendLane; }
       }
       if (brain.epic) {
+        const camp = this._epicCenter(brain.epic);
         const bots = heroes.filter(h => h._task !== 'defend' && h.hp >= h.maxHp*.5 &&
-          distance(h,brain.epic) < (h.isPlayer && !this.options.demo ? 14 : 55));
-        bots.sort((a,b) => Number(b.lane === 'jungle') - Number(a.lane === 'jungle') || distance(a,brain.epic)-distance(b,brain.epic));
+          distance(h,camp) < (h.isPlayer && !this.options.demo ? 14 : 55));
+        bots.sort((a,b) => Number(b.lane === 'jungle') - Number(a.lane === 'jungle') || distance(a,camp)-distance(b,camp));
         if (bots.length < brain.epicNeed) {
           for (const h of bots) { h._task = h.lane === 'jungle' ? 'jungle' : 'lane'; h._taskLane = h.lane === 'jungle' ? 'mid' : h.lane; }
           brain.epic = null; brain.epicAt = this.time + 8;
@@ -5137,6 +5138,10 @@ export class World {
         else for (const h of bots.slice(0,brain.epicNeed+1)) h._task = 'epic';
       }
     }
+  }
+  // GAP-570: evaluate and assign around the fixed camp, not the moving attack target.
+  _epicCenter(e) {
+    return this._camps.find(c => c.id === e.campId) || e;
   }
   _refreshEpic(brain, heroes, foes, advantage, profile) {
     if (brain.epic) {
@@ -5151,12 +5156,13 @@ export class World {
     for (const e of this.entities) {
       if (!e.alive || !['abyss_drake','star_colossus'].includes(e.variant)) continue;
       const colossus = e.variant === 'star_colossus', need = colossus ? 3 : 2;
-      const allies = heroes.filter(h => h.hp >= h.maxHp*.55 && distance(h,e) <= (h.isPlayer && !this.options.demo ? 14 : 48));
+      const camp = this._epicCenter(e);
+      const allies = heroes.filter(h => h.hp >= h.maxHp*.55 && distance(h,camp) < (h.isPlayer && !this.options.demo ? 14 : 48));
       if (allies.length < need || allies.reduce((s,h) => s+h.level,0) < allies.length*(colossus ? 8 : 5)) continue;
       const contested = e.hp < brain.epicHp.get(e.id)-1 && e.hp < e.maxHp*.9;
       brain.epicHp.set(e.id,e.hp);
       if (contested ? profile.teamwork < .9 || allies.length <= need :
-        foes.filter(h => distance(h,e)<20).length >= allies.length ||
+        foes.filter(h => distance(h,camp)<20).length >= allies.length ||
         advantage < 1 && !(brain.phase !== 'lane' && advantage === 0 && this.random() < .25*profile.teamwork)) continue;
       brain.epic = e; brain.epicSince = this.time; brain.epicNeed = need; break;
     }
@@ -6005,7 +6011,7 @@ export class World {
   }
   // 原版 hV @1820334：史诗接近/集结/等待判定按营地中心，攻击目标仍为怪（GAP-344/345）。
   _epicGoal(h, e, base, friends, need) {
-    const camp = this._camps.find(c => c.id === e.campId) || e;
+    const camp = this._epicCenter(e);
     const dCamp = distance(h, camp);
     if (dCamp > 11) {
       const back = 5 / distance(base, camp);
