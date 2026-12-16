@@ -114,7 +114,7 @@ function saveSettings(){
   storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 const cameraLabels={near:'近',medium:'中',far:'远'};
 function syncCameraDistanceUi(){
-  for(const button of $('#camera-zoom').children){
+  for(const button of $('#camera-zoom')?.children ?? []){
     button.setAttribute('aria-pressed',String(button.value===settings.cameraDistance));
   }
 }
