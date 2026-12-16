@@ -1524,7 +1524,22 @@ export function installMatchHud(document, readGame, portraitURL) {
   const track = find('#loading-track');
   const view = document.defaultView;
   let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
-  let middleTimer, middleFrame, deadlineTimer, deadlineFrame;
+  let middleTimer, middleFrame, deadlineTimer, deadlineFrame, interruptHold;
+  document.addEventListener?.('visibilitychange', () => interruptHold?.());
+  // A wide battle HUD can transiently expand a mobile layout viewport
+  // beyond the glass. Keep this fixed panel on the visible viewport only.
+  function fitLoadingPanel() {
+    const vp = view?.visualViewport;
+    if (!(vp?.width > 0 && vp.height > 0) || !panel.style) return;
+    const x = Math.floor(vp.offsetLeft ?? 0), y = Math.floor(vp.offsetTop ?? 0);
+    panel.style.left = x + 'px';
+    panel.style.top = y + 'px';
+    panel.style.width = Math.ceil((vp.offsetLeft ?? 0) + vp.width) - x + 'px';
+    panel.style.height = Math.ceil((vp.offsetTop ?? 0) + vp.height) - y + 'px';
+  }
+  function refitVisiblePanel() { if (!panel.hidden) fitLoadingPanel(); }
+  view?.visualViewport?.addEventListener?.('resize', refitVisiblePanel);
+  view?.visualViewport?.addEventListener?.('scroll', refitVisiblePanel);
   let shown = 0, target = 0, shownAt = 0;
   const portraitTimeout = 2200;
   const progressDuration = 900, minVisible = 1350, finalHold = 300, finalPaintTimeout = 500;
@@ -1603,6 +1618,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     progressTimer = queueTask(draw, 16, { meter: true });
   }
   function stopProgress() {
+    interruptHold = undefined;
     for (const id of loadingTasks.keys()) cancelTask(id);
     for (const frame of [middleFrame, paintFrame, deadlineFrame]) {
       if (frame != null) view.cancelAnimationFrame(frame);
@@ -1650,6 +1666,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     const id = ++loadId;
     stopProgress();
     panel.classList.remove('is-closing');
+    fitLoadingPanel();
     if (!loading.hidden) {
       previousWorld = game.world;
       // Mirror the selected-first order in World while the renderer starts.
@@ -1682,7 +1699,43 @@ export function installMatchHud(document, readGame, portraitURL) {
     // at battle entry, then only tighten it when native readiness arrives.
     // The budget is at most 2200 + 2500ms, never restarted by a late decode.
     let deadline = hasClock ? started + portraitTimeout + closeDeadline : Infinity;
-    let visibleFrom = started;
+    // Decode completion is not presentation: a covered or backgrounded
+    // lineup must not spend the readable hold. Keep the existing absolute
+    // deadline for missing frames, broken layouts and suspended pages.
+    let visibleFrom = started, visibleFrames = 0;
+    const canProbe = hasClock && typeof document.elementFromPoint === 'function' &&
+      typeof view.getComputedStyle === 'function' && typeof panel.getBoundingClientRect === 'function';
+    function interrupt() {
+      visibleFrames = 0;
+      visibleFrom = null;
+    }
+    if (canProbe) interruptHold = interrupt;
+    function exposed(el) {
+      if (!el) return false;
+      const r = el.getBoundingClientRect(), s = view.getComputedStyle(el);
+      const viewport = view.visualViewport;
+      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
+      const right = left + (viewport?.width ?? view.innerWidth);
+      const bottom = top + (viewport?.height ?? view.innerHeight);
+      const fits = el === panel
+        ? r.left <= left && r.top <= top && r.right >= right && r.bottom >= bottom
+        : r.left >= left && r.top >= top && r.right <= right && r.bottom <= bottom;
+      return fits && s.display !== 'none' && s.visibility === 'visible' && +s.opacity >= .95 &&
+        r.width > 0 && r.height > 0 &&
+        el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    }
+    function sampleLineup(frame) {
+      if (!canProbe || target !== 100 || panel.classList.contains('is-closing')) return;
+      if (document.hidden || blue.children.length !== HEROES.length || red.children.length !== HEROES.length ||
+          !exposed(panel) || !exposed(blue) || !exposed(red) || !exposed(percent) || !exposed(track)) {
+        interrupt();
+      } else if (frame && visibleFrames < 2) {
+        // The second RAF follows a paint opportunity. A single RAF or
+        // timer-only browser still has an independent route to closure.
+        visibleFrames++;
+        visibleFrom = view.performance.now();
+      } else if (visibleFrom == null) visibleFrom = view.performance.now();
+    }
     function expire() {
       if (!current() || !hasClock || view.performance.now() < deadline) return false;
       if (target < 100) setProgress(100);
@@ -1706,6 +1759,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     function watchFrame() {
       if (!current() || expire()) return;
       deadlineFrame = undefined;
+      sampleLineup(true);
       serviceLoadingTasks();
       if (current() && !expire()) armFrame();
     }
@@ -1793,16 +1847,25 @@ export function installMatchHud(document, readGame, portraitURL) {
         cancelTask(paintTimer);
         if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
         paintFrame = undefined;
-        const delay = hasClock
-          ? Math.max(finalHold, minVisible - (view.performance.now() - visibleFrom))
-          : minVisible;
-        closeTimer = queueTask(() => {
+        function remainingHold() {
+          if (!hasClock) return 0;
+          if (visibleFrom == null) return 50;
+          return Math.ceil(minVisible - (view.performance.now() - visibleFrom));
+        }
+        function tryFade() {
           if (!current() || expire()) return;
+          sampleLineup(false);
+          const remaining = remainingHold();
+          if (remaining > 0) {
+            closeTimer = queueTask(tryFade, remaining);
+            return;
+          }
           panel.classList.add('is-closing');
           closeTimer = queueTask(() => {
             if (current()) hideLoadingPanel();
           }, 400);
-        }, delay);
+        }
+        closeTimer = queueTask(tryFade, hasClock ? Math.max(finalHold, remainingHold()) : minVisible);
       }
       if (view?.requestAnimationFrame) {
         paintTimer = queueTask(beginHold, finalPaintTimeout);
