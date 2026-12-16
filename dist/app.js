@@ -2172,11 +2172,12 @@ function frame(now){
   const gapReset=elapsed>5;
   if(gapReset){if(typeof accumulator!=='undefined')accumulator=0;frame.lastAlpha=0;renderTime=0;interruptBattleSampling();}
   const dt=gapReset?0:Math.min(.15,elapsed);
-  // Software draws can occupy the main thread past the HUD's hard deadline,
-  // starving both its timers and its RAF watchdog. Leave the loading frames
-  // to the HUD. A frozen match already draws explicitly in advance().
+  // Keep expensive draws out of the entire fade and give the hidden
+  // panel a paint opportunity before the first battle draw.
   const panel=document.getElementById?.('match-loading');
-  const loading=panel&&!panel.hidden&&(frozen||!panel.classList.contains('is-closing'));
+  const panelVisible=panel&&!panel.hidden;
+  const loading=panelVisible||frame.wasLoading;
+  frame.wasLoading=panelVisible;
   if(typeof viewportResizePending!=='undefined'&&viewportResizePending){viewportResizePending=false;setupStars();}
   // Legacy frame counters are present only in the older app-display harness.
   if(!gapReset&&typeof frameCount!=='undefined'&&typeof fpsTime!=='undefined'){

@@ -1680,11 +1680,16 @@ export function installMatchHud(document, readGame, portraitURL) {
       cancelTask(deadlineTimer);
       deadlineTimer = queueTask(enforceDeadline, Math.max(0, Math.ceil(deadline - view.performance.now())));
     }
+    // Keep each wake-up one-shot. A frame scheduler may defer recurring
+    // callbacks through a timer, which would stall both recovery paths.
+    function armFrame() {
+      deadlineFrame = view.requestAnimationFrame(() => watchFrame());
+    }
     function watchFrame() {
-      deadlineFrame = undefined;
       if (!current() || expire()) return;
+      deadlineFrame = undefined;
       serviceLoadingTasks();
-      if (current() && !expire()) deadlineFrame = view.requestAnimationFrame(watchFrame);
+      if (current() && !expire()) armFrame();
     }
     function noteMiddle() {
       if (!current() || middleStarted || expire()) return;
@@ -1794,7 +1799,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (hasClock) {
       armDeadline();
       animateProgress(requestCompletion, noteMiddle, expire);
-      if (view?.requestAnimationFrame) deadlineFrame = view.requestAnimationFrame(watchFrame);
+      if (view?.requestAnimationFrame) armFrame();
     }
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
@@ -1813,8 +1818,13 @@ export function installMatchHud(document, readGame, portraitURL) {
       // budget. Both a timer and the independent RAF pump enforce it.
       if (hasClock) {
         deadline = Math.min(deadline, view.performance.now() + closeDeadline);
+        if (expire()) return;
         armDeadline();
-        completionTimer = queueTask(requestCompletion, progressDuration);
+        // Decoding runs alongside the meter. A late ready signal must not
+        // start a second 900ms wait or depend on another meter tick.
+        const remaining = started + progressDuration - view.performance.now();
+        if (remaining <= 0) requestCompletion();
+        else completionTimer = queueTask(requestCompletion, remaining);
       } else scheduleFade();
     });
   }
