@@ -218,6 +218,10 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
     // ---- Canvas2D fallback keeps working when WebGL2 is not used ---------------------------------
     const f = await openGame(browser, server.url, { ...VIEW, query: '?renderer=2d' });
     await startFrozen(f.page, { heroId: 'fighter', seed: 1122, seconds: 2 });
+    // The fullscreen loading panel closes on a wall-clock timer independently of frozen sim time;
+    // wait for it to close and composite before sampling the rendered 2D battlefield.
+    await f.page.waitForFunction(() => document.querySelector('#match-loading').hidden, null, { timeout: 30000 });
+    await f.page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
     const fallback = await f.page.evaluate(() => ({ kind: document.querySelector('#battle').dataset.renderer, is3D: !!window.__starfall.renderer.is3D, overlayHidden: document.querySelector('#battle-overlay').hidden, alive: window.__starfall.world.player.alive }));
     assert.deepEqual(fallback, { kind: 'canvas2d', is3D: false, overlayHidden: true, alive: true });
     const flat = await analyse(f.page, await f.page.screenshot()); assert.ok(flat.green > .15, `2D battlefield renders (${flat.green})`);
@@ -1441,7 +1445,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         assert.ok(m.head.bottom <= m.body.top + 1, `${tag} ${mode}: header does not overlap body`);
         assert.ok(m.body.bottom <= m.foot.top + 1, `${tag} ${mode}: body does not overlap footer`);
         assert.ok(m.foot.bottom <= m.modal.bottom + 1, `${tag} ${mode}: footer stays inside modal`);
-        assert.equal(m.rowsTop.length, 12, `${tag} ${mode}: renders all 12 setting rows`);
+        assert.equal(m.rowsTop.length, 11, `${tag} ${mode}: renders all 11 setting rows`);
         for (const r of m.rowsTop) {
           assert.ok(r.h >= 30 && r.left >= m.body.left - 1 && r.right <= m.body.right + 1 && r.sw <= r.cw + 1, `${tag} ${mode}: row "${r.label}" fits cleanly (${JSON.stringify(r)} in ${JSON.stringify(m.body)})`);
         }

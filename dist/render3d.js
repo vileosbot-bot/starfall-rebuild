@@ -3437,6 +3437,24 @@ function maskCanvases(trees) {
   // Store remaining ground light in B alpha, preserving the three coverage channels.
   b.globalCompositeOperation = 'destination-out';
   b.filter = 'blur(2px)';
+  // Limit each filtered fill to its bounds plus a 5-sigma halo for blur(2px).
+  // Do not clip the wall strokes: their antialiasing depends on raster origin.
+  function clipShadow(x0,y0,x1,y1) {
+    const pad=10, clip=new Path2D();
+    const left=Math.floor(x0)-pad, top=Math.floor(y0)-pad;
+    clip.rect(left,top,Math.ceil(x1)+pad-left,Math.ceil(y1)+pad-top);
+    b.save(); b.clip(clip);
+  }
+  function shadePoly(poly) {
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for (const p of poly) {
+      const x=X(p.x), y=X(p.y);
+      x0=Math.min(x0,x); y0=Math.min(y0,y); x1=Math.max(x1,x); y1=Math.max(y1,y);
+    }
+    clipShadow(x0,y0,x1,y1);
+    path(b,poly,true); b.fill();
+    b.restore();
+  }
   b.fillStyle = 'rgba(0,0,0,.36)';
   b.save();
   b.strokeStyle = 'rgba(0,0,0,.10)'; b.lineWidth = 2.9*k;
@@ -3444,14 +3462,17 @@ function maskCanvases(trees) {
   b.strokeStyle = 'rgba(0,0,0,.19)'; b.lineWidth = 1.65*k;
   for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
   b.translate(.84*k,-.86*k);
-  for (const w of MAP.walls) { path(b,w,true); b.fill(); }
+  for (const w of MAP.walls) shadePoly(w);
   b.restore();
   b.fillStyle = 'rgba(0,0,0,.20)';
-  for (const bush of MAP.bushes) { path(b,bush,true); b.fill(); }
+  for (const bush of MAP.bushes) shadePoly(bush);
   function shadeDisk(x,z,r,amount) {
     const grad=b.createRadialGradient(X(x),X(z),0,X(x),X(z),r*k);
     grad.addColorStop(0,`rgba(0,0,0,${amount})`); grad.addColorStop(1,'transparent');
-    b.fillStyle=grad; b.fillRect(X(x-r),X(z-r),2*r*k,2*r*k);
+    const left=X(x-r), top=X(z-r), size=2*r*k;
+    clipShadow(left,top,left+size,top+size);
+    b.fillStyle=grad; b.fillRect(left,top,size,size);
+    b.restore();
   }
   for (const [x,z,r] of trees) shadeDisk(x+.65*r,z-.65*r,1.65*r,.42);
   for (const t of MAP.towers) shadeDisk(t.x+.45,t.y-.45,3.4,.50);
@@ -3938,6 +3959,9 @@ export class Renderer3D extends GLBase {
     try {
       for (let frame = 0; frame < plan.frames; frame++) {
         this._beginBattlePass();
+        // Warm the real programs and meshes without shading two discarded
+        // full-resolution frames on the match-entry critical path.
+        gl.viewport(0, 0, Math.min(64, gl.drawingBufferWidth), Math.min(64, gl.drawingBufferHeight));
         gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
         this._atmoVec.fill(0);
         this._detailVec.fill(0);
@@ -3960,6 +3984,7 @@ export class Renderer3D extends GLBase {
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
       gl.bindVertexArray(null); gl.activeTexture(gl.TEXTURE0);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

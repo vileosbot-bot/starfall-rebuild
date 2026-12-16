@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GameAudio } from '../dist/audio.js';
+import { GameAudio, brushMix, isInBush } from '../dist/audio.js';
 import { MAP, World } from '../dist/sim.js';
 
 function fixture() {
@@ -280,29 +280,169 @@ test('the frame sync fades river and jungle beds by position and permits overlap
   assert.deepEqual(jungle.sources[0].stops,[2.25]);
 });
 
-test('brush ambience follows the polygon edge and releases smoothly during its attack',()=>{
+test('brush ambience stays silent outside polygon edges, starts when moving inside, and releases smoothly during attack',()=>{
   const audio=fixture();
   const [brush]=MAP.bushes;
   const edge=Math.max(...brush.map(point=>point.x));
   const world={player:{x:edge+1,y:-35}};
   audio.syncAreaSounds(world);
-  const voice=ambience(audio,3400);
-  assert.ok(voice);
-  assert.ok(Math.abs(voice.spatial.gain.value-4/9)<1e-9);
-  assert.ok(voice.panner.pan.value<0);
+  assert.equal(ambience(audio,3400),undefined);
 
   audio.ctx.currentTime=1.06;
   world.player.x=edge-1;
   audio.syncAreaSounds(world);
-  assert.equal(ambience(audio,3400),voice);
-  assert.deepEqual(voice.spatial.gain.events.at(-1),['target',1,1.06,.12]);
-  assert.deepEqual(voice.panner.pan.events.at(-1),['target',0,1.06,.12]);
+  const voice=ambience(audio,3400);
+  assert.ok(voice);
+  assert.equal(voice.spatial.gain.value,1);
+  assert.equal(voice.panner.pan.value,0);
+
   audio.ctx.currentTime=1.11;
-  world.player.x=edge+4;
+  world.player.x=edge-1.4;
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,3400),voice);
+  assert.deepEqual(voice.spatial.gain.events.at(-1),['target',1,1.11,.12]);
+  assert.deepEqual(voice.panner.pan.events.at(-1),['target',0,1.11,.12]);
+
+  audio.ctx.currentTime=1.17;
+  world.player.x=edge+1;
   audio.syncAreaSounds(world);
   assert.equal(ambience(audio,3400),undefined);
   assert.ok(Math.abs(voice.envelope.gain.events.at(-2)[1]-voice.level/2)<1e-9);
-  assert.deepEqual(voice.sources[0].stops,[1.36]);
+  assert.deepEqual(voice.sources[0].stops,[1.42]);
+});
+
+test('brushMix returns gain=0 outside bushes including <3 units from edge, jungle camp centers, river and lanes',()=>{
+  const audio=fixture();
+  for(const brushIndex of [0,16,17,18,19]) {
+    const brush=MAP.bushes[brushIndex];
+    const maxX=Math.max(...brush.map(point=>point.x));
+    const midY=(Math.min(...brush.map(point=>point.y))+Math.max(...brush.map(point=>point.y)))/2;
+    for(const gap of [.05,.5,1,2.5]) {
+      const outside={x:maxX+gap,y:midY,_vx:6,_vy:0};
+      assert.equal(isInBush(outside),false,`bush ${brushIndex} +${gap}`);
+      assert.equal(brushMix(outside).gain,0,`bush ${brushIndex} +${gap}`);
+      audio.syncAreaSounds({player:outside});
+      assert.equal(ambience(audio,3400),undefined,`sync bush ${brushIndex} +${gap}`);
+    }
+  }
+
+  for(const camp of MAP.camps) {
+    const atCamp={x:camp.x,y:camp.y,_vx:6,_vy:0};
+    assert.equal(isInBush(atCamp),false,`camp ${camp.id}`);
+    assert.equal(brushMix(atCamp).gain,0,`camp ${camp.id}`);
+    audio.syncAreaSounds({player:atCamp});
+    assert.equal(ambience(audio,3400),undefined,`sync camp ${camp.id}`);
+  }
+
+  for(const point of [...MAP.river,{x:0,y:0},MAP.fountains.blue,MAP.fountains.red]) {
+    const moving={x:point.x,y:point.y,_vx:6,_vy:0};
+    assert.equal(isInBush(moving),false);
+    assert.equal(brushMix(moving).gain,0);
+  }
+});
+
+test('brushMix is silent when stationary or micro-jittering inside a bush and active when moving',()=>{
+  const [brush]=MAP.bushes;
+  const cx=(Math.min(...brush.map(p=>p.x))+Math.max(...brush.map(p=>p.x)))/2;
+  const cy=(Math.min(...brush.map(p=>p.y))+Math.max(...brush.map(p=>p.y)))/2;
+  assert.equal(isInBush({x:cx,y:cy}),true);
+  assert.equal(brushMix({x:cx,y:cy}).gain,0);
+  assert.equal(brushMix({x:cx,y:cy,_vx:0,_vy:0}).gain,0);
+  assert.equal(brushMix({x:cx,y:cy,_vx:.05,_vy:.05}).gain,0);
+  assert.equal(brushMix({x:cx,y:cy,_vx:1.2,_vy:0}).gain,1);
+  assert.equal(brushMix({x:cx,y:cy,_vx:6,_vy:0}).gain,1);
+
+  const audio=fixture();
+  const world={player:{x:cx,y:cy}};
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,3400),undefined);
+
+  audio.ctx.currentTime=1.06;
+  world.player.x=cx+.002;
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,3400),undefined);
+
+  audio.ctx.currentTime=1.12;
+  world.player.y=cy+.4;
+  audio.syncAreaSounds(world);
+  const voice=ambience(audio,3400);
+  assert.ok(voice);
+  assert.equal(voice.spatial.gain.value,1);
+
+  audio.ctx.currentTime=1.18;
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,3400),undefined);
+});
+
+test('real World bush audio matches sim inBush, sounds immediately on moving entry, and silences on stop or exit',()=>{
+  const audio=fixture(), world=new World({heroId:'fighter',noBots:true,noSpawns:true});
+  const player=world.player;
+  assert.equal(player.speed,6.3);
+
+  // Start <3 units outside center-left bush 16 (x in [-14,-10.5], y in [-4,4]).
+  Object.assign(player,{x:-9.8,y:0});
+  step(world,audio);
+  assert.equal(isInBush(player),false);
+  assert.equal(ambience(audio,3400),undefined);
+
+  // Walk into bush 16: silent while outside (<3 units), immediate sound on entering frame.
+  assert.ok(world.command({type:'move',x:-13.5,y:0}).ok);
+  let enteredVoice=null;
+  for(let i=0;i<20;i++) {
+    step(world,audio);
+    const voice=ambience(audio,3400);
+    if(!isInBush(player)) {
+      assert.equal(voice,undefined);
+    } else {
+      assert.ok(voice);
+      assert.ok(voice.spatial.gain.value>0);
+      enteredVoice=voice;
+      break;
+    }
+  }
+  assert.ok(enteredVoice);
+
+  // Intermediate render frame without world.step must not stutter/drop the active brush voice.
+  audio.ctx.currentTime+=1/60;
+  audio.syncAreaSounds(world);
+  assert.equal(ambience(audio,3400),enteredVoice);
+
+  // Continue moving inside bush long enough for sim visibility tick (0.2s) to sync player.inBush.
+  for(let i=0;i<8;i++) step(world,audio);
+  assert.equal(isInBush(player),true);
+  assert.equal(player.inBush,16);
+  assert.equal(ambience(audio,3400),enteredVoice);
+
+  // Stop inside bush: sim inBush stays 16, brush audio immediately ends.
+  assert.ok(world.command({type:'stop'}).ok);
+  step(world,audio);
+  assert.equal(isInBush(player),true);
+  assert.equal(player.inBush,16);
+  assert.equal(ambience(audio,3400),undefined);
+  for(let i=0;i<8;i++) {
+    step(world,audio);
+    assert.equal(player.inBush,16);
+    assert.equal(ambience(audio,3400),undefined);
+  }
+
+  // Resume moving inside bush: brush audio comes back.
+  assert.ok(world.command({type:'move',x:-10.8,y:0}).ok);
+  step(world,audio);
+  assert.equal(isInBush(player),true);
+  assert.ok(ambience(audio,3400));
+
+  // Walk back out of bush: silent on the first step outside even while <3 units from edge.
+  assert.ok(world.command({type:'move',x:-9.2,y:0}).ok);
+  let exited=false;
+  for(let i=0;i<25;i++) {
+    step(world,audio);
+    if(!isInBush(player)) {
+      assert.equal(ambience(audio,3400),undefined);
+      exited=true;
+      break;
+    }
+  }
+  assert.ok(exited);
 });
 
 test('both bases share the same quiet tone and air with a falloff outside the core',()=>{

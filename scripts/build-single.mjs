@@ -26,6 +26,7 @@ const html = fs.readFileSync(path.join(repo, 'dist', 'index.html'), 'utf8');
 function minify(input, flags = []) {
   return execFileSync(esbuild, [input, '--minify', '--charset=utf8', ...flags], {
     cwd: repo,
+    stdio: ["ignore", "pipe", "inherit"],
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -69,7 +70,7 @@ const output = html.replace(linkTags, () => styleBlock)
 if (!output.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');
 }
-if (output.includes('href="./') || output.includes('src="./')) {
+if (output.includes('href="./') || output.includes('src="./') || /\b(?:from|import)\s*['"]\.\//.test(output)) {
   throw new Error('Packed output still references local ./ assets');
 }
 fs.mkdirSync(path.dirname(out), { recursive: true });

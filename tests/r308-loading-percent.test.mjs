@@ -1,3 +1,4 @@
+import { HEROES } from '../dist/sim.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -163,7 +164,7 @@ function assertLoadingSamples({ frames, middle, final, hidden }) {
     assert.ok(100 - values.at(-1) <= maxDelta, diagnostic);
   }
   assert.ok(final.end.time - firstFull.time >= 150, diagnostic);
-  assert.ok(final.end.time - frames[0].time >= 950, diagnostic);
+  assert.ok(final.end.time - frames[0].time >= 1200, diagnostic);
   // The observed 100% interval ends only with the actual fade or the
   // emergency deadline. It must not end on a lower percentage.
   assert.equal(final.end.text, '100%', diagnostic);
@@ -211,7 +212,7 @@ test('r315 sparse final RAF requires real visible 100% evidence and hidden compl
 
 // Execute the real loading controller with a deterministic clock and a minimal
 // DOM, so the deadline and load generation are tested even without Chromium.
-function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = false, prioritized = false } = {}) {
+function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = false, prioritized = false, exposure } = {}) {
   const source = readFileSync(new URL('../dist/hud.js', import.meta.url), 'utf8');
   const start = source.indexOf("  const loading = find('#loading'), panel = find('#match-loading');");
   const end = source.indexOf('  const renderFeedback = installCombatFeedback', start);
@@ -234,12 +235,14 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
         contains: name => classes.has(name), toggle() {}
       },
       setAttribute() {}, replaceChildren() {},
-      append(...children) { this.firstChild = children[0]; },
+      append(...children) { this.children = children; this.firstChild = children[0]; },
+      querySelector(selector) { return this.children.find(el => '.' + el.className === selector); },
       decode: () => portraits === 'ready' ? Promise.resolve() : new Promise(() => {})
     };
   };
   const nodes = Object.fromEntries(['loading', 'match-loading', 'loading-progress', 'loading-percent',
-    'loading-blue', 'loading-red', 'loading-tip', 'loading-track'].map(id => ['#' + id, element()]));
+    'loading-blue', 'loading-red', 'loading-tip', 'loading-track', 'loading-hero', 'loading-stage',
+    'loading-difficulty', 'loading-enemy'].map(id => ['#' + id, element()]));
   const loading = nodes['#loading'], panel = nodes['#match-loading'];
   const progress = nodes['#loading-progress'], percent = nodes['#loading-percent'];
   let hidden = panel.hidden;
@@ -254,9 +257,28 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     set(value) { milestones.push({ time: now, value }); }, get() { return milestones.at(-1)?.value; }
   });
   const game = { screen: 'selection', world: null };
+  // Only the visibility cases supply browser geometry. Preserve the original
+  // timer/RAF harness for hosts that cannot inspect a layout.
+  if (exposure) {
+    for (const node of Object.values(nodes)) {
+      node.getBoundingClientRect = () => ({
+        left: 0, top: 0, right: 320, bottom: 880, width: 320, height: 880
+      });
+      node.contains = hit => hit === panel;
+    }
+    for (const side of ['blue', 'red']) {
+      nodes['#loading-' + side].replaceChildren = function (...cards) { this.children = cards; };
+    }
+  }
   const controller = runInNewContext(source.slice(start, end) + '\n({renderLoading})', {
+    HEROES,
     document: {
+      elementFromPoint: exposure && (() => exposure.covered ? null : panel),
+      get hidden() { return exposure?.hidden; },
       defaultView: {
+        innerWidth: exposure?.layout?.width ?? 320, innerHeight: exposure?.layout?.height ?? 880,
+        visualViewport: exposure?.viewport,
+        getComputedStyle: () => ({display: 'block', visibility: 'visible', opacity: '1'}),
         scheduler: prioritized ? { postTask: (cb, { delay }) => schedule(cb, delay, 'posted') } : undefined,
         performance: { now: () => now },
         requestAnimationFrame: cb => schedule(() => cb(now), rafDelay, 'raf'),
@@ -296,9 +318,10 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     controller.renderLoading();
     await advance(80);
     game.screen = 'battle';
-    game.world = { player: { lane: 'mid' }, entities: [
-      { type: 'hero', team: 'blue', isPlayer: true }, { type: 'hero', team: 'red' }
+    game.world = { player: { heroId: 'mage', lane: 'mid' }, entities: [
+      { type: 'hero', heroId: 'mage', team: 'blue', isPlayer: true }, { type: 'hero', heroId: 'mage', team: 'red' }
     ] };
+    if (exposure) game.world.entities = Array.from({ length: 5 }, () => game.world.entities).flat();
     loading.hidden = true;
     controller.renderLoading();
     await advance(0);
@@ -718,7 +741,7 @@ test('r311 loading reaches 100 and closes within 2.6s with RAF stopped', async t
     assert.ok(result.closing && result.hidden != null, JSON.stringify(result));
     assert.equal(result.closing.text, '100%');
     assert.equal(result.closing.meter, '100%');
-    assert.equal(result.closing.passive, 'none');
+    assert.equal(result.closing.passive, 'auto');
     assert.ok(result.hidden - result.ready <= 2600, JSON.stringify(result));
     assert.ok(result.hidden - result.closing.time >= 390, JSON.stringify(result));
     assert.equal(result.panelHidden, true);
@@ -728,4 +751,59 @@ test('r311 loading reaches 100 and closes within 2.6s with RAF stopped', async t
     await browser.close();
     await server.close();
   }
+});
+
+test('covered, background or clipped time cannot spend the readable match-entry hold', async () => {
+  for (const cause of ['covered', 'hidden', 'clipped']) {
+    const exposure = { viewport: {width: 320, height: 880} };
+    const clock = loadingClock({rafDelay: 16, exposure});
+    await clock.enter();
+    await clock.advance(250);
+    if (cause === 'clipped') exposure.viewport.width = 200;
+    else exposure[cause] = true;
+    await clock.advance(300);
+    exposure.viewport.width = 320;
+    exposure[cause] = false;
+    await clock.advance(1200);
+    assert.equal(clock.panel.hidden, false, cause);
+    assert.equal(clock.panel.classList.contains('is-closing'), false, cause);
+    assert.equal(clock.percent.textContent, '100%', cause);
+    await clock.advance(700);
+    const fade = clock.phases.find(p => p.closing);
+    assert.ok(fade && fade.time - (80 + 550) >= 1200, cause);
+    assert.equal(clock.panel.hidden, true, cause);
+    assert.equal(clock.timers.size, 0, cause);
+  }
+});
+
+test('permanently covered entry keeps the native-ready hard deadline', async () => {
+  const clock = loadingClock({rafDelay: 16, exposure: {covered: true}});
+  await clock.enter();
+  await clock.advance(2500);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.percent.textContent, '100%');
+  assert.equal(clock.timers.size, 0);
+});
+
+test('entry, resize and viewport pan fit the visible glass, not the wider layout', async () => {
+  const events = new Map();
+  const viewport = {
+    width: 320, height: 880, offsetLeft: 0, offsetTop: 0,
+    addEventListener(type, fn) { events.set(type, fn); }
+  };
+  const clock = loadingClock({rafDelay: 16, exposure: {viewport, layout: {width: 339, height: 933}}});
+  await clock.enter();
+  const box = () => ['left', 'top', 'width', 'height'].map(key => clock.panel.style[key]);
+  assert.deepEqual(box(), ['0px', '0px', '320px', '880px']);
+  Object.assign(viewport, {width: 310, height: 720});
+  events.get('resize')();
+  assert.deepEqual(box(), ['0px', '0px', '310px', '720px']);
+  Object.assign(viewport, {offsetLeft: 7, offsetTop: 9});
+  events.get('scroll')();
+  assert.deepEqual(box(), ['7px', '9px', '310px', '720px']);
+  await clock.advance(2500);
+  assert.equal(clock.panel.hidden, true);
+  viewport.offsetLeft = 10;
+  events.get('scroll')();
+  assert.equal(clock.panel.style.left, '7px', 'closed panel ignores viewport changes');
 });

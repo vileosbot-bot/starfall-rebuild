@@ -434,7 +434,10 @@ test('battle keyboard and two-finger skill buttons use input at press time', asy
   const server = await serveDist();
   try {
     const { page, errors } = await openGame(browser, server.url, { width: 844, height: 390, touch: true, query: '?renderer=2d' });
-    await startFrozen(page, { heroId: 'fighter' });
+    await startFrozen(page, {
+      heroId: 'fighter',
+      beforeAdvance: () => page.locator('#match-loading').waitFor({ state: 'hidden', timeout: 7000 })
+    });
     const reset = () => page.evaluate(() => {
       const w = window.__starfall.world, h = w.player;
       h.x = h.y = 0; h.facing = Math.PI; h.skillLevels[1] = 1;

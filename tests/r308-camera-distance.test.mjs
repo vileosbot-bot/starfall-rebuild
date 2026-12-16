@@ -112,17 +112,16 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
   const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
   let stored = '{"cameraDistance":"invalid","muted":true}';
-  const group = () => ({
+  const zoom = {
     children: presets.map(value => ({ value, setAttribute(k,v){ this[k]=v; } }))
-  });
-  const zoom = group(), setting = group();
+  };
   const ctx = {
     CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
     localStorage: {
       getItem(key) { assert.equal(key, 'sf-rebuild-settings'); return stored; },
       setItem(key, value) { assert.equal(key, 'sf-rebuild-settings'); stored = value; },
     },
-    $: id => ({ '#camera-zoom':zoom, '#setting-camera-distance':setting }[id] ?? {}),
+    $: id => ({ '#camera-zoom':zoom }[id] ?? {}),
     audio:{ setVolumes(){}, setMuted(){}, setMusic(){} }, clickSound(){}, notify(){}, syncObjectiveHints(){},
   };
   const code = section('const clamp =', 'const fmt =') + section('const storage =', 'const audio = new GameAudio') +
@@ -136,9 +135,7 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   assert.throws(() => api.validateSavedSettings({ ...old, quality:'bad' }), /损坏/);
   const checkSaved = preset => {
     assert.equal(ctx.renderer.getCameraDistance(), preset);
-    for (const ui of [zoom, setting]) {
-      assert.deepEqual(ui.children.map(b => b['aria-pressed']), presets.map(p => String(p === preset)));
-    }
+    assert.deepEqual(zoom.children.map(b => b['aria-pressed']), presets.map(p => String(p === preset)));
     assert.equal(JSON.parse(stored).muted, true);
     assert.equal(runInNewContext(code, { ...ctx }).settings.cameraDistance, preset);
   };
@@ -341,9 +338,16 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     let loadingAttempt = 0;
     const waitForLoading = async () => {
       const attempt = ++loadingAttempt;
-      let result;
+      // The observer is already a one-shot promise. Return its snapshot by
+      // value in the same protocol call, without RAF polling or a JSHandle.
+      let state, deadline;
       try {
-        result = await page.waitForFunction(observeLoadingClose, attempt, { timeout: 7000 });
+        state = await Promise.race([
+          page.evaluate(observeLoadingClose, attempt),
+          new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('loading exceeded 7000ms')), 7000);
+          })
+        ]);
       } catch (error) {
         // A stalled page must not turn timeout diagnostics into another
         // unbounded protocol wait. This does not extend the 7s readiness cap.
@@ -353,9 +357,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
           new Promise(resolve => { timer = setTimeout(() => resolve('probe unavailable'), 1000); })
         ]).finally(() => clearTimeout(timer));
         throw new Error(`${mode} loading not hidden: ${error.message}; last probe: ${JSON.stringify(evidence)}`, { cause: error });
-      }
-      const state = await result.jsonValue();
-      await result.dispose();
+      } finally { clearTimeout(deadline); }
       assert.deepEqual(state, { screen: 'battle', signalHidden: true, hidden: true,
         closing: false, native: 100, text: '100%', meter: '100%' });
     };
@@ -396,7 +398,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
         if (rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight ||
             rect.right > button.closest('.mini-wrap').getBoundingClientRect().right + .1) problems.push('bounds');
         if (!button.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))) problems.push('hit');
-        for (const node of document.querySelectorAll('#shop-bag,#camera-follow,#objective,#hud-autobuy,#quick-buy,#hero-card,#joystick')) {
+        for (const node of document.querySelectorAll('#shop-bag,#minimap,#objective,#hud-autobuy,#quick-buy,#hero-card,#joystick')) {
           const b = node.getBoundingClientRect();
           if (b.width && b.height && rect.left < b.right && rect.right > b.left && rect.top < b.bottom && rect.bottom > b.top) problems.push(node.id);
         }
@@ -427,13 +429,11 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-settings')).cameraDistance), 'far');
     await page.reload(); await startReadyFrozen(); await check('far');
     await page.keyboard.press('Escape');
-    const setting = page.locator('#setting-camera-distance');
-    const selected = setting.locator('button[aria-pressed="true"]');
-    assert.equal(await selected.getAttribute('value'), 'far');
-    await setting.locator('button[value="near"]').click(); await check('near');
-    assert.equal(await selected.getAttribute('value'), 'near');
+    await page.locator('#settings-reset').waitFor();
+    assert.equal(await page.locator('#setting-camera-distance,#camera-follow').count(), 0);
+    assert.doesNotMatch(await page.locator('#modal').innerText(), /战场视角/);
+    await check('far');
     await page.click('#settings-reset'); await check('medium');
-    assert.equal(await selected.getAttribute('value'), 'medium');
     await page.evaluate(() => localStorage.setItem('sf-rebuild-settings', JSON.stringify({ cameraDistance:'invalid' })));
     await page.reload(); await startReadyFrozen(); await check('medium');
     assert.deepEqual(errors, []);

@@ -42,7 +42,7 @@ test('GAP-124: catch-up simulation steps and the post-step drain accumulate with
   f.world.step = () => { steps++; f.world.hitShakes.push(hit(steps === 1 ? 0 : 22)); };
   Object.assign(f.ctx, {
     dt: .07, accumulator: 0, frozen: false, modalType: null, pressed: new Set(), autoAttackHeld: true,
-    lastAutoBuy: 0, battleState: () => ({ inputBlocked: false }), moveVector: () => ({ x: 0, y: 0 }),
+    panelVisible: false, lastAutoBuy: 0, battleState: () => ({ inputBlocked: false }), moveVector: () => ({ x: 0, y: 0 }),
     audio: { tickBattleSounds() {} }, battleLocked: () => false,
     battle: { classList: { contains: () => false } }, syncBattleState() {},
     basicAttack: () => f.world.hitShakes.push(hit()),

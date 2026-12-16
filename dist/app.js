@@ -1,5 +1,5 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
-import { SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
+import { installMatchHud, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
 import { canFullscreen, DisplayPerformance, enterLandscape, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
@@ -11,6 +11,9 @@ import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from '
 import { createJoystick, bindPress } from './touch.js';
 import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
+
+// Keep the HUD in the bundled entry, including standalone deployments.
+installMatchHud(document, () => window.__starfall, portraitURL);
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -111,10 +114,8 @@ function saveSettings(){
   storage.write(SETTINGS_KEY,settings);audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);$('#tutorial-toggle').checked=settings.tutorial;const st=$('#setting-tutorial');if(st)st.checked=settings.tutorial;$('#fps').hidden=!settings.showFps;renderer?.setCameraShake?.(settings.cameraShake);syncObjectiveHints();}
 const cameraLabels={near:'近',medium:'中',far:'远'};
 function syncCameraDistanceUi(){
-  for(const group of [$('#camera-zoom'),$('#setting-camera-distance')]){
-    for(const button of group?.children??[]){
-      button.setAttribute('aria-pressed',String(button.value===settings.cameraDistance));
-    }
+  for(const button of $('#camera-zoom')?.children ?? []){
+    button.setAttribute('aria-pressed',String(button.value===settings.cameraDistance));
   }
 }
 function cycleCameraDistance(){
@@ -511,11 +512,18 @@ function aimAt(auto=false){
   if(target)return {x:target.x,y:target.y};
   return {x:p.x+Math.cos(p.facing||-Math.PI/4)*8,y:p.y+Math.sin(p.facing||-Math.PI/4)*8};
 }
+let cooldownTimer;
+function showCooldownHint(){
+  const hint=$('#cooldown-hint');
+  hint.hidden=false;
+  clearTimeout(cooldownTimer);
+  cooldownTimer=setTimeout(()=>{hint.hidden=true;},1700);
+}
 function useSkill(slot,{instant=false}={}){
   if(battleState().inputBlocked)return;
   const s=getHero(world.player.heroId).skills[slot],rank=world.player.skillLevels?.[slot]??1;
   if(!rank){notify(slot===2?'大招将在 4 级解锁':'二技能将在 2 级解锁','warn');return;}
-  if(world.player.cooldowns[slot]>.05){notify('技能尚未冷却','warn');return;}
+  if(world.player.cooldowns[slot]>.05){showCooldownHint();return;}
   if(world.player.mp<(s.manaCosts?.[rank-1]??s.mana)){notify('法力不足','warn');return;}
   if(s.castType==='self'||instant||aimSlot===slot){const target=aimAt(instant);command({type:'cast',slot,...target});aimSlot=null;aimCancel=false;flashAim=false;}
   else{aimSlot=slot;aimCancel=false;flashAim=false;notify(`${s.name}：点击目标位置释放，右键取消`);}
@@ -604,7 +612,6 @@ $('#camera-zoom').addEventListener('click',e=>{
   chooseCameraDistance(e.target.value);
   canvas.focus({preventScroll:true});
 });
-$('#camera-follow').addEventListener('click',()=>{followHero();canvas.focus({preventScroll:true});});
 joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
 const minimap=$('#minimap');
 // GAP-535: orig-ref mG @1705262 / CSS @1694569. Keep styling local to the
@@ -1583,7 +1590,7 @@ function openSettings(){
     <section class="setting-section" aria-labelledby="setting-group-assist"><h3 id="setting-group-assist">对战辅助</h3><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div></section>
-    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><div class="setting-row"><div><strong>战场视角</strong><small>默认中档，也可在战场左上角或按 V 切换</small></div><div class="camera-segments" id="setting-camera-distance" role="group" aria-label="战场视角">${$('#camera-zoom').innerHTML}</div></div></section>
+    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div></section>
     <section class="setting-section" aria-labelledby="setting-group-audio"><h3 id="setting-group-audio">声音</h3><div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div></section>
     <p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const saveEntry=document.createElement('button');
@@ -1626,11 +1633,6 @@ function openSettings(){
       syncAutoBuyNote();
     }
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
-  });
-  $('#setting-camera-distance').addEventListener('click',e=>{
-    if(!e.target.matches('button'))return;
-    chooseCameraDistance(e.target.value);
-    battleDisplayDirty=true;
   });
   $('#setting-quality').addEventListener('change', e=>{
     setDisplayQuality(e.target.value);
@@ -2192,7 +2194,7 @@ function frame(now){
   }
   if(screen==='battle'&&world&&renderer){
     let frameHitShake=0;
-    const activeSim=!world.paused&&!world.winner&&!frozen;
+    const activeSim=!panelVisible&&!world.paused&&!world.winner&&!frozen;
     if(activeSim){
       const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
       accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.min(1,frameHitShake+drainHitShakes());accumulator-=1/30;steps++;}

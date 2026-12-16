@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { HEROES, World } from '../dist/sim.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -16,6 +17,7 @@ function fakeNode() {
     classList: { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
       toggle(x, on) { if (on) classes.add(x); else classes.delete(x); } },
     addEventListener(type, cb) { this.handlers[type] = cb; },
+    querySelector(selector) { return this.children.find(el => '.' + el.className === selector); },
     prepend(node) { this.children.unshift(node); },
     append(...nodes) { this.children.push(...nodes); this.firstChild = this.children[0]; },
     replaceChildren(...nodes) { this.children = nodes; this.firstChild = nodes[0]; },
@@ -27,7 +29,7 @@ function nodes() {
   return key => { if (!map.has(key)) map.set(key, fakeNode()); return map.get(key); };
 }
 
-test('GAP-445: settings have the three original groups, retain 12 rows and live controls', () => {
+test('GAP-445: settings have the three original groups, retain 11 rows and live controls', () => {
   const $ = nodes(), writes = [], commands = [];
   const settings = { masterVolume: .8, sfxVolume: .9, musicVolume: .5, music: true,
     muted: false, quality: 'high', showFps: false, cameraShake: true,
@@ -45,9 +47,10 @@ test('GAP-445: settings have the three original groups, retain 12 rows and live 
   const groups = [...$('#modal').innerHTML.matchAll(/<section class="setting-section" aria-labelledby="([^"]+)"><h3 id="\1">([^<]+)<\/h3>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(groups.map(m => m[2]), ['对战辅助', '画面', '声音']);
   assert.deepEqual(groups.map(m => [...m[3].matchAll(/<strong>([^<]+)<\/strong>/g)].map(row => row[1])), [
-    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动', '战场视角'], ['主音量', '音效', '音乐', '背景音乐', '静音']
+    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
   ]);
-  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 12);
+  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 11);
+  assert.doesNotMatch($('#modal').innerHTML, /战场视角|setting-camera-distance|camera-segments/);
   assert.match(groups[0][3], /id="tutorial-replay"/);
   $('#setting-autobuy').handlers.change({ target: { checked: false } });
   assert.equal(settings.autoBuy, false);
@@ -114,7 +117,7 @@ test('GAP-165: team and clock decoration is trapezoidal, translucent and does no
 function loadingHarness() {
   const find = nodes(), timers = new Map(); let now = 0, seq = 0;
   const game = { world: null, screen: 'selection' };
-  const ctx = { find, readGame: () => game, portraitURL: id => id, document: { createElement: fakeNode },
+  const ctx = { HEROES, find, readGame: () => game, portraitURL: id => id, document: { createElement: fakeNode },
     setText: (node, value) => { node.textContent = value; },
     setTimeout(fn, delay) { const id = ++seq; timers.set(id, { fn, at: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); } };
@@ -131,37 +134,92 @@ function loadingHarness() {
   const loading = find('#loading'), panel = find('#match-loading'), progress = find('#loading-progress');
   const start = () => { loading.hidden = false; ctx.renderLoading(); };
   const finish = async () => {
-    game.world = { player: { lane: 'jungle' }, entities: [
-      { type: 'hero', team: 'blue', name: 'blue', heroId: 'fighter', isPlayer: true },
+    game.world = { player: { heroId: 'assassin', lane: 'jungle' }, options: { difficulty: 'easy' }, entities: [
+      { type: 'hero', team: 'blue', name: '荆轲', heroId: 'assassin', isPlayer: true },
       { type: 'hero', team: 'red', name: 'red', heroId: 'tank' }
     ] }; game.screen = 'battle'; loading.hidden = true; ctx.renderLoading();
-    assert.equal(progress.value, 50); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(progress.value, 50);
+    assert.equal(find('#loading-stage').textContent, '点亮星辉与光影…');
+    assert.equal(find('#loading-percent').textContent, '50%');
+    assert.equal(find('#loading-hero').textContent, '荆轲 · 刺客');
+    assert.equal(find('#loading-difficulty').textContent, '简单');
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(progress.value, 100);
   };
   return { ctx, find, game, panel, progress, loading, tick, start, finish };
 }
+test('r331 selected hero and both teams are populated before world creation', () => {
+  const h = loadingHarness();
+  const html = read('index.html');
+  assert.match(html, /<h2>星陨高原<\/h2>/);
+  assert.match(html, /id="loading-subtitle">5v5 对战.*你的英雄：.*id="loading-hero".*对手难度：.*id="loading-difficulty"/);
+  h.find('[data-difficulty][aria-checked="true"]').dataset = { difficulty: 'hard' };
+  h.find('#roster [aria-selected="true"]').dataset = { hero: 'mage' };
+  h.start();
+  assert.equal(h.game.world, null);
+  assert.equal(h.find('#loading-hero').textContent, '王昭君 · 法师');
+  assert.equal(h.find('#loading-difficulty').textContent, '困难');
+  assert.equal(h.find('#loading-enemy').textContent, '困难');
+  assert.equal(h.find('#loading-stage').textContent, '汇聚星辰…');
+  assert.equal(h.find('#loading-percent').textContent, '0%');
+  assert.equal(h.panel.hidden, false);
+  const expected = [...HEROES].sort((a,b) => Number(b.id === 'mage') - Number(a.id === 'mage'));
+  for (const side of ['blue','red']) {
+    const cards = h.find('#loading-'+side).children;
+    assert.deepEqual(cards.map(card => card.firstChild.src), expected.map(hero => hero.id));
+    assert.equal(cards.length, 5);
+    const lanes = { top: '上路', mid: '中路', bot: '下路', jungle: '打野' };
+    cards.forEach((card, i) => {
+      const hero = expected[i];
+      assert.deepEqual(card.children.slice(1).map(el => el.textContent),
+        [side === 'blue' && i === 0 ? '你' : 'AI', hero.role, hero.name, hero.title, lanes[hero.lane]]);
+    });
+    assert.deepEqual(cards.map(card => card.classList.contains('is-player')), expected.map(hero => side === 'blue' && hero.id === 'mage'));
+  }
+});
+
+test('r333 matching World keeps the preview portraits and updates difficulty through completion', async () => {
+  const h = loadingHarness();
+  h.find('#roster [aria-selected="true"]').dataset = { hero: 'assassin' };
+  h.start();
+  assert.equal(h.find('#loading-difficulty').textContent, '普通');
+  const cards = () => ['blue','red'].flatMap(side => h.find('#loading-' + side).children);
+  const preview = cards();
+  h.game.world = new World({ heroId: 'assassin', difficulty: 'hard' });
+  h.game.screen = 'battle';
+  h.loading.hidden = true;
+  h.ctx.renderLoading();
+  assert.equal(cards().length, 10);
+  cards().forEach((card, i) => assert.equal(card.firstChild, preview[i].firstChild));
+  assert.equal(h.find('#loading-hero').textContent, '荆轲 · 刺客');
+  assert.equal(h.find('#loading-enemy').textContent, '困难');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.find('#loading-stage').textContent, '准备就绪');
+  assert.equal(h.find('#loading-percent').textContent, '100%');
+});
+
 test('GAP-184: real loading panel retains 0/50/100 milestones, then fades for exactly 400ms', async () => {
   const h = loadingHarness(); h.start();
   assert.equal(h.panel.hidden, false); assert.equal(h.progress.value, 0);
   await h.finish();
   assert.equal(h.find('#loading-blue').children.length, 1);
   assert.equal(h.find('#loading-red').children.length, 1);
-  h.tick(1049); assert.equal(h.panel.classList.contains('is-closing'), false);
+  h.tick(1349); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.tick(1); assert.equal(h.panel.classList.contains('is-closing'), true);
   h.tick(399); assert.equal(h.panel.hidden, false);
   h.tick(1); assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
-  assert.match(css, /#match-loading\.is-closing\{animation:r290-loading-fade \.4s ease-out both;pointer-events:none\}/);
+  assert.match(css, /#match-loading\.is-closing\{animation:r290-loading-fade \.4s ease-out both;pointer-events:auto\}/);
   assert.match(css, /@keyframes r290-loading-fade\{from\{opacity:1\}to\{opacity:0\}\}/);
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)\{#match-loading\.is-closing\{animation:none;opacity:0\}\}/);
 });
 test('GAP-184: a new loading cycle cancels a stale fade; failed/aborted load hides and resets', async () => {
-  const h = loadingHarness(); h.start(); await h.finish(); h.tick(1050);
+  const h = loadingHarness(); h.start(); await h.finish(); h.tick(1350);
   assert.equal(h.panel.classList.contains('is-closing'), true);
   h.start(); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.tick(400); assert.equal(h.panel.hidden, false); assert.equal(h.progress.value, 0);
   h.game.screen = 'selection'; h.loading.hidden = true; h.ctx.renderLoading();
   assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
-  h.start(); await h.finish(); h.tick(1050); h.ctx.hideLoadingPanel();
+  h.start(); await h.finish(); h.tick(1350); h.ctx.hideLoadingPanel();
   assert.equal(h.panel.hidden, true); assert.equal(h.panel.classList.contains('is-closing'), false);
   h.start(); h.tick(400); assert.equal(h.panel.hidden, false);
   assert.match(hud, /if \(battle\.hidden && loading\.hidden\) \{\s*\+\+loadId;\s*hideLoadingPanel\(\);/);

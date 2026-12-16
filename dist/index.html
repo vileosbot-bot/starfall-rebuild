@@ -42,12 +42,13 @@
     <section id="battle" class="screen battle" aria-label="对局战场" hidden>
       <canvas id="battlefield" aria-label="战场；WASD 移动，右键移动或攻击，Q E R 释放技能" tabindex="0"></canvas>
       <canvas id="battle-overlay" class="battle-overlay" aria-hidden="true"></canvas>
+      <div id="cooldown-hint" role="status" hidden>技能尚未冷却</div>
       <div id="lowhp" class="lowhp" aria-hidden="true"></div>
       <div class="hud" id="hud">
-        <div class="mini-wrap" id="mini-wrap"><canvas id="minimap" class="minimap" width="264" height="264" aria-label="小地图，点按跳转视角，松开回到英雄" tabindex="0"></canvas><div class="mini-tools"><button class="shopbar" id="shop-bag" aria-haspopup="dialog" aria-controls="modal" aria-keyshortcuts="P" aria-expanded="false" title="装备商店（P）" aria-label="打开商店"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 10h14l-3 7h-8z" fill="#b9822c"/><path d="M19 17h10c8 5 12 12 12 19 0 6-5 8-17 8S7 42 7 36c0-7 4-14 12-19z" fill="#f0c257" stroke="#8a5a1c" stroke-width="2"/><path d="M18 17h12" stroke="#7a4a16" stroke-width="3" stroke-linecap="round"/><text x="24" y="37" font-size="15" font-weight="800" text-anchor="middle" fill="#7a4a16">金</text></svg><kbd aria-hidden="true">P</kbd></button><button class="mini-follow" id="camera-follow" aria-label="镜头跟随英雄" title="镜头回到英雄（C）">◎</button><div class="camera-segments" id="camera-zoom" role="group" aria-label="战场视角" title="战场视角（V）" aria-keyshortcuts="V">
-          <button type="button" value="near" aria-pressed="false">近</button>
-          <button type="button" value="medium" aria-pressed="true">中</button>
+        <div class="mini-wrap" id="mini-wrap"><canvas id="minimap" class="minimap" width="264" height="264" aria-label="小地图，点按跳转视角，松开回到英雄" tabindex="0"></canvas><div class="mini-tools"><button class="shopbar" id="shop-bag" aria-haspopup="dialog" aria-controls="modal" aria-keyshortcuts="P" aria-expanded="false" title="装备商店（P）" aria-label="打开商店"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M17 10h14l-3 7h-8z" fill="#b9822c"/><path d="M19 17h10c8 5 12 12 12 19 0 6-5 8-17 8S7 42 7 36c0-7 4-14 12-19z" fill="#f0c257" stroke="#8a5a1c" stroke-width="2"/><path d="M18 17h12" stroke="#7a4a16" stroke-width="3" stroke-linecap="round"/><text x="24" y="37" font-size="15" font-weight="800" text-anchor="middle" fill="#7a4a16">金</text></svg><kbd aria-hidden="true">P</kbd></button><div class="camera-segments" id="camera-zoom" role="group" aria-label="战场视角" title="战场视角（V）" aria-keyshortcuts="V">
           <button type="button" value="far" aria-pressed="false">远</button>
+          <button type="button" value="medium" aria-pressed="true">中</button>
+          <button type="button" value="near" aria-pressed="false">近</button>
         </div></div><div class="fps" id="fps" hidden></div><button id="quick-buy" class="sf-hud__quick" hidden></button><button id="hud-autobuy" class="sf-hud__autobuy sf-hud__quick" title="查看下一件推荐装备" hidden></button></div>
         <div class="scorebar" id="scorebar"><div class="sb-team blue"><i class="sb-icon">⚔</i><span>蓝</span><i class="sb-towers" id="blue-towers" title="我方已推掉的塔" role="img" aria-label="我方已推掉的塔 0"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h3v3h2V2h2v3h2V2h3v5l-3 3v4H5v-4L2 7z"/></svg><small>0</small></i><b id="blue-score">0</b></div><div class="sb-clock"><b id="match-time">00:00</b></div><div class="sb-team red"><b id="red-score">0</b><i class="sb-towers" id="red-towers" title="敌方已推掉的塔" role="img" aria-label="敌方已推掉的塔 0"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h3v3h2V2h2v3h2V2h3v5l-3 3v4H5v-4L2 7z"/></svg><small>0</small></i><span>红</span><i class="sb-icon">⚔</i></div><small class="sb-wave" id="wave-time">10秒</small></div>
         <div class="objective" id="objective"><span>当前目标</span><b id="objective-text"></b></div>
@@ -101,30 +102,28 @@
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
     <div id="loading" hidden aria-hidden="true"></div>
     <section id="match-loading" aria-label="对局加载" hidden>
-      <h2>正在前往星陨高原</h2>
-      <div class="loading-meter">
-        <span id="loading-track" aria-hidden="true"></span>
-        <progress id="loading-progress" max="100" value="0" aria-label="对局加载进度"></progress>
-        <b id="loading-percent" aria-hidden="true">0%</b>
-      </div>
+      <header>
+        <h2>星陨高原</h2>
+        <p id="loading-subtitle">5v5 对战 <i>◆</i> 你的英雄：<strong id="loading-hero"></strong> <i>◆</i> 对手难度：<strong id="loading-difficulty"></strong></p>
+      </header>
       <div class="loading-lineup">
-        <div><h3>蓝方</h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
+        <div><h3><b>蓝色方</b> 我方</h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
         <b class="loading-vs">VS</b>
-        <div><h3>红方</h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
+        <div><h3>敌方 · AI <span id="loading-enemy"></span> <b>红色方</b></h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
       </div>
       <p id="loading-tip"></p>
+      <div class="loading-meter">
+        <span id="loading-stage">汇聚星辰…</span>
+        <progress id="loading-progress" max="100" value="0" aria-label="对局加载进度"></progress>
+        <b id="loading-percent" aria-hidden="true">0%</b>
+        <span id="loading-track" aria-hidden="true"></span>
+      </div>
     </section>
   </main>
   <noscript><p>游戏需要启用 JavaScript。请使用支持 JavaScript 的现代浏览器。</p></noscript>
   <script src="./blender-assets.js"></script>
   <script src="./blender-assets-towers.js"></script>
   <script type="module" src="./defense-tower-render.js"></script>
-  <script type="module">
-    import { installMatchHud } from './hud.js';
-    import { portraitURL } from './portraits.js';
-
-    installMatchHud(document, () => window.__starfall, portraitURL);
-  </script>
   <script id="r244-hud-presentation">
     (() => {
       const find = selector => document.querySelector(selector);
