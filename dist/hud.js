@@ -1523,9 +1523,11 @@ export function installMatchHud(document, readGame, portraitURL) {
   const blue = find('#loading-blue'), red = find('#loading-red'), tip = find('#loading-tip');
   const track = find('#loading-track');
   const view = document.defaultView;
-  let previousWorld, loadId = 0, closeTimer, decodeTimer, frame;
+  let previousWorld, loadId = 0, closeTimer, decodeTimer, progressTimer, completionTimer, paintTimer, paintFrame;
   let shown = 0, target = 0;
   const portraitTimeout = 2200;
+  const progressDuration = 900, minVisible = 1050, finalHold = 300, finalPaintTimeout = 500;
+  const hasClock = typeof view?.performance?.now === 'function';
 
   // Preserve native milestones for assistive technology. Interpolate only the
   // visible meter, never crossing a stage boundary before its signal.
@@ -1537,28 +1539,31 @@ export function installMatchHud(document, readGame, portraitURL) {
   function animateProgress(onComplete) {
     const start = view.performance.now();
     let last = start, value = shown;
-    function draw(now) {
-      // Give 100% a paint opportunity before starting its readable hold.
-      if (shown === 100) {
-        onComplete(Math.max(300, 1050 - (now - start)));
-        return;
-      }
+    function draw() {
+      const now = view.performance.now();
       const elapsed = Math.max(0, now - start);
       // A slow or missing portrait can consume the remaining wait budget.
       const ceiling = target === 0 ? 48 * elapsed / (elapsed + 145)
         : target + Math.max(0, 99 - target) * Math.min(1, elapsed / portraitTimeout);
-      // A blocked renderer can cost several hundred ms. Never spend that
-      // whole interval on a single jump or skip the middle of the meter.
-      value = Math.min(ceiling, value + Math.min(15, Math.max(0, now - last) / 9));
+      // Advance at the same rate as the normal 60fps meter, not per rendered
+      // frame. Timers keep updating even if the battle renderer stops RAF.
+      value = Math.min(ceiling, value + Math.max(0, now - last) * 100 / progressDuration);
       paintProgress(Math.floor(value));
       last = now;
-      frame = view.requestAnimationFrame(draw);
+      if (shown === 100) {
+        onComplete?.();
+        return;
+      }
+      progressTimer = setTimeout(draw, 16);
     }
-    frame = view.requestAnimationFrame(draw);
+    progressTimer = setTimeout(draw, 16);
   }
   function stopProgress() {
-    if (frame != null) view.cancelAnimationFrame(frame);
-    frame = undefined;
+    clearTimeout(progressTimer);
+    clearTimeout(completionTimer);
+    clearTimeout(paintTimer);
+    if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
+    paintFrame = undefined;
     clearTimeout(decodeTimer);
     clearTimeout(closeTimer);
   }
@@ -1571,7 +1576,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   }
   const setProgress = value => {
     target = progress.value = value;
-    if (value === 0 || !view?.requestAnimationFrame) paintProgress(value);
+    if (value === 0 || !hasClock) paintProgress(value);
   };
 
   function renderTeam(list, team, match) {
@@ -1604,7 +1609,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
-      if (view?.requestAnimationFrame) animateProgress();
+      if (hasClock) animateProgress();
       return;
     }
     if (game.screen !== 'battle' || game.world === previousWorld) {
@@ -1618,16 +1623,41 @@ export function installMatchHud(document, readGame, portraitURL) {
       setProgress(0);
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
     }
-    function scheduleFade(delay) {
-      closeTimer = setTimeout(() => {
-        if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
-        panel.classList.add('is-closing');
+    const started = hasClock ? view.performance.now() : 0;
+    const current = () => id === loadId && readGame().world === match && readGame().screen === 'battle';
+    let fadeScheduled = false;
+    function scheduleFade() {
+      if (!current() || fadeScheduled) return;
+      fadeScheduled = true;
+      clearTimeout(progressTimer);
+      clearTimeout(completionTimer);
+      paintProgress(100);
+      // Preserve a paint opportunity for the 100% label before its hold,
+      // but never make the fade depend on another animation frame arriving.
+      let holding = false;
+      function beginHold() {
+        if (!current() || holding) return;
+        holding = true;
+        clearTimeout(paintTimer);
+        if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
+        paintFrame = undefined;
+        const delay = hasClock
+          ? Math.max(finalHold, minVisible - (view.performance.now() - started))
+          : minVisible;
         closeTimer = setTimeout(() => {
-          if (id === loadId) hideLoadingPanel();
-        }, 400);
-      }, delay);
+          if (!current()) return;
+          panel.classList.add('is-closing');
+          closeTimer = setTimeout(() => {
+            if (current()) hideLoadingPanel();
+          }, 400);
+        }, delay);
+      }
+      if (view?.requestAnimationFrame) {
+        paintTimer = setTimeout(beginHold, finalPaintTimeout);
+        paintFrame = view.requestAnimationFrame(beginHold);
+      } else beginHold();
     }
-    if (view?.requestAnimationFrame) animateProgress(scheduleFade);
+    if (hasClock) animateProgress(scheduleFade);
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
     const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
@@ -1638,10 +1668,13 @@ export function installMatchHud(document, readGame, portraitURL) {
     // Portraits are optional once the world is playable.
     const timeout = new Promise(resolve => { decodeTimer = setTimeout(resolve, portraitTimeout); });
     Promise.race([ready, timeout]).then(() => {
-      if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+      if (!current()) return;
       clearTimeout(decodeTimer);
       setProgress(100);
-      if (!view?.requestAnimationFrame) scheduleFade(1050);
+      // The last milestone independently arms a deadline. Even if progress
+      // updates are throttled, the playable match cannot retain the panel.
+      if (hasClock) completionTimer = setTimeout(scheduleFade, progressDuration);
+      else scheduleFade();
     });
   }
 

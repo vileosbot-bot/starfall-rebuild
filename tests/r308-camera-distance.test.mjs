@@ -162,12 +162,43 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.equal(await zoom.locator('span').textContent(), { near:'近', medium:'中', far:'远' }[preset]);
       assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     };
+    // Frozen simulation still draws high-tier WebGL every RAF. On software GL,
+    // Playwright can spend the entire click timeout waiting for consecutive RAF
+    // stability samples. Check the actual hit target and stable geometry using
+    // timer-separated samples, then send a real mouse click (not force/DOM click).
+    const clickZoom = async () => {
+      const { before, after } = await zoom.evaluate(async button => {
+        const sample = () => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          const style = getComputedStyle(button);
+          return {
+            x, y, width, height,
+            visible: width > 0 && height > 0 && style.visibility === 'visible' && style.display !== 'none',
+            enabled: !button.disabled,
+            hit: button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+          };
+        };
+        const deadline = performance.now() + 30000;
+        let before = sample();
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          const after = sample();
+          if ((JSON.stringify(before) === JSON.stringify(after) && after.visible && after.enabled && after.hit) ||
+              performance.now() >= deadline) return { before, after };
+          before = after; // allow the existing button :active transform to settle
+        }
+      });
+      assert.deepEqual(after, before, 'zoom geometry changed before click');
+      assert.ok(after.visible && after.enabled && after.hit, JSON.stringify(after));
+      await page.mouse.click(after.x + after.width / 2, after.y + after.height / 2);
+    };
     await startFrozen(page);
     assert.equal(await page.locator('#battle').getAttribute('data-renderer'), mode);
     await check('medium');
     for (const [width, height] of views) {
       await page.setViewportSize({ width, height });
-      await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth);
+      await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth &&
+        window.__starfall.renderer.height === innerHeight, null, { polling: 50 });
       assert.ok(await zoom.isVisible());
       const issues = await zoom.evaluate(button => {
         const rect = button.getBoundingClientRect(), problems = [];
@@ -185,7 +216,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.deepEqual(issues, [], width + 'x' + height);
       const metrics = {};
       for (const preset of ['far', 'near', 'medium']) {
-        await zoom.click();
+        await clickZoom();
         await check(preset);
         metrics[preset] = await page.evaluate(() => {
           const r = window.__starfall.renderer;
