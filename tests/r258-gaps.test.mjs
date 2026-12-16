@@ -274,9 +274,12 @@ test('GAP-411: _basicWindup separates onset (charge/swing), launch (fire), and i
     audio.tickBattleSounds(world);
   }
   assert.equal(moss._basicWindup, null, 'windup completed');
-  assert.deepEqual(events.map(e => e.key), [MONSTER_SOUNDS.swing, MONSTER_SOUNDS.hit], 'swing is not replayed at impact');
-  assert.equal(events[1].delay, 0, 'hit plays at exact actual hit timestamp without artificial 35ms offset');
-  assert.ok(events[1].at > events[0].at + .15, 'swing and hit are separated by the real windup duration');
+  assert.deepEqual(events.map(e => e.key), [MONSTER_SOUNDS.swing, 'player_hurt', MONSTER_SOUNDS.hit],
+    'swing is not replayed; the player hurt cue accompanies the impact');
+  const [swing, hurt, hit] = events;
+  assert.equal(hit.delay, 0, 'hit plays at exact actual hit timestamp without artificial 35ms offset');
+  assert.ok(hit.at > swing.at + .15, 'swing and hit are separated by the real windup duration');
+  assert.equal(hurt.at, hit.at, 'GAP-544: the player hurt cue lands at the same instant as the monster impact');
 
   // 2. Ranged hero with _basicWindup achieves full 3-timepoint ET/RT/CT separation: charge -> fire -> hit.
   const world2 = new World({ heroId: 'marksman', noBots: true, noSpawns: true });
