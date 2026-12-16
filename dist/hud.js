@@ -1534,17 +1534,25 @@ export function installMatchHud(document, readGame, portraitURL) {
     setText(percent, `${value}%`);
     track?.style?.setProperty('--loaded', `${value}%`);
   }
-  function animateProgress() {
+  function animateProgress(onComplete) {
     const start = view.performance.now();
-    let last = start;
+    let last = start, value = shown;
     function draw(now) {
+      // Give 100% a paint opportunity before starting its readable hold.
+      if (shown === 100) {
+        onComplete(Math.max(300, 1050 - (now - start)));
+        return;
+      }
       const elapsed = Math.max(0, now - start);
       // A slow or missing portrait can consume the remaining wait budget.
       const ceiling = target === 0 ? 48 * elapsed / (elapsed + 145)
         : target + Math.max(0, 99 - target) * Math.min(1, elapsed / portraitTimeout);
-      paintProgress(Math.min(Math.floor(ceiling), shown + Math.max(1, Math.round((now - last) / 5))));
+      // A blocked renderer can cost several hundred ms. Never spend that
+      // whole interval on a single jump or skip the middle of the meter.
+      value = Math.min(ceiling, value + Math.min(15, Math.max(0, now - last) / 9));
+      paintProgress(Math.floor(value));
       last = now;
-      if (shown < 100) frame = view.requestAnimationFrame(draw);
+      frame = view.requestAnimationFrame(draw);
     }
     frame = view.requestAnimationFrame(draw);
   }
@@ -1610,7 +1618,16 @@ export function installMatchHud(document, readGame, portraitURL) {
       setProgress(0);
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
     }
-    if (view?.requestAnimationFrame) animateProgress();
+    function scheduleFade(delay) {
+      closeTimer = setTimeout(() => {
+        if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
+        panel.classList.add('is-closing');
+        closeTimer = setTimeout(() => {
+          if (id === loadId) hideLoadingPanel();
+        }, 400);
+      }, delay);
+    }
+    if (view?.requestAnimationFrame) animateProgress(scheduleFade);
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
     const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
@@ -1624,14 +1641,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
       clearTimeout(decodeTimer);
       setProgress(100);
-      closeTimer = setTimeout(() => {
-        if (id !== loadId || readGame().world !== match || readGame().screen !== 'battle') return;
-        paintProgress(100);
-        panel.classList.add('is-closing');
-        closeTimer = setTimeout(() => {
-          if (id === loadId) hideLoadingPanel();
-        }, 400);
-      }, 800);
+      if (!view?.requestAnimationFrame) scheduleFade(1050);
     });
   }
 

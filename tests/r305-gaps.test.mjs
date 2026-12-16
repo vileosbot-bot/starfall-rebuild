@@ -43,6 +43,7 @@ function loader() {
   runInNewContext(hud.slice(hud.indexOf("  const loading = find('#loading')"),
     hud.indexOf('  const renderFeedback = installCombatFeedback')), ctx);
   function tick(ms) {
+    while (ms > 50) { tick(50); ms -= 50; }
     now += ms;
     for (const [fn, at] of timers) if (at <= now) { timers.delete(fn); fn(); }
     frame?.(now);
@@ -71,7 +72,7 @@ test('1 · visible readout advances before world creation, during decode and on 
   const a = h.tick(40), b = h.tick(40);
   assert.ok(0 < a && a < b && b < 50);
   h.finish();
-  const waiting = h.tick(400);
+  const waiting = h.tick(500);
   assert.ok(waiting >= 50 && h.tick(200) > waiting);
   h.images[0].resolve();
   await flush();

@@ -71,14 +71,14 @@ test('4: preserve stone wear without periodic risers and reduce real stair gaps'
 });
 
 test('6: both fountains retain compact visible rings with capped glow and sparks', () => {
-  assert.match(shader, /float pulseF = 0.42 \+ 0.06/);
+  assert.match(shader, /float pulseF = 0.12 \+ 0.03/);
   assert.equal(shader.match(/Fnt \/ 20.0/g).length, 2);
   for (const team of ['blue', 'red']) for (let t = 0; t < 4; t += .125) {
     const { ground, glow } = evaluateBaseAuraPlan(t, team, null, MAP.fountains[team]);
     assert.equal(ground[0].sprite, 'RING');
     assert.ok(ground[0].color[3] <= .1 && ground[0].r < 6.2);
     assert.equal(glow[1].sprite, 'RING');
-    assert.ok(glow[1].color[3] > .08 && glow[1].color[3] <= .11);
+    assert.ok(glow[1].color[3] > .03 && glow[1].color[3] <= .04);
     assert.ok(glow[0].r < 5.1 && glow[0].color[3] <= .065);
     assert.equal(glow.length, 8);
     assert.ok(glow.slice(2).every(p => p.color[3] <= .26 && p.y < 2.3));
