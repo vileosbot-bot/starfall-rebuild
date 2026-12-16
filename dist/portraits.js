@@ -316,14 +316,6 @@ export function enableHeroShowcase(stage, secondsPerTurn=12) {
     const state=sample.call(this,t);
     state.yaw=state.preset.baseYaw+t*yawVel;
     state.yawVel=yawVel;
-    // Only suppress the unattended fighter demo. Explicit play() keeps
-    // its original animation, timing, leap and return-to-idle behaviour.
-    if (this.heroId==='fighter' && !state.fromPlay && state.inAction) {
-      state.inAction=false;
-      state.actProg=-1;
-      state.leapY=0;
-      state.poseSt={walk:0,stride:0,move:0,t,atk:-1,atkVariant:0,skill:null,skillProg:0,guard:false};
-    }
     return state;
   };
 }

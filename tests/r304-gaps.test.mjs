@@ -106,14 +106,18 @@ test('12 fighter deceleration keeps diagonal idle without changing run, attack o
   assert.match(portraitSVG('fighter'),/data-part="fighter-axe-carry" transform="translate\(0 155\)"[^>]*>\s*<path[^>]+>\s*<path data-part="fighter-axe-blade"/);
 });
 
-test('12 fighter skips every automatic action but honors explicit attack and spin',()=>{
+test('12 fighter carries between automatic axe actions and honors explicit attack and spin',()=>{
   const stage=stageFor('fighter');
   const {preset}=stage.getShowcaseState();
-  for(let t=0;t<preset.cycleDur*preset.actions.length;t+=.1) {
-    const state=stage.getShowcaseState(t);
-    assert.equal(state.inAction,false);
-    checkCarry(evaluateHeroPose(fighter,state.poseSt));
+  const actions=new Set();
+  for(let i=0;i<preset.cycleDur*preset.actions.length*10;i++) {
+    const t=i/10,state=stage.getShowcaseState(t),pose=evaluateHeroPose(fighter,state.poseSt);
+    assert.equal(state.fromPlay,false);
+    assert.equal(state.inAction,t%preset.cycleDur>preset.idleSpan+1e-9);
+    if(!state.inAction)checkCarry(pose);
+    else actions.add(pose.action==='attack'?'attack'+state.poseSt.atkVariant:pose.action);
   }
+  assert.deepEqual([...actions],['attack0','attack1','s1']);
   for(const action of ['attack','cast_ult']) {
     const play=stage.play(action);
     play.elapsed=play.dur/2;
@@ -137,7 +141,7 @@ test('13 continuous stage rotation follows clock across turns and hero changes',
         close(s.yaw-s.preset.baseYaw,i*TAU/8);
         close(s.yawVel,TAU/period);
         assert.equal(stage.getShowcaseState().yaw,s.yaw);
-        if(id!=='fighter') assert.deepEqual(s.poseSt,HeroStage.prototype.getShowcaseState.call(stage).poseSt);
+        assert.deepEqual(s.poseSt,HeroStage.prototype.getShowcaseState.call(stage).poseSt);
       }
     }
   }

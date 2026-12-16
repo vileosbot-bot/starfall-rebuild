@@ -767,16 +767,19 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
   } else if (skill === 's1') {
     // ---- Skill 1 (拦腰一斧): Wide Horizontal Waist-Level Cleave (orig TU.s1 @1156780) ----
     pose.action = 's1';
-    const wA = smooth(0, 0.24, sp), cA = smooth(0.24, 0.56, sp), rA = smooth(0.68, 1.0, sp);
+    // Selection only: wind, cross the front, follow through, hold, then recover.
+    const windEnd = st.showcase ? .20 : .24, holdEnd = st.showcase ? .74 : .68;
+    const wA = smooth(0, windEnd, sp), cA = smooth(windEnd, st.showcase ? .58 : .56, sp), rA = smooth(holdEnd, 1, sp);
     const windAR = [-54 * DEG, -18 * DEG, -8 * DEG], windFR = [-42 * DEG, 0, 0], windWR = [94 * DEG, 18 * DEG, -88 * DEG];
     const cutAR = [-54 * DEG, -30 * DEG, -14 * DEG], cutFR = [-40 * DEG, 0, 0], cutWR = [94 * DEG, -122 * DEG, -88 * DEG];
-    if (sp < 0.24) {
+    if (sp < windEnd) {
       hipOffY = lerp(0, -0.14, wA);
+      if (st.showcase) hipOffZ = -.04 * wA;
       hipsR = [lerp(0, 4 * DEG, wA), lerp(0, -32 * DEG, wA), 0];
       torsoR = [lerp(0, -4 * DEG, wA), lerp(0, -28 * DEG, wA), 0];
       headR = [0, lerp(0, 48 * DEG, wA), 0];
       armR = lerp3(idleArmR, windAR, wA); foreR = lerp3(idleForeR, windFR, wA); wepR = lerp3(idleWepR, windWR, wA);
-    } else if (sp < 0.68) {
+    } else if (sp < holdEnd) {
       hipOffY = lerp(-0.14, -0.18, cA);
       hipOffZ = lerp(-0.04, 0.16, cA);
       hipsR = [lerp(4 * DEG, 10 * DEG, cA), lerp(-32 * DEG, 34 * DEG, cA), 0];
@@ -796,7 +799,19 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
     thighLRx = ikL.thighRx; shinLRx = ikL.shinRx;
     thighRRx = ikR.thighRx; shinRRx = ikR.shinRx;
     // A waist-level cut rotates around model Y. The axe head lies on local +Y.
-    const sweepYaw = lerp(65, -55, cA) * DEG;
+    if (st.showcase) {
+      // The prop-axe combat anchors would leave a gap at the off hand as the
+      // preview returns to the two-handed diagonal carry. Start/end in that grip.
+      const reach = wA * (1 - rA);
+      const grip = [lerp(.31, .03, reach), lerp(1.17 + br * .006, 1.14, reach), lerp(.26, .36, reach)];
+      const right = solveRightArmIK(spec, grip, [.65, -.35, -.7]);
+      armR = right.armR; foreR = right.foreR;
+      wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR, M.rotZ((-68 + br * 1.2) * DEG), 1);
+    }
+    // Preview yaw runs with the grip from left to right. Retain the combat arc.
+    const sweepYaw = DEG * (!st.showcase ? lerp(65, -55, cA)
+      : sp < .40 ? lerp(-110, 6, ramp01(sp, .20, .40) ** 2)
+      : lerp(104, 6, (1 - ramp01(sp, .40, .58)) ** 2));
     wepR = aimWrist(hipsR, torsoR, armR, foreR, wepR,
       M.chain(M.rotY(sweepYaw), M.rotX(Math.PI / 2)), wA * (1 - rA));
     lockLeftHand(-0.24);
@@ -5936,9 +5951,9 @@ export const HERO_STAGE_ACTIONS = Object.freeze({
     cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'leap',  dur: 1.00, leapHeight: 2.2 }),
   }),
   fighter: Object.freeze({
-    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.65 }),
-    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.72 }),
-    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 's2',   dur: 0.62 }),
+    attack:   Object.freeze({ kind: 'attack', anim: 'attack', dur: 0.90 }),
+    cast_s1:  Object.freeze({ kind: 'skill',  skill: 's1',  anim: 's1',   dur: 0.90 }),
+    cast_s2:  Object.freeze({ kind: 'skill',  skill: 's2',  anim: 'dash', dur: 0.55 }),
     cast_ult: Object.freeze({ kind: 'skill',  skill: 'ult', anim: 'spin', dur: 1.70 }),
   }),
   mage: Object.freeze({
@@ -6326,7 +6341,7 @@ export class HeroStage extends GLBase {
       const actProg = clamp(ap.elapsed / Math.max(0.05, ap.dur), 0, 1);
       const leapY = ap.leapHeight ? 4 * actProg * (1 - actProg) * ap.leapHeight : 0;
       const poseSt = {
-        walk: 0, stride: 0, move: 0, t: T,
+        walk: 0, stride: 0, move: 0, t: T, showcase: true,
         atk: ap.kind === 'attack' ? actProg : -1,
         atkVariant: ap.variant ?? 0,
         skill: ap.kind === 'skill' ? ap.skill : null,
@@ -6350,7 +6365,7 @@ export class HeroStage extends GLBase {
     const inAction = localT > preset.idleSpan;
     const actProg = inAction ? clamp((localT - preset.idleSpan) / Math.max(0.2, preset.cycleDur - preset.idleSpan), 0, 1) : -1;
     const poseSt = {
-      walk: 0, stride: 0, move: 0, t: T,
+      walk: 0, stride: 0, move: 0, t: T, showcase: true,
       atk: inAction && actSpec.kind === 'attack' ? actProg : -1,
       atkVariant: actSpec.variant ?? 0,
       skill: inAction && actSpec.kind === 'skill' ? actSpec.skill : null,
