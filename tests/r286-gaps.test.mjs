@@ -42,16 +42,21 @@ test('GAP-166: separate scores animate only on changes, repeat changes restart .
   assert.match(css,/:is\(#blue-score,#red-score\)\.is-bump\{animation:sf-hud-bump \.5s/);
 });
 
-test('GAP-169: gold increase and spend restart .45s pop, unchanged refresh does not restart',()=>{
+test('Feedback 4 supersedes GAP-169: live balance never pops, reflows or schedules a timer',()=>{
   const {timer,$,update}=hudCounters(),match={score:{blue:0,red:0}};
-  update(match,'300');assert.equal($('#gold-chip').classes.size,0);
-  update(match,'1,300');assert.equal($('#gold').textContent,'1,300');assert.ok($('#gold-chip').classes.has('is-pop'));
-  timer.advance(200);update(match,'1,300');assert.equal($('#gold-chip').reads,1);
-  update(match,'1,050');assert.equal($('#gold-chip').reads,2);assert.equal($('#gold').textContent,'1,050');
-  timer.advance(449);assert.ok($('#gold-chip').classes.has('is-pop'));timer.advance(1);assert.equal($('#gold-chip').classes.size,0);
-  assert.equal($('#blue-score').classes.size,0);assert.equal($('#red-score').classes.size,0);
-  assert.match(css,/#gold-chip\.is-pop > b\{[^}]*sf-hud-goldpop \.45s/);
-  assert.match(css,/@keyframes sf-hud-goldpop\{[^]*?scale\(1\.35\);color:#fff/);
+  for(const amount of ['300','1,300','1,300','1,050','0','12,345']){
+    update(match,amount);
+    assert.equal($('#gold').textContent,amount);
+    for(const id of ['#gold','#gold-chip','#blue-score','#red-score']){
+      assert.equal($(id).classes.size,0,id);
+      assert.equal($(id).reads,0,id);
+    }
+    assert.equal(timer.jobs.size,0);
+    timer.advance(200);
+  }
+  const html=readFileSync(new URL('../dist/index.html',import.meta.url),'utf8');
+  assert.equal(html.match(/id="gold"/g)?.length,1);
+  assert.doesNotMatch(html+app+css,/card-gold|hc-gold|sf-hud-goldpop|is-pop\b/);
 });
 
 function visibilityFixture(){

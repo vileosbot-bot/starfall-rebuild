@@ -198,10 +198,7 @@
 .hud-tr-stats,.hud-tr-actions{display:contents}
 .hud-top-right .kda{background:rgba(9,19,38,.56);border-color:rgba(198,203,164,.3);text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .hud-top-right .gold-chip{background:rgba(14,25,43,.58);border-color:rgba(226,182,78,.48);text-shadow:0 1px 2px rgba(0,0,0,.85)}
-/* GAP-169: orig-ref @1777473, .45s / scale 1.35 and white flash. */
-#gold-chip.is-pop > b{display:inline-block;animation:sf-hud-goldpop .45s ease-out}
-@keyframes sf-hud-goldpop{0%{transform:scale(1);color:inherit}35%{transform:scale(1.35);color:#fff}100%{transform:scale(1);color:inherit}}
-@media(prefers-reduced-motion:reduce){:is(#blue-score,#red-score).is-bump,#gold-chip.is-pop > b{animation:none}}
+@media(prefers-reduced-motion:reduce){:is(#blue-score,#red-score).is-bump{animation:none}}
 .hud-top-right .icon-button{overflow:visible;padding:0;background:linear-gradient(145deg,rgba(36,53,84,.56),rgba(11,20,40,.64));border-color:rgba(217,195,138,.42)}
 .hud-top-right .icon-button svg{width:18px;height:18px;display:block;pointer-events:none}
 .hud-top-right .icon-button small{position:absolute;bottom:-7px;right:-4px;padding:1px 4px;border-radius:999px;background:rgba(10,16,32,.78);border:1px solid #d9c38a66;color:#ebd8a6;font-size:8.5px;font-weight:700;line-height:1.15;letter-spacing:0;white-space:nowrap;pointer-events:none;box-shadow:0 2px 6px rgba(0,0,0,.5)}
@@ -259,7 +256,6 @@
 .hc-side .inventory button{display:grid;place-items:center;grid-template:minmax(0,1fr)/minmax(0,1fr);line-height:0;width:19px;height:19px;padding:2px;border:1px solid rgba(127,149,192,.32);border-radius:4px;background:linear-gradient(180deg,rgba(8,17,31,.56),rgba(12,24,44,.62));box-shadow:inset 0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(226,182,78,.12)}
 .hc-side .inventory button.filled{border-color:#c9a65a99;background:linear-gradient(150deg,rgba(52,61,88,.72),rgba(16,27,48,.76));box-shadow:inset 0 1px #ffe9a838,0 1px 3px rgba(0,0,0,.45)}
 .hc-side .inventory button svg{display:block;min-width:0;min-height:0;place-self:center;width:100%;height:100%}
-.hc-gold{display:flex;align-items:center;gap:4px;padding:1px 8px;border-radius:10px;border:1px solid rgba(226,182,78,.56);background:rgba(26,20,5,.6);color:#ffdb7a;font-weight:800;font-size:11.5px;text-shadow:0 1px 2px rgba(0,0,0,.85)}
 .buffs{position:absolute;left:50%;bottom:calc(max(6px,env(safe-area-inset-bottom)) + 66px);transform:translateX(-50%);z-index:5;display:flex;gap:4px;pointer-events:none}
 .buff{position:relative;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;background:rgba(10,16,32,.72);border:1px solid rgba(140,220,160,.65);color:#d8f5df;pointer-events:auto;cursor:default}
 .buff.is-bad{border-color:rgba(255,120,100,.75);color:#ffd9d2}
@@ -399,7 +395,6 @@
   .hc-main{gap:2px}.hc-bar{height:12px}.hc-bar.mp{height:11px}.hc-bar span{font-size:9px}.hc-xp{height:2px}
   .hc-stats{gap:4px;font-size:9px;flex-wrap:nowrap;overflow:hidden}.hc-stats strong{font-size:10.5px}
   .hc-side{gap:2px}.hc-side .inventory{display:none}
-  .hc-gold{padding:0 6px;gap:3px;font-size:10px;line-height:15px}
   .objective{top:calc(max(6px,env(safe-area-inset-top)) + 52px);padding:3px 12px 3px 5px;font-size:11.5px}.objective span{padding:1px 8px;font-size:10.5px}
   .tutorial-pill,.kill-banner{top:calc(max(6px,env(safe-area-inset-top)) + 58px + 26px * var(--obj-scale,1))}.announcement{top:max(29%,calc(max(8px,env(safe-area-inset-top)) + 140px))}
   .tutorial-pill{max-width:min(84vw,520px,calc(100vw - 2 * (max(8px,env(safe-area-inset-right)) + min(220px,24.5vw)) - 16px))}
@@ -512,7 +507,6 @@
   .hc-stats{gap:1px 5px;font-size:9.5px;flex-wrap:wrap;overflow:visible}.hc-stats strong{flex-basis:100%;font-size:11px}
   .hc-bar{height:12px}.hc-bar.mp{height:11px}.hc-bar span{font-size:9px}
   .hc-side{gap:2px}.hc-side .inventory{display:grid;gap:2px}.hc-side .inventory button{width:14px;height:14px;padding:1px}
-  .hc-gold{padding:0 5px;gap:3px;font-size:10px}
 }
 @media(orientation:portrait){
   .hud{--sk:clamp(35px,10vw,57px);--map:clamp(90px,25vw,145px);--top:max(6px,env(safe-area-inset-top));--edge:max(6px,env(safe-area-inset-right));--above-card:calc(max(7px,env(safe-area-inset-bottom)) + 77px);display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:calc(var(--top) + 86px) var(--edge) 0 calc(max(6px,env(safe-area-inset-left)) + max(134px,var(--map)) + 8px)}
@@ -548,11 +542,10 @@
   .detail-skills{width:auto;max-width:340px;margin:0 0 22px}
   .detail-skills .detail-skill{height:auto;aspect-ratio:1}
   .hero-card-hud{width:min(95vw,490px);min-width:0;bottom:max(4px,env(safe-area-inset-bottom));gap:7px;padding:4px 7px}
-  .hc-portrait{width:35px}.hc-stats{font-size:9px;gap:4px}.hc-stats strong{font-size:11px}.hc-side{gap:2px}.hc-side .inventory button{width:15px;height:15px}.hc-gold{font-size:10px}
+  .hc-portrait{width:35px}.hc-stats{font-size:9px;gap:4px}.hc-stats strong{font-size:11px}.hc-side{gap:2px}.hc-side .inventory button{width:15px;height:15px}
   .vstick{width:clamp(80px,24vw,140px);left:max(8px,env(safe-area-inset-left));bottom:var(--above-card)}
   .skill-cluster{right:var(--edge);bottom:var(--above-card)}
 }
-.hc-gold,.hc-gold *{pointer-events:none}
 
 @media(orientation:portrait){
   .tutorial-pill>b{grid-area:1/1}.tutorial-pill>strong{grid-area:1/2}
@@ -593,7 +586,7 @@
   .killfeed{top:calc(var(--top) + 150px)}
   .hero-card-hud{width:min(64vw,440px);min-width:250px;bottom:max(6px,env(safe-area-inset-bottom));padding:5px 10px 5px 7px;gap:8px}
   .hc-portrait{width:40px}.hc-stats{font-size:10px;gap:6px}.hc-stats strong{font-size:12px}
-  .hc-side{gap:3px}.hc-side .inventory button{width:18px;height:18px}.hc-gold{font-size:11px;padding:1px 7px}
+  .hc-side{gap:3px}.hc-side .inventory button{width:18px;height:18px}
   .vstick{width:clamp(108px,20vmin,156px);left:max(16px,env(safe-area-inset-left));bottom:calc(max(6px,env(safe-area-inset-bottom)) + 78px)}
   .jt.e{transform:translateX(calc(clamp(108px,20vmin,156px) * .4)) rotate(90deg)}.jt.w{transform:translateX(calc(clamp(108px,20vmin,156px) * -.4)) rotate(90deg)}
   .skill-cluster{right:max(12px,env(safe-area-inset-right));bottom:calc(max(6px,env(safe-area-inset-bottom)) + 78px)}
@@ -605,7 +598,7 @@
   .skill-cluster{right:max(10px,env(safe-area-inset-right));bottom:max(10px,env(safe-area-inset-bottom))}
   .hero-card-hud{width:min(44vw,370px,calc(100vw - 2 * 14px - var(--sk) * 7.64 - 24px));min-width:230px;padding:5px 8px 5px 6px;gap:6px}
   .hc-portrait{width:38px}.hc-stats{font-size:9.5px;gap:4px}.hc-stats strong{font-size:11.5px}
-  .hc-side .inventory button{width:17px;height:17px}.hc-gold{font-size:10.5px;padding:1px 6px}
+  .hc-side .inventory button{width:17px;height:17px}
 }
 
 /* ---------- settings modal ---------- */
@@ -923,7 +916,6 @@
 .hc-xp{background:rgba(4,7,13,.42)}
 .hc-side .inventory button{background:linear-gradient(180deg,rgba(8,17,31,.40),rgba(12,24,44,.46))}
 .hc-side .inventory button.filled{background:linear-gradient(150deg,rgba(52,61,88,.54),rgba(16,27,48,.58))}
-.hc-gold{background:rgba(26,20,5,.44);border-color:rgba(226,182,78,.48)}
 .buff{background:rgba(10,16,32,.48)}
 .buff-stacks{background:rgba(11,20,40,.66)}
 .vstick{background:radial-gradient(circle,rgba(10,17,34,.22) 0 56%,rgba(6,11,24,.38) 100%);border-color:rgba(217,195,138,.36);box-shadow:inset 0 0 14px rgba(0,0,0,.32),0 3px 10px rgba(0,0,0,.22)}

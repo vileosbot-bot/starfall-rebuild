@@ -54,8 +54,12 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
               '#hero-card','#joystick','#skill-controls','#hud-autobuy','#guide-label','#shop-bag'];
             const boxes=Object.fromEntries(selectors.map(k=>[k,rect(document.querySelector(k))]));
             const digits=['#kda','#cs','#gold','#blue-score','#red-score','#match-time','#wave-time',
-              '#health-text','#mana-text','#stat-ad','#stat-armor','#stat-mr','#stat-speed','#card-gold','#objective-text'];
-            return {boxes,objectiveInert:objective.inert,digits:Object.fromEntries(digits.map(k=>[k,rect(document.querySelector(k))])),
+              '#health-text','#mana-text','#stat-ad','#stat-armor','#stat-mr','#stat-speed','#objective-text'];
+            return {boxes,objectiveInert:objective.inert,
+              duplicate:document.querySelectorAll('#card-gold,.hc-gold').length,
+              balances:document.querySelectorAll('.hud-top-right #gold-chip > #gold').length,
+              goldMotion:getComputedStyle(document.querySelector('#gold')).animationName,
+              digits:Object.fromEntries(digits.map(k=>[k,rect(document.querySelector(k))])),
               skills:[...document.querySelectorAll('#skill-controls .sk')].map(rect)};
           } finally { s.renderer.worldToScreen=original; }
         });
@@ -69,6 +73,9 @@ test('responsive HUD keeps key digits and controls visible without overlapping p
         assert.equal(result.digits['#kda'].text,'12/3/14');
         assert.equal(result.digits['#cs'].text,'123');
         assert.equal(result.digits['#gold'].text,'12,345');
+        assert.equal(result.duplicate,0,tag);
+        assert.equal(result.balances,1,tag);
+        assert.equal(result.goldMotion,'none',tag);
         assert.equal(result.digits['#blue-score'].text,'23');
         assert.equal(result.digits['#red-score'].text,'19');
         assert.equal(result.digits['#objective-text'].clipped,false,`${tag}: objective text not truncated`);

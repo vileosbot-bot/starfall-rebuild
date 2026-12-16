@@ -256,8 +256,10 @@ test('HUD hit targets, live record and central play area in both orientations', 
           }
         }
       }
-      const gold = await page.locator('#card-gold').boundingBox();
-      const x = gold.x+gold.width/2, y = gold.y+gold.height/2;
+      assert.equal(await page.locator('#card-gold,.hc-gold').count(),0);
+      // Tap the bottom-right padding below the equipment, not an equipment slot.
+      const card = bounds.find(r => r.id === '#hero-card');
+      const x = card.right-24, y = card.bottom-3;
       const hit = await page.evaluate(([x,y]) => document.elementFromPoint(x,y).closest('button,canvas,.hc-gold')?.id ?? null,[x,y]);
       assert.equal(hit,null);
       await page.touchscreen.tap(x,y);
