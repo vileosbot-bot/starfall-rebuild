@@ -310,8 +310,12 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.equal(await active.textContent(), { near:'近', medium:'中', far:'远' }[preset]);
       assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     };
-    const startReadyFrozen = async () => {
-      await startFrozen(page);
+    let loadingAttempt = 0;
+    const waitForLoading = async () => {
+      const attempt = ++loadingAttempt;
+      await page.evaluate(attempt => {
+        window.r315LoadingProbe = { attempt, started: performance.now() };
+      }, attempt);
       // Do not begin the layout/hit checks while the real loading panel can
       // still overlap the minimap. Exercise its existing close path.
       let result;
@@ -326,7 +330,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
             text: document.querySelector('#loading-percent').textContent,
             meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
           };
-          window.r315LoadingProbe = state;
+          Object.assign(window.r315LoadingProbe, state, { sampled: performance.now() });
           return state.hidden ? state : false;
         }, null, { polling: 50, timeout: 7000 });
       } catch (error) {
@@ -343,6 +347,11 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       await result.dispose();
       assert.deepEqual(state, { screen: 'battle', signalHidden: true, hidden: true,
         closing: false, native: 100, text: '100%', meter: '100%' });
+    };
+    const startReadyFrozen = async () => {
+      if (mode === 'canvas2d') return startFrozen(page, { beforeAdvance: waitForLoading });
+      await startFrozen(page);
+      await waitForLoading();
     };
     let probe = 0;
     const clickZoom = async (width, height, expected) => {

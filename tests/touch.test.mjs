@@ -139,7 +139,10 @@ test('orientation hot zones and three-finger skill cancellation preserve movemen
     for (const [width, height] of [[844, 390], [390, 844]]) {
       const portrait = height > width;
       const { context, page, errors } = await openGame(browser, server.url, { width, height, touch: true, query: '?renderer=2d' });
-      await startFrozen(page);
+      await startFrozen(page, {
+        beforeAdvance: () => page.waitForFunction(() => document.querySelector('#match-loading').hidden,
+          null, { polling: 50, timeout: 7000 })
+      });
       await page.evaluate(() => {
         const w = window.__starfall.world;
         const command = w.command.bind(w);

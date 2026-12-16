@@ -157,6 +157,30 @@ function frameFixture(){
 }
 function near(a,b){assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);}
 
+test('frozen Canvas2D yields after loading and after slow draws without blocking live frames',()=>{
+  const {ctx,draws}=frameFixture();
+  const panel={hidden:false};
+  let clock=0,maps=0;
+  ctx.frozen=true;
+  ctx.document.getElementById=()=>panel;
+  ctx.performance={now:()=>clock};
+  ctx.drawMinimap=()=>{maps++;clock+=300;};
+  const tick=now=>{clock=now;ctx.frame(now);};
+  tick(10);
+  panel.hidden=true;
+  tick(26);
+  tick(42);
+  assert.deepEqual([draws.length,maps],[0,0]);
+  tick(226);
+  tick(542); // RAF immediately after the slow draw
+  assert.deepEqual([draws.length,maps],[1,1]);
+  tick(726);
+  assert.deepEqual([draws.length,maps],[2,2]);
+  ctx.frozen=false;
+  tick(1042);
+  assert.deepEqual([draws.length,maps],[3,3]);
+});
+
 test('GAP-425: paused and finished frame retains last interpolation; resume clears remainder; camera dt still advances',()=>{
   const f=frameFixture(),{ctx,world,draws,steps}=f;
   ctx.frame(45);near(draws.at(-1).alpha,.35);assert.equal(steps.length,1);

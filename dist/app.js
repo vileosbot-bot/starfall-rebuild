@@ -2228,7 +2228,11 @@ function frame(now){
     const layoutPending=typeof battleLayoutDirty!=='undefined'&&battleLayoutDirty;
     const scalePending=typeof battleScaleDirty!=='undefined'&&battleScaleDirty;
     if(layoutPending||scalePending)drawBattle=true;
-    drawBattle=!loading&&!!drawBattle&&!renderer.lost&&
+    // A frozen software frame can itself take longer than a frame interval.
+    // Leave time after the fade and each completed draw for input and timers.
+    const frozenCanvas=frozen&&!renderer.is3D;
+    const resting=frozenCanvas&&!layoutPending&&!scalePending&&now-frame.lastFrozenPaint<200;
+    drawBattle=!loading&&!resting&&!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
     if(drawBattle){
@@ -2246,7 +2250,8 @@ function frame(now){
     else if(lastBattleDraw!==null)interruptBattleSampling();
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
-    if(!loading)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+    if(!loading&&!resting)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+    if(frozenCanvas&&(loading||drawBattle))frame.lastFrozenPaint=performance.now();
     if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
   }else if(!loading){drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
@@ -2260,6 +2265,8 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
-  advance(seconds=0,clock=null){frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});},
+  advance(seconds=0,clock=null){frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+    if(!renderer.is3D)frame.lastFrozenPaint=performance.now();
+  },
   hud:()=>updateHUD()
 };
