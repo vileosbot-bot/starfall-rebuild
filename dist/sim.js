@@ -5033,7 +5033,10 @@ export class World {
       const roster = this.entities.filter(e => e.type === 'hero' && e.team === team);
       const heroes = roster.filter(h => h.alive);
       const foes = live.filter(e => e.type === 'hero' && e.team === enemy);
-      const visible = foes.filter(e => e.visibleTo[team]);
+      // GAP-569: protected enemies still count toward team strength, not visible threats.
+      const visibleEnemy = e => e.visibleTo[team] && (e.invulnerableTimer ?? 0) <= 0 &&
+        !(e._untargetableUntil > this.time + 1e-8);
+      const visible = foes.filter(visibleEnemy);
       const advantage = heroes.length - foes.length;
       brain.aliveAllies = heroes.length; brain.aliveFoes = foes.length;
       if (advantage <= -2) brain.turtle = true;
@@ -5057,7 +5060,7 @@ export class World {
         // a lane or dereference an absent core in an otherwise valid bot think.
         if (!own || !foe) continue;
         const wave = live.filter(e => e.type === 'minion' && e.lane === lane);
-        const allies = wave.filter(e => e.team === team), enemies = wave.filter(e => e.team === enemy && e.visibleTo[team]);
+        const allies = wave.filter(e => e.team === team), enemies = wave.filter(e => e.team === enemy && visibleEnemy(e));
         const allyFront = Math.max(-Infinity, ...allies.map(e => laneProgress(e, lane, team)));
         const enemyFront = Math.min(Infinity, ...enemies.map(e => laneProgress(e, lane, team)));
         const state = brain.lanes[lane] ??= { lane };
