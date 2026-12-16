@@ -443,7 +443,7 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
         for (const a of document.getAnimations()) { try { a.finish(); } catch {} }
         const rect = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
         const rows = [...document.querySelectorAll('#killfeed .feed-row')];
-        const killRow = rows[0], towerRow = rows[1];
+        const killRow = rows[1], towerRow = rows[0];
         const killerImg = killRow.querySelector('.feed-face.killer img');
         const victimImg = killRow.querySelector('.feed-face.victim img');
         const assistImgs = [...killRow.querySelectorAll('.feed-assists .feed-face.assist img')];

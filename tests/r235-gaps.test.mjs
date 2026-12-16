@@ -84,10 +84,21 @@ test('GAP-137: unseen or invisible enemy deaths and missing victims do not leak 
 test('GAP-137: HUD kill event dispatch preserves the visibility gate without duplicate cues', () => {
   const { calls, p, enemy, ally } = killFixture();
   const world = { events: [], getEntity: id => [p, enemy, ally].find(e => e.id === id) };
-  const feed = { prepend() {}, children: [] };
+  const feed = {
+    children: [],
+    get firstElementChild() { return this.children[0]; },
+    append(row) { this.children.push(row); row.parentElement = this; },
+  };
   const ctx = {
     p, world, lastEventId: 0, audio: { play: (...args) => calls.push(args) },
-    buildFeedRow: () => ({}), $: () => feed, setTimeout() {},
+    buildFeedRow: () => ({
+      classList: { contains: () => false },
+      remove() {
+        const siblings = this.parentElement.children;
+        siblings.splice(siblings.indexOf(this), 1);
+        this.parentElement = null;
+      },
+    }), $: () => feed, setTimeout() {},
     showKillBanner() {}, battle: { dataset: {} },
   };
   // Run the actual HUD event loop and its actual audio gate, not a mocked gate.
