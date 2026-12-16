@@ -40,7 +40,7 @@ function element() {
 
 function setup(press = {}) {
   const map = element(), stick = element(), button = element(), canvas = element(), window = element();
-  const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-follow': button };
+  const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-follow': button, '#camera-zoom': element() };
   const renderer = Object.assign(Object.create(Renderer.prototype), {
     camera: {x:0,y:0}, bound: 57.5, screenToWorld: (x, y) => ({ x, y }),
   });

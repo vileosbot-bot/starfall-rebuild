@@ -112,34 +112,43 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
   const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
   let stored = '{"cameraDistance":"invalid","muted":true}';
-  const label = {}, select = {}, zoom = { dataset:{}, querySelector:()=>label, setAttribute(k,v){ this[k]=v; } };
+  const group = () => ({
+    children: presets.map(value => ({ value, setAttribute(k,v){ this[k]=v; } }))
+  });
+  const zoom = group(), setting = group();
   const ctx = {
     CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
     localStorage: {
       getItem(key) { assert.equal(key, 'sf-rebuild-settings'); return stored; },
       setItem(key, value) { assert.equal(key, 'sf-rebuild-settings'); stored = value; },
     },
-    $: id => ({ '#camera-zoom':zoom, '#setting-camera-distance':select }[id] ?? {}),
+    $: id => ({ '#camera-zoom':zoom, '#setting-camera-distance':setting }[id] ?? {}),
     audio:{ setVolumes(){}, setMuted(){}, setMusic(){} }, clickSound(){}, notify(){}, syncObjectiveHints(){},
   };
   const code = section('const clamp =', 'const fmt =') + section('const storage =', 'const audio = new GameAudio') +
     section('function saveSettings()', '// GAP-289') + section('function validateSavedSettings(', 'function openSaveSlots(') +
-    '({settings, cycleCameraDistance, validateSavedSettings})';
+    '({settings, cycleCameraDistance, chooseCameraDistance, validateSavedSettings})';
   const api = runInNewContext(code, ctx);
   assert.equal(api.settings.cameraDistance, 'medium');
   const old = { ...api.settings };
   delete old.cameraDistance;
   assert.equal(api.validateSavedSettings(old).cameraDistance, 'medium');
   assert.throws(() => api.validateSavedSettings({ ...old, quality:'bad' }), /损坏/);
-  for (const [preset, text] of [['far','远'],['near','近'],['medium','中']]) {
-    api.cycleCameraDistance();
+  const checkSaved = preset => {
     assert.equal(ctx.renderer.getCameraDistance(), preset);
-    assert.equal(select.value, preset);
-    assert.equal(zoom.dataset.zoom, preset);
-    assert.equal(label.textContent, text);
-    assert.equal(zoom['aria-label'], `切换视角（当前：${text}）`);
+    for (const ui of [zoom, setting]) {
+      assert.deepEqual(ui.children.map(b => b['aria-pressed']), presets.map(p => String(p === preset)));
+    }
     assert.equal(JSON.parse(stored).muted, true);
     assert.equal(runInNewContext(code, { ...ctx }).settings.cameraDistance, preset);
+  };
+  for (const preset of ['far','near','medium']) {
+    api.cycleCameraDistance();
+    checkSaved(preset);
+  }
+  for (const preset of ['near','far','far','medium']) {
+    api.chooseCameraDistance(preset);
+    checkSaved(preset);
   }
 });
 
@@ -215,8 +224,8 @@ test('r314 camera harness yields between recurring frames but preserves one-shot
   assert.deepEqual([recurring, once, frames.size, timers.size], [3, 1, 0, 0]);
 });
 
-function zoomReadiness(id) {
-  const button = document.querySelector('#camera-zoom');
+function zoomReadiness({ id, preset }) {
+  const button = document.querySelector(`#camera-zoom button[value="${preset}"]`);
   if (!button) { delete window.r308ZoomProbe; return false; }
   const { x, y, width, height } = button.getBoundingClientRect();
   const style = getComputedStyle(button);
@@ -256,7 +265,7 @@ test('r314 zoom probe requires a fresh visible, enabled, stable hit pair', () =>
     getComputedStyle: () => ({ visibility: 'visible', display: 'grid' })
   };
   const sample = runInNewContext(`(${zoomReadiness})`, ctx);
-  const at = (time, id = 1) => { now = time; return sample(id); };
+  const at = (time, id = 1) => { now = time; return sample({ id, preset: 'far' }); };
   assert.equal(at(0), false); // missing DOM
   attached = true;
   assert.equal(at(1), false); // first observation
@@ -278,6 +287,34 @@ test('r314 zoom probe requires a fresh visible, enabled, stable hit pair', () =>
 });
 
 const views = [[1280,720], [844,390], [882,344], [640,320], [1812,2176], [390,844], [344,882], [320,780]];
+// Capture the actual hide in the mutation microtask, before the next software
+// draw. A timer poll can miss that window even when the HUD closed on time.
+function observeLoadingClose(attempt) {
+  const panel = document.querySelector('#match-loading');
+  const probe = window.r315LoadingProbe = { attempt, started: performance.now() };
+  return new Promise(resolve => {
+    const observer = new MutationObserver(sample);
+    function sample() {
+      const state = {
+        screen: window.__starfall.screen,
+        signalHidden: document.querySelector('#loading').hidden,
+        hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
+        native: document.querySelector('#loading-progress').value,
+        text: document.querySelector('#loading-percent').textContent,
+        meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
+      };
+      Object.assign(probe, state, { sampled: performance.now() });
+      if (state.hidden) {
+        observer.disconnect();
+        resolve(state);
+      }
+    }
+    observer.observe(panel, { attributes: true, attributeFilter: ['hidden', 'class'] });
+    observer.observe(document.querySelector('#loading-track'), { attributes: true, attributeFilter: ['style'] });
+    sample();
+  });
+}
+
 for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
   const { browser, skip } = await launch();
   if (skip) return t.skip(skip);
@@ -295,29 +332,18 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await page.goto(server.url + (mode === 'canvas2d' ? '?renderer=2d' : ''));
     const zoom = page.locator('#camera-zoom');
     const check = async preset => {
-      assert.equal(await zoom.getAttribute('data-zoom'), preset);
-      assert.equal(await zoom.locator('span').textContent(), { near:'近', medium:'中', far:'远' }[preset]);
+      assert.equal(await zoom.getAttribute('aria-label'), '战场视角');
+      const active = zoom.locator('button[aria-pressed="true"]');
+      assert.equal(await active.getAttribute('value'), preset);
+      assert.equal(await active.textContent(), { near:'近', medium:'中', far:'远' }[preset]);
       assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), preset);
     };
-    const startReadyFrozen = async () => {
-      await startFrozen(page);
-      // Do not begin the layout/hit checks while the real loading panel can
-      // still overlap the minimap. Exercise its existing close path.
+    let loadingAttempt = 0;
+    const waitForLoading = async () => {
+      const attempt = ++loadingAttempt;
       let result;
       try {
-        result = await page.waitForFunction(() => {
-          const panel = document.querySelector('#match-loading');
-          const state = {
-            screen: window.__starfall.screen,
-            signalHidden: document.querySelector('#loading').hidden,
-            hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
-            native: document.querySelector('#loading-progress').value,
-            text: document.querySelector('#loading-percent').textContent,
-            meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
-          };
-          window.r315LoadingProbe = state;
-          return state.hidden ? state : false;
-        }, null, { polling: 50, timeout: 7000 });
+        result = await page.waitForFunction(observeLoadingClose, attempt, { timeout: 7000 });
       } catch (error) {
         // A stalled page must not turn timeout diagnostics into another
         // unbounded protocol wait. This does not extend the 7s readiness cap.
@@ -333,6 +359,11 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       assert.deepEqual(state, { screen: 'battle', signalHidden: true, hidden: true,
         closing: false, native: 100, text: '100%', meter: '100%' });
     };
+    const startReadyFrozen = async () => {
+      if (mode === 'canvas2d') return startFrozen(page, { beforeAdvance: waitForLoading });
+      await startFrozen(page);
+      await waitForLoading();
+    };
     let probe = 0;
     const clickZoom = async (width, height, expected) => {
       // Avoid locator.evaluate's separate attaching/selector wait and its
@@ -340,7 +371,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       // checks two actual DOM hit/geometry samples, then uses real input.
       let handle;
       try {
-        handle = await page.waitForFunction(zoomReadiness, ++probe, { polling: 50, timeout: 30000 });
+        handle = await page.waitForFunction(zoomReadiness, { id: ++probe, preset: expected }, { polling: 50, timeout: 30000 });
       } catch (error) {
         throw new Error(`zoom not ready in ${mode} ${width}x${height} before switching to ${expected}: ${error.message}`, { cause: error });
       }
@@ -396,11 +427,13 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-settings')).cameraDistance), 'far');
     await page.reload(); await startReadyFrozen(); await check('far');
     await page.keyboard.press('Escape');
-    const select = page.locator('#setting-camera-distance');
-    assert.equal(await select.inputValue(), 'far');
-    await select.selectOption('near'); await check('near');
+    const setting = page.locator('#setting-camera-distance');
+    const selected = setting.locator('button[aria-pressed="true"]');
+    assert.equal(await selected.getAttribute('value'), 'far');
+    await setting.locator('button[value="near"]').click(); await check('near');
+    assert.equal(await selected.getAttribute('value'), 'near');
     await page.click('#settings-reset'); await check('medium');
-    assert.equal(await select.inputValue(), 'medium');
+    assert.equal(await selected.getAttribute('value'), 'medium');
     await page.evaluate(() => localStorage.setItem('sf-rebuild-settings', JSON.stringify({ cameraDistance:'invalid' })));
     await page.reload(); await startReadyFrozen(); await check('medium');
     assert.deepEqual(errors, []);

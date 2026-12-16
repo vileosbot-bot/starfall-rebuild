@@ -1587,6 +1587,65 @@ export function buildOuterTerraces(bound, addChunk) {
   }
 }
 
+const WALL_SECTIONS = 5;
+
+// One closed skyline. Every side owns its starting corner, including the
+// pier that fills the square between the two perpendicular wall ends.
+export function buildOuterRidge(bound, addChunk) {
+  const random = rng(310), foothill = rng(311), sections = [];
+  for (let side = 0; side < 4; side++) {
+    for (let i = 0; i < 24; i++) {
+      const u = i / 12 - 1;
+      const dx = [u, 1, -u, -1][side], dz = [-1, u, 1, -u][side];
+      const point = (d, h) => [dx * (bound + d), h, dz * (bound + d)];
+      const lift = dz > .8 ? .32 : 1;
+      const peak = lift * (2.2 + random() * 3.6);
+      sections.push([point(6, .025), point(12 + random() * 3, peak * .32),
+        point(17 + random() * 4, peak), point(23 + random() * 3, peak * .68), point(30 + foothill() * 8, -.2)]);
+    }
+    // Centre the caps on the actual wall joints. Only the corner pier
+    // extends beyond the ends of both walls.
+    for (let i = 0; i < WALL_SECTIONS; i++) {
+      const d = bound + EDGE + .65;
+      const u = i ? (bound + EDGE) * (2 * i / WALL_SECTIONS - 1) : -d;
+      const x = [u, d, -u, -d][side], z = [-d, u, d, -u][side];
+      const g = addChunk(x, z, 1.1);
+      g.resetStyle().mat(MAT.rock).color('#77786e').box(1.62, 1.04, 1.62, x, 0, z)
+        .color('#bcb9a6').box(1.86, .19, 1.86, x, 1.04, z).resetStyle();
+    }
+  }
+  sections.forEach((a, i) => {
+    const b = sections[(i + 1) % sections.length];
+    const [, [x, , z]] = a;
+    const g = addChunk(x, z, 34);
+    g.resetStyle().mat(MAT.rock);
+    const colors = ['#314d39', random() < .5 ? '#365142' : '#3c5544', '#39574d', '#304943'];
+    colors.forEach((color, j) => g.color(color).quad(a[j], b[j], b[j+1], a[j+1]));
+    // Two staggered stands, with darker pines below the crest. Embed
+    // the bases in the slope so no trunks or undersides float into view.
+    for (let k = 0; k < 3; k++) {
+      const row = k === 2 ? 2 : 1;
+      const t = (k === 1 ? .5 : 0) + random() * (row === 2 ? 1 : .5);
+      const at = axis => lerp(a[row][axis], b[row][axis], t);
+      const high = at(1), size = 1.6 + random() * 1.45;
+      const height = Math.min(9.8 - high, (at(2) > bound ? .7 : 1.65) * size);
+      const tint = row === 2 ? '#416359' : random() < .5 ? '#315637' : '#42683b';
+      // A shared upward tip normal avoids radial seams on these six faces.
+      const phase = random() * TAU, tip = [at(0), high + height, at(2)];
+      const leaf = hex(tint), base = shade(leaf, .72), sunlit = shade(leaf, 1.16);
+      const rim = Array.from({ length: 6 }, (_, j) => {
+        const angle = phase + j * TAU / 6, dx = Math.cos(angle), dz = Math.sin(angle);
+        return { p: [tip[0] + size * dx, high * .4, tip[2] + size * dz], n: [dx, .6, dz] };
+      });
+      rim.forEach(({ p, n }, j) => {
+        const next = rim[(j + 1) % rim.length];
+        g.tri(p, tip, next.p, n, [0, 1, 0], next.n, base, sunlit, base);
+      });
+    }
+    g.resetStyle();
+  });
+}
+
 // The simulation advances at 30 Hz while rendering commonly runs at 60 Hz.
 // Keep a short movement hold across the intervening zero-displacement render
 // frames so the hero's gait blend does not alternate between moving and idle.
@@ -2495,9 +2554,9 @@ export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, c
 
 // Bake just the new tree into the same channel used by addGrassTuft.
 // Height is relative to the planting surface, including raised walls.
-export function addWindTree(geo, x, y, z, size, random) {
+export function addWindTree(geo, x, y, z, size, random, segments) {
   const start = geo.n;
-  addTree(geo, x, y, z, size, random);
+  addTree(geo, x, y, z, size, random, segments);
   applyTreeWind(geo, start, y, size);
 }
 
@@ -3400,9 +3459,12 @@ function maskCanvases(trees) {
 }
 
 // Preserve the existing high-detail ground and trim its grass layers on lower tiers.
-// Batch the forest floor beneath the masked terrain without sampling its textures.
-const BATTLE_GROUND_VS = GROUND_VS.replace('out vec2 vW;', 'out vec2 vW; flat out float floorY;')
-  .replace('vW = aPos.xz;', 'floorY = aPos.y; vW = aPos.xz;');
+// Keep the painted masks at their original scale. Extend only the mesh,
+// past the visible floor even at the far lens on a wide cover screen.
+export function battleGroundGeometry() {
+  const g = new Geo(), d = 1024;
+  return g.quad([-d, 0, -d], [-d, 0, d], [d, 0, d], [d, 0, -d]);
+}
 export const BATTLE_GROUND_FS = GROUND_FS.replace(
   /^(  col \*= 0\.90[^\n]*\n)(  float speck = [^\n]*\n  col = [^\n]*\n  col = [^\n]*\n)/m,
   (_, coarse, fine) => `  if (uDetail >= 1) {
@@ -3413,8 +3475,19 @@ ${fine.trimEnd()}
   }
 `,
 )
-.replace('in vec2 vW;', 'in vec2 vW; flat in float floorY;')
-.replace('void main(){', 'void main(){ if (floorY < 0.) { o = vec4(vec3(36.,61.,44.) / 255., 1.); return; }')
+.replace('void main(){', `void main(){
+  float edge = max(abs(vW.x), abs(vW.y));
+  if (edge > uExtent - 1.) {
+    vec2 uvForest = vW / 92.;
+    vec3 n = texture(uNoise, uvForest).rgb;
+    vec3 shadow = texture(uNoise, uvForest + vec2(.005, -.005)).rgb;
+    float groves = smoothstep(.25, .76, n.r * .72 + n.g * .28);
+    vec3 floorColor = mix(vec3(.21,.32,.27), vec3(.36,.48,.39), groves);
+    floorColor *= 1. + dot(n - shadow, vec3(.24,.16,.08));
+    float haze = smoothstep(80., 145., edge + n.r * 8.);
+    o = vec4(mix(floorColor, vec3(.39,.51,.54), haze * .76), 1.);
+    return;
+  }`)
 // Reserve the full deck up to the parapets, even on the lowest detail tier.
 .replace('float shoulder =', `
   bool crossing = abs(vW.x-vW.y)*.70710678 <= 5.3 &&
@@ -3498,15 +3571,13 @@ export class Renderer3D extends GLBase {
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
     this.cloudSea = mesh(gl, cloudSeaGeometry());
-    this.groundP = program(gl, BATTLE_GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
+    this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this._initEffects();
     const trees = this._buildScenery();
     this._buildMapDetails();
     const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
-    const q = new Geo(); q.quad([-EXTENT, 0, -EXTENT], [-EXTENT, 0, EXTENT], [EXTENT, 0, EXTENT], [EXTENT, 0, -EXTENT]);
-    q.quad([-130, -.08, -130], [-130, -.08, 130], [130, -.08, 130], [130, -.08, -130]);
-    this.ground = mesh(gl, q);
+    this.ground = mesh(gl, battleGroundGeometry());
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
   }
@@ -3986,10 +4057,13 @@ export class Renderer3D extends GLBase {
     }
     // perimeter wall and the forest beyond the playable square
     const B = this.bound + EDGE;
-    for (const [ax, az, bx, bz] of [[-B, -B, B, -B], [B, -B, B, B], [B, B, -B, B], [-B, B, -B, -B]]) for (let i = 0; i < 5; i++) {
-      const t0 = i / 5, t1 = (i + 1) / 5, x0 = lerp(ax, bx, t0), z0 = lerp(az, bz, t0), x1 = lerp(ax, bx, t1), z1 = lerp(az, bz, t1), nx = (bz - az) / (2 * B) * 1.3, nz = -(bx - ax) / (2 * B) * 1.3;
+    for (const [ax, az, bx, bz] of [[-B, -B, B, -B], [B, -B, B, B], [B, B, -B, B], [-B, B, -B, -B]]) for (let i = 0; i < WALL_SECTIONS; i++) {
+      const t0 = i / WALL_SECTIONS, t1 = (i + 1) / WALL_SECTIONS, x0 = lerp(ax, bx, t0), z0 = lerp(az, bz, t0), x1 = lerp(ax, bx, t1), z1 = lerp(az, bz, t1), nx = (bz - az) / (2 * B) * 1.3, nz = -(bx - ax) / (2 * B) * 1.3;
       const c = chunk(chunks, (x0 + x1) / 2, (z0 + z1) / 2); addWall(c.geo, [[x0, z0], [x1, z1], [x1 + nx, z1 + nz], [x0 + nx, z0 + nz]], .9, r, false); grow(c, x0, z0, 2); grow(c, x1, z1, 2);
     }
+    // Reducing 31 broadleaf crowns from 14 to 6 sides funds the ridge
+    // (96 × 26) and capped piers (20 × 24) without shifting the map RNG.
+    let reducedCrowns = 0;
     const outerRocks = [];
     for (let i = 0; i < 135; i++) { // side 2 is the south edge, nearest the camera: only low rocks there so nothing blocks the view
       const side = Math.floor(r() * 4), u = lerp(-EXTENT + 3, EXTENT - 3, r()), v = this.bound + EDGE + 2.4 + r() * 8, x = side === 0 ? u : side === 1 ? v : side === 2 ? u : -v, z = side === 0 ? -v : side === 1 ? u : side === 2 ? v : u;
@@ -3997,7 +4071,13 @@ export class Renderer3D extends GLBase {
       if (side === 2 || z > this.bound - 6) {
         // Save addRock's three samples so later trees and grass keep their positions.
         if (r() < .5) outerRocks.push({ g, x, z, size: .6 + r() * .8, rolls: [r(), r(), r()] });
-      } else plantTree(g, x, 0, z, 1 + r() * .7);
+      } else {
+        const size = 1 + r() * .7, rolls = [r(), r(), r()];
+        const reduce = rolls[2] >= .2 && reducedCrowns < 31 && v > this.bound + 7;
+        if (reduce) reducedCrowns++;
+        trees.push([x, z, size]);
+        addWindTree(g, x, 0, z, size, () => rolls.shift(), reduce ? 6 : 14);
+      }
     }
     // Simplify 12 outer rocks (76 to 12 faces each), starting with extra
     // detail tiers and keeping the nearest low-tier silhouettes intact.
@@ -4011,11 +4091,13 @@ export class Renderer3D extends GLBase {
         g.resetStyle();
       } else addRock(g, x, 0, z, size, () => rolls.shift());
     }
-    buildOuterTerraces(this.bound, (x, z, radius) => {
+    const outerChunk = (x, z, radius) => {
       const cell = chunk(chunks, x, z);
       grow(cell, x, z, radius);
       return cell.geo;
-    });
+    };
+    buildOuterTerraces(this.bound, outerChunk);
+    buildOuterRidge(this.bound, outerChunk);
     // jungle dressing: rocks, red mushrooms, loose trees in open pockets (GAP-196: props 0.5 / 0.75 / 1)
     for (let i = 0; i < 2600; i++) {
       const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()), k = r(); if (!open(x, z, .2)) continue; const c = chunk(chunks, x, z); grow(c, x, z, 1.5);

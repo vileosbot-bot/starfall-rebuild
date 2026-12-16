@@ -211,7 +211,7 @@ test('r315 sparse final RAF requires real visible 100% evidence and hidden compl
 
 // Execute the real loading controller with a deterministic clock and a minimal
 // DOM, so the deadline and load generation are tested even without Chromium.
-function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = false } = {}) {
+function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = false, prioritized = false } = {}) {
   const source = readFileSync(new URL('../dist/hud.js', import.meta.url), 'utf8');
   const start = source.indexOf("  const loading = find('#loading'), panel = find('#match-loading');");
   const end = source.indexOf('  const renderFeedback = installCombatFeedback', start);
@@ -257,6 +257,7 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
   const controller = runInNewContext(source.slice(start, end) + '\n({renderLoading})', {
     document: {
       defaultView: {
+        scheduler: prioritized ? { postTask: (cb, { delay }) => schedule(cb, delay, 'posted') } : undefined,
         performance: { now: () => now },
         requestAnimationFrame: cb => schedule(() => cb(now), rafDelay, 'raf'),
         cancelAnimationFrame: cancel
@@ -272,11 +273,12 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     readGame: () => game, portraitURL: () => '', setTimeout: schedule, clearTimeout: cancel
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  async function advance(ms, { rafOnly = false } = {}) {
+  async function advance(ms, { rafOnly = false, postedOnly = false } = {}) {
     const until = now + ms;
     await flush();
     for (;;) {
-      const due = [...timers].filter(([, timer]) => timer.time <= until && (!rafOnly || timer.kind === 'raf'))
+      const due = [...timers].filter(([, timer]) => timer.time <= until && (!rafOnly || timer.kind === 'raf')
+        && (!postedOnly || timer.kind === 'posted'))
         .sort((a, b) => a[1].time - b[1].time || a[0] - b[0])[0];
       if (!due) break;
       const [id, timer] = due;
@@ -342,6 +344,20 @@ for (const rafDelay of [Infinity, 2000, 500, 1000/60]) {
     assert.equal(clock.timers.size, 0);
   });
 }
+
+test('posted tasks finish a native-ready 66% panel when both timers and RAF stall', async () => {
+  const clock = loadingClock({ rafDelay: 16, prioritized: true });
+  await clock.enter();
+  await clock.advance(528);
+  assert.equal(clock.progress.value, 100);
+  assert.equal(clock.percent.textContent, '66%');
+  const middle = clock.paints.at(-1);
+  await clock.advance(1972, { postedOnly: true });
+  const full = clock.paints.find(p => p.value === 100);
+  assert.ok(full && !full.hidden && !full.closing && full.time - middle.time >= 150);
+  assert.ok(clock.phases.find(p => p.closing).time - full.time >= 50);
+  assert.equal(clock.panel.hidden, true);
+});
 
 test('r311 completion watchdog works even when meter ticks never run', async () => {
   const clock = loadingClock({ stallMeter: true });

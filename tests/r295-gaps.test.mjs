@@ -72,12 +72,12 @@ test('GAP-502: same paused modal confirms within 3 seconds; expiry and replaceme
 });
 
 test('GAP-535: minimap feedback follows only the owning pointer and manual follow clears it', () => {
-  const map = element(), follow = element(), stick = element(), knob = element();
+  const map = element(), follow = element(), zoom = element(), stick = element(), knob = element();
   const peek = { pointerId: null, begin(id, pos) { if (!pos) return false; this.pointerId = id; return true; },
     move() {}, end(id) { if (id === this.pointerId) this.pointerId = null; },
     cancel() { const active = this.pointerId !== null; this.pointerId = null; return active; } };
   const calls = [], ctx = { peek, world: {}, renderer: { follow() {} }, canvas: element(),
-    $: id => ({ '#minimap': map, '#camera-follow': follow, '#joystick': stick, '#joystick-knob': knob })[id],
+    $: id => ({ '#minimap': map, '#camera-follow': follow, '#camera-zoom': zoom, '#joystick': stick, '#joystick-knob': knob })[id],
     createJoystick: () => ({}), miniToMap: (x, y) => ({ x, y }), minimapMoveCommand: () => ({ type: 'move' }),
     battleState: () => ({ inputBlocked: false }), modalType: null,
     command(cmd) { calls.push(cmd.type); return { ok: true }; }, showMoveRipple() {} };
