@@ -15,6 +15,8 @@ for (const [width, height] of [[320, 880], [844, 390], [390, 844]]) {
         window.__starfall.select();
         const panel = document.querySelector('#match-loading');
         const percent = document.querySelector('#loading-percent');
+        const progress = document.querySelector('#loading-progress');
+        const track = document.querySelector('#loading-track');
         function visible(el) {
           const r = el.getBoundingClientRect(), s = getComputedStyle(el);
           return !el.hidden && s.display !== 'none' && s.visibility === 'visible' && +s.opacity >= .95 &&
@@ -23,9 +25,15 @@ for (const [width, height] of [[320, 880], [844, 390], [390, 844]]) {
         document.querySelector('#enter-match').addEventListener('click', () => {
           const frames = [];
           const middle = { samples: [], end: null };
-          let updated = performance.now();
-          function snapshot() {
-            const time = performance.now();
+          const final = { samples: [], end: null };
+          let updated = performance.now(), previousText = percent.textContent, opened = false;
+          function observeText() {
+            if (previousText !== percent.textContent) {
+              previousText = percent.textContent;
+              updated = performance.now();
+            }
+          }
+          function snapshot(time) {
             const p = panel.getBoundingClientRect(), r = percent.getBoundingClientRect();
             return {
               time, updated, text: percent.textContent, screen: window.__starfall.screen,
@@ -33,87 +41,173 @@ for (const [width, height] of [[320, 880], [844, 390], [390, 844]]) {
                 r.left >= p.left && r.right <= p.right && percent.scrollWidth <= percent.clientWidth
             };
           }
-          function sampleMiddle() {
-            const value = parseInt(percent.textContent, 10);
-            if (!panel.hidden && !panel.classList.contains('is-closing') &&
-                window.__starfall.screen === 'battle' && value >= 50 && value < 100) {
-              middle.samples.push(snapshot());
-            } else if (middle.samples.length && middle.end == null) {
-              middle.end = { time: performance.now(), text: percent.textContent,
-                screen: window.__starfall.screen, hidden: panel.hidden,
-                closing: panel.classList.contains('is-closing') };
-            }
+          function phaseState() {
+            return { time: performance.now(), text: percent.textContent, screen: window.__starfall.screen,
+              hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
+              native: progress.value, meter: track.style.getPropertyValue('--loaded') };
           }
-          // Observe the actual readable state, not just renderer cadence. A
-          // software-GL RAF gap can contain the entire 50..99 interval.
-          const textObserver = new MutationObserver(() => {
-            updated = performance.now();
-            sampleMiddle();
-          });
-          textObserver.observe(percent, { childList: true });
-          const panelObserver = new MutationObserver(sampleMiddle);
-          panelObserver.observe(panel, { attributeFilter: ['hidden', 'class'] });
-          const battleObserver = new MutationObserver(sampleMiddle);
-          battleObserver.observe(document.querySelector('#battle'), { attributeFilter: ['hidden'] });
-          function sample() {
-            if (panel.hidden && frames.length) {
+          let textObserver, panelObserver, battleObserver, frame, finished = false;
+          function observePhases(fromFrame = false) {
+            if (finished) return;
+            observeText();
+            const state = phaseState(), value = parseInt(state.text, 10);
+            const readableBattle = !state.hidden && !state.closing && state.screen === 'battle';
+            opened ||= !state.hidden;
+            // One layout snapshot per callback, shared by the RAF and phase
+            // evidence. Use one timestamp for the transition and its frame.
+            const middleNow = readableBattle && value >= 50 && value < 100;
+            const finalNow = readableBattle && state.text === '100%';
+            const frameNow = fromFrame && !state.hidden && !state.closing;
+            const observed = (frameNow || middleNow || finalNow) ? snapshot(state.time) : null;
+            if (frameNow) frames.push(observed);
+            if (middleNow) {
+              middle.samples.push(observed);
+            } else if (middle.samples.length && middle.end == null) {
+              middle.end = state;
+            }
+            if (finalNow) {
+              final.samples.push({ ...observed, native: state.native, meter: state.meter });
+            } else if (final.samples.length && final.end == null) {
+              final.end = state;
+            }
+            // Hidden is a real DOM transition, not a promise to get another
+            // RAF. A slow renderer can miss the entire visible 100% interval.
+            if (state.hidden && (opened || (state.screen === 'battle' && state.native === 100))) {
+              finished = true;
               textObserver.disconnect();
               panelObserver.disconnect();
               battleObserver.disconnect();
-              window.loadingFrames = { frames, middle };
-              return;
+              cancelAnimationFrame(frame);
+              window.loadingFrames = { frames, middle, final, hidden: state };
             }
-            if (!panel.hidden && !panel.classList.contains('is-closing')) frames.push(snapshot());
-            requestAnimationFrame(sample);
           }
-          requestAnimationFrame(sample);
+          textObserver = new MutationObserver(() => observePhases());
+          textObserver.observe(percent, { childList: true });
+          panelObserver = new MutationObserver(() => observePhases());
+          panelObserver.observe(panel, { attributeFilter: ['hidden', 'class'] });
+          battleObserver = new MutationObserver(() => observePhases());
+          battleObserver.observe(document.querySelector('#battle'), { attributeFilter: ['hidden'] });
+          function sample() {
+            observePhases(true);
+            if (!finished) frame = requestAnimationFrame(sample);
+          }
+          frame = requestAnimationFrame(sample);
         }, { once: true });
       });
       await page.evaluate(() => document.querySelector('#enter-match').click());
-      await page.waitForFunction(() => window.loadingFrames, null, { timeout: 120000 });
-      const { frames, middle } = await page.evaluate(() => window.loadingFrames);
-      const values = frames.map(f => parseInt(f.text, 10));
+      await page.waitForFunction(() => window.loadingFrames, null, { polling: 50, timeout: 120000 });
+      const samples = await page.evaluate(() => window.loadingFrames);
       assert.deepEqual(errors, []);
-      for (const [i, f] of frames.entries()) {
-        assert.ok(f.visible && /^\d+%$/.test(f.text), JSON.stringify(f));
-        if (i) {
-          const elapsed = f.updated - frames[i - 1].updated;
-          // Keep the old 15-point cap for normal frames. Sparse samples may span
-          // many meter ticks; compare the last text-update timestamps, since a
-          // RAF immediately after a blocked task may sample the previous text.
-          // One tick of sampling phase plus rounding covers timer/frame ordering.
-          const maxDelta = Math.max(15, Math.ceil((elapsed + 16) / 9) + 1);
-          assert.ok(values[i] >= values[i - 1] && values[i] - values[i - 1] <= maxDelta,
-            JSON.stringify({ previous: frames[i - 1], current: f, elapsedMs: elapsed,
-              deltaPoints: values[i] - values[i - 1], maxDeltaPoints: maxDelta }));
-        }
-      }
-      assert.ok(values[0] < 50);
-      // Keep the battle-middle contract even if no RAF sampled its window:
-      // real DOM geometry/opacity must be valid throughout the observed
-      // middle, and it must persist for a readable interval (not a transient
-      // 75%->100% in one task). If RAF did sample that interval it must agree.
-      const diagnostic = JSON.stringify({ frames, middle });
-      assert.ok(middle.samples.length && middle.end != null, diagnostic);
-      assert.ok(middle.samples.every(f => f.visible && f.screen === 'battle' &&
-        /^\d+%$/.test(f.text) && parseInt(f.text, 10) >= 50 && parseInt(f.text, 10) < 100), diagnostic);
-      const middleStart = middle.samples[0].time;
-      assert.ok(middle.end.time - middleStart >= 150, diagnostic);
-      assert.equal(middle.end.text, '100%', diagnostic);
-      assert.equal(middle.end.screen, 'battle', diagnostic);
-      assert.equal(middle.end.hidden || middle.end.closing, false, diagnostic);
-      for (const f of frames.filter(f => f.time > middleStart && f.time < middle.end.time)) {
-        assert.ok(f.visible && f.screen === 'battle' && parseInt(f.text, 10) >= 50 && parseInt(f.text, 10) < 100,
-          diagnostic);
-      }
-      assert.equal(values.at(-1), 100);
-      assert.ok(frames.at(-1).time - frames[0].time >= 950);
+      assertLoadingSamples(samples);
     } finally {
       await browser.close();
       await server.close();
     }
   });
 }
+
+function assertLoadingSamples({ frames, middle, final, hidden }) {
+  const values = frames.map(f => parseInt(f.text, 10));
+  for (const [i, f] of frames.entries()) {
+    assert.ok(f.visible && /^\d+%$/.test(f.text), JSON.stringify(f));
+    if (i) {
+      const elapsed = f.updated - frames[i - 1].updated;
+      // Keep the old 15-point cap for normal frames. Sparse samples may span
+      // many meter ticks; compare the last text-update timestamps, since a
+      // RAF immediately after a blocked task may sample the previous text.
+      // One tick of sampling phase plus rounding covers timer/frame ordering.
+      const maxDelta = Math.max(15, Math.ceil((elapsed + 16) / 9) + 1);
+      assert.ok(values[i] >= values[i - 1] && values[i] - values[i - 1] <= maxDelta,
+        JSON.stringify({ previous: frames[i - 1], current: f, elapsedMs: elapsed,
+          deltaPoints: values[i] - values[i - 1], maxDeltaPoints: maxDelta }));
+    }
+  }
+  assert.ok(values[0] < 50);
+  // Keep the battle-middle contract even if no RAF sampled its window:
+  // real DOM geometry/opacity must be valid throughout the observed
+  // middle, and it must persist for a readable interval (not a transient
+  // 75%->100% in one task). If RAF did sample that interval it must agree.
+  const diagnostic = JSON.stringify({ frames, middle, final, hidden });
+  assert.ok(middle.samples.length && middle.end != null, diagnostic);
+  assert.ok(middle.samples.every(f => f.visible && f.screen === 'battle' &&
+    /^\d+%$/.test(f.text) && parseInt(f.text, 10) >= 50 && parseInt(f.text, 10) < 100), diagnostic);
+  const middleStart = middle.samples[0].time;
+  assert.ok(middle.end.time - middleStart >= 150, diagnostic);
+  assert.equal(middle.end.text, '100%', diagnostic);
+  assert.equal(middle.end.screen, 'battle', diagnostic);
+  assert.equal(middle.end.hidden || middle.end.closing, false, diagnostic);
+  for (const f of frames.filter(f => f.time > middleStart && f.time < middle.end.time)) {
+    assert.ok(f.visible && f.screen === 'battle' && parseInt(f.text, 10) >= 50 && parseInt(f.text, 10) < 100,
+      diagnostic);
+  }
+  // A frame sample must remain truthful, but need not land in the final
+  // interval. Require a real visible 100% publication, native/track
+  // agreement, a continuous readable interval, and actual hidden at
+  // 100%. Unlike a hidden-state read alone this cannot pass 75 -> hidden
+  // or a same-task 100 -> hidden. Preserve the elapsed/readout rate check.
+  assert.ok(final.samples.length && final.end != null && hidden, diagnostic);
+  assert.ok(final.samples.every(f => f.visible && f.text === '100%' &&
+    f.screen === 'battle' && f.native === 100 && f.meter === '100%'), diagnostic);
+  const firstFull = final.samples[0];
+  assert.equal(firstFull.time, middle.end.time, diagnostic);
+  assert.equal(middle.end.native, 100, diagnostic);
+  assert.equal(middle.end.meter, '100%', diagnostic);
+  // The old final frame is now either an actual RAF 100 or the independently
+  // witnessed DOM 100. In both cases enforce the same catch-up rate cap.
+  const terminal = frames.at(-1).text === '100%' ? frames.at(-1) : firstFull;
+  assert.equal(terminal.text, '100%', diagnostic);
+  if (terminal === firstFull) {
+    const previous = frames.at(-1);
+    assert.ok(previous.time <= terminal.time, diagnostic);
+    const maxDelta = Math.max(15, Math.ceil((terminal.updated - previous.updated + 16) / 9) + 1);
+    assert.ok(100 - values.at(-1) <= maxDelta, diagnostic);
+  }
+  assert.ok(final.end.time - firstFull.time >= 150, diagnostic);
+  assert.ok(final.end.time - frames[0].time >= 950, diagnostic);
+  // The observed 100% interval ends only with the actual fade or the
+  // emergency deadline. It must not end on a lower percentage.
+  assert.equal(final.end.text, '100%', diagnostic);
+  assert.equal(final.end.native, 100, diagnostic);
+  assert.equal(final.end.meter, '100%', diagnostic);
+  assert.equal(final.end.screen, 'battle', diagnostic);
+  assert.ok(final.end.hidden || final.end.closing, diagnostic);
+  assert.ok(hidden.hidden && !hidden.closing && hidden.time >= final.end.time, diagnostic);
+  assert.equal(hidden.text, '100%', diagnostic);
+  assert.equal(hidden.native, 100, diagnostic);
+  assert.equal(hidden.meter, '100%', diagnostic);
+  assert.equal(hidden.screen, 'battle', diagnostic);
+}
+
+test('r315 sparse final RAF requires real visible 100% evidence and hidden completion', () => {
+  const sample = (time, updated, text, screen = 'battle') => ({ time, updated, text, screen, visible: true });
+  const full = { ...sample(1050, 1050, '100%'), native: 100, meter: '100%' };
+  const state = { time: 1400, text: '100%', screen: 'battle', hidden: false,
+    closing: true, native: 100, meter: '100%' };
+  const evidence = {
+    frames: [sample(10, 10, '1%', 'selection'), sample(700, 700, '75%')],
+    middle: { samples: [sample(700, 700, '75%')], end: { ...state, time: 1050, closing: false } },
+    final: { samples: [full], end: state },
+    hidden: { ...state, time: 1800, closing: false, hidden: true }
+  };
+  assert.equal(evidence.frames.at(-1).text, '75%'); // CI failure shape
+  assert.doesNotThrow(() => assertLoadingSamples(evidence));
+  // An actually stuck/aborted loader, transient or unreadable final text,
+  // inaccurate native/track values, or insufficient middle dwell still fail.
+  for (const change of [
+    e => { e.final.samples = []; },
+    e => { e.final.samples[0].visible = false; },
+    e => { e.final.end.time = 1050; },
+    e => { e.hidden.text = '75%'; },
+    e => { e.hidden.hidden = false; },
+    e => { e.hidden.meter = '99%'; },
+    e => { e.middle.end.time = 800; },
+    e => { e.final.samples[0].updated = 701; }
+  ]) {
+    const bad = structuredClone(evidence);
+    change(bad);
+    assert.throws(() => assertLoadingSamples(bad), assert.AssertionError);
+  }
+});
 
 // Execute the real loading controller with a deterministic clock and a minimal
 // DOM, so the deadline and load generation are tested even without Chromium.
@@ -123,10 +217,10 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
   const end = source.indexOf('  const renderFeedback = installCombatFeedback', start);
   assert.ok(start >= 0 && end > start);
   let now = 0, next = 0;
-  const timers = new Map(), milestones = [], paints = [], frames = [];
-  const schedule = (callback, delay) => {
+  const timers = new Map(), milestones = [], paints = [], frames = [], phases = [];
+  const schedule = (callback, delay, kind = 'timer') => {
     const id = ++next;
-    if (!(stallMeter && delay === 16)) timers.set(id, { callback, time: now + delay });
+    if (!(stallMeter && kind === 'timer' && delay === 16)) timers.set(id, { callback, time: now + delay, kind });
     return id;
   };
   const cancel = id => timers.delete(id);
@@ -135,7 +229,8 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     return {
       hidden: true, textContent: '', style: { setProperty() {} },
       classList: {
-        add: name => classes.add(name), remove: name => classes.delete(name),
+        add: name => { classes.add(name); if (name === 'is-closing') phases.push({ time: now, closing: true }); },
+        remove: name => classes.delete(name),
         contains: name => classes.has(name), toggle() {}
       },
       setAttribute() {}, replaceChildren() {},
@@ -147,6 +242,14 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     'loading-blue', 'loading-red', 'loading-tip', 'loading-track'].map(id => ['#' + id, element()]));
   const loading = nodes['#loading'], panel = nodes['#match-loading'];
   const progress = nodes['#loading-progress'], percent = nodes['#loading-percent'];
+  let hidden = panel.hidden;
+  Object.defineProperty(panel, 'hidden', {
+    get() { return hidden; },
+    set(value) {
+      if (value && !hidden) phases.push({ time: now, hidden: true });
+      hidden = value;
+    }
+  });
   Object.defineProperty(progress, 'value', {
     set(value) { milestones.push({ time: now, value }); }, get() { return milestones.at(-1)?.value; }
   });
@@ -155,7 +258,7 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     document: {
       defaultView: {
         performance: { now: () => now },
-        requestAnimationFrame: cb => schedule(() => cb(now), rafDelay),
+        requestAnimationFrame: cb => schedule(() => cb(now), rafDelay, 'raf'),
         cancelAnimationFrame: cancel
       },
       createElement: element
@@ -169,11 +272,11 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     readGame: () => game, portraitURL: () => '', setTimeout: schedule, clearTimeout: cancel
   });
   const flush = () => new Promise(resolve => setImmediate(resolve));
-  async function advance(ms) {
+  async function advance(ms, { rafOnly = false } = {}) {
     const until = now + ms;
     await flush();
     for (;;) {
-      const due = [...timers].filter(([, timer]) => timer.time <= until)
+      const due = [...timers].filter(([, timer]) => timer.time <= until && (!rafOnly || timer.kind === 'raf'))
         .sort((a, b) => a[1].time - b[1].time || a[0] - b[0])[0];
       if (!due) break;
       const [id, timer] = due;
@@ -207,8 +310,8 @@ function loadingClock({ rafDelay = Infinity, portraits = 'ready', stallMeter = f
     // Other callbacks/render work in the same RAF batch can block its
     // eventual paint. A timer posted from RAF cannot run until this work ends.
     now += drawWork;
-  }, rafDelay);
-  return { advance, enter, block, sampleFrame, frames, game, panel, progress, percent, milestones, paints, timers, controller, loading };
+  }, rafDelay, 'raf');
+  return { advance, enter, block, sampleFrame, frames, game, panel, progress, percent, milestones, paints, timers, controller, loading, phases };
 }
 
 for (const rafDelay of [Infinity, 2000, 500, 1000/60]) {
@@ -484,6 +587,67 @@ test('r311 portrait timeout still closes and stale completion cannot hide a new 
   await reentry.advance(1700);
   assert.equal(reentry.panel.hidden, true);
   assert.equal(reentry.timers.size, 0);
+});
+
+test('r315 portrait timeout cannot start a fresh close budget after a blocked battle entry', async () => {
+  const clock = loadingClock({ portraits: 'pending' });
+  await clock.enter();
+  assert.equal(clock.progress.value, 50);
+  // Both decode deadline and entire battle-entry budget pass in the block.
+  clock.block(5000);
+  await clock.advance(0);
+  assert.deepEqual(clock.milestones.map(p => p.value), [0, 50, 100]);
+  assert.equal(clock.percent.textContent, '100%');
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  assert.equal(clock.timers.size, 0);
+});
+
+for (const portraits of ['ready', 'pending']) {
+  for (const rafDelay of [16, 139, 500]) {
+    test(`r315 RAF-only battle scheduling recovers all overdue tasks (${portraits}, ${rafDelay}ms)`, async () => {
+      const clock = loadingClock({ portraits, rafDelay });
+      await clock.enter();
+      // Execute no native timer callbacks, only real RAF deliveries on the
+      // fake clock. A renderer monopolizing timer turns must still progress.
+      await clock.advance(4700 + rafDelay, { rafOnly: true });
+      assert.deepEqual(clock.milestones.map(p => p.value), [0, 50, 100]);
+      const middle = clock.paints.find(p => p.screen === 'battle' && !p.hidden && p.value >= 50 && p.value < 100);
+      const full = clock.paints.find(p => p.screen === 'battle' && !p.hidden && p.value === 100);
+      const closed = clock.phases.find(p => p.hidden);
+      const closing = clock.phases.find(p => p.closing);
+      assert.ok(middle && full && closed, JSON.stringify(clock.paints));
+      assert.ok(full.time - middle.time >= 150);
+      assert.ok((closing?.time ?? closed.time) - full.time >= 150);
+      assert.ok(closed.time <= 80 + 4700 + rafDelay);
+      assert.equal(clock.percent.textContent, '100%');
+      assert.equal(clock.panel.hidden, true);
+      assert.equal(clock.panel.classList.contains('is-closing'), false);
+      assert.equal(clock.timers.size, 0);
+    });
+  }
+}
+
+test('r315 an expensive final RAF batch cannot consume the 100% hold', async () => {
+  const clock = loadingClock({ rafDelay: 139 });
+  await clock.enter();
+  clock.block(1000);
+  await clock.advance(0);
+  assert.equal(clock.percent.textContent, '75%');
+  await clock.advance(339); // 139ms RAF witness + 200ms middle hold
+  assert.equal(clock.percent.textContent, '100%');
+  clock.sampleFrame(350);
+  await clock.advance(139);
+  await clock.advance(0); // overdue post-frame task, after the expensive batch
+  assert.equal(clock.panel.hidden, false);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  await clock.advance(299);
+  assert.equal(clock.panel.classList.contains('is-closing'), false);
+  await clock.advance(1);
+  assert.equal(clock.panel.classList.contains('is-closing'), true);
+  await clock.advance(400);
+  assert.equal(clock.panel.hidden, true);
+  assert.equal(clock.timers.size, 0);
 });
 
 test('r311 loading reaches 100 and closes within 2.6s with RAF stopped', async t => {

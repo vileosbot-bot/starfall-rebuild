@@ -143,10 +143,10 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   }
 });
 
-// The simulation is already frozen in this UI test, but app.js still queues a
-// full high-tier software-GL draw on every RAF. Leave a real task/input window
-// after each self-rescheduling callback; one-shot RAFs (loader, startFrozen,
-// etc.) still run natively. No renderer/quality/geometry or event is mocked.
+// The simulation is frozen in both UI modes, but app.js still continuously
+// renders (including Canvas2D). Leave a real task/input window after each
+// self-rescheduling callback; one-shot paint witnesses and startFrozen still
+// run natively. No renderer/quality/geometry or event is mocked.
 function paceRecurringFrames() {
   const request = window.requestAnimationFrame.bind(window);
   const cancel = window.cancelAnimationFrame.bind(window);
@@ -289,7 +289,9 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-    if (mode === 'webgl2') await page.addInitScript(paceRecurringFrames);
+    // Both frozen renderers can compete with the loading close tasks and
+    // protocol polling. This fixture tests camera geometry, not live FPS.
+    await page.addInitScript(paceRecurringFrames);
     await page.goto(server.url + (mode === 'canvas2d' ? '?renderer=2d' : ''));
     const zoom = page.locator('#camera-zoom');
     const check = async preset => {
@@ -301,8 +303,35 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       await startFrozen(page);
       // Do not begin the layout/hit checks while the real loading panel can
       // still overlap the minimap. Exercise its existing close path.
-      await page.waitForFunction(() => document.querySelector('#match-loading')?.hidden === true,
-        null, { polling: 50, timeout: 7000 });
+      let result;
+      try {
+        result = await page.waitForFunction(() => {
+          const panel = document.querySelector('#match-loading');
+          const state = {
+            screen: window.__starfall.screen,
+            signalHidden: document.querySelector('#loading').hidden,
+            hidden: panel.hidden, closing: panel.classList.contains('is-closing'),
+            native: document.querySelector('#loading-progress').value,
+            text: document.querySelector('#loading-percent').textContent,
+            meter: document.querySelector('#loading-track').style.getPropertyValue('--loaded')
+          };
+          window.r315LoadingProbe = state;
+          return state.hidden ? state : false;
+        }, null, { polling: 50, timeout: 7000 });
+      } catch (error) {
+        // A stalled page must not turn timeout diagnostics into another
+        // unbounded protocol wait. This does not extend the 7s readiness cap.
+        let timer;
+        const evidence = await Promise.race([
+          page.evaluate(() => window.r315LoadingProbe).catch(e => String(e)),
+          new Promise(resolve => { timer = setTimeout(() => resolve('probe unavailable'), 1000); })
+        ]).finally(() => clearTimeout(timer));
+        throw new Error(`${mode} loading not hidden: ${error.message}; last probe: ${JSON.stringify(evidence)}`, { cause: error });
+      }
+      const state = await result.jsonValue();
+      await result.dispose();
+      assert.deepEqual(state, { screen: 'battle', signalHidden: true, hidden: true,
+        closing: false, native: 100, text: '100%', meter: '100%' });
     };
     let probe = 0;
     const clickZoom = async (width, height, expected) => {
