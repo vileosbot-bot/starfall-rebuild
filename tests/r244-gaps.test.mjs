@@ -192,7 +192,7 @@ test('r244 browser: real HUD publication, scorebar visibility, loading layout an
             fit: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight };
           panel.hidden = true; return result;
         });
-        assert.deepEqual(loading, { ratio, pulse: '2.4s', passive: 'none', progress: 100, count: 10, fit: true }, tag);
+        assert.deepEqual(loading, { ratio, pulse: '2.4s', passive: 'auto', progress: 100, count: 10, fit: true }, tag);
         if (width === 1280) {
           // updateHUD runs even while simulation is frozen. Drive its source of
           // truth, not a transient DOM class that the next HUD tick removes.

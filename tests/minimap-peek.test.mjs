@@ -39,8 +39,8 @@ function element() {
 }
 
 function setup(press = {}) {
-  const map = element(), stick = element(), button = element(), canvas = element(), window = element();
-  const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-follow': button, '#camera-zoom': element() };
+  const map = element(), stick = element(), canvas = element(), window = element();
+  const elements = { '#minimap': map, '#joystick': stick, '#joystick-knob': element(), '#camera-zoom': element() };
   const renderer = Object.assign(Object.create(Renderer.prototype), {
     camera: {x:0,y:0}, bound: 57.5, screenToWorld: (x, y) => ({ x, y }),
   });
@@ -58,7 +58,7 @@ function setup(press = {}) {
   runInNewContext(handlers, state);
   map.fire('pointerdown', 1, press);
   assert.ok(renderer.manualTime > 3.5, 'stationary hold outlasts the default pan timeout');
-  return { state, renderer, map, stick, button, canvas, moves, key: key => window.fire('keydown', 2, { key }) };
+  return { state, renderer, map, stick, canvas, moves, key: key => window.fire('keydown', 2, { key }) };
 }
 
 test('moving the hero preserves a held minimap view', () => {
@@ -131,13 +131,10 @@ test('mouse left hold suppresses camera follow until release, then follows on th
 });
 
 test('explicit follow cancels the gesture even before release', () => {
-  for (const via of ['button', 'keyboard']) {
-    const { map, renderer, key, button } = setup();
-    if (via === 'button') button.fire('click');
-    else key('c');
-    map.fire('pointermove');
-    assert.equal(renderer.manualTime, 0, via);
-  }
+  const { map, renderer, key } = setup();
+  key('c');
+  map.fire('pointermove');
+  assert.equal(renderer.manualTime, 0);
 });
 
 test('the app steps peek before drawing and forwards world markers', () => {

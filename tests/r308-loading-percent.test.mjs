@@ -163,7 +163,7 @@ function assertLoadingSamples({ frames, middle, final, hidden }) {
     assert.ok(100 - values.at(-1) <= maxDelta, diagnostic);
   }
   assert.ok(final.end.time - firstFull.time >= 150, diagnostic);
-  assert.ok(final.end.time - frames[0].time >= 950, diagnostic);
+  assert.ok(final.end.time - frames[0].time >= 1200, diagnostic);
   // The observed 100% interval ends only with the actual fade or the
   // emergency deadline. It must not end on a lower percentage.
   assert.equal(final.end.text, '100%', diagnostic);
@@ -718,7 +718,7 @@ test('r311 loading reaches 100 and closes within 2.6s with RAF stopped', async t
     assert.ok(result.closing && result.hidden != null, JSON.stringify(result));
     assert.equal(result.closing.text, '100%');
     assert.equal(result.closing.meter, '100%');
-    assert.equal(result.closing.passive, 'none');
+    assert.equal(result.closing.passive, 'auto');
     assert.ok(result.hidden - result.ready <= 2600, JSON.stringify(result));
     assert.ok(result.hidden - result.closing.time >= 390, JSON.stringify(result));
     assert.equal(result.panelHidden, true);

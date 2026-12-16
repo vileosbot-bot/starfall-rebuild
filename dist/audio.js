@@ -675,21 +675,48 @@ function riverMix(player) {
   return locate(nearest.dx,nearest.dy,MAP.riverWidth/2+6);
 }
 
-function brushMix(player) {
-  let nearest={distance:Infinity};
-  for(const brush of MAP.bushes) {
-    let inside=false;
-    for(let i=0,j=brush.length-1;i<brush.length;j=i++) {
-      const a=brush[j], b=brush[i];
-      const edge=segmentOffset(player,a,b);
-      if(edge.distance<nearest.distance) nearest=edge;
-      if((a.y>player.y)!==(b.y>player.y)
-        &&player.x<a.x+(player.y-a.y)*(b.x-a.x)/(b.y-a.y)) inside=!inside;
-    }
-    if(inside) return {gain:1,pan:0};
+const BRUSH_MOVE_SPEED_MIN = .25;
+const BRUSH_MOVE_DIST_MIN = .01;
+
+function contains(p, polygon) {
+  let inside=false;
+  for(let i=0,j=polygon.length-1;i<polygon.length;j=i++) {
+    const a=polygon[i], b=polygon[j];
+    if((a.y>p.y)!==(b.y>p.y)
+      &&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x) inside=!inside;
   }
-  if(nearest.distance>=3) return {gain:0,pan:0};
-  return {gain:(1-nearest.distance/3)**2,pan:locate(nearest.dx,nearest.dy).pan};
+  return inside;
+}
+
+export function isInBush(player) {
+  if(!player||!Number.isFinite(player.x)||!Number.isFinite(player.y)) return false;
+  for(const brush of MAP.bushes) {
+    if(contains(player,brush)) return true;
+  }
+  return false;
+}
+
+function brushMoveSpeed(player, prev=null, now=null) {
+  if(!player) return 0;
+  if(Number.isFinite(player._vx)&&Number.isFinite(player._vy)) {
+    return Math.hypot(player._vx,player._vy);
+  }
+  if(Number.isFinite(player.vx)&&Number.isFinite(player.vy)) {
+    return Math.hypot(player.vx,player.vy);
+  }
+  if(prev&&prev.player===player&&Number.isFinite(prev.x)&&Number.isFinite(prev.y)) {
+    const dist=Math.hypot(player.x-prev.x,player.y-prev.y);
+    if(dist<BRUSH_MOVE_DIST_MIN) return 0;
+    const dt=Number.isFinite(now)&&Number.isFinite(prev.time)?now-prev.time:0;
+    return dt>1e-4?dist/dt:dist*30;
+  }
+  return 0;
+}
+
+export function brushMix(player, prev=null, now=null) {
+  if(!isInBush(player)) return {gain:0,pan:0};
+  if(brushMoveSpeed(player,prev,now)<BRUSH_MOVE_SPEED_MIN) return {gain:0,pan:0};
+  return {gain:1,pan:0};
 }
 
 function baseMix(player) {
@@ -806,6 +833,7 @@ export class GameAudio {
     this.monstersSeeded=false;
     this.lastObjectiveEvent=0;
     this.areaVoices=new Map();
+    this._brushTrack=null;
     this.breathVoice=null;
     this._drakeWarned=new WeakSet();
     this._drakeBreathingId=null;
@@ -1553,6 +1581,7 @@ export class GameAudio {
   }
   syncAreaSounds(world) {
     const live=new Set();
+    let trackedBrush=false;
     if(world?.player&&!world.paused&&!world.winner&&this.ctx&&this.ctx.state!=='closed') {
       const {player}=world;
       const sync=(id,key,mix,smoothing=.03)=>{
@@ -1567,9 +1596,12 @@ export class GameAudio {
         }
       };
       if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)&&this.ambienceVolume>0) {
+        const now=this.ctx.currentTime;
         const amb=m=>this.ambienceVolume===1?m:{...m,gain:m.gain*this.ambienceVolume};
         const river=amb(riverMix(player)), jungle=amb(jungleMix(player));
-        const brush=amb(brushMix(player)), base=amb(baseMix(player));
+        const brush=amb(brushMix(player,this._brushTrack,now)), base=amb(baseMix(player));
+        this._brushTrack={player,x:player.x,y:player.y,time:now};
+        trackedBrush=true;
         if(river.gain>0) sync(RIVER_BED,'ambient_river',river,.12);
         if(jungle.gain>0) sync(JUNGLE_BED,'ambient_jungle',jungle,.12);
         if(brush.gain>0) sync(BRUSH_BED,'ambient_brush',brush,.12);
@@ -1586,6 +1618,7 @@ export class GameAudio {
         if(job.kind==='circle'&&job.vfx==='mage_s2_burst') sync(job,'area_mage_s2',zoneMix(job));
       }
     }
+    if(!trackedBrush) this._brushTrack=null;
     for(const id of this.areaVoices.keys()) {
       if(!live.has(id)) this.areaEnd(id);
     }

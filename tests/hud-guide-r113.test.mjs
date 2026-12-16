@@ -103,7 +103,7 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
     assert.deepEqual(actual.red, expected);
     assert.equal(actual.player, expected[0]);
     assert.deepEqual(actual.progress, [0, 50, 100]);
-    assert.equal(actual.passive, 'none');
+    assert.equal(actual.passive, 'auto');
     assert.equal(actual.fits, true);
     await waitLoading(() => {
       const panel = document.querySelector('#match-loading');

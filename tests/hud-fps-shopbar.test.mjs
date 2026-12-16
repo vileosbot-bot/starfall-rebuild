@@ -21,7 +21,7 @@ test('FPS 30 和 50 分档，恢复高帧率时移除警示色', () => {
 test('FPS 在工具栏下方参与窄屏排版，竖屏指引时移至地图右侧', () => {
   const mini = html.match(/id="mini-wrap">(.*?)<button id="quick-buy"/s);
   assert.ok(mini, '快捷购买位于小地图之后');
-  assert.match(mini[1], /class="mini-tools".*id="shop-bag".*id="camera-follow".*id="camera-zoom"/s);
+  assert.match(mini[1], /class="mini-tools".*id="shop-bag".*?<\/button><div class="camera-segments" id="camera-zoom"/s);
   // Close camera-zoom and mini-tools before FPS, which directly precedes quick-buy.
   assert.match(mini[1], /<\/div>\s*<\/div>\s*<div class="fps" id="fps" hidden><\/div>\s*$/);
   assert.match(css, /\(orientation:landscape\) and \(max-width:700px\),\(orientation:portrait\)\{\s*\.fps\{position:static/);

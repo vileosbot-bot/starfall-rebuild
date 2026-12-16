@@ -1527,7 +1527,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   let middleTimer, middleFrame, deadlineTimer, deadlineFrame;
   let shown = 0, target = 0, shownAt = 0;
   const portraitTimeout = 2200;
-  const progressDuration = 900, minVisible = 1050, finalHold = 300, finalPaintTimeout = 500;
+  const progressDuration = 900, minVisible = 1350, finalHold = 300, finalPaintTimeout = 500;
   const middleHold = 200, middlePaintTimeout = 400, closeDeadline = 2500;
   const hasClock = typeof view?.performance?.now === 'function';
 
@@ -1621,8 +1621,14 @@ export function installMatchHud(document, readGame, portraitURL) {
     if (value === 0 || !hasClock) paintProgress(value);
   };
 
-  function renderTeam(list, team, match) {
-    const cards = match.entities.filter(unit => unit.type === 'hero' && unit.team === team).map(hero => {
+  function renderTeam(list, heroes) {
+    // Preserve decoded preview images when the real match confirms the lineup.
+    if (list.children?.length === heroes.length && heroes.every((hero, i) => {
+      const card = list.children[i];
+      return card.firstChild.src === portraitURL(hero.heroId) && card.lastChild.textContent === hero.name &&
+        card.classList.contains('is-player') === !!hero.isPlayer;
+    })) return Array.from(list.children, card => card.firstChild);
+    const cards = heroes.map(hero => {
       const card = document.createElement('li');
       const img = document.createElement('img');
       const name = document.createElement('span');
@@ -1635,7 +1641,7 @@ export function installMatchHud(document, readGame, portraitURL) {
       return card;
     });
     list.replaceChildren(...cards);
-    return cards.map(card => card.firstChild.decode());
+    return cards.map(card => card.firstChild);
   }
 
   function renderLoading() {
@@ -1646,8 +1652,12 @@ export function installMatchHud(document, readGame, portraitURL) {
     panel.classList.remove('is-closing');
     if (!loading.hidden) {
       previousWorld = game.world;
-      blue.replaceChildren();
-      red.replaceChildren();
+      // Mirror the selected-first order in World while the renderer starts.
+      const selectedId = find('#roster [aria-selected="true"]')?.dataset?.hero;
+      const selected = selectedId && HEROES.find(hero => hero.id === selectedId);
+      const order = selected ? [selected, ...HEROES.filter(hero => hero !== selected)] : [];
+      renderTeam(blue, order.map(hero => ({ ...hero, heroId: hero.id, isPlayer: hero === selected })));
+      renderTeam(red, order.map(hero => ({ ...hero, heroId: hero.id })));
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
@@ -1672,6 +1682,7 @@ export function installMatchHud(document, readGame, portraitURL) {
     // at battle entry, then only tighten it when native readiness arrives.
     // The budget is at most 2200 + 2500ms, never restarted by a late decode.
     let deadline = hasClock ? started + portraitTimeout + closeDeadline : Infinity;
+    let visibleFrom = started;
     function expire() {
       if (!current() || !hasClock || view.performance.now() < deadline) return false;
       if (target < 100) setProgress(100);
@@ -1783,7 +1794,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         if (paintFrame != null) view.cancelAnimationFrame(paintFrame);
         paintFrame = undefined;
         const delay = hasClock
-          ? Math.max(finalHold, minVisible - (view.performance.now() - started))
+          ? Math.max(finalHold, minVisible - (view.performance.now() - visibleFrom))
           : minVisible;
         closeTimer = queueTask(() => {
           if (!current() || expire()) return;
@@ -1810,7 +1821,9 @@ export function installMatchHud(document, readGame, portraitURL) {
     }
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
-    const images = [...renderTeam(blue, 'blue', match), ...renderTeam(red, 'red', match)];
+    const team = side => match.entities.filter(unit => unit.type === 'hero' && unit.team === side);
+    const images = [...renderTeam(blue, team('blue')), ...renderTeam(red, team('red'))]
+      .map(async img => img.decode());
     let settled = 0;
     const ready = Promise.allSettled(images.map(image => image.finally(() => {
       if (id === loadId && target < 100) target = 50 + Math.floor(46 * ++settled / images.length);
@@ -1824,7 +1837,8 @@ export function installMatchHud(document, readGame, portraitURL) {
       // Native ready may shorten, but never extend, the battle-entry
       // budget. Both a timer and the independent RAF pump enforce it.
       if (hasClock) {
-        deadline = Math.min(deadline, view.performance.now() + closeDeadline);
+        visibleFrom = view.performance.now();
+        deadline = Math.min(deadline, visibleFrom + closeDeadline);
         if (expire()) return;
         armDeadline();
         // Decoding runs alongside the meter. A late ready signal must not
@@ -1838,6 +1852,12 @@ export function installMatchHud(document, readGame, portraitURL) {
 
   const renderFeedback = installCombatFeedback(document, readGame, portraitURL);
   const renderSettleAndBoard = installSettleAndBoard(document, readGame, portraitURL);
+
+  document.addEventListener('keydown', event => {
+    if (panel.hidden) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
   new MutationObserver(() => {
     renderGuide();
     renderFeedback();
