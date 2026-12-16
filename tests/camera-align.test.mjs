@@ -11,6 +11,7 @@ function camera() {
     view: M.ident(), vp: M.ident(), ivp: M.ident(),
     cameraShake: { enabled: true, trauma: 0, time: 0, offset: {} },
   });
+  r.cameraDistance = 'near'; // Original 27.5 framing is now the near preset.
   r.resize(1280, 720);
   return r;
 }

@@ -648,7 +648,6 @@ const AREA_SOUNDS = {
   area_magic: { type:'sine', hz:220, cutoff:1900, tone:.065, noise:.09 },
   area_default: { type:'sine', hz:110, cutoff:700, tone:.04, noise:.08 },
   ambient_river: { cutoff:950, noise:.033, attack:.22 },
-  ambient_jungle: { cutoff:2100, noise:.023, filterType:'bandpass' },
   ambient_brush: { cutoff:3400, noise:.026, filterType:'bandpass', attack:.22 },
   ambient_base: { type:'sine', hz:130.81, cutoff:520, tone:.023, noise:.013, attack:.22 }
 };
@@ -657,10 +656,8 @@ const ZONE_SOUNDS = new Map([
   ['mage','area_mage_ult'], ['arrows','area_marksman_ult']
 ]);
 const RIVER_BED = Symbol('river');
-const JUNGLE_BED = Symbol('jungle');
 const BRUSH_BED = Symbol('brush');
 const BASE_BED = Symbol('base');
-const JUNGLE_CAMPS = MAP.camps.filter(camp=>camp.side!=='neutral');
 const BASE_LINES = Object.entries(MAP.fountains).map(([team,fountain])=>[fountain,MAP.cores[team]]);
 
 function segmentOffset({x,y},a,b) {
@@ -728,15 +725,6 @@ function baseMix(player) {
   for(const [fountain,core] of BASE_LINES) {
     const {dx,dy}=segmentOffset(player,fountain,core);
     const mix=locate(dx,dy,MAP.fountainRadius+6);
-    if(mix.gain>strongest.gain) strongest=mix;
-  }
-  return strongest;
-}
-
-function jungleMix(player) {
-  let strongest={gain:0,pan:0};
-  for(const camp of JUNGLE_CAMPS) {
-    const mix=locate(camp.x-player.x,camp.y-player.y,camp.radius+10);
     if(mix.gain>strongest.gain) strongest=mix;
   }
   return strongest;
@@ -1603,12 +1591,12 @@ export class GameAudio {
       if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)&&this.ambienceVolume>0) {
         const now=this.ctx.currentTime;
         const amb=m=>this.ambienceVolume===1?m:{...m,gain:m.gain*this.ambienceVolume};
-        const river=amb(riverMix(player)), jungle=amb(jungleMix(player));
+        // Camp proximity is not movement through brush. Monster cues are event-driven.
+        const river=amb(riverMix(player));
         const brush=amb(brushMix(player,this._brushTrack,now)), base=amb(baseMix(player));
         this._brushTrack={player,x:player.x,y:player.y,time:now};
         trackedBrush=true;
         if(river.gain>0) sync(RIVER_BED,'ambient_river',river,.12);
-        if(jungle.gain>0) sync(JUNGLE_BED,'ambient_jungle',jungle,.12);
         if(brush.gain>0) sync(BRUSH_BED,'ambient_brush',brush,.12);
         if(base.gain>0) sync(BASE_BED,'ambient_base',base,.12);
       }

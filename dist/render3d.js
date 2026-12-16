@@ -1787,16 +1787,17 @@ export function sceneryDrawCount(chunk, density = 1) {
   return counts.high;
 }
 
-export const CAMERA_DISTANCE_ORDER = Object.freeze(['medium', 'far', 'near']);
+export const CAMERA_DISTANCE_ORDER = Object.freeze(['far', 'medium', 'near']);
 export const CAMERA_ZOOM_SMOOTH_RATE = 10;
 const sharedLens = { fov: CAMERA_FOV, maxFov: CAMERA_MAX_FOV };
 export const CAMERA_DISTANCE_PRESETS = Object.freeze({
-  near: Object.freeze({ ...sharedLens, distance: 22, pitchWide: 43 * DEG, pitchNarrow: 51 * DEG,
-    minHalfSpan: 6.2, leadWide: -2.30, leadNarrow: -5.10, tallDistScale: .13, scale2dMul: 1.22, follow2dY: -1.32 }),
-  medium: Object.freeze({ ...sharedLens, distance: CAMERA_DISTANCE, pitchWide: CAMERA_PITCH, pitchNarrow: 54 * DEG,
+  near: Object.freeze({ ...sharedLens, distance: CAMERA_DISTANCE, pitchWide: CAMERA_PITCH, pitchNarrow: 54 * DEG,
     minHalfSpan: CAMERA_MIN_HALF_SPAN, leadWide: -2.87, leadNarrow: -6.36, tallDistScale: TALL_DIST_SCALE, scale2dMul: 1, follow2dY: -1.65 }),
-  far: Object.freeze({ ...sharedLens, distance: 35, pitchWide: 50 * DEG, pitchNarrow: 57 * DEG,
+  medium: Object.freeze({ ...sharedLens, distance: 35, pitchWide: 50 * DEG, pitchNarrow: 57 * DEG,
     minHalfSpan: 9, leadWide: -3.50, leadNarrow: -7.50, tallDistScale: .08, scale2dMul: .78, follow2dY: -2 }),
+  // Keep pitch and FOV; scale *both* distance and portrait half-span by 1.25.
+  far: Object.freeze({ ...sharedLens, distance: 43.75, pitchWide: 50 * DEG, pitchNarrow: 57 * DEG,
+    minHalfSpan: 11.25, leadWide: -4.375, leadNarrow: -9.375, tallDistScale: .08, scale2dMul: .624, follow2dY: -2.5 }),
 });
 export function normalizeCameraDistance(value) {
   return CAMERA_DISTANCE_ORDER.includes(value) ? value : 'medium';
@@ -4349,11 +4350,15 @@ export class Renderer3D extends GLBase {
       this.viewSpan = d * 2 * halfSpan;
       this.scale = this.height / this.viewSpan;
     }
-    const tx = this.camera.x + (this.reachX || 0), ty = CAMERA_TARGET_HEIGHT;
+    // Keep the actual ground focus (including aim and follow offsets) inside
+    // the field, without moving the tracking anchor or clipping a minimap peek.
+    // The continuous 1024-unit floor then covers the whole 900-unit far plane.
+    const bound = this.bound ?? MAP.bound;
+    const tx = clamp(this.camera.x + (this.reachX || 0), -bound, bound), ty = CAMERA_TARGET_HEIGHT;
     // The lookAt point is above the ground. Offset it along the view ray so
     // the center pixel hits the intended ground point even as pitch changes.
     const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
-    const tz = this.targetZ = groundZ + (this.groundOffset ?? 0);
+    const tz = this.targetZ = clamp(groundZ, -bound, bound) + (this.groundOffset ?? 0);
     this.targetX = tx;
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
     const dx = ox, dy = oy * Math.cos(pitch), dz = -oy * Math.sin(pitch);
@@ -5820,7 +5825,9 @@ export class Renderer3D extends GLBase {
       const shield = e.type === 'hero' && e.alive ? Math.max(0, e.shield || 0) : 0;
       const denom = Math.max(b.max, b.hp + shield), frac = b.hp / denom;
       const ally = e.team === team, color = e === p ? '#4fdc5c' : e.team === 'neutral' ? '#e2b53e' : ally ? '#3f9bff' : '#f04a40';
-      const health = { shield: shield / denom, trail: b.trail / denom, flash: b.flashUntil - now > 1e-8 ? clamp((b.flashUntil - now) / .14, 0, 1) : 0 };
+      // Keep the local HP fill steady under repeated hits; its trail still animates.
+      const flash = e !== p && b.flashUntil - now > 1e-8 ? clamp((b.flashUntil - now) / .14, 0, 1) : 0;
+      const health = { shield: shield / denom, trail: b.trail / denom, flash };
       c.save(); c.globalAlpha = alpha;
       if (e.type === 'hero') {
         sy = Math.round(sy);

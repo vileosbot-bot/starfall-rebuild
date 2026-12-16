@@ -74,6 +74,12 @@ test('visual regression: title, hero select, 3D battlefield, HUD, minimap, death
 
     // ---- battlefield at the spawn: WebGL2, 46 degrees, hero ≈ 1/8, HUD layout -------------------
     await startFrozen(page, { heroId: 'fighter', seed: 1122, seconds: 2, clock: 1.5 });
+    // The existing reference images use the original 27.5 lens. Select its new
+    // 'near' slot through the actual HUD; do not change the pixel tolerances.
+    await page.waitForFunction(() => document.querySelector('#match-loading').hidden);
+    await page.click('#camera-zoom');
+    assert.equal(await page.evaluate(() => window.__starfall.renderer.getCameraDistance()), 'near');
+    await page.evaluate(() => window.__starfall.advance(0, 1.5));
     // The loading lineup and match-start/HUD feedback use wall-clock timers;
     // startFrozen freezes simulation time only, so drain transient overlays first.
     await page.waitForFunction(() => {
@@ -1281,7 +1287,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(init.s, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'high',
-        showFps: false, cameraShake: true, cameraDistance: 'medium', autoBuy: true, tutorial: true, objectiveHints: true
+        showFps: false, cameraShake: true, cameraDistance: 'medium', cameraDistanceVersion: 2, autoBuy: true, tutorial: true, objectiveHints: true
       }, 'fresh user matches default table');
       assert.equal(init.homeTut, true);
 
@@ -1386,7 +1392,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
       assert.deepEqual(afterReset.saved, {
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'low',
-        showFps: false, cameraShake: true, cameraDistance: 'medium', autoBuy: true, tutorial: false, objectiveHints: true
+        showFps: false, cameraShake: true, cameraDistance: 'medium', cameraDistanceVersion: 2, autoBuy: true, tutorial: false, objectiveHints: true
       }, 'reset defaults persists immediately');
 
       // Reload confirms persisted state survives refresh

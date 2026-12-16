@@ -103,6 +103,44 @@ test('GAP-452 damage threshold, .32s hold, .14s flash, chase and healing', () =>
   h.draw(2); near(state().trail, 900);
 });
 
+test('local hero overhead HP remains green across repeated hits without changing its trail, shield or other units', () => {
+  const player = unit(1, 'hero', 500, 300);
+  const ally = unit(2, 'hero', 200, 300);
+  const h = harness([player, ally], player);
+  const playerX = player.x - 33, allyX = ally.x - 33;
+  const paintedWidth = (color, x) => h.rects(color).find(op => op.args[0] === x)?.args[2];
+  const flashes = () => h.ops.filter(op => op.kind === 'rect' && op.color.startsWith('rgba(255,255,255,'))
+    .map(op => op.args[0]);
+  const trail = () => h.r.state.get(player.id).worldBar.trail;
+  h.draw(0);
+  assert.equal(paintedWidth('#4fdc5c', playerX), 66);
+  for (const [when, hp, width] of [[1, 900, 59], [1.08, 780, 51], [1.16, 720, 48]]) {
+    player.hp = ally.hp = hp;
+    h.draw(when);
+    assert.equal(paintedWidth('#4fdc5c', playerX), width, 'green HP width follows changing health');
+    assert.deepEqual(flashes(), [allyX], 'only the other hero is overpainted, even during sustained hits');
+    near(trail(), 1000);
+    assert.equal(paintedWidth(TRAIL, playerX + width), 66 - width);
+  }
+  h.draw(1.25);
+  assert.deepEqual(flashes(), [allyX], 'no local HP flicker between impacts');
+  h.draw(1.30);
+  assert.deepEqual(flashes(), [], 'remaining flash still expires after .14s');
+  near(trail(), 1000);
+  h.draw(1.48);
+  near(trail(), 1000, 1e-7);
+  h.draw(1.58);
+  near(trail(), 798);
+  assert.equal(paintedWidth(TRAIL, playerX + 48), 5, 'the damage trail still shrinks after the .32s hold');
+  player.shield = 150;
+  h.draw(1.58);
+  assert.equal(paintedWidth('#f4f1dc', playerX + 48), 10);
+  player.hp = 940; player.shield = 0;
+  h.draw(1.63);
+  near(trail(), 940);
+  assert.equal(paintedWidth('#4fdc5c', playerX), 62, 'healing still restores green length');
+});
+
 test('GAP-453 opacity thresholds apply to complete bar group and do not leak', () => {
   const e = unit(1, 'hero', 200, 300), next = unit(2, 'hero', 500, 300, { team: 'red' });
   const h = harness([e, next]); const st = h.r.state.get(e.id); h.draw(0);

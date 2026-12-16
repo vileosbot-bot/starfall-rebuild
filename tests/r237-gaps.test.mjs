@@ -51,6 +51,7 @@ function makeCamera(hero = { x: 10, y: -6, alive: true, radius: 0.6 }) {
     ivp: M.ident(),
     cameraShake: { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } },
   });
+  r.cameraDistance = 'near'; // Original 27.5 framing is now the near preset.
   r.resize(1280, 720);
   return r;
 }
@@ -65,7 +66,7 @@ test('GAP-110: applyLens widens FOV up to 44° and pulls back distance to keep h
 
   // Wide & square viewports already satisfy 27.5 * tan(16°) = 7.8855 >= 7.5 / aspect
   for (const [w, h] of [[1280, 720], [960, 540], [2560, 720], [800, 800]]) {
-    const lens = computeCameraLens(w / h);
+    const lens = computeCameraLens(w / h, 'near');
     close(lens.fov, CAMERA_FOV, 1e-9, `${w}x${h} fov`);
     close(lens.distance, 27.5, 1e-9, `${w}x${h} distance`);
     assert.ok(lens.distance * Math.tan(lens.fov / 2) * (w / h) >= 7.5 - 1e-6);
