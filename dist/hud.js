@@ -1535,7 +1535,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   // tasks when the renderer monopolizes timer turns. Each task is consumed
   // once, and a task created in this pass is not run in the same pass.
   const loadingTasks = new Map();
-  function queueTask(callback, delay, frameEligible = true) {
+  function queueTask(callback, delay, { frameEligible = true, meter = false } = {}) {
     const task = {
       due: hasClock ? view.performance.now() + Math.max(0, delay) : Infinity,
       frameEligible,
@@ -1547,6 +1547,13 @@ export function installMatchHud(document, readGame, portraitURL) {
     };
     const id = setTimeout(task.run, delay);
     loadingTasks.set(id, task);
+    // Battle completion can outlive both RAF and ordinary timer turns.
+    // Race the same one-shot task on the browser's prioritized queue,
+    // including holds armed before portrait readiness. Keep meter ticks
+    // at normal priority so they cannot crowd out paint or input.
+    if (loading.hidden && !meter && view?.scheduler?.postTask) {
+      view.scheduler.postTask(task.run, { priority: 'user-blocking', delay: Math.ceil(delay) });
+    }
     return id;
   }
   function cancelTask(id) {
@@ -1591,9 +1598,9 @@ export function installMatchHud(document, readGame, portraitURL) {
       if (shown >= 50) onMiddle?.();
       if (panel.hidden) return;
       last = now;
-      progressTimer = queueTask(draw, 16);
+      progressTimer = queueTask(draw, 16, { meter: true });
     }
-    progressTimer = queueTask(draw, 16);
+    progressTimer = queueTask(draw, 16, { meter: true });
   }
   function stopProgress() {
     for (const id of loadingTasks.keys()) cancelTask(id);
@@ -1722,7 +1729,7 @@ export function installMatchHud(document, readGame, portraitURL) {
           // Do not let the RAF task pump run this zero-delay task in the
           // witnessing batch. If timers starve, the NEXT native RAF may
           // start the hold instead, after that batch's paint opportunity.
-          middleTimer = queueTask(beginMiddleHold, 0, false);
+          middleTimer = queueTask(beginMiddleHold, 0, { frameEligible: false });
           middleFrame = view.requestAnimationFrame(beginMiddleHold);
         });
       }
@@ -1791,7 +1798,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         paintFrame = view.requestAnimationFrame(() => {
           if (!current() || holding || expire()) return;
           cancelTask(paintTimer);
-          paintTimer = queueTask(beginHold, 0, false);
+          paintTimer = queueTask(beginHold, 0, { frameEligible: false });
           paintFrame = view.requestAnimationFrame(beginHold);
         });
       } else beginHold();
