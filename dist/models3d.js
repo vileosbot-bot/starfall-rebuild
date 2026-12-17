@@ -3477,6 +3477,13 @@ export function enableBattleAnimations(renderer) {
   };
 }
 
+// Three distance-driven strides per field walk turn. During stance the
+// angular curve yields a linear backwards foot sweep instead of a sine.
+function heavyStep(walk, move, scale, lever, spatial) {
+  const sweep = -Math.asin(Math.sin(3 * walk)) / (3 * 1.75 * scale);
+  return Math.asin(sweep / lever) * (spatial ? clamp(move * 5, 0, 1) : move);
+}
+
 export function fieldUnitPose(variant, input) {
   const {walk=0, atk=-1, t=0, standards}=input;
   const move=fieldMotion(variant,input);
@@ -3488,8 +3495,8 @@ export function fieldUnitPose(variant, input) {
   }
   const step = Math.sin(walk) * move, strike = atk >= 0 ? Math.sin(Math.PI * atk) : 0;
   if (variant === 'siege') {
-    const stride=.28*step;
-    return {slide:-.30*strike-.12*fieldAttackLoad(atk),lift:groundLift(stride,.68,.16*Math.sin(TAU/6)),
+    const stride=heavyStep(walk,move,MINION_SCALES.siege,.68,input.blendState);
+    return {swing: .075 * Math.cos(3 * walk) * move, slide:-.30*strike-.12*fieldAttackLoad(atk),lift:groundLift(stride,.68,.16*Math.sin(TAU/6)),
       legFL:stride,legBR:stride,legFR:-stride,legBL:-stride};
   }
   const rest=(1-move)*(1-strike);
@@ -3513,8 +3520,9 @@ export function fieldUnitPose(variant, input) {
     : variant==='super' ? .17+.026*Math.sin(t*1.7)
     : variant==='star_colossus' ? -.21+.065*Math.sin(t*1.32) : -.08+.037*Math.sin(t*2.1);
   const arm = -.46 + ready*rest + .34*stride - (variant === 'ranged' ? 1.17*strike-.24*fieldAttackLoad(atk) : 1.83*windup+.56*strike);
-  return { lift:groundLift(stride, HIP, variant === 'star_colossus' ? .12 : .21),
-    legL:stride, legR:-stride, armR:arm,
+  const legs = variant === 'super' ? heavyStep(walk,move,MINION_SCALES.super,.565,input.blendState) : stride;
+  return { lift:groundLift(legs, HIP, variant === 'star_colossus' ? .12 : .21),
+    legL:legs, legR:-legs, armR:arm, ...(variant==='super' ? {toeOffset:.08,swing:.09*Math.cos(3*walk)*move} : {}),
     armL:variant === 'melee' ? -.52-.12*stride-.18*fieldAttackLoad(atk) : variant === 'star_colossus' ? arm*.80 : -.22-.45*stride,
     flame:.11*Math.sin(t*8), head:.035*step+rest*(heavy?.06:-.045)*Math.sin(t*2.1), cape:.10+.29*move+.05*Math.sin(t*3) };
 }
@@ -3523,11 +3531,19 @@ export function fieldUnitPose(variant, input) {
 export function fieldPartMatrix(name, pivot, pose, out) {
   if (pose.standards?.[name]) { out.set(pose.standards[name]); return out; }
   if (name === 'slide') return M.translate(0,0,pose.slide,out);
-  if (!pose[name]) return M.ident(out);
+  if (!pose[name] && !(pose.swing && name.startsWith('leg'))) return M.ident(out);
   if (name.startsWith('wing') || name.startsWith('hind')) M.rotZ(pose[name],out);
   else if (name === 'tail') M.rotY(pose[name],out);
-  else M.rotX(pose[name],out);
-  return M.pivot(pivot,out,out);
+  else M.rotX(pose[name] || 0,out);
+  M.pivot(pivot,out,out);
+  // The heavy boot's fore edge is .08 further from the pivot than its heel.
+  // Keep the back-tilted sole on the same ground plane as the forward one.
+  if (pose.swing !== undefined && name.startsWith('leg')) {
+    const left = name === 'legL' || name === 'legFL' || name === 'legBR';
+    out[13] += Math.max(0, left ? pose.swing : -pose.swing)
+      + (pose.toeOffset || 0) * Math.min(0, Math.sin(pose[name]));
+  }
+  return out;
 }
 
 
