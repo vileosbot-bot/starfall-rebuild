@@ -42,7 +42,8 @@ const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
 const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true,muted:false,quality:'high',showFps:false,cameraShake:true,cameraDistance:'medium',autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
-const SETTINGS_KEY = coopBridge ? 'sf-rebuild-settings-coop' : 'sf-rebuild-settings';
+// The solo settings slice can run without the optional room bridge.
+const SETTINGS_KEY = typeof coopBridge !== 'undefined' && coopBridge ? 'sf-rebuild-settings-coop' : 'sf-rebuild-settings';
 const rawSaved = storage.read(SETTINGS_KEY,{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
 const cameraPreset = typeof normalizeCameraDistance === 'function' ? normalizeCameraDistance : () => DEFAULT_SETTINGS.cameraDistance;
