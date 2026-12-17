@@ -725,7 +725,7 @@ function setKillBannerVisible(visible){
   $('#hud').classList.toggle('has-kill-banner',!!visible);
 }
 function feedFace(hero,cls=''){
-  const tone=hero.isPlayer?'me':hero.team===world.player.team?'ally':'enemy';
+  const tone=hero.id===world.player.id?'me':hero.team===world.player.team?'ally':'enemy';
   return `<span class="feed-face ${tone}${cls?' '+cls:''}" title="${escape(hero.name)}">${portrait(hero.heroId)}</span>`;
 }
 let deathRingTotal=0;
@@ -824,7 +824,7 @@ function announceTone(team){
 }
 function announceHeroSpan(hero){
   const myTeam=world?.player?.team||'blue';
-  if(hero.isPlayer)return '<span class="is-me">你</span>';
+  if(world?.player?.id!=null?hero.id===world.player.id:hero.isPlayer)return '<span class="is-me">你</span>';
   const ally=hero.team===myTeam;
   return `<span class="${ally?'is-blue':'is-red'}">${ally?'我方':'敌方'}${escape(hero.name)}</span>`;
 }
@@ -1592,9 +1592,13 @@ function updateHUD(){
         if(camp)queueShake(camp,variant==='star_colossus'?.3:.2,variant==='star_colossus'?1.1:1.7);
       }
       if(e.key&&ANNOUNCE_BANNERS[e.key]){
-        const prio=ANNOUNCE_PRIORITY[e.key]??0;
-        const paired=pairedAnnounceKill(world,e);
-        pendingAnnounces.push({event:e,pairedKill:paired,prio});
+        // The simulation stores terminal labels from blue's view; keep the
+        // shared event unchanged and resolve terminal feedback for this seat.
+        const displayEvent=(e.key==='victory'||e.key==='defeat')&&(e.team==='blue'||e.team==='red')&&p.team==='red'
+          ? {...e,key:e.team===p.team?'victory':'defeat'} : e;
+        const prio=ANNOUNCE_PRIORITY[displayEvent.key]??0;
+        const paired=pairedAnnounceKill(world,displayEvent);
+        pendingAnnounces.push({event:displayEvent,pairedKill:paired,prio});
       }else if(e.text){announce(e.text);}
     }
     if(e.type==='tower'){
@@ -1610,10 +1614,10 @@ function updateHUD(){
       for(let i=1;i<=7;i++)queueShake(core,.15,.5+i*.27);
     }
     // GAP-156: orig-ref/index.html fx_level_up @76042; use the existing dedicated local cue.
-    if(e.type==='level'&&e.isPlayer){audio.play('level_up');announce(e.text);}
+    if(e.type==='level'&&(e.unitId!=null?e.unitId===p.id:e.isPlayer)){audio.play('level_up');announce(e.text);}
     if(e.type==='purchase'){notify(e.text,'good');advanceTutorial('shop');}
     if(e.type==='reject'||e.type==='buff')notifyBattleToast(e,p);
-    if(e.type==='gold'&&e.isPlayer){audio.play(e.amount>=200?'coin_big':'coin');}
+    if(e.type==='gold'&&(e.unitId!=null?e.unitId===p.id:e.isPlayer)){audio.play(e.amount>=200?'coin_big':'coin');}
   }
   consumeHitShakes();
   if(pendingAnnounces.length)playAnnounceBatch(pendingAnnounces);
@@ -1963,14 +1967,16 @@ function boardHTML(live=true){
   if(!world)return '';
   if(!live)return resultBoardHTML(world);
   const roleIcons={坦克:'shield',战士:'sword',法师:'magic',射手:'bow',刺客:'dagger'};
+  const myTeam=world.player?.team||'blue';
   const head=live?`<div class="sb-head"><time>${fmt(world.time)}</time><small class="sb-hint">松开 Tab 关闭</small></div>`:'';
   return head+['blue','red'].map(team=>{const heroes=world.entities.filter(e=>e.type==='hero'&&e.team===team);const gold=heroes.reduce((sum,h)=>sum+(h.goldEarned||h.gold),0);const towers=world.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length;
-    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方 · 我方':'红方 · 敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table" data-team="${team}"><thead><tr><th>英雄</th><th>等级</th><th><span class="sb-long">击杀 / 阵亡 / 助攻</span><span class="sb-short">K/D/A</span></th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
+    return `<div class="team-heading ${team}"><strong>${team==='blue'?'蓝方':'红方'} · ${team===myTeam?'我方':'敌方'}　${world.score[team]}</strong><span>团队经济 ${Math.round(gold).toLocaleString()}　推塔 ${towers}</span></div><table class="score-table" data-team="${team}"><thead><tr><th>英雄</th><th>等级</th><th><span class="sb-long">击杀 / 阵亡 / 助攻</span><span class="sb-short">K/D/A</span></th><th>补刀</th><th>装备</th><th>经济</th></tr></thead><tbody>${heroes.map(h=>{
       const state=scoreboardRowState(h);
+      const isLocal=world.player?.id!=null?h.id===world.player.id:h.isPlayer;
       const roleIcon=roleIcons[h.role];
       const role=roleIcon?`<span class="sb-rolei" role="img" aria-label="${escape(h.role)}">${iconSVG(roleIcon,{size:14})}</span>`:'';
-      return `<tr class="${state.dead?'is-dead':''}${h.isPlayer?' is-you':''}" data-score-id="${escape(h.id)}">
-        <td class="${h.isPlayer?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span>${role}<span class="score-name">${escape(h.name)}${h.isPlayer?'<span class="sb-long"> · 你</span>':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
+      return `<tr class="${state.dead?'is-dead':''}${isLocal?' is-you':''}" data-score-id="${escape(h.id)}">
+        <td class="${isLocal?'you':''}"><span class="score-avatar">${portrait(h.heroId)}</span>${role}<span class="score-name">${escape(h.name)}${isLocal?'<span class="sb-long"> · 你</span>':''}</span>${live&&state.dead?`<span class="score-respawn">${state.respawnText}</span>`:''}</td>
         <td>${h.level}</td><td>${h.kills} / ${h.deaths} / ${h.assists}</td><td>${h.cs||0}</td>
         <td class="score-items" aria-label="装备 ${state.itemCount}/6"><span class="score-slots">${boardSlots(state.slots,true)}</span></td>
         <td>${Math.floor(h.goldEarned||h.gold)}</td>
@@ -1988,7 +1994,7 @@ function boardSlots(slots,live=false){
 function resultModel(match){
   const heroes=match.entities.filter(e=>e.type==='hero');
   const metrics=['heroDamage','damageTaken','structureDamage'];
-  const maxima=metrics.map(key=>Math.max(0,...heroes.map(h=>h[key])));
+  const maxima=metrics.map(key=>Math.max(0,...heroes.map(h=>Number(h[key])||0)));
   return ['blue','red'].map(team=>({
     team, kills:match.score[team],
     // GAP-389: orig-ref teams.gold starts at zero (@1937398), unlike goldEarned.
@@ -1996,11 +2002,11 @@ function resultModel(match){
     earnedGold:Math.round(heroes.filter(h=>h.team===team).reduce((sum,h)=>sum+Math.max(0,(Number(h.goldEarned)||0)-300),0)),
     towers:match.entities.filter(e=>e.type==='tower'&&e.team!==team&&!e.alive).length,
     rows:heroes.filter(h=>h.team===team).map(h=>({
-      heroId:h.heroId,name:h.name,player:h.isPlayer,won:match.winner===team,
+      heroId:h.heroId,name:h.name,player:match.player?.id!=null?h.id===match.player.id:h.isPlayer,won:match.winner===team,
       slots:scoreboardRowState(h).slots,kda:[h.kills,h.deaths,h.assists].join(' / '),
       // GAP-555: orig-ref/index.html result @1574280; same counters as boardHTML.
       level:h.level,cs:h.cs??0,gold:Math.floor(h.goldEarned??h.gold??0),
-      bars:metrics.map((key,i)=>({value:Math.round(h[key]),percent:maxima[i]?100*h[key]/maxima[i]:0}))
+      bars:metrics.map((key,i)=>({value:Math.round(Number(h[key])||0),percent:maxima[i]?100*(Number(h[key])||0)/maxima[i]:0}))
     }))
   }));
 }
@@ -2067,7 +2073,7 @@ function updateScoreboard(){
 }
 $('#scoreboard-button').addEventListener('click',()=>{if(battleLocked())return;clickSound();openScoreboard({pinned:true});});
 function showResult(){
-  if(resultShown||!world?.winner)return;resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
+  if(resultShown||!world?.winner)return;resultShown=true;const p=world.player,won=world.winner===(p?.team||'blue');audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
   if(settings.tutorial){settings.tutorial=false;saveSettings();}
   const old=storage.read(typeof coopBridge!=='undefined'&&coopBridge?'sf-rebuild-history-coop':'sf-rebuild-history',[]);storage.write(typeof coopBridge!=='undefined'&&coopBridge?'sf-rebuild-history-coop':'sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
@@ -2414,7 +2420,7 @@ requestAnimationFrame(frame);
 window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.message))console.error('Game error:',e.message);});
 // Read-mostly handle for automated tests and debugging (tests/*.test.mjs drive the game through it).
 window.__starfall={
-  get world(){return world;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
+  get world(){return world;},get coopTeam(){return coopBridge?(coopBridge.team||'blue'):null;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */

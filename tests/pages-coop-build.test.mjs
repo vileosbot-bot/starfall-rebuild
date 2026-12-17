@@ -18,7 +18,7 @@ test('Pages packaging still targets the single-player builder and explicitly inc
   assert.ok(coopFiles.includes('coop.html'));
 });
 
-test('coop Pages artifacts contain the complete local static and lazy module closure unchanged', t => {
+function buildFixture(t, { homeEntry = true } = {}) {
   const fixture = mkdtempSync(path.join(os.tmpdir(), 'starfall-coop-pages-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const staging = path.join(fixture, 'pages-dist');
@@ -26,7 +26,8 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
   mkdirSync(path.join(fixture, 'scripts'));
   // Stub only the esbuild-dependent standalone packer. Execute the shipping
   // Pages entrypoint itself, so dropping either build or copy fails this test.
-  const standalone = '<!doctype html><title>standalone index fixture</title>';
+  const standalone = '<!doctype html><title>standalone index fixture</title>' +
+    (homeEntry ? '<a id="dual-mode" class="secondary" href="/coop-game.html" hidden>双人模式</a>' : '');
   writeFileSync(path.join(fixture, 'scripts', 'build-single.mjs'), `
     import { mkdirSync, writeFileSync } from 'node:fs';
     import { dirname } from 'node:path';
@@ -34,7 +35,15 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
     mkdirSync(dirname(output), { recursive: true });
     writeFileSync(output, ${JSON.stringify(standalone)});
   `);
-  execFileSync(process.execPath, [path.join(repo, 'scripts', 'build-pages.mjs'), fixture, staging]);
+  const build = () => execFileSync(process.execPath, [path.join(repo, 'scripts', 'build-pages.mjs'), fixture, staging], {
+    stdio: 'pipe',
+  });
+  return { fixture, staging, standalone, build };
+}
+
+test('coop Pages artifacts contain the complete local static and lazy module closure unchanged', t => {
+  const { staging, standalone, build } = buildFixture(t);
+  build();
   const names = readdirSync(staging).sort();
   assert.deepEqual(names, [
     'controls.js', 'coop-app.js', 'coop-game-lobby.js', 'coop-game-net.js',
@@ -45,7 +54,9 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
   const html = readFileSync(path.join(staging, 'coop.html'), 'utf8');
   assert.match(html, /<title>星陨战纪｜同队联机 MVP<\/title>/);
   const gameHtml = readFileSync(path.join(staging, 'coop-game.html'), 'utf8');
-  assert.match(gameHtml, /<title>星陨战纪｜正式同队联机<\/title>/);
+  assert.match(gameHtml, /<title>星陨战纪｜正式双人联机<\/title>/);
+  assert.match(gameHtml, /<button\b(?=[^>]*\sid="host")[^>]*>\s*新建房间\s*<\/button>/);
+  assert.match(html, /href="\.\/coop-game\.html"/);
   const pending = [...(html + gameHtml).matchAll(/<script\b[^>]+src=["']\.\/([^"']+)["']/g)].map(m => m[1]);
   assert.ok(pending.includes('coop-app.js'));
   assert.ok(pending.includes('coop-game-net.js'));
@@ -64,4 +75,26 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
   for (const file of closure) {
     assert.deepEqual(readFileSync(path.join(staging, file)), readFileSync(path.join(repo, 'dist', file)), file);
   }
+});
+
+test('Pages packaging rejects a present formal route that serves the standalone index', t => {
+  const { fixture, staging, standalone, build } = buildFixture(t);
+  writeFileSync(path.join(fixture, 'dist', 'coop-game.html'), standalone);
+  assert.throws(build, error => {
+    assert.equal(error.status, 1);
+    assert.match(error.stderr.toString(), /coop-game\.html is not the formal room entry/);
+    return true;
+  });
+  // Presence and a copy/source comparison are both insufficient here.
+  assert.equal(readFileSync(path.join(staging, 'coop-game.html'), 'utf8'), standalone);
+});
+
+
+test('Pages rejects publishing a standalone homepage without its dual-mode entry', t => {
+  const { build } = buildFixture(t, { homeEntry: false });
+  assert.throws(build, error => {
+    assert.equal(error.status, 1);
+    assert.match(error.stderr.toString(), /index\.html is missing the 双人模式 link/);
+    return true;
+  });
 });

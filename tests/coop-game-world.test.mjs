@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeHostGame, makeGuestGame } from '../dist/coop-game-world.js';
+import { MAP } from "../dist/sim.js";
 const build=()=>makeHostGame({seed:1122,hostHero:'fighter',guestHero:'marksman'});
 const input=(seq,tick,type,rest={})=>({seq,tick,command:{type,...rest}});
 
@@ -47,4 +48,76 @@ test('guest presentation accepts fresh snapshots, interpolates authoritative sam
   guest.advance(.1); assert.equal(guest.world.player.x,at);
   const hidden=a.entities.find(e=>e.type==='hero'&&e.team==='red');
   assert.ok(!hidden || hidden.hidden || hidden.visibleTo?.blue);
+});
+
+test('PK runs both distinct human heroes in one host World, with red inputs, opposing target checks and seat-local flags',()=>{
+  const game=makeHostGame({mode:'pk',seed:1122,hostHero:'fighter',guestHero:'marksman'});
+  const w=game.world, blue=w.getEntity(game.hostId), red=w.getEntity(game.guestId);
+  assert.equal(blue.team,'blue'); assert.equal(red.team,'red');
+  assert.equal(w.entities.filter(e=>e.type==='hero'&&e.isPlayer).length,2);
+  const begin={ bx:blue.x, ry:red.y };
+  assert.ok(game.enqueue('host',input(1,0,'joystick',{x:1,y:0})));
+  assert.ok(game.enqueue('guest',input(1,0,'joystick',{x:0,y:1})));
+  for(let i=0;i<10;i++)game.step();
+  assert.ok(blue.x>begin.bx+.25);
+  assert.ok(red.y>begin.ry+.25);
+  const tick=game.tick;
+  assert.ok(game.enqueue('guest',input(3,tick,'purchase',{itemId:'boots'})));
+  assert.equal(game.enqueue('guest',input(3,tick,'purchase',{itemId:'boots'})),false);
+  assert.equal(game.enqueue('guest',input(2,tick,'joystick',{x:0,y:0})),false);
+  game.step();
+  assert.ok(red.items.includes('boots')); assert.ok(!blue.items.includes('boots'));
+  assert.equal(w.player,blue);
+  assert.equal(game.lastApplied.guest.actorId,red.id);
+  const ally=w.entities.find(e=>e.type==='hero'&&e.team==='red'&&e.id!==red.id);
+  assert.ok(game.enqueue('guest',input(4,game.tick,'attack',{targetId:ally.id})));
+  game.step();
+  assert.equal(game.lastApplied.guest.ok,false);
+  const snap=game.snapshot('guest');
+  assert.equal(snap.viewTeam,'red');
+  assert.deepEqual(snap.entities.filter(e=>e.isPlayer).map(e=>e.id),[red.id]);
+  assert.ok(snap.entities.find(e=>e.id===blue.id).isHuman);
+  assert.ok(snap.entities.find(e=>e.id===blue.id).hidden);
+  const guest=makeGuestGame({mode:'pk',guestHero:'marksman'});
+  assert.equal(guest.accept({...snap,mode:'coop'}),false);
+  assert.equal(guest.accept({...snap,viewId:blue.id}),false);
+  assert.ok(guest.accept(snap));
+  assert.equal(guest.world.player.id,red.id);
+  assert.equal(guest.world.player.team,'red');
+  assert.equal(guest.world.step,undefined);
+});
+
+test('PK hides opposing coordinates and ledgers until the terminal result; v1 coop snapshots still read as allied',()=>{
+  const game=makeHostGame({mode:'pk',hostHero:'fighter',guestHero:'marksman'});
+  const w=game.world, blue=w.getEntity(game.hostId);
+  blue.visibleTo.red=false;
+  blue.heroDamage=123; blue.damageTaken=456; blue.structureDamage=789;
+  blue.kills=3; blue.goldEarned=1500;
+  const blueView=() => game.snapshot('guest').entities.find(e=>e.id===blue.id);
+  assert.ok(blueView().hidden);
+  assert.equal(blueView().x,0);
+  assert.equal(blueView().heroDamage,undefined);
+  assert.equal(blueView().gold,undefined);
+  assert.deepEqual([blueView().kills,blueView().goldEarned],[3,1500]);
+  w.winner='red';
+  assert.equal(game.snapshot('guest').winner,'red');
+  assert.equal(blueView().x,0);
+  assert.deepEqual([blueView().heroDamage,blueView().damageTaken,blueView().structureDamage],[123,456,789]);
+  const {mode,viewTeam,...old}=build().snapshot('guest');
+  assert.equal(makeGuestGame().accept(old),false);
+  assert.ok(makeGuestGame({legacy:true,guestHero:'marksman'}).accept(old));
+});
+
+test('red touch auto-aim at an outer fountain can cast without permitting off-map move inputs',()=>{
+  const game=makeHostGame({mode:'pk',seed:1122,hostHero:'fighter',guestHero:'marksman'});
+  const guest=game.world.getEntity(game.guestId);
+  guest.x=MAP.bound-1; guest.y=-MAP.bound+1;
+  const towardEdge={x:guest.x+8,y:guest.y};
+  assert.equal(game.enqueue('guest',input(1,0,'move',towardEdge)),false);
+  assert.equal(game.enqueue('guest',input(1,0,'cast',{slot:0,x:MAP.bound+9,y:guest.y})),false);
+  const before=guest.mp;
+  assert.ok(game.enqueue('guest',input(1,0,'cast',{slot:0,...towardEdge})));
+  game.step();
+  assert.equal(game.lastApplied.guest.ok,true);
+  assert.ok(guest.mp<before);
 });

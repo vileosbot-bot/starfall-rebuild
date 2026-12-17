@@ -1,6 +1,6 @@
-// Keep the offline single-player pack and the networked MVP separate.
+// Keep the offline single-player pack and the two networked entries separate.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,6 +14,24 @@ export function copyCoop(repo, output) {
   for (const file of coopFiles) copyFileSync(path.join(repo, 'dist', file), path.join(output, file));
 }
 
+export function verifyHomeEntry(html) {
+  if (!/<a\b(?=[^>]*\sid="dual-mode")(?=[^>]*\shref="\/coop-game\.html")[^>]*>\s*双人模式\s*<\/a>/.test(html)) {
+    throw new Error('index.html is missing the 双人模式 link to /coop-game.html');
+  }
+}
+
+function verifyCoopEntries(output) {
+  const mvp = readFileSync(path.join(output, 'coop.html'), 'utf8');
+  if (!mvp.includes('<script type="module" src="./coop-app.js"></script>')) {
+    throw new Error('coop.html is not the MVP room entry');
+  }
+  const formal = readFileSync(path.join(output, 'coop-game.html'), 'utf8');
+  if (!/<button\b(?=[^>]*\sid="host")[^>]*>\s*新建房间\s*<\/button>/.test(formal) ||
+      !formal.includes('<script type="module" src="./coop-game-net.js"></script>')) {
+    throw new Error('coop-game.html is not the formal room entry');
+  }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const repo = path.resolve(process.argv[2] ?? '.');
   const output = path.resolve(process.argv[3] ?? path.join(repo, 'pages-dist'));
@@ -22,4 +40,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     stdio: 'inherit',
   });
   copyCoop(repo, output);
+  verifyCoopEntries(output);
+  verifyHomeEntry(readFileSync(path.join(output, 'index.html'), 'utf8'));
 }

@@ -13,7 +13,7 @@
 # 2. 打包用仓库内的 scripts/build-single.mjs（压缩版，606K 口径），
 #    不用 ~/workspace/tools 下的 pack-single.py（不压缩，813K 口径）。
 #    两者同源但产物尺寸不同，线上现行 606K 版以压缩版为准。
-# 3. CI 临时目录 pages-dist 保留独立单文件 index.html，并发布 coop.html 及其依赖。
+# 3. CI 临时目录 pages-dist 保留独立单文件 index.html，并发布 coop.html、coop-game.html 及其依赖。
 # 4. 并发：排队、不取消进行中的部署，避免两次合并抢同一条线上。
 name: Deploy to Cloudflare Pages
 
@@ -55,15 +55,13 @@ jobs:
       - name: Install esbuild (pinned, matches local 0.28.2)
         run: npm install --no-save esbuild@0.28.2
 
-      - name: Pack Pages output
+      - name: Pack Pages output and validate the dual-mode link and both room entries
         run: node scripts/build-pages.mjs . pages-dist
 
       - name: Verify packed files
         shell: bash
         run: |
           test -s pages-dist/index.html
-          # Make sure the offline index is not served in place of the networked MVP.
-          grep -Fq '<script type="module" src="./coop-app.js"></script>' pages-dist/coop.html
           node --input-type=module <<'JS' | while IFS= read -r file; do cmp "dist/$file" "pages-dist/$file"; done
           import { coopFiles } from './scripts/build-pages.mjs';
           console.log(coopFiles.join('\n'));
@@ -90,14 +88,18 @@ jobs:
           coop_list="$(node --input-type=module -e "import {coopFiles} from './scripts/build-pages.mjs'; console.log(coopFiles.join('\\n'));")"
           test -n "$coop_list"
           mapfile -t coop_files <<< "$coop_list"
+          live_file="$(mktemp)"
+          trap 'rm -f "$live_file"' EXIT
           for i in $(seq 1 24); do
             verified=true
             for file in index.html "${coop_files[@]}"; do
               route=$file
               if [ "$file" = index.html ]; then route=; fi
               want="$(sha256sum "pages-dist/$file" | cut -d' ' -f1)"
-              # Pages may redirect /coop.html to its extensionless route.
-              if ! got="$(curl -fLsS --max-time 15 "https://starfall-961.pages.dev/$route" | sha256sum | cut -d' ' -f1)"; then
+              # Pages may redirect either .html room URL to its extensionless route.
+              if curl -fLsS --max-time 15 "https://starfall-961.pages.dev/$route" -o "$live_file"; then
+                got="$(sha256sum "$live_file" | cut -d' ' -f1)"
+              else
                 got=request-failed
               fi
               if [ "$got" != "$want" ]; then
@@ -105,9 +107,20 @@ jobs:
                 verified=false
                 break
               fi
+              if [ "$file" = index.html ]; then
+                if ! node --input-type=module - "$live_file" <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { verifyHomeEntry } from './scripts/build-pages.mjs';
+          verifyHomeEntry(readFileSync(process.argv[2], 'utf8'));
+          JS
+                then
+                  verified=false
+                  break
+                fi
+              fi
             done
             if [ "$verified" = true ]; then
-              echo "live site verified: standalone index and ${#coop_files[@]} coop files"
+              echo "live site verified: standalone index with 双人模式 and ${#coop_files[@]} coop files"
               exit 0
             fi
             sleep 5

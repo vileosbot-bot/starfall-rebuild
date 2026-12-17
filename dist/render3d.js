@@ -4968,7 +4968,7 @@ export class Renderer3D extends GLBase {
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
       const plan = e.type === 'hero' && quality !== 'low' ? st.heroFrame?.xray
-        : xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
+        : xrayPlan({ isPlayer: e.id === this.playerId, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
       if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3), dt });
     }
     if (this.fx.xray.n) {
@@ -5077,7 +5077,7 @@ export class Renderer3D extends GLBase {
         const visible = e.team === playerTeam || e.team === 'neutral' ||
           (e.visibleTo?.[playerTeam] !== false && !(e.invisibleTimer > 0));
         const willXray = quality !== 'low' && !st.hidden && xrayPlan({
-          isPlayer: !!e.isPlayer, team: e.team, playerTeam, alive: !!e.alive, spawnT: st.spawnT, visible,
+          isPlayer: e.id === world.player?.id, team: e.team, playerTeam, alive: !!e.alive, spawnT: st.spawnT, visible,
         });
         // X-ray actors share one scratch sample with the shadow and opaque passes;
         // only the opaque pass may publish that sample to the live state.

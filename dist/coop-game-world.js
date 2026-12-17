@@ -1,13 +1,20 @@
 import { World, HEROES, ITEMS, MAP } from './sim.js';
+import { modeOk, teamForSeat } from './coop-game-lobby.js';
 const zero = Object.freeze({x:0,y:0});
 const anchor = (e, team) => e.team === team || e.visibleTo?.[team] === true && !(e.invisibleTimer > 0);
 const entityFields = ('id type team heroId variant name role lane tier color x y radius hp maxHp mp maxMp facing alive moving visible visibleTo protected inBush ' +
   'isPlayer level xp xpToNext gold goldEarned kills deaths assists cs items cooldowns skillLevels flashCooldown healCooldown recallCooldown recallTimer respawnTimer ' +
   'autoBuy ad ap armor mr speed attackSpeed range attackFlash attackTimer lastHitTime invulnerableTimer invisibleTimer stunTimer slowTimer airborneTimer shield '+
   'crit critDamage lifesteal tenacity penetration magicPen cooldownReduction hpRegen mpRegen _castAt _spinUntil _castingUntil _shieldSlowUntil _passiveUntil _passiveHits _passiveStacks _empoweredUntil _critUntil').split(' ');
+const publicScoreFields = 'kills deaths assists cs goldEarned'.split(' ');
+const resultFields = [...publicScoreFields, 'items', 'gold', 'heroDamage', 'damageTaken', 'structureDamage'];
 const itemIds = new Set(ITEMS.map(x=>x.id));
 const labelSet = new Set(HEROES.map(x=>x.id));
-const worldNum = n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= MAP.bound + 2;
+const boundedNum = (n, margin) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= MAP.bound + margin;
+const worldNum = n => boundedNum(n, 2);
+// Touch auto-aim uses an 8-unit point along facing, including at an outer
+// fountain. The authoritative World still limits range to the chosen skill.
+const skillAimNum = n => boundedNum(n, 8);
 const coordinate = value => Math.round(value * 1000) / 1000;
 const short = (v, names) => {
   const out = {};
@@ -26,16 +33,19 @@ function sanitize(cmd) {
   if (type==='move' && worldNum(x) && worldNum(y)) return {type,x,y};
   if (type==='flash' && ((x==null && y==null) || worldNum(x)&&worldNum(y))) return {type,x,y};
   if (type==='cast' && Number.isInteger(slot) && slot>=0 && slot<3 &&
-      ((x==null && y==null) || worldNum(x)&&worldNum(y))) return {type,slot,x,y};
+      ((x==null && y==null) || skillAimNum(x)&&skillAimNum(y))) return {type,slot,x,y};
   return null;
 }
 const eventFields = 'id type text team time key itemId reason auto unitId amount x y isPlayer killerId victimId assists streak firstBlood winner objective lane tier heroId viewSeatId'.split(' ');
 const fxFields = 'id kind x y fromX fromY toX toY endX endY team life maxLife radius color sourceId targetId heroId createdAt crit critical dtype damageType followId text amount slot type angle deg rotation alpha width height spellKey vfx unitId facing startX startY speed dashSpeed critWindow delay telegraph zone wave tickIdx bladeIdx vanish'.split(' ');
-export function makeHostGame({seed=1122,hostHero,guestHero}={}) {
+export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop'}={}) {
+  if (!modeOk(mode)) throw RangeError('未知房间模式');
   if (!labelSet.has(hostHero)||!labelSet.has(guestHero)||hostHero===guestHero) throw RangeError('需要两位不同的英雄');
   const world = new World({seed,heroId:hostHero,difficulty:'normal',autoBuy:true});
-  const owner = world.player, companion = world.entities.find(e=>e.type==='hero'&&e.team===owner.team&&e.heroId===guestHero);
+  const owner = world.player, guestTeam=teamForSeat(mode,'guest');
+  const companion = world.entities.find(e=>e.type==='hero'&&e.team===guestTeam&&e.heroId===guestHero);
   companion.isPlayer = true;
+  owner.isHuman = companion.isHuman = true;
   owner.autoBuy = companion.autoBuy = false;
   const state = Object.fromEntries(Object.keys({host:0,guest:0}).map(k=>[k,{seen:0,joystick:zero,age:0,queue:[],applied:null}]));
   const baseTickHero=world._tickHero.bind(world);
@@ -88,15 +98,23 @@ export function makeHostGame({seed=1122,hostHero,guestHero}={}) {
         const fixed=e.type==='tower'||e.type==='core';
         return {...short(e, 'id type heroId team name role tier lane radius maxHp maxMp color level'.split(' ')),
           x:fixed?e.x:0,y:fixed?e.y:0,visible:false,visibleTo:{[team]:false},
-          alive:e.alive,hp:fixed?e.hp:0,mp:0,isPlayer:false,hidden:true,items:[null,null,null,null,null,null]};
+          alive:e.alive,hp:fixed?e.hp:0,mp:0,isPlayer:false,isHuman:!!e.isHuman,hidden:true,items:[null,null,null,null,null,null],
+          // Keep the same public scoreboard counters on both seats; fog still
+          // removes position, current wallet, equipment and live damage data.
+          ...(e.type==='hero' ? short(e,world.winner ? resultFields : publicScoreFields) : {})};
       }
       const values=short(e,entityFields);
       values.x=coordinate(e.x);values.y=coordinate(e.y);
+      // On the thin client only its own entity is labeled as the local player.
+      // The host simulation keeps both actors human-controlled.
+      values.isPlayer=e===viewer;values.isHuman=!!e.isHuman;
+      if (world.winner && e.type==='hero') Object.assign(values,short(e,resultFields));
+      values.visible=true;values.visibleTo={[team]:true};
       return values;
     });
     const visible=new Set(entities.filter(e=>!e.hidden).map(e=>e.id));
     return JSON.parse(JSON.stringify({tick,time:world.time,winner:world.winner,endTime:world.endTime,
-      score:world.score,wave:world.wave,nextWave:world.nextWave,nextWaveIn:world.nextWaveIn,viewId:viewer.id,
+      score:world.score,wave:world.wave,nextWave:world.nextWave,nextWaveIn:world.nextWaveIn,viewId:viewer.id,viewTeam:team,mode,
       entities,events:world.events.filter(e=>e.viewSeatId==null||e.viewSeatId===viewer.id).slice(-32).map(e=>{
         const v=short(e,eventFields);
         if (e.team!==team && (!e.unitId||!visible.has(e.unitId))) {delete v.x;delete v.y;}
@@ -107,14 +125,16 @@ export function makeHostGame({seed=1122,hostHero,guestHero}={}) {
       camps:world.camps?.map(e=>short(e,['id','variant','side','x','y','radius','alive','respawnIn']))||[],
       _blessing:world._blessing}));
   }
-  return {world,enqueue,step,snapshot,hostId:owner.id,guestId:companion.id,get tick(){return tick;},
+  return {world,enqueue,step,snapshot,mode,hostId:owner.id,guestId:companion.id,get tick(){return tick;},
     get lastApplied(){return {host:state.host.applied,guest:state.guest.applied};},
     dropGuest(){state.guest.joystick=zero;state.guest.queue.length=0;}};
 }
-export function makeGuestGame() {
+export function makeGuestGame({mode='coop',guestHero,legacy=false}={}) {
+  if (!modeOk(mode)) throw RangeError('未知房间模式');
+  const team=teamForSeat(mode,'guest');
   const world={entities:[],events:[],effects:[],hitShakes:[],camps:[],alerts:[],paused:false,input:zero,
     options:{difficulty:'normal'},_pending:[],_zones:[],getEntity(id){return this.entities.find(e=>e.id===id);}};
-  let samples=[], render=-1, age=0;
+  let samples=[], render=-1, age=0, viewId;
   const mix=(a,b,t)=>a+(b-a)*t;
   function advance(dt=0) {
     if(!samples.length)return;
@@ -139,8 +159,12 @@ export function makeGuestGame() {
   }
   function accept(s) {
     if (!s || !Number.isSafeInteger(s.tick) || s.tick<0 || !Number.isFinite(s.time) ||
-        !Array.isArray(s.entities) || !s.entities.some(e=>e.id===s.viewId && e.isPlayer&&!e.hidden) ||
+        !Number.isSafeInteger(s.viewId) || (viewId!==undefined&&viewId!==s.viewId) ||
+        (!(legacy && s.mode==null && s.viewTeam==null) && (s.mode!==mode||s.viewTeam!==team)) ||
+        !Array.isArray(s.entities) || !s.entities.some(e=>e?.id===s.viewId&&e.team===team&&
+          (!guestHero||e.heroId===guestHero)&&e.type==='hero'&&e.isPlayer&&!e.hidden) ||
         s.tick<=(samples.at(-1)?.tick??-1))return false;
+    viewId=s.viewId;
     if(samples.length&&s.tick-samples.at(-1).tick>12){samples=[];render=-1;}
     samples.push(s); age=0; if(samples.length>8)samples.shift();
     advance();
