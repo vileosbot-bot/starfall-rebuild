@@ -20,7 +20,7 @@ test('physical, magic and critical sparks use the direction captured by the sim'
     const vfx = new VfxController();
     vfx.update(world, 0);
     const sparks = vfx.particles.filter(p => p.kind === sparkKind);
-    assert.ok(sparks.length >= 6);
+    assert.equal(sparks.length, { physical: 5, magic: 4, crit: 8 }[tier]);
     for (const p of sparks) assert.ok(forward(p, Math.atan2(4, -3)) > 0, tier);
   }
 });

@@ -2206,10 +2206,16 @@ export class VfxController {
     const sparkAngle = (spread) => hasDirection ? a + (r() - .5) * spread : r() * TAU;
     const dx = Math.cos(a), dz = Math.sin(a);
     const big = fx.isHeroTarget !== false;
+    // X2: only a sourced, explicitly classified sim hit opts into P7.
+    // visible here means admitted to this effect path; rendering still owns fog.
+    const classified = Number.isSafeInteger(fx.sourceId) && fx.sourceId > 0
+      && (fx.hitType === 'physical' || fx.hitType === 'magic' || fx.hitType === 'crit')
+      && typeof fx.isHeroTarget === 'boolean';
+    const cap = classified ? hitReadabilityPlan({ effect: fx, visible: true })?.secondaryBudget : undefined;
 
     if (tier === 'crit') {
       this.stats.hitsCrit++;
-      // Diagonal crit slash beam + huge flash + large crescent + 12 shards + ground shock ring
+      // Diagonal crit slash beam + huge flash + large crescent + shards + ground shock ring
       this._addParticle({
         kind: 'flash', x: fx.x, y: 1.15, z: fx.y,
         life: .18, size0: .85, size1: 2.2, color: '#ffffff', color2: VFX_PALETTES.common.critGold,
@@ -2226,7 +2232,7 @@ export class VfxController {
       this._addDecal({
         kind: 'ring', x: fx.x, y: fx.y, radius0: .4, radius: 1.6, life: .3, color: VFX_PALETTES.common.critDeep,
       });
-      const n = scaleN(12);
+      const n = scaleN(Math.min(12, cap ?? Infinity));
       for (let i = 0; i < n; i++) {
         const sp = sparkAngle(1.9), spd = 5 + r() * 7;
         this._addParticle({
@@ -2247,7 +2253,7 @@ export class VfxController {
       this._addDecal({
         kind: 'ring', x: fx.x, y: fx.y, radius0: .3, radius: big ? 1.08 : .78, life: .24, color: VFX_PALETTES.common.magicIce,
       });
-      const n = scaleN(big ? 6 : 3);
+      const n = scaleN(Math.min(big ? 6 : 3, cap ?? Infinity));
       for (let i = 0; i < n; i++) {
         const sp = sparkAngle(2.2), spd = 2.4 + r() * 3.8;
         this._addParticle({
@@ -2274,7 +2280,7 @@ export class VfxController {
         life: .14, size0: .7, size1: 1.45, rot: a, color: VFX_PALETTES.common.physWarm, color2: VFX_PALETTES.common.physDeep,
       }, quality);
     }
-    const n = scaleN(big ? 7 : 4);
+    const n = scaleN(Math.min(big ? 7 : 4, cap ?? Infinity));
     for (let i = 0; i < n; i++) {
       const sp = sparkAngle(1.4), spd = 4 + r() * 5.5;
       this._addParticle({
