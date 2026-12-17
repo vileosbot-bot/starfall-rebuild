@@ -18,6 +18,21 @@ export function selectHighDetailTowerSpecs(camera, limit = 4) {
     .map(entry => entry.spec);
 }
 
+const SOCKET_Y = 3.91, FAR_CROWN_Y = 4.8, FAR_SHAFT_Y = 3.24, GEM_CLEARANCE = .16;
+
+// Move only the upper profile; keep the foot and shoulder width unchanged.
+function scaleUpper(data, anchor, scale) {
+  const vertices = new Float32Array(data);
+  for (let i = 0; i < vertices.length; i += VERTEX_STRIDE) {
+    if (vertices[i + 1] < anchor) continue;
+    vertices[i + 1] = anchor + (vertices[i + 1] - anchor) * scale;
+    const nY = vertices[i + 4] / scale;
+    const length = Math.hypot(vertices[i + 3], nY, vertices[i + 5]) || 1;
+    vertices[i + 3] /= length; vertices[i + 4] = nY / length; vertices[i + 5] /= length;
+  }
+  return vertices;
+}
+
 function maxY(geo) {
   const data = geo.data();
   let value = -Infinity;
@@ -50,7 +65,7 @@ export function splitTowerCrystal(data) {
     const top = Math.max(data[i + 1], data[i + n + 1], data[i + 2 * n + 1]);
     (top > 3.92 ? gem : base).push(...data.subarray(i, i + 3 * n));
   }
-  for (let i = 1; i < gem.length; i += n) gem[i] -= 3.91;
+  for (let i = 1; i < gem.length; i += n) gem[i] -= SOCKET_Y;
   return { base: new Float32Array(base), gem: new Float32Array(gem) };
 }
 
@@ -70,17 +85,22 @@ Renderer3D.prototype._unit = function(e, st, p, T, fa, dt = 0, quality = 'high',
     return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly);
   }
 
+  const paired = !!(pack?.[e.team] && assets?.pieces?.towerBase);
   const key = e.type + e.team + (e.tier || 0);
   let model = this.towerModels.get(key);
   if (!model) {
     const source = tower(e.team, e.tier || 1);
     const dimensions = pack?.metadata?.[e.team]?.dimensionsXYZ;
+    const fullScale = calibratedScale(source, dimensions);
+    const gemY = paired ? SOCKET_Y * fullScale + GEM_CLEARANCE : source.gemY;
+    const peak = maxY(source.gem);
     model = {
       base: mesh(this.gl, source.base),
-      gem: mesh(this.gl, source.gem),
+      // Raise the crystal foot without lifting the original far crystal tip.
+      gem: mesh(this.gl, paired ? scaleUpper(source.gem.data(), 0, (source.gemY + peak - gemY) / peak) : source.gem),
       ruin: mesh(this.gl, source.ruin),
-      gemY: source.gemY,
-      fullScale: calibratedScale(source, dimensions),
+      gemY,
+      fullScale,
     };
     this.towerModels.set(key, model);
   }
@@ -100,14 +120,18 @@ Renderer3D.prototype._unit = function(e, st, p, T, fa, dt = 0, quality = 'high',
       this._defenseTowerMeshes.set(e.team, replacement);
     }
     const scale = model.fullScale;
-    replacement = { ...replacement, scale, gemY: 3.91 * scale + .16 };
+    replacement = { ...replacement, scale, gemY: SOCKET_Y * scale + GEM_CLEARANCE };
   } else if (assets?.pieces?.towerBase) {
-    replacement = this._defenseTowerBaseMesh;
-    if (!replacement) {
-      replacement = mesh(this.gl, assets.load('towerBase'));
-      this._defenseTowerBaseMesh = replacement;
+    this._defenseTowerBaseMeshes ??= new Map();
+    const crownY = paired ? SOCKET_Y * model.fullScale : FAR_CROWN_Y;
+    let base = this._defenseTowerBaseMeshes.get(crownY);
+    if (!base) {
+      const data = assets.load('towerBase');
+      base = mesh(this.gl, paired ? scaleUpper(data, FAR_SHAFT_Y,
+        (crownY - FAR_SHAFT_Y) / (FAR_CROWN_Y - FAR_SHAFT_Y)) : data);
+      this._defenseTowerBaseMeshes.set(crownY, base);
     }
-    replacement = { ...model, base: replacement };
+    replacement = { ...model, base };
   }
   return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly, replacement);
 };
