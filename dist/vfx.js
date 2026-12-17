@@ -293,13 +293,37 @@ export function advanceDecal(d, dt, follow = null) {
   return { alive, age, delay, x, y, mode, vis, fadeRate };
 }
 
-// P7 renderer-facing contract. The existing controller and its FIFO pool are
-// unchanged. A downstream caller must pass its existing visibility/liveness
+// P7 renderer-facing contract. Separate from lifecycle admission below:
+// a downstream caller must pass its existing visibility/liveness
 // result as `visible: true`; these helpers never authorize fog or X-ray access.
 export const VFX_DECAL_CAPACITY = 160; // Matches VfxController._addDecal.
 export const VFX_CUE_PRIORITY = Object.freeze({
   inactive: -1, decorative: 0, heroImpact: 1, allyWarning: 2, hostileWarning: 3,
 });
+
+// X1: a scheduled warning or a held warning still fading in is not yet
+// drawable, but needs its slot. Never use pool priority as visibility.
+function poolPriority(d, controller) {
+  const p = VFX_CUE_PRIORITY;
+  if (d.kind !== 'telegraph' || d.alive === false || d.mode === 'releasing'
+      || (d.mode !== 'hold' && !(Number.isFinite(d.life) && d.life > 0 && d.age < d.life))) {
+    return p.decorative;
+  }
+  // Ingestion precedes update's expiry sweep. Reuse the same owner,
+  // world-clock and visible-follow rules without exposing hidden targets.
+  const world = controller.world;
+  if (world && d.warningStart != null && world.time - d.warningStart + 1e-8 >= d.life) return p.decorative;
+  if (world && (d.warningOwner != null || (d.visibleFollow && d.followId != null))) {
+    const units = controller._warningUnits ??= new Map((world.entities || []).map(u => [u.id, u]));
+    if (d.warningOwner != null && !units.get(d.warningOwner)?.alive) return p.decorative;
+    if (d.visibleFollow && d.followId != null) {
+      const u = units.get(d.followId);
+      if (!u?.alive || !effectVisible(u, controller._warningTeam)) return p.decorative;
+    }
+  }
+  return d.hostile === true ? p.hostileWarning
+    : d.hostile === false ? p.allyWarning : p.decorative;
+}
 
 function activeDecalCue(decal, visible) {
   if (visible !== true || !decal || decal.alive === false || (decal.delay ?? 0) > 0
@@ -1083,6 +1107,8 @@ export class VfxController {
 
   reset(world) {
     this.world = world;
+    this._warningUnits = null;
+    this._warningTeam = 'blue';
     this.seenFx = 0;
     this.seenEvent = 0;
     this.seenEventId = 0;
@@ -1221,9 +1247,22 @@ export class VfxController {
   }
 
   _addDecal(d) {
-    if (this.decals.length >= 160) this.decals.shift();
     const decal = { age: 0, rot: 0, alpha: 1, mode: 'timed', vis: 1, fadeRate: 0, offX: 0, offY: 0, ...d };
     if (decal.xray === undefined) decal.xray = decal.kind === 'telegraph';
+    if (this.decals.length >= VFX_DECAL_CAPACITY) {
+      // Oldest decoration first (ordinary FIFO); only an enemy warning may
+      // displace an ally warning. Never rotate an all-hostile warning pool.
+      let victim = -1;
+      let weakest = poolPriority(decal, this);
+      for (let i = 0; i < this.decals.length; i++) {
+        const priority = poolPriority(this.decals[i], this);
+        if (priority === VFX_CUE_PRIORITY.decorative) { victim = i; break; }
+        if (priority < weakest) { victim = i; weakest = priority; }
+      }
+      if (victim < 0) return null;
+      if (victim === 0) this.decals.shift();
+      else this.decals.splice(victim, 1);
+    }
     this.decals.push(decal);
     return decal;
   }
@@ -1376,6 +1415,7 @@ export class VfxController {
           color: SHIELD_BODY_COLORS[unit.team] || SHIELD_BODY_COLORS.blue,
           pulseRadius: radius, pulseRate: 10,
         });
+        if (!decal) continue; // Full warning pool: retry the aura next update.
         this.shieldAuras.set(unit.id, decal);
       }
       decal.pulseRate = unit.shieldTimer > 0 && unit.shieldTimer <= .8 ? 22 : 10;
@@ -1390,6 +1430,8 @@ export class VfxController {
   update(world, dt = 1 / 60, quality = 'high', playerTeam = 'blue') {
     if (!world) return;
     if (this.world !== world) this.reset(world);
+    this._warningUnits = null;
+    this._warningTeam = playerTeam;
     const seconds = Number(dt);
     const step = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
     this.time += step;

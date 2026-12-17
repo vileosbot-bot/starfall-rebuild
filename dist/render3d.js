@@ -1569,10 +1569,15 @@ export function isRiverSurface(x, z) {
 // Narrow the grout and lower step faces without modifying the shared mesh.
 export function softenLaneSteps(source) {
   const steps = source.slice();
+  // Blend both ends of the packed steps into the stone / earth transition.
+  // Bake into RGB once: leave the shared asset, surface height and normals intact.
+  const contact = hex('#807b64');
   for (let i = 0; i < steps.length; i += VERTEX_STRIDE) {
     steps[i + 1] *= .45;
     const row = Math.round(steps[i + 2] / .87);
     steps[i + 2] += (steps[i + 2] - row * .87) * .045;
+    const k = .18 * smooth(.4, 1.74, Math.abs(steps[i + 2]));
+    for (let j = 0; j < 3; j++) steps[i + 6 + j] = lerp(steps[i + 6 + j], contact[j], k);
   }
   return steps;
 }
@@ -2121,29 +2126,37 @@ function addUnderstoryFern(g, x, z, s, rand) {
     const ang = baseAng + i * TAU / 4 + (rand() - 0.5) * 0.35;
     const ax = Math.cos(ang), az = Math.sin(ang);
     const len = (0.62 + rand() * 0.28) * s, h = (0.36 + rand() * 0.22) * s, w = 0.17 * s;
-    const root = hex('#103016', 2);
-    const mid = hex('#1b4b1e', 2 + clamp(h * 0.7, 0, 1.2));
-    const tip = hex('#346d2d', 2 + clamp(h * 0.9, 0, 1.2));
+    const root = hex('#123218', 2);
+    const mid = hex('#225824', 2 + clamp(h * 0.7, 0, 1.2));
+    const tip = hex('#438036', 2 + clamp(h * 0.9, 0, 1.2));
+    const midN = [ax * 0.24, 0.94, az * 0.24];
+    const tipN = [ax * 0.40, 0.86, az * 0.40];
     const a = [x - az * w * 0.55, 0.02, z + ax * w * 0.55];
     const b = [x + az * w * 0.55, 0.02, z - ax * w * 0.55];
     const m1 = [x + ax * len * 0.55 + az * w, h, z + az * len * 0.55 - ax * w];
     const m0 = [x + ax * len * 0.55 - az * w, h, z + az * len * 0.55 + ax * w];
-    const t = [x + ax * len, h * 0.72, z + az * len];
-    g.tri(a, b, m1, up, up, up, root, root, mid).tri(a, m1, m0, up, up, up, root, mid, mid)
-      .tri(m0, m1, t, up, up, up, mid, mid, tip);
+    const t = [x + ax * len, h * 0.66, z + az * len];
+    g.tri(a, b, m1, up, up, midN, root, root, mid).tri(a, m1, m0, up, midN, midN, root, mid, mid)
+      .tri(m0, m1, t, midN, midN, tipN, mid, mid, tip);
   }
 }
-function addFringeTuft(g, x, z, s, rand, flower = false) {
+function addFringeTuft(g, x, z, s, rand, flower = false, outDir = null) {
   const up = [0, 1, 0], n = 3;
   for (let i = 0; i < n; i++) {
     const ang = rand() * TAU, ax = Math.cos(ang), az = Math.sin(ang);
     const d = rand() * 0.28 * s, bx = x + ax * d, bz = z + az * d;
     const h = (0.42 + rand() * 0.26) * s, w = 0.092 * s;
-    const p = (side, lift, bend) => [bx + az * w * side + ax * bend * h, lift * h, bz - ax * w * side + az * bend * h];
-    const root = hex('#1c4620', 2);
-    const tip = hex('#8ec652', 2 + clamp(h, 0, 1.2));
-    const a = p(-1, 0, 0), b = p(1, 0, 0), t = p(0, 1, 0.36);
-    g.tri(a, b, t, up, up, up, root, root, tip);
+    const lx = outDir ? ax * 0.45 + outDir[0] * 0.55 : ax;
+    const lz = outDir ? az * 0.45 + outDir[1] * 0.55 : az;
+    const ll = Math.hypot(lx, lz) || 1;
+    const fx = lx / ll, fz = lz / ll;
+    const bend = outDir ? 0.44 + i * 0.12 : 0.36;
+    const p = (side, lift, b) => [bx + fz * w * side + fx * b * h, lift * h, bz - fx * w * side + fz * b * h];
+    const root = hex('#183f1d', 2);
+    const tip = hex(outDir ? '#7ab84a' : '#8ec652', 2 + clamp(h, 0, 1.2));
+    const tipN = [fx * 0.30, 0.95, fz * 0.30];
+    const a = p(-1, 0, 0), b = p(1, 0, 0), t = p(0, 1, bend);
+    g.tri(a, b, t, up, up, tipN, root, root, tip);
   }
   if (flower) {
     const h = (0.48 + rand() * 0.22) * s, rw = 0.145 * s;
@@ -2234,13 +2247,16 @@ export function buildRiverBridgeAndShoreDetails({ addChunk, addGrassChunk, decal
   }
   bridgeGeo.at(null).resetStyle();
 
-  // Bridge deck surface decals (curb border lines, transverse arch-rib joints, central sunburst inlay)
+  // Bridge deck surface decals (curb border lines, wet-shore abutment joints, central sunburst inlay)
   decal.resetStyle().at(bridgeMat);
   decal.color(hex('#ded8c6', 0.64));
-  for (const side of [-1, 1]) decal.line(-5.0, side * 3.74, 5.0, side * 3.74, 0.26, 0.025);
-  decal.color(hex('#7e7869', 0.18));
-  for (const ux of (compact ? [-3.2, 0, 3.2] : [-4.2, -2.1, 0, 2.1, 4.2])) decal.line(ux, -3.62, ux, 3.62, 0.09, 0.024);
-  if (!compact) decal.color(hex('#d6b86a', 0.50)).ring(1.45, 1.68, 16, 0, 0.026, 0).star(1.42, 8, 0.08, 0, 0.027, 0, 0, 3);
+  for (const side of [-1, 1]) decal.line(-5.15, side * 3.84, 5.15, side * 3.84, 0.28, 0.032);
+  for (const ux of (compact ? [-4.75, 0, 4.75] : [-4.85, -2.1, 0, 2.1, 4.85])) {
+    const abutment = Math.abs(ux) > 4.0;
+    decal.color(hex(abutment ? '#7d7964' : '#7e7869', abutment ? 0.44 : 0.18));
+    decal.line(ux, -3.70, ux, 3.70, abutment ? 0.42 : 0.09, abutment ? 0.030 : 0.036);
+  }
+  if (!compact) decal.color(hex('#d6b86a', 0.50)).ring(1.45, 1.68, 16, 0, 0.040, 0).star(1.42, 8, 0.08, 0, 0.044, 0, 0, 3);
   decal.at(null).resetStyle();
 
   // 2. NW & SE river-head stone culvert curbs (frame outer-lane river turns)
@@ -2284,14 +2300,15 @@ export function buildRiverBridgeAndShoreDetails({ addChunk, addGrassChunk, decal
         const cg = addChunk(x, z, 1.4);
         const rad = (hasBankPiece ? 0.34 : 0.48) + r() * 0.24;
         const bh = (hasBankPiece ? 0.14 : 0.22) + r() * 0.16;
-        addRiverBoulder(cg, x, 0, z, rad, bh, r() * TAU, rockCols[idx], mossCols[idx], 5);
+        const bankTangent = -Math.PI / 4;
+        addRiverBoulder(cg, x, 0, z, rad, bh, bankTangent + (r() - 0.5) * 0.65, rockCols[idx], mossCols[idx], 5);
         if (!hasBankPiece && r() < 0.58) {
           const sx = x + (r() - 0.5) * 0.9, sz = z + (r() - 0.5) * 0.9;
-          addRiverBoulder(cg, sx, 0, sz, rad * 0.64, bh * 0.68, r() * TAU, rockCols[(idx + 1) % 3], mossCols[(idx + 2) % 3], 5);
+          addRiverBoulder(cg, sx, 0, sz, rad * 0.64, bh * 0.68, bankTangent + (r() - 0.5) * 0.75, rockCols[(idx + 1) % 3], mossCols[(idx + 2) % 3], 5);
         }
-        // Wet-shore silt/pebble transition decal right next to boulders
+        // Wet-shore silt/pebble transition decal aligned along the riverbank tangent
         if (!hasBankPiece) {
-          addFlatStone(decal, x, z, rad * 1.45, rad * 1.15, r() * TAU, 0.020, hex('#7d7964', 0.52), 5, r);
+          addFlatStone(decal, x, z, rad * 1.72, rad * 0.94, bankTangent + (r() - 0.5) * 0.28, 0.028, hex('#7d7964', 0.52), 5, r);
         }
         // Riverbank reed/cattail clump tucked right along the shallow water edge
         if (r() < 0.78) {
@@ -2362,7 +2379,7 @@ export function buildGrassLayerDetails({ addGrassChunk, compact = false }) {
         const px = ex + ix / il * inset, pz = ez + iz / il * inset;
         if (!inside(px, pz, b)) continue;
         const g = addGrassChunk(px, pz, 0.9);
-        addFringeTuft(g, px, pz, 0.92 + r() * 0.34, r, !compact && r() < 0.44);
+        addFringeTuft(g, px, pz, 0.92 + r() * 0.34, r, !compact && r() < 0.44, [-ix / il, -iz / il]);
       }
     }
   }
@@ -3565,9 +3582,11 @@ function maskCanvases(trees) {
   }
   b.fillStyle = 'rgba(0,0,0,.36)';
   b.save();
-  b.strokeStyle = 'rgba(0,0,0,.10)'; b.lineWidth = 2.9*k;
+  // Softer grass-side penumbra, tighter rock contact. The two existing
+  // destination-out strokes still remove ~27.1% light where they overlap.
+  b.strokeStyle = 'rgba(0,0,0,.08)'; b.lineWidth = 3.45*k;
   for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
-  b.strokeStyle = 'rgba(0,0,0,.19)'; b.lineWidth = 1.65*k;
+  b.strokeStyle = 'rgba(0,0,0,.208)'; b.lineWidth = 1.55*k;
   for (const w of MAP.walls) { path(b,w,true); b.stroke(); }
   b.translate(.84*k,-.86*k);
   for (const w of MAP.walls) shadePoly(w);
@@ -4144,22 +4163,45 @@ export class Renderer3D extends GLBase {
       bakePiece(geo, jungleTree, M.trs(x, y, z, yaw * TAU, size), .9 + light * .22);
       applyTreeWind(geo, start, y, size);
     }
-    function plantGrass(geo, x, y, z, size) {
-      if (!grassWall) return addGrassTuft(geo, x, y, z, size, r);
-      // Keep the original blade count and three draws per blade for later placements.
-      const blades = 5 + Math.floor(r() * 2), yaw = r() * TAU;
-      for (let i = 1; i < 3 * blades; i++) r();
+    function plantGrass(geo, x, y, z, size, edgeFactor = 1, outX = 0, outZ = 0) {
       const start = geo.n;
-      bakePiece(geo, grassWall, M.trs(x, y, z, yaw, size));
-      for (let i = start; i < geo.n; i += VERTEX_STRIDE)
-        geo.buf[i + 9] = 2 + clamp(geo.buf[i + 1] - y, 0, 1.2);
+      if (!grassWall) addGrassTuft(geo, x, y, z, size, r);
+      else {
+        // Keep the original blade count and three draws per blade for later placements.
+        const blades = 5 + Math.floor(r() * 2), yaw = r() * TAU;
+        for (let i = 1; i < 3 * blades; i++) r();
+        bakePiece(geo, grassWall, M.trs(x, y, z, yaw, size));
+        for (let i = start; i < geo.n; i += VERTEX_STRIDE)
+          geo.buf[i + 9] = 2 + clamp(geo.buf[i + 1] - y, 0, 1.2);
+      }
+      if (edgeFactor < 0.999) {
+        for (let i = start; i < geo.n; i += VERTEX_STRIDE) {
+          const h = clamp(geo.buf[i + 1] - y, 0, 1.2);
+          const lean = (1 - edgeFactor) * 0.22 * h;
+          geo.buf[i] += outX * lean;
+          geo.buf[i + 2] += outZ * lean;
+          const grad = lerp(0.84, 1.04, clamp(h / 0.85, 0, 1));
+          const mix = lerp(grad, 1, edgeFactor);
+          geo.buf[i + 6] *= mix;
+          geo.buf[i + 7] *= lerp(mix * 1.03, 1, edgeFactor);
+          geo.buf[i + 8] *= mix;
+        }
+      }
     }
     // Layered jungle cliffs: visual mesh only; the sim keeps its original wall footprints.
     const WALL_H = 1.15; // low enough that a hero standing behind a wall keeps head and shoulders visible
     for (const w of walls) {
       let cx = 0, cz = 0; for (const p of w) { cx += p.x; cz += p.y; } cx /= w.length; cz /= w.length;
       const c = chunk(chunks, cx, cz), footprint = w.map(pt);
+      const wallStart = c.geo.n;
       if (!addJungleWall(c.geo, footprint, WALL_H, r)) addWall(c.geo, footprint, WALL_H, r);
+      for (let i = wallStart; i < c.geo.n; i += VERTEX_STRIDE) {
+        const h = clamp(c.geo.buf[i + 1] / WALL_H, 0, 1);
+        if (h < 0.28) {
+          const k = lerp(0.86, 1, smooth(0, 0.28, h));
+          c.geo.buf[i + 6] *= k; c.geo.buf[i + 7] *= lerp(k * 1.02, 1, h / 0.28); c.geo.buf[i + 8] *= k;
+        }
+      }
       for (const p of w) grow(c, p.x, p.y, 1);
       // One static Blender detail segment per polygon; the procedural wall
       // remains the complete visual/collision footprint and shares this chunk draw.
@@ -4176,7 +4218,15 @@ export class Renderer3D extends GLBase {
           let nx = -dz / bestLength, nz = dx / bestLength;
           if ((cx - mx) * nx + (cz - mz) * nz < 0) { nx = -nx; nz = -nz; }
           const yaw = Math.atan2(-dz, dx);
+          const wStart = c.geo.n;
           bakePiece(c.geo, jungleWall, M.trs(mx + nx * .12, 0, mz + nz * .12, yaw));
+          for (let i = wStart; i < c.geo.n; i += VERTEX_STRIDE) {
+            const h = clamp(c.geo.buf[i + 1] / WALL_H, 0, 1);
+            const stratum = lerp(0.84, 1.0, smooth(0, 0.35, h)) * lerp(1.0, 1.06, smooth(0.72, 1.0, h));
+            c.geo.buf[i + 6] *= stratum;
+            c.geo.buf[i + 7] *= stratum * lerp(1.0, 1.03, smooth(0.65, 1.0, h));
+            c.geo.buf[i + 8] *= stratum;
+          }
           grow(c, mx, mz, 2.6);
         }
       }
@@ -4205,11 +4255,19 @@ export class Renderer3D extends GLBase {
         // Save addRock's three samples so later trees and grass keep their positions.
         if (r() < .5) outerRocks.push({ g, x, z, size: .6 + r() * .8, rolls: [r(), r(), r()] });
       } else {
-        const size = 1 + r() * .7, rolls = [r(), r(), r()];
+        const size = .96 + r() * .56, rolls = [r(), r(), r()];
         const reduce = rolls[2] >= .2 && reducedCrowns < 31 && v > this.bound + 7;
         if (reduce) reducedCrowns++;
         trees.push([x, z, size]);
+        const tStart = g.n;
         addWindTree(g, x, 0, z, size, () => rolls.shift(), reduce ? 6 : 14);
+        for (let j = tStart; j < g.n; j += VERTEX_STRIDE) {
+          if (g.buf[j + 1] > size * 0.85) {
+            g.buf[j + 6] = lerp(g.buf[j + 6], 0.24, 0.28);
+            g.buf[j + 7] = lerp(g.buf[j + 7], 0.39, 0.28);
+            g.buf[j + 8] = lerp(g.buf[j + 8], 0.25, 0.28);
+          }
+        }
       }
     }
     // Simplify 12 outer rocks (76 to 12 faces each), starting with extra
@@ -4245,18 +4303,49 @@ export class Renderer3D extends GLBase {
     // tall grass: dense upright blade clusters filling every bush polygon, plus loose tufts (GAP-195: foliage 0.5 / 0.75 / 1)
     for (const b of bushes) {
       const xs = b.map(p => p.x), zs = b.map(p => p.y), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) { const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue; const c = chunk(tufts, px, pz); plantGrass(tierGeo(c, px, pz, 1), px, 0, pz, (.90 + .39*smooth(0,1.25,edgeDist(px,pz,b))) + r() * .5, r); grow(c, px, pz, 1); }
+      let bcx = 0, bcz = 0; for (const p of b) { bcx += p.x; bcz += p.y; } bcx /= b.length; bcz /= b.length;
+      for (let x = x0; x <= x1; x += .695) for (let z = z0; z <= z1; z += .695) {
+        const px = x + (r() - .5) * .5, pz = z + (r() - .5) * .5; if (!inside(px, pz, b)) continue;
+        const c = chunk(tufts, px, pz), ef = smooth(0, 1.25, edgeDist(px, pz, b));
+        const ox = px - bcx, oz = pz - bcz, ol = Math.hypot(ox, oz) || 1;
+        plantGrass(tierGeo(c, px, pz, 1), px, 0, pz, (.90 + .39 * ef) + r() * .5, ef, ox / ol, oz / ol);
+        grow(c, px, pz, 1);
+      }
     }
     for (let i = 0; i < 1760; i++) { const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()); if (!open(x, z, -.3)) continue; const c = chunk(tufts, x, z); addGrassTuft(tierGeo(c, x, z, 2), x, 0, z, .45 + r() * .4, r); grow(c, x, z, 1); }
     // river: lily pads (GAP-196: props 0.5 / 0.75 / 1)
-    for (let i = 0; i < 150; i++) { const t = lerp(-44, 44, r()), o = (r() - .5) * 6.4, x = t + o * .707, z = t - o * .707; if (Math.abs(t) < 5.5 || lanes.some(l => polyDist(x, z, l) < 4.4)) continue; const c = chunk(chunks, x, z); addLilyPad(tierGeo(c, x, z, 8), x, .035, z, .7 + r() * .7, r); grow(c, x, z, 1); }
+    for (let i = 0; i < 150; i++) {
+      const t = lerp(-44, 44, r()), o = (r() - .5) * 6.4, x = t + o * .707, z = t - o * .707;
+      if (Math.abs(t) < 5.5 || lanes.some(l => polyDist(x, z, l) < 4.4)) continue;
+      const c = chunk(chunks, x, z), lg = tierGeo(c, x, z, 8), lStart = lg.n;
+      addLilyPad(lg, x, .035, z, .62 + r() * .48, r);
+      for (let j = lStart; j < lg.n; j += VERTEX_STRIDE) {
+        if (lg.buf[j + 7] > lg.buf[j + 6] * 1.05) {
+          lg.buf[j + 6] = lerp(lg.buf[j + 6], 0.28, 0.24);
+          lg.buf[j + 7] = lerp(lg.buf[j + 7], 0.42, 0.24);
+          lg.buf[j + 8] = lerp(lg.buf[j + 8], 0.24, 0.24);
+        }
+      }
+      grow(c, x, z, 1);
+    }
     // spawn daises and camp markings
     for (const team of ['blue', 'red']) { const f = MAP.fountains[team], c = chunk(chunks, f.x, f.y); addSpawnDais(c.geo, decal, f.x, f.y, DAIS_R, DAIS_H, team); grow(c, f.x, f.y, DAIS_R + 1); }
     for (const c of camps) {
+      const cmStart = decal.n;
       addCampMark(decal,c.x,c.y,c.radius);
+      for (let j = cmStart; j < decal.n; j += VERTEX_STRIDE) {
+        if (decal.buf[j + 1] < 0.028) decal.buf[j + 1] = 0.028;
+      }
       for (let i=0;i<4;i++) {
         const angle=i*TAU/4+.38, x=c.x+Math.cos(angle)*c.radius*1.08, z=c.y+Math.sin(angle)*c.radius*1.08;
-        const block=chunk(chunks,x,z); block.geo.color('#736757').cyl(.24,.17,.22,5,x,0,z); grow(block,x,z,.3);
+        const block=chunk(chunks,x,z), bStart = block.geo.n;
+        block.geo.color('#6f7165').cyl(.26,.19,.24,5,x,0,z);
+        for (let j = bStart; j < block.geo.n; j += VERTEX_STRIDE) {
+          if (block.geo.buf[j + 1] > 0.14) {
+            block.geo.buf[j + 6] = 0.494; block.geo.buf[j + 7] = 0.533; block.geo.buf[j + 8] = 0.376;
+          }
+        }
+        grow(block,x,z,.3);
       }
     }
     // Bake the vertex-coloured pieces into the same culling cells as the terrain props.
