@@ -7,6 +7,7 @@ import '../dist/blender-assets-towers.js';
 import { MAP } from '../dist/sim.js';
 import { tower } from '../dist/models3d.js';
 import { Renderer3D } from '../dist/render3d.js';
+import { M, VERTEX_STRIDE } from '../dist/glkit.js';
 import { selectHighDetailTowerSpecs } from '../dist/defense-tower-render.js';
 
 const assets = globalThis.BlenderAssets;
@@ -82,4 +83,52 @@ test('base and extension asset files respect their separate size limits', () => 
   const extensionBytes = statSync(new URL('../dist/blender-assets-towers.js', import.meta.url)).size;
   assert.ok(baseBytes <= 120 * 1024);
   assert.ok(extensionBytes <= 512 * 1024);
+});
+
+test('r367 actual tower submissions align far crown and crystal foot without changing tip, shoulders or triangles', () => {
+  const r = Object.create(Renderer3D.prototype), draws = [];
+  let buffer;
+  Object.assign(r, {
+    time: 0, rootMatrix: M.ident(), towerModels: new Map(),
+    gl: {
+      createVertexArray: () => ({}), createBuffer: () => ({}), bindVertexArray() {},
+      bindBuffer(_, b) { buffer = b; }, bufferData(_, data) { buffer.data = data; },
+      enableVertexAttribArray() {}, vertexAttribPointer() {},
+    },
+    _draw(mesh, mat) { draws.push({ data: mesh.buf.data, mat: [...mat], triangles: mesh.count / 3 }); },
+  });
+  function draw(e, camera, clock) {
+    r.camera = camera; draws.length = 0;
+    const count = r._unit(e, null, null, clock, null);
+    assert.equal(count, 2);
+    return draws.slice();
+  }
+  const heights = ({ data, mat }) => {
+    const y = [];
+    for (let i = 0; i < data.length; i += VERTEX_STRIDE) {
+      y.push(mat[1] * data[i] + mat[5] * data[i+1] + mat[9] * data[i+2] + mat[13]);
+    }
+    return [Math.min(...y), Math.max(...y)];
+  };
+  const approx = (actual, expected, what) => assert.ok(Math.abs(actual - expected) < 1e-5, `${what}: ${actual} vs ${expected}`);
+  const oldBase = assets.load('towerBase');
+  for (const [i, spec] of MAP.towers.entries()) {
+    const e = { ...spec, type: 'tower', id: i + 1, alive: true };
+    const camera = MAP.towers.find(p => !selectHighDetailTowerSpecs(p).includes(spec));
+    assert.ok(camera);
+    const clock = 12, near = draw(e, spec, clock), far = draw(e, camera, clock);
+    assert.deepEqual(near.map(p => p.triangles), [1488, 48]);
+    const source = tower(e.team, e.tier);
+    assert.deepEqual(far.map(p => p.triangles), [394, source.gem.count / 3]);
+    approx(heights(far[0])[1], heights(near[0])[1], 'crown socket');
+    approx(heights(far[1])[0], heights(near[1])[0], 'animated crystal foot');
+    const oldTop = heights({ data: source.gem.data(), mat:
+      M.translate(e.x, source.gemY + Math.sin(clock * 1.6 + e.id) * .12, e.y) })[1];
+    approx(heights(far[1])[1], oldTop, 'original far crystal tip');
+    for (let at = 0; at < oldBase.length; at += VERTEX_STRIDE) {
+      assert.equal(far[0].data[at], oldBase[at], 'width X');
+      assert.equal(far[0].data[at+2], oldBase[at+2], 'width Z');
+      if (oldBase[at+1] < 3.24) assert.equal(far[0].data[at+1], oldBase[at+1], 'unchanged shaft and base');
+    }
+  }
 });
