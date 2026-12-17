@@ -13,7 +13,7 @@
 # 2. 打包用仓库内的 scripts/build-single.mjs（压缩版，606K 口径），
 #    不用 ~/workspace/tools 下的 pack-single.py（不压缩，813K 口径）。
 #    两者同源但产物尺寸不同，线上现行 606K 版以压缩版为准。
-# 3. 部署产物只是 CI 临时目录 pages-dist/index.html，不提交单文件进仓库。
+# 3. CI 临时目录 pages-dist 保留独立单文件 index.html，并发布 coop.html 及其依赖。
 # 4. 并发：排队、不取消进行中的部署，避免两次合并抢同一条线上。
 name: Deploy to Cloudflare Pages
 
@@ -55,13 +55,19 @@ jobs:
       - name: Install esbuild (pinned, matches local 0.28.2)
         run: npm install --no-save esbuild@0.28.2
 
-      - name: Pack single file
-        run: node scripts/build-single.mjs . pages-dist/index.html
+      - name: Pack Pages output
+        run: node scripts/build-pages.mjs . pages-dist
 
-      - name: Verify packed file
+      - name: Verify packed files
         shell: bash
         run: |
           test -s pages-dist/index.html
+          # Make sure the offline index is not served in place of the networked MVP.
+          grep -Fq '<script type="module" src="./coop-app.js"></script>' pages-dist/coop.html
+          node --input-type=module <<'JS' | while IFS= read -r file; do cmp "dist/$file" "pages-dist/$file"; done
+          import { coopFiles } from './scripts/build-pages.mjs';
+          console.log(coopFiles.join('\n'));
+          JS
           echo "size: $(stat -c%s pages-dist/index.html) bytes"
           echo "sha256: $(sha256sum pages-dist/index.html | cut -d' ' -f1)"
           if grep -q 'href="./' pages-dist/index.html || grep -q 'src="./' pages-dist/index.html; then
@@ -81,16 +87,30 @@ jobs:
       - name: Verify live site matches build
         shell: bash
         run: |
-          want="$(sha256sum pages-dist/index.html | cut -d' ' -f1)"
+          coop_list="$(node --input-type=module -e "import {coopFiles} from './scripts/build-pages.mjs'; console.log(coopFiles.join('\\n'));")"
+          test -n "$coop_list"
+          mapfile -t coop_files <<< "$coop_list"
           for i in $(seq 1 24); do
-            curl -s --max-time 25 https://starfall-961.pages.dev/ -o /tmp/live.html || true
-            got="$(sha256sum /tmp/live.html 2>/dev/null | cut -d' ' -f1)"
-            if [ "$got" = "$want" ]; then
-              echo "live site verified: $got"
+            verified=true
+            for file in index.html "${coop_files[@]}"; do
+              route=$file
+              if [ "$file" = index.html ]; then route=; fi
+              want="$(sha256sum "pages-dist/$file" | cut -d' ' -f1)"
+              # Pages may redirect /coop.html to its extensionless route.
+              if ! got="$(curl -fLsS --max-time 15 "https://starfall-961.pages.dev/$route" | sha256sum | cut -d' ' -f1)"; then
+                got=request-failed
+              fi
+              if [ "$got" != "$want" ]; then
+                echo "attempt $i ($file): live=$got want=$want"
+                verified=false
+                break
+              fi
+            done
+            if [ "$verified" = true ]; then
+              echo "live site verified: standalone index and ${#coop_files[@]} coop files"
               exit 0
             fi
-            echo "attempt $i: live=$got want=$want, retrying in 5s"
             sleep 5
           done
-          echo "::error::live site did not match build after 2 minutes"
+          echo "::error::live site did not match the built index and coop artifacts"
           exit 1
