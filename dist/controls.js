@@ -31,8 +31,10 @@ export function nearestAimTarget(entities, player, maxRange=14){
 export function movementAim(world, slot, x, y, range) {
   const player = world.player;
   const app = globalThis.window?.__starfall;
-  const live = app?.world === world;
-  const press = skillTap?.slot === slot ? skillTap : null;
+  const live = !world._coopAim && app?.world === world;
+  const press = !world._coopAim && skillTap?.slot === slot ? skillTap : null;
+  // Online controls already resolved their own cursor. Never read another seat's UI.
+  if (world._coopAim && Number.isFinite(x) && Number.isFinite(y)) return { x, y };
   // A skill drag supplies an explicit world target. Only taps inherit movement.
   if (press?.dragged && Number.isFinite(x) && Number.isFinite(y)) return { x, y };
   const held = press ?? (live ? app.input : world.input);

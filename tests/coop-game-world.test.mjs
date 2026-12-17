@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { makeHostGame, makeGuestGame } from '../dist/coop-game-world.js';
+const build=()=>makeHostGame({seed:1122,hostHero:'fighter',guestHero:'marksman'});
+const input=(seq,tick,type,rest={})=>({seq,tick,command:{type,...rest}});
+
+test('sole World drives two allied heroes, guest joystick, cast and real purchase with independent vector',()=>{
+  const game=build(), w=game.world, guest=w.getEntity(game.guestId), local=w.getEntity(game.hostId);
+  assert.notEqual(local.id,guest.id);
+  assert.equal(local.team,guest.team);
+  assert.equal(w.entities.filter(e=>e.type==='hero'&&e.isPlayer).length,2);
+  const start=[local.x,local.y,guest.x,guest.y];
+  assert.ok(game.enqueue('host',input(1,0,'joystick',{x:1,y:0})));
+  assert.ok(game.enqueue('guest',input(1,0,'joystick',{x:0,y:-1})));
+  for(let i=0;i<12;i++)game.step(1/30);
+  assert.ok(local.x>start[0]+1);
+  assert.ok(guest.y<start[3]-1);
+  assert.ok(game.enqueue('guest',input(2,12,'joystick',{x:0,y:0})));
+  const mp=guest.mp;
+  assert.ok(game.enqueue('guest',input(3,12,'cast',{slot:0,x:guest.x+4,y:guest.y})));
+  assert.ok(game.enqueue('guest',input(4,12,'purchase',{itemId:'boots'})));
+  assert.equal(game.enqueue('guest',input(4,12,'purchase',{itemId:'boots'})),false);
+  assert.equal(game.enqueue('versus',input(1,12,'joystick',{x:1,y:0})),false);
+  game.step(1/30); assert.ok(guest.cooldowns[0]>0 && guest.mp<mp);
+  assert.equal(local.cooldowns[0],0);
+  game.step(1/30); assert.ok(guest.items.includes('boots')); assert.ok(guest.gold<local.gold);
+  assert.ok(!local.items.includes('boots')); assert.equal(w.player,local);
+});
+
+test('guest presentation accepts fresh snapshots, interpolates authoritative samples and freezes at last sample',()=>{
+  const game=build(), guest=makeGuestGame({hostHero:'fighter',guestHero:'marksman'});
+  const a=game.snapshot('guest');
+  assert.ok(guest.accept(a)!==false);
+  const x=guest.world.player.x;
+  assert.ok(game.enqueue('guest',input(1,0,'joystick',{x:1,y:0})));
+  for(let i=0;i<3;i++)game.step(1/30);
+  const b=game.snapshot('guest');
+  assert.ok(guest.accept(b)!==false);
+  assert.equal(guest.accept(a),false);
+  assert.equal(guest.world.step,undefined);
+  guest.advance(5/60);
+  const interp=guest.world.player.x, end=b.entities.find(e=>e.id===game.guestId).x;
+  assert.ok(interp>x && interp<end,[x,interp,end].join(','));
+  for(let i=0;i<60;i++)guest.advance(1/60);
+  const at=guest.world.player.x;
+  assert.ok(at<=end+.001);
+  guest.advance(.1); assert.equal(guest.world.player.x,at);
+  const hidden=a.entities.find(e=>e.type==='hero'&&e.team==='red');
+  assert.ok(!hidden || hidden.hidden || hidden.visibleTo?.blue);
+});

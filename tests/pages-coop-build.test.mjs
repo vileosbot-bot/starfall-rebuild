@@ -37,15 +37,19 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
   execFileSync(process.execPath, [path.join(repo, 'scripts', 'build-pages.mjs'), fixture, staging]);
   const names = readdirSync(staging).sort();
   assert.deepEqual(names, [
-    'controls.js', 'coop-app.js', 'coop-host.js', 'coop-protocol.js', 'coop.html',
+    'controls.js', 'coop-app.js', 'coop-game-lobby.js', 'coop-game-net.js',
+    'coop-game-world.js', 'coop-game.html', 'coop-host.js', 'coop-protocol.js', 'coop.html',
     'index.html', 'sim.js', 'touch.js',
   ]);
   assert.equal(readFileSync(path.join(staging, 'index.html'), 'utf8'), standalone);
   const html = readFileSync(path.join(staging, 'coop.html'), 'utf8');
   assert.match(html, /<title>星陨战纪｜同队联机 MVP<\/title>/);
-  const pending = [...html.matchAll(/<script\b[^>]+src=["']\.\/([^"']+)["']/g)].map(m => m[1]);
+  const gameHtml = readFileSync(path.join(staging, 'coop-game.html'), 'utf8');
+  assert.match(gameHtml, /<title>星陨战纪｜正式同队联机<\/title>/);
+  const pending = [...(html + gameHtml).matchAll(/<script\b[^>]+src=["']\.\/([^"']+)["']/g)].map(m => m[1]);
   assert.ok(pending.includes('coop-app.js'));
-  const closure = new Set(['coop.html']);
+  assert.ok(pending.includes('coop-game-net.js'));
+  const closure = new Set(['coop.html', 'coop-game.html']);
   while (pending.length) {
     const file = pending.pop();
     if (closure.has(file)) continue;

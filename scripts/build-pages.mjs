@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 export const coopFiles = Object.freeze([
   'coop.html', 'coop-app.js', 'coop-protocol.js', 'coop-host.js', 'sim.js', 'controls.js', 'touch.js',
+  'coop-game.html', 'coop-game-net.js', 'coop-game-lobby.js', 'coop-game-world.js',
 ]);
 
 export function copyCoop(repo, output) {
