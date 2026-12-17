@@ -1,10 +1,10 @@
 """r110 Blender procedural map & base-building asset generator.
 
-Run the eight-piece build with Blender 4.5+:
+Run the twelve-piece build with Blender 4.5+:
   sh scripts/build-blender.sh
 
-Seven procedural pieces can also regenerate preview PNGs and JSON.
-The eighth uses the preserved, shipped r177 mesh; its authoring experiment
+Eleven procedural pieces can also regenerate preview PNGs and JSON.
+The remaining piece uses the preserved, shipped r177 mesh; its authoring experiment
 is not a byte-equivalent source. To regenerate procedural previews, run:
   blender -b --factory-startup --python-exit-code 1 --python scripts/blender/gen_map_r110.py
 
@@ -19,6 +19,8 @@ from hashlib import sha256
 import json
 from math import cos, sin, tau
 from pathlib import Path
+import zlib
+import re
 from random import Random
 from struct import iter_unpack, pack, unpack_from
 import sys
@@ -31,6 +33,7 @@ from mathutils import Vector
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from props_r353 import build_jungle_rock as build_r353_rock, build_jungle_tree as build_r353_tree
+from props_v3_r362 import BUILDERS as V3_BUILDERS, SPECS as V3_SPECS
 from scene_accounting import synchronize_tower
 
 REPO = Path(__file__).resolve().parents[2]
@@ -39,6 +42,13 @@ OUT_JS = REPO / "dist/blender-assets.js"
 TOWER_JS = REPO / "dist/blender-assets-towers.js"
 R353_PROPS = ("jungleRock", "jungleTree")
 R353_SCRIPT = "scripts/blender/props_r353.py"
+V3_VARIANTS = {
+    "tree_forest": ("jungleTreeForest", "jungleTree"),
+    "tree_river": ("jungleTreeRiver", "jungleTree"),
+    "rock_cracked": ("jungleRockCracked", "jungleRock"),
+    "rock_flat": ("jungleRockFlat", "jungleRock"),
+}
+V3_SCRIPT = "scripts/blender/props_v3_r362.py"
 PREVIEW_ROOT = REPO / "assets/preview"
 
 SUN = Vector((-0.45, -0.35, 0.82)).normalized()
@@ -727,6 +737,75 @@ def encode(data):
     return b64encode(blob).decode("ascii")
 
 
+def encode_variant(data):
+    """Lossless r362 envelope; geometry, normals and RGB still use 1e-4 units."""
+    from math import floor, sqrt
+
+    def triples(field):
+        return list(zip(*[iter(round(v * 10000) for v in data[field])] * 3))
+
+    def number(n):
+        while n >= 128:
+            out.append((n & 127) | 128)
+            n >>= 7
+        out.append(n)
+
+    def residual(n):
+        number(2 * n if n >= 0 else -2 * n - 1)
+
+    pos, norms, colors = map(triples, ("positions", "normals", "colors"))
+    points = {v: i for i, v in enumerate(dict.fromkeys(pos))}
+    directions = {v: i for i, v in enumerate(dict.fromkeys(norms))}
+    faces = data["indices"]
+    out = bytearray(pack("<4H", len(points), len(directions), len(pos), len(faces)))
+    for v in points:
+        out.extend(pack("<3h", *v))
+    out.extend(points[v] for v in pos)
+    out.extend(directions[v] for v in norms)
+
+    # First-used vertices are numbered sequentially by Prop.export.
+    frontier = 0
+    for i in faces:
+        number(frontier - i)
+        frontier = max(frontier, i + 1)
+
+    seen = set()
+    for a, b, c in zip(*[iter(faces)] * 3):
+        u = [q-p for p, q in zip(pos[a], pos[b])]
+        v = [q-p for p, q in zip(pos[a], pos[c])]
+        normal = [u[j]*v[k] - u[k]*v[j] for j, k in ((1, 2), (2, 0), (0, 1))]
+        length = sqrt(sum(x*x for x in normal))
+        for i in (a, b, c):
+            n = norms[i]
+            if n in seen:
+                continue
+            seen.add(n)
+            for x, y in zip(n, normal):
+                residual(x - floor(y * 10000 / length + .5))
+
+    anchors = {}
+    for p, color in zip(pos, colors):
+        if p not in anchors:
+            anchors[p] = color
+            out.extend(pack("<3H", *color))
+        else:
+            base = anchors[p]
+            pivot = max(range(3), key=base.__getitem__)
+            gain = base[pivot]
+            residual(color[pivot] - gain)
+            for i in range(3):
+                if i != pivot:
+                    residual(color[i] - (base[i] * color[pivot] + gain // 2) // gain if gain else color[i])
+    return out
+
+def compress_variants(out):
+    compressor = zlib.compressobj(level=9, wbits=-15)
+    compressed = compressor.compress(out) + compressor.flush()
+    if compressed[0] & 7 != 5:
+        raise ValueError("Expected one final dynamic block for variant")
+    return b64encode(compressed).decode("ascii")
+
+
 def strip_render_metadata(path):
     png = path.read_bytes()
     clean = bytearray(png[:8])
@@ -920,7 +999,34 @@ def main():
     for name, fn in builders:
         assets[name] = fn(PIECE_META[name]["seed"]).export(name)
 
-    encoded_map = {k: encode(v) for k, v in assets.items()}
+    # Keep the legacy tree and rock records as the sole accounting owners.
+    # These shape variants cannot be charged as additional scene placements.
+    for fn in V3_BUILDERS:
+        key = fn.__name__
+        name, base = V3_VARIANTS[key]
+        seed, triangles, bounds = V3_SPECS[key]
+        data = fn().export(name)
+        xyz = [data["positions"][i::3] for i in range(3)]
+        base_xyz = [assets[base]["positions"][i::3] for i in range(3)]
+        if (len(data["indices"]) != len(assets[base]["indices"]) or len(data["indices"]) != 3 * triangles
+                or (tuple(map(min, xyz)), tuple(map(max, xyz))) != bounds
+                or (tuple(map(min, base_xyz)), tuple(map(max, base_xyz))) != bounds):
+            raise ValueError(f"{name} must match the triangle count and AABB of {base}")
+        PIECE_META[name] = {
+            "category": PIECE_META[base]["category"],
+            "budget": PIECE_META[base]["budget"],
+            "instances": 0,
+            "replacedTriangles": 0,
+            "replacementMode": "variant_wired",
+            "seed": seed,
+            "round": "r362",
+            "script": V3_SCRIPT,
+        }
+        assets[name] = data
+
+    variant_names = {name for name, _ in V3_VARIANTS.values()}
+    variant_bytes = {k: encode_variant(v) for k, v in assets.items() if k in variant_names}
+    encoded_map = {k: encode(v) if k not in variant_names else variant_bytes[k] for k, v in assets.items()}
     wall_payload, wall_meta, wall_triangles = load_shipped_wall()
     # Compute static scenery & building replacement accounting
     tri_of = lambda k: len(assets[k]["indices"]) // 3
@@ -967,11 +1073,15 @@ def main():
 
     wall_meta["accounting"].update(resultingSceneTriangles=scenery_total, sceneBudget=SCENERY_BUDGET,
                                   sceneHeadroom=SCENERY_BUDGET - scenery_total)
-    payload = json.dumps(encoded_map, separators=(",", ":"), allow_nan=False)
-    metadata = json.dumps(PIECE_META, separators=(",", ":"), allow_nan=False)
+    payload = json.dumps({k: v for k, v in encoded_map.items() if k not in variant_names}, separators=(",", ":"), allow_nan=False)
+    variant_stream = compress_variants(b"".join(variant_bytes.values()))
+    variants = json.dumps({k: [len(v), PIECE_META[k]["seed"]] for k, v in variant_bytes.items()}, separators=(",", ":"))
+    metadata = json.dumps({k: v for k, v in PIECE_META.items() if k not in variant_names}, separators=(",", ":"), allow_nan=False)
     template = LOADER_TEMPLATE.read_text(encoding="utf8")
     output = (template.replace("__ASSETS__", payload)
               .replace("__METADATA__", metadata)
+              .replace("__VARIANTS__", variants)
+              .replace("__VARIANT_STREAM__", variant_stream)
               .replace("__WALL_ASSETS__", json.dumps({"jungleWall": wall_payload}, separators=(",", ":"), allow_nan=False))
               .replace("__WALL_METADATA__", json.dumps({"jungleWall": wall_meta}, separators=(",", ":"), allow_nan=False))
               .replace("__SCENERY_FALLBACK__", str(SCENERY_FALLBACK))
@@ -997,10 +1107,33 @@ def main():
             if receipt["name"] == "jungleWall":
                 receipt["accounting"] = wall_meta["accounting"]
             write_atomic(path, json.dumps(receipt, indent=2, allow_nan=False) + "\n")
+    # Keep the pack gate without changing the legacy payload or the
+    # scene_accounting.py / fixture source records read by downstream tools.
+    exact_prefixes = ('// Generated ', '  const packed = ', '  Object.assign(packed, ', '  const SCENERY_FALLBACK = ')
+    def compact_lines(source):
+        keep_scene = False
+        for line in source.splitlines():
+            if line.startswith("  const LEGACY_SCENERY = "):
+                keep_scene = True
+            if keep_scene or line.startswith(exact_prefixes):
+                yield line
+                if keep_scene and line == "  });":
+                    keep_scene = False
+                continue
+            line = line.lstrip()
+            if not line or line.startswith("//"):
+                continue
+            # Preserve quoted text and JS automatic-semicolon-insertion boundaries.
+            if not any(c in line for c in ("'", '"', "`")):
+                line = re.sub(r" *(=>|[,:;{}=]) *", r"\1", line)
+            yield line
+    output = "\n".join(compact_lines(output)) + "\n"
+    if len(output.encode("utf8")) > 120 * 1024:
+        raise ValueError(f"Main Blender asset pack exceeds 120 KiB: {len(output.encode())}")
     write_atomic(OUT_JS, output)
     if tower_output is not None:
         write_atomic(TOWER_JS, tower_output)
-    print(f"Exported {len(assets) + 1} pieces: payload={len(payload)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
+    print(f"Exported {len(assets) + 1} pieces: payload={len(payload) + len(variants) + len(variant_stream)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

@@ -4129,7 +4129,8 @@ export class Renderer3D extends GLBase {
   }
   // ---- static world ---------------------------------------------------------
   _buildScenery() {
-    const r = rng(20261122), CH = 24, chunks = new Map(), decal = new Geo(), tufts = new Map();
+    const scenerySeed = 20261122;
+    const r = rng(scenerySeed), CH = 24, chunks = new Map(), decal = new Geo(), tufts = new Map();
     const chunk = (map, x, z) => { const key = `${Math.floor((x + EXTENT) / CH)},${Math.floor((z + EXTENT) / CH)}`; let c = map.get(key); if (!c) map.set(key, c = { geo: new Geo(), tiers: [new Geo(), new Geo(), new Geo()], x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity }); return c; };
     const tierGeo = (c, x, z, salt) => c.tiers[sceneryDensityBucket(x, z, salt)];
     const grow = (c, x, z, pad) => { c.x0 = Math.min(c.x0, x - pad); c.x1 = Math.max(c.x1, x + pad); c.z0 = Math.min(c.z0, z - pad); c.z1 = Math.max(c.z1, z + pad); };
@@ -4138,7 +4139,22 @@ export class Renderer3D extends GLBase {
       !walls.some(w => inside(x, z, w) || edgeDist(x, z, w) < .5 + pad) && !camps.some(c => Math.hypot(x - c.x, z - c.y) < c.radius + 1.3 + pad) &&
       !['blue', 'red'].some(t => Math.hypot(x - MAP.cores[t].x, z - MAP.cores[t].y) < 12 || Math.hypot(x - MAP.fountains[t].x, z - MAP.fountains[t].y) < 10) && !MAP.towers.some(t => Math.hypot(x - t.x, z - t.y) < 3.2);
     const assets = globalThis.BlenderAssets;
-    const grassWall = assets?.load('grassWall'), jungleRock = assets?.load('jungleRock'), jungleTree = assets?.load('jungleTree'), jungleWall = assets?.load('jungleWall');
+    const grassWall = assets?.load('grassWall'), jungleWall = assets?.load('jungleWall');
+    const jungleTree = assets?.pieces?.jungleTree && assets.load('jungleTree');
+    const jungleRock = assets?.pieces?.jungleRock && assets.load('jungleRock');
+    const treeForest = assets?.pieces?.jungleTreeForest && assets.load('jungleTreeForest');
+    const treeRiver = assets?.pieces?.jungleTreeRiver && assets.load('jungleTreeRiver');
+    const rockCracked = assets?.pieces?.jungleRockCracked && assets.load('jungleRockCracked');
+    const rockFlat = assets?.pieces?.jungleRockFlat && assets.load('jungleRockFlat');
+    // Use the existing river centerline and a six-unit belt beyond the nominal bank.
+    const nearRiver = (x, z) => polyDist(x, z, RIVER) <= MAP.riverWidth / 2 + 6;
+    // Quantize to sixteenths of a world unit, then hash with the fixed map seed.
+    // Use the high bit of the mixed integer, independently of chunk/quality.
+    const crackedRock = (x, z) => {
+      let h = scenerySeed ^ Math.imul(Math.round(x * 16), 0x9e3779b1) ^ Math.imul(Math.round(z * 16), 0x85ebca77);
+      h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+      return (h ^ (h >>> 15)) < 0;
+    };
     function bakePiece(geo, data, transform, brightness = 1) {
       geo.resetStyle().at(transform);
       const triple = i => data.subarray(i, i + 3);
@@ -4153,14 +4169,16 @@ export class Renderer3D extends GLBase {
     const trees = [];
     function plantTree(geo, x, y, z, size) {
       trees.push([x, z, size]);
-      if (!jungleTree || y === 0) return addWindTree(geo, x, y, z, size, r);
+      if (y === 0) return addWindTree(geo, x, y, z, size, r);
+      const tree = (nearRiver(x, z) ? treeRiver : treeForest) ?? jungleTree;
+      if (!tree) return addWindTree(geo, x, y, z, size, r);
       const light = r(), yaw = r(), species = r();
       if (species < .20) {
         const rolls = [light, yaw, species];
         return addWindTree(geo, x, y, z, size, () => rolls.shift());
       }
       const start = geo.n;
-      bakePiece(geo, jungleTree, M.trs(x, y, z, yaw * TAU, size), .9 + light * .22);
+      bakePiece(geo, tree, M.trs(x, y, z, yaw * TAU, size), .9 + light * .22);
       applyTreeWind(geo, start, y, size);
     }
     function plantGrass(geo, x, y, z, size, edgeFactor = 1, outX = 0, outZ = 0) {
@@ -4294,9 +4312,10 @@ export class Renderer3D extends GLBase {
       const x = lerp(-this.bound, this.bound, r()), z = lerp(-this.bound, this.bound, r()), k = r(); if (!open(x, z, .2)) continue; const c = chunk(chunks, x, z); grow(c, x, z, 1.5);
       if (k < .2) {
         const size = .45 + r() * .7, g = tierGeo(c, x, z, 6);
-        if (jungleRock) {
+        const rock = (crackedRock(x, z) ? rockCracked : rockFlat) ?? jungleRock;
+        if (rock) {
           const light = .8 + r() * .35, yaw = r() * TAU, tilt = (r() - .5) * .5;
-          bakePiece(g, jungleRock, M.chain(M.trs(x, 0, z, yaw, size), M.rotZ(tilt)), light);
+          bakePiece(g, rock, M.chain(M.trs(x, 0, z, yaw, size), M.rotZ(tilt)), light);
         } else addRock(g, x, 0, z, size, r);
       } else if (k < .42) addMushroom(tierGeo(c, x, z, 7), x, 0, z, .9 + r() * .9, r);
     }

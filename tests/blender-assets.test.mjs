@@ -30,6 +30,15 @@ const ASSETS = [
   ['jungleWall', 348, 116, 'map_static', 2000, 24, 2424],
 ];
 
+// V3 alternatives have no separate placements or preview receipts.
+const V3_ASSETS = [
+  ['jungleTreeForest', 391, 148, 'map_static', 2000, 0, 0],
+  ['jungleTreeRiver', 391, 148, 'map_static', 2000, 0, 0],
+  ['jungleRockCracked', 208, 72, 'map_static', 2000, 0, 0],
+  ['jungleRockFlat', 148, 72, 'map_static', 2000, 0, 0],
+];
+const PACKED_ASSETS = [...ASSETS, ...V3_ASSETS];
+
 const SCENERY_REPLACEMENTS = ASSETS.filter(([name]) =>
   ['grassWall', 'jungleRock', 'jungleTree', 'jungleWall'].includes(name),
 );
@@ -63,8 +72,8 @@ test('expands indices exactly like Geo.tri including emission and material defau
 });
 
 test('generated meshes have consistent winding, per-category budgets and independent buffers', () => {
-  assert.deepEqual(Object.keys(pieces), ASSETS.map(([name]) => name));
-  for (const [name, vertices, triangles, , budget] of ASSETS) {
+  assert.deepEqual(Object.keys(pieces), PACKED_ASSETS.map(([name]) => name));
+  for (const [name, vertices, triangles, , budget] of PACKED_ASSETS) {
     const piece = pieces[name];
     assert.deepEqual(stats(piece), { vertices, triangles, drawVertices: 3 * triangles });
     assert.ok(triangles <= budget, `${name} ${triangles} <= ${budget}`);
@@ -283,6 +292,10 @@ test('fixed seeds reproduce the reference geometry, normals, colors and indices'
     jungleTree: 'ca6d1988b19509c4e349082a4936a8627500085436c30dd6053c7f30a478224e',
     crystalPedestal: '64bae38abec88c467024e5338fd5b8f06793434148f2abe80702decfdd0fbcc0',
     towerBase: '33ebd159c2fa0812971582cbc1b590c484875eeea85600eeec9e7ba84dde653a',
+    jungleTreeForest: '40c369a71405eb752da91b6e6ab56bac1037fb834e62e1bfd4bd861d81cfaa68',
+    jungleTreeRiver: '6ae68f4ff45197eff7bd2993057ffe085948c439d0847dd9aae6871a46c99107',
+    jungleRockCracked: '7a342c1beb836120d55a62acaf73e2efa34de49d7a17d933631d6ffeaa148397',
+    jungleRockFlat: '4738542e53ab430a62d7a5b8e12de5edcab759d5a18c18e0e69810ce382d0a1a',
     jungleWall: '5db62ee6ac4fcd64cfda68ea9f30406b0990531cfa7eac28ee9b555afb173736',
   });
 });
@@ -441,7 +454,7 @@ test('Blender rebuild is deterministic and preserves output if the budget fails'
   assert.ifError(repeat.error);
   assert.equal(repeat.status, 0, repeat.stdout + repeat.stderr);
   assert.equal(readFileSync(join(cold, 'dist', 'blender-assets.js'), 'utf8'), loaderSource);
-  assert.match(repeat.stdout, /Exported 8 pieces/);
+  assert.match(repeat.stdout, /Exported 12 pieces/);
 
   const wall = join(fixture, 'scripts', 'blender', 'jungleWall-r177.json');
   const wallSource = readFileSync(wall, 'utf8');
