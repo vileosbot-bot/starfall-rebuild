@@ -1,5 +1,5 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
-import { installMatchHud, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
+import { installMatchHud, bannerTierTiming, killBannerTier, mergeKillBannerDeath, markBannerOut, resetBannerOut, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
 import { canFullscreen, DisplayPerformance, enterLandscape, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
@@ -77,7 +77,7 @@ let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', w
 let modalType=null, pauseForModal=false, heldScoreboard=false, scoreboardPinned=false, aimSlot=null, aimCancel=false, flashAim=false;
 let pausedMatch=null, guideWasEdge=false, aimDragging=false;
 let pointer={x:0,y:0}, pointerSeen=false, lastPointerType='mouse', pressed=new Set(), joystickVector={x:0,y:0}, joystick=null;
-let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, resultTimer=null, lastAutoBuy=0;
+let lastFrame=performance.now(), accumulator=0, hudTime=0, lastEventId=0, resultShown=false, lastAutoBuy=0;
 let displayPerformance=null,battleDisplayDirty=false,battleScaleDirty=false;
 let battleLayoutDirty=false,viewportResizePending=false;
 let lastBoard=0, tutorialStep=0, tutorialStart=null, autoAttackHeld=false,lastSoundEffect=0,renderTime=0;
@@ -177,7 +177,6 @@ function leaveToast(id){
 }
 function announce(message){$('#announcement').textContent=message;$('#announcement').classList.add('show');clearTimeout(announceTimer);announceTimer=setTimeout(()=>$('#announcement').classList.remove('show'),2800);}
 function clickSound(){audio.unlock();audio.play('ui');}
-function clearResultTimer(){clearTimeout(resultTimer);resultTimer=null;}
 function battleState(){return hudState(world,screen==='battle');}
 // Death blocks commands via hudState, but a held stick still owns its pointer.
 function battleLocked(){
@@ -231,7 +230,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();clearResultTimer();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
+function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -448,7 +447,7 @@ async function startMatch(options={}){
     if(peek.pointerId!=null)followHero();
     renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
     lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
-    resultShown=false;clearResultTimer();accumulator=0;hudTime=0;lastAutoBuy=0;
+    resultShown=false;accumulator=0;hudTime=0;lastAutoBuy=0;
     frame.lastAlpha=0;
     // GAP-286: a new or restored match seeds feedback instead of comparing old matches.
     resetHudAcquisitionFeedback();updateHudCounters.previous=null;
@@ -680,8 +679,15 @@ function endPan(e){
 }
 for(const type of ['pointerup','pointercancel','lostpointercapture'])minimap.addEventListener(type,endPan);
 
+let fallbackKill=null,fallbackKillPending=null,fallbackKillOutTimer=null;
 function setKillBannerVisible(visible){
-  $('#kill-banner').hidden=!visible;
+  const el=$('#kill-banner');
+  if(!visible){
+    clearTimeout(bannerTimer);clearTimeout(fallbackKillOutTimer);
+    fallbackKill=fallbackKillPending=null;
+    resetBannerOut(el);
+  }
+  el.hidden=!visible;
   $('#hud').classList.toggle('has-kill-banner',!!visible);
 }
 function feedFace(hero,cls=''){
@@ -713,11 +719,40 @@ function buildFeedRow(e){
   return row;
 }
 function showKillBanner(e,sticky=false){
-  const b=killBanner(world,e);if(!b)return;const el=$('#kill-banner');
-  el.dataset.killEventId=String(e.id??'');
+  const b=killBanner(world,e,{managedDeath:true});if(!b)return;
+  const next={...b,eventId:String(e.id??''),sticky,tier:killBannerTier(b.first)};
+  // Normally installMatchHud owns the queue, including delayed sticky deaths.
+  // Keep the same tier contract for an uninstalled HUD.
+  if(!fallbackKill){renderFallbackKill(next);return;}
+  if(fallbackKill.sticky&&!sticky)return;
+  if(!fallbackKillPending||sticky||(!fallbackKillPending.sticky&&next.tier>=fallbackKillPending.tier))fallbackKillPending=next;
+  if(!fallbackKill.exiting&&(sticky||next.tier>=fallbackKill.tier)){
+    clearTimeout(bannerTimer);
+    bannerTimer=setTimeout(exitFallbackKill,Math.max(0,fallbackKill.minUntil-performance.now()));
+  }
+}
+function renderFallbackKill(b){
+  const el=$('#kill-banner'),timing=bannerTierTiming(b.tier);
+  resetBannerOut(el);
+  delete el.dataset.feedbackOwned;
+  el.dataset.killEventId=b.eventId;
   el.className=`kill-banner ${b.tone}${b.first?' first':''}`;$('#kb-text').textContent=b.text;$('#kb-first').hidden=!b.first;
   $('#kb-killer').innerHTML=b.killerHeroId?portrait(b.killerHeroId):'';$('#kb-victim').innerHTML=b.victimHeroId?portrait(b.victimHeroId):'';
-  setKillBannerVisible(true);clearTimeout(bannerTimer);if(!sticky)bannerTimer=setTimeout(()=>{setKillBannerVisible(false);},3800);
+  fallbackKill={...b,match:world,minUntil:performance.now()+timing.minStay*1000,outMs:timing.out*1000};
+  setKillBannerVisible(true);clearTimeout(bannerTimer);
+  if(!b.sticky)bannerTimer=setTimeout(exitFallbackKill,timing.duration*1000);
+}
+function exitFallbackKill(){
+  if(!fallbackKill||fallbackKill.exiting)return;
+  const current=fallbackKill;
+  current.exiting=true;
+  markBannerOut($('#kill-banner'),current.outMs);
+  fallbackKillOutTimer=setTimeout(()=>{
+    if(fallbackKill!==current)return;
+    const next=fallbackKillPending;fallbackKill=fallbackKillPending=null;
+    if(next&&screen==='battle'&&world===current.match&&!world?.winner)renderFallbackKill(next);
+    else setKillBannerVisible(false);
+  },current.outMs);
 }
 const ANNOUNCE_PRIORITY={
   victory:100,defeat:100,ace:90,penta_kill:85,quadra_kill:80,legendary:78,
@@ -726,27 +761,25 @@ const ANNOUNCE_PRIORITY={
   super_minions:30,minions_spawn:20
 };
 const ANNOUNCE_BANNERS={
-  first_blood:{title:'首杀',tier:3,duration:1900,sound:'ann_first_blood'},
-  double_kill:{title:'双杀',tier:3,duration:1300,sound:'ann_double_kill'},
-  triple_kill:{title:'三杀',tier:3,duration:1500,sound:'ann_triple_kill'},
-  quadra_kill:{title:'四杀',tier:4,duration:2000,sound:'ann_quadra_kill'},
-  penta_kill:{title:'五杀·星陨降临',tier:4,duration:3000,sound:'ann_penta_kill'},
-  killing_spree:{title:'星芒乍现',tier:2,duration:1300,sound:'ann_killing_spree',streak:3},
-  unstoppable:{title:'星火燎原',tier:3,duration:1600,sound:'ann_unstoppable',streak:5},
-  legendary:{title:'星陨传说',tier:4,duration:2600,sound:'ann_legendary',streak:7},
-  shutdown:{title:'终结',tier:2,duration:1400,sound:'ann_shutdown'},
-  ace:{title:'团灭',tier:4,duration:3200,sound:'ann_ace'},
-  tower_destroyed:{title:'防御塔告破',tier:2,duration:2200,sound:'ann_tower_destroyed'},
-  match_start:{title:'对战开始',tier:2,duration:2800,sound:'ann_match_start'},
-  minions_spawn:{title:'小兵出发',tier:2,duration:1500,sound:'ann_minions_spawn'},
-  super_minions:{title:'超级兵出击',tier:2,duration:1700,sound:'ann_super_minions'},
-  epic_spawn:{title:'史诗野怪已刷新',tier:2,duration:2200,sound:'ann_epic_spawn'},
-  epic_slain:{title:'史诗野怪已被击败',tier:3,duration:2200,sound:'ann_epic_slain'},
-  victory:{title:'敌方水晶已摧毁',tier:4,duration:2600,sound:'ann_victory'},
-  defeat:{title:'我方水晶被摧毁',tier:4,duration:2800,sound:'ann_defeat'}
+  first_blood:{title:'首杀',tier:4,sound:'ann_first_blood'},
+  double_kill:{title:'双杀',tier:3,sound:'ann_double_kill'},
+  triple_kill:{title:'三杀',tier:3,sound:'ann_triple_kill'},
+  quadra_kill:{title:'四杀',tier:4,sound:'ann_quadra_kill'},
+  penta_kill:{title:'五杀·星陨降临',tier:4,sound:'ann_penta_kill'},
+  killing_spree:{title:'星芒乍现',tier:2,sound:'ann_killing_spree',streak:3},
+  unstoppable:{title:'星火燎原',tier:3,sound:'ann_unstoppable',streak:5},
+  legendary:{title:'星陨传说',tier:4,sound:'ann_legendary',streak:7},
+  shutdown:{title:'终结',tier:2,sound:'ann_shutdown'},
+  ace:{title:'团灭',tier:4,sound:'ann_ace'},
+  tower_destroyed:{title:'防御塔告破',tier:2,sound:'ann_tower_destroyed'},
+  match_start:{title:'对战开始',tier:1,sound:'ann_match_start'},
+  minions_spawn:{title:'小兵出发',tier:1,sound:'ann_minions_spawn'},
+  super_minions:{title:'超级兵出击',tier:1,sound:'ann_super_minions'},
+  epic_spawn:{title:'史诗野怪已刷新',tier:1,sound:'ann_epic_spawn'},
+  epic_slain:{title:'史诗野怪已被击败',tier:3,sound:'ann_epic_slain'},
+  victory:{title:'敌方水晶已摧毁',tier:4,sound:'ann_victory'},
+  defeat:{title:'我方水晶被摧毁',tier:4,sound:'ann_defeat'}
 };
-const DEFAULT_ANNOUNCE_DURATION_MS=2000;
-const ANNOUNCE_OUT_MS=220;
 const TOWER_LANE_NAMES={top:'上路',mid:'中路',bot:'下路'};
 const TOWER_TIER_NAMES={1:'一塔',2:'二塔',3:'高地塔'};
 const EPIC_MONSTER_NAMES={abyss_drake:'河道巨龙',star_colossus:'星陨巨灵'};
@@ -906,7 +939,6 @@ function buildAnnounceBannerSpec(e,pairedKill=null){
   }
   return {
     key:e.key,title,subHTML:subParts.join(''),tone,tier:spec.tier,
-    duration:spec.duration??DEFAULT_ANNOUNCE_DURATION_MS,
     priority:ANNOUNCE_PRIORITY[e.key]??0,sound:spec.sound
   };
 }
@@ -1013,7 +1045,7 @@ function clearAnnounceAudio(){
   audio.voice?.stop();
 }
 const ANNOUNCE_PENDING_MAX=4;
-let pendingVisualAnnounces=[],seenVisualAnnounces=new Set();
+let pendingVisualAnnounces=[],seenVisualAnnounces=new Set(),announceInterruptTimer=null;
 function announceIsTerminal(b){return b.key==='victory'||b.key==='defeat';}
 // GAP-551: orig-ref @1638214/@1641500. Only pair kill-related announces, never an objective/ace.
 function pairedAnnounceKill(match,e){
@@ -1061,6 +1093,7 @@ function clearAnnounceBanner(){
   clearAnnounceAudio();
   clearTimeout(announceBannerTimer);announceBannerTimer=null;
   clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
+  clearTimeout(announceInterruptTimer);announceInterruptTimer=null;
   activeAnnounce=null;pendingVisualAnnounces=[];seenVisualAnnounces.clear();
   const wrap=$('#announce-banner-wrap');
   if(wrap){wrap.innerHTML='';wrap.hidden=true;}
@@ -1074,39 +1107,66 @@ function showAnnounceBanner(e,pairedKill=null){
   if(seenVisualAnnounces.has(identity))return false;
   seenVisualAnnounces.add(identity);
   if(seenVisualAnnounces.size>64)seenVisualAnnounces.delete(seenVisualAnnounces.values().next().value);
-  if(activeAnnounce&&announceIsTerminal(activeAnnounce))return false;
-  if(pairedKill&&pairedKill.victimId===world?.player?.id&&battle.dataset.deathBanner==='1'&&$('#kill-banner').dataset.killEventId===String(pairedKill.id)&&!$('#kill-banner').hidden){
-    const text=$('#kb-text');
-    if(b.key!=='first_blood')text.textContent+=` · ${b.title}`;
-    return true;
+  if((activeAnnounce&&announceIsTerminal(activeAnnounce))||pendingVisualAnnounces.some(announceIsTerminal))return false;
+  if(pairedKill&&pairedKill.victimId===world?.player?.id){
+    const suffix=b.key==='first_blood'?'':b.title;
+    if(mergeKillBannerDeath(world,pairedKill.id,suffix))return true;
+    if(fallbackKillPending?.sticky&&fallbackKillPending.eventId===String(pairedKill.id)){
+      if(suffix)fallbackKillPending.text+=` · ${suffix}`;
+      return true;
+    }
+    if(battle.dataset.deathBanner==='1'&&$('#kill-banner').dataset.killEventId===String(pairedKill.id)&&!$('#kill-banner').hidden){
+      if(suffix)$('#kb-text').textContent+=` · ${suffix}`;
+      return true;
+    }
   }
-  // Endgame has priority over all pending notices. Keep existing high-priority interruption.
-  if(announceIsTerminal(b)){pendingVisualAnnounces=[];return renderVisualAnnounce(b);}
-  if(activeAnnounce&&b.priority<=activeAnnounce.priority){queueVisualAnnounce(b);return true;}
-  return renderVisualAnnounce(b);
+  // Terminal clears lower backlog as before, but even it respects current minimum dwell.
+  if(announceIsTerminal(b))pendingVisualAnnounces=[];
+  if(!activeAnnounce)return renderVisualAnnounce(b);
+  queueVisualAnnounce(b);
+  planVisualAnnounceInterrupt();
+  return true;
+}
+function planVisualAnnounceInterrupt(){
+  clearTimeout(announceInterruptTimer);announceInterruptTimer=null;
+  const current=activeAnnounce;
+  if(!current||current.exiting||!pendingVisualAnnounces.some(b=>b.priority>current.priority))return;
+  const delay=current.minUntil-performance.now();
+  if(delay>0){announceInterruptTimer=setTimeout(planVisualAnnounceInterrupt,Math.ceil(delay));return;}
+  exitVisualAnnounce(current);
+}
+function exitVisualAnnounce(b){
+  if(activeAnnounce!==b||b.exiting)return;
+  b.exiting=true;
+  clearTimeout(announceBannerTimer);announceBannerTimer=null;
+  clearTimeout(announceInterruptTimer);announceInterruptTimer=null;
+  const wrap=ensureAnnounceBannerWrap();
+  markBannerOut(wrap.querySelector('#announce-banner'),b.outMs);
+  announceBannerOutTimer=setTimeout(()=>{
+    if(activeAnnounce!==b)return;
+    announceBannerOutTimer=null;activeAnnounce=null;
+    const mayAdvance=screen==='battle'&&world===b.match&&!announceIsTerminal(b)&&
+      (!world?.winner||pendingVisualAnnounces.some(announceIsTerminal));
+    if(mayAdvance&&pendingVisualAnnounces.length){renderVisualAnnounce(nextVisualAnnounce());return;}
+    if(screen==='battle'&&world===b.match&&world?.winner&&announceIsTerminal(b))clearAnnounceAudio();
+    pendingVisualAnnounces=[];
+    wrap.innerHTML='';wrap.hidden=true;
+    $('#hud')?.classList.remove('has-announce-banner');
+  },b.outMs);
 }
 function renderVisualAnnounce(b){
-  clearTimeout(announceBannerTimer);announceBannerTimer=null;
-  clearTimeout(announceBannerOutTimer);announceBannerOutTimer=null;
-  const wrap=ensureAnnounceBannerWrap(),match=world;
+  const wrap=ensureAnnounceBannerWrap(),timing=bannerTierTiming(b.tier);
+  const duration=timing.duration*1000,outMs=timing.out*1000;
   const rays=b.tier>=3?'<i class="ab-rays" aria-hidden="true"></i>':'';
   const sparks=b.tier>=4?'<i class="ab-spark" aria-hidden="true"></i>'.repeat(4):'';
-  wrap.innerHTML=`<div id="announce-banner" class="announce-banner is-${b.tone} is-t${b.tier}" data-key="${escape(b.key)}" data-tone="${b.tone}" data-tier="${b.tier}" data-duration="${b.duration}" data-priority="${b.priority}">${rays}${sparks}<div class="ab-text"><div class="ab-title" id="ab-title">${escape(b.title)}</div>${b.subHTML?`<div class="ab-sub" id="ab-sub">${b.subHTML}</div>`:''}</div></div>`;
+  wrap.innerHTML=`<div id="announce-banner" class="announce-banner is-${b.tone} is-t${b.tier}" data-key="${escape(b.key)}" data-tone="${b.tone}" data-tier="${b.tier}" data-duration="${duration}" data-priority="${b.priority}">${rays}${sparks}<div class="ab-text"><div class="ab-title" id="ab-title">${escape(b.title)}</div>${b.subHTML?`<div class="ab-sub" id="ab-sub">${b.subHTML}</div>`:''}</div></div>`;
   wrap.hidden=false;
   $('#hud').classList.add('has-announce-banner');
-  activeAnnounce={...b,endAt:performance.now()+b.duration+ANNOUNCE_OUT_MS};
-  announceBannerTimer=setTimeout(()=>{
-    announceBannerTimer=null;
-    const el=wrap.querySelector('#announce-banner');
-    if(el)el.classList.add('is-out');
-    announceBannerOutTimer=setTimeout(()=>{
-      announceBannerOutTimer=null;activeAnnounce=null;
-      if(screen==='battle'&&world===match&&!world?.winner&&!announceIsTerminal(b)&&pendingVisualAnnounces.length){renderVisualAnnounce(nextVisualAnnounce());return;}
-      pendingVisualAnnounces=[];
-      wrap.innerHTML='';wrap.hidden=true;
-      $('#hud')?.classList.remove('has-announce-banner');
-    },ANNOUNCE_OUT_MS);
-  },b.duration);
+  const current={...b,match:world,minUntil:performance.now()+timing.minStay*1000,outMs};
+  activeAnnounce=current;
+  announceBannerTimer=setTimeout(()=>exitVisualAnnounce(current),duration);
+  // The next pending priority may outrank this item (for example, after a same-tier exit).
+  planVisualAnnounceInterrupt();
   return true;
 }
 function shakeStrengthForPos(pos,nearAmount,farFloor=0){
@@ -1428,7 +1488,10 @@ function updateHUD(){
     deathRingTotal=Math.max(deathRingTotal,p.respawnTimer||0);
     $('#death-ring').style.setProperty('--p',String(respawnRingProgress(p.respawnTimer||0,deathRingTotal)));
     $('#respawn-time').textContent=Math.ceil(p.respawnTimer||0);
-  }else if(battle.dataset.deathBanner==='1'){battle.dataset.deathBanner='0';setKillBannerVisible(false);}
+  }else if(battle.dataset.deathBanner==='1'){
+    battle.dataset.deathBanner='0';
+    if($('#kill-banner').dataset.feedbackOwned!=='1')setKillBannerVisible(false);
+  }
   battle.dataset.playerX=p.x.toFixed(2);battle.dataset.playerY=p.y.toFixed(2);battle.dataset.playerAlive=String(p.alive);battle.dataset.matchTime=world.time.toFixed(2);battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';battle.dataset.entityCount=String(world.entities.length);
   if(!world.winner)updateQuickBuy(); // Let the visible offer fade with the shop buttons.
   if(modalType==='shop'){
@@ -1967,7 +2030,7 @@ function updateScoreboard(){
 }
 $('#scoreboard-button').addEventListener('click',()=>{if(battleLocked())return;clickSound();openScoreboard({pinned:true});});
 function showResult(){
-  if(resultShown||!world?.winner)return;clearResultTimer();resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
+  if(resultShown||!world?.winner)return;resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
   if(settings.tutorial){settings.tutorial=false;saveSettings();}
   const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
@@ -1975,13 +2038,10 @@ function showResult(){
   $('#result-home').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});$('#result-replay').addEventListener('click',()=>{closeModal();world=null;heroSelect();});
 }
 function scheduleResult(){
-  if(resultShown||resultTimer||!world?.winner)return;
+  if(resultShown||!world?.winner)return;
   if((modalType&&modalType!=='result')||modalLeavingTimer!==null)closeModal({immediate:true});
-  if(activeAnnounce&&(activeAnnounce.key==='victory'||activeAnnounce.key==='defeat')){
-    const delay=Math.max(0,Math.ceil(activeAnnounce.endAt-performance.now()));
-    resultTimer=setTimeout(()=>{resultTimer=null;if(world?.winner&&screen==='battle'){clearAnnounceBanner();showResult();}},delay);
-    return;
-  }
+  // Wait for the actual exit callback, not a planned timestamp on a delayed main thread.
+  if((activeAnnounce&&announceIsTerminal(activeAnnounce))||pendingVisualAnnounces.some(announceIsTerminal))return;
   showResult();
 }
 
@@ -2288,10 +2348,10 @@ function frame(now){
     if(drawBattle&&activeSim&&!world.winner&&!modalType&&!renderer.lost)sampleBattleFrame(now);
     else if(lastBattleDraw!==null)interruptBattleSampling();
     updateGuideArrow();
-    hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&!resultTimer)){updateHUD();hudTime=0;}
+    hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&lastEventId<(world.events?.at(-1)?.id??0))){updateHUD();hudTime=0;}
     if(!loading&&!resting)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(frozenCanvas&&(loading||drawBattle))frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():(Number.isFinite(now)?now:Date.now());
-    if(world.winner&&!resultShown&&!resultTimer)scheduleResult();
+    if(world.winner&&!resultShown)scheduleResult();
   }else if(!loading){drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
   audio.syncAreaSounds(screen==='battle'&&!document.hidden&&!frozen?world:null);
   audio.update();requestAnimationFrame(frame);

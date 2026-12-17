@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   PERSONAL_BANNER_MS,
+  bannerTierTiming,
   HIT_FLASH_MS,
   SKILL_READY_FLASH_MS,
   DAMAGE_MERGE_SEC,
@@ -369,18 +370,33 @@ test('installMatchHud wires synchronous kill/assist queue, hit flash, cooldown r
     assert.ok(h.banner.classList.contains('is-assist'));
     assert.match(h.kbText.textContent, /^助攻 ·/);
 
-    // After PERSONAL_BANNER_MS timer fires, banner advances serially to the queued kill.
-    h.advanceMs(PERSONAL_BANNER_MS + 20);
+    // The queued higher-tier kill waits for the assist's real minimum and 240 ms exit.
+    const assist = bannerTierTiming(1), kill = bannerTierTiming(2);
+    h.advanceMs(assist.minStay * 1000 - 1);
+    assert.ok(h.banner.classList.contains('is-assist'));
+    assert.ok(!h.banner.classList.contains('is-out'));
+    h.advanceMs(1);
+    assert.ok(h.banner.classList.contains('is-out'));
+    h.advanceMs(assist.out * 1000 - 1);
+    assert.ok(h.banner.classList.contains('is-assist'));
+    h.advanceMs(1);
     assert.equal(h.banner.hidden, false);
     assert.ok(!h.banner.classList.contains('is-assist'));
     assert.equal(h.kbText.textContent, '你 击杀了 敌方荆轲');
 
-    // After second banner finishes, banner hides cleanly.
-    h.advanceMs(PERSONAL_BANNER_MS + 20);
+    // With no challenger, the ordinary kill stays for its full real tier and exit.
+    h.advanceMs(kill.duration * 1000 - 1);
+    assert.equal(h.banner.hidden, false);
+    assert.ok(!h.banner.classList.contains('is-out'));
+    h.advanceMs(1);
+    assert.ok(h.banner.classList.contains('is-out'));
+    h.advanceMs(kill.out * 1000 - 1);
+    assert.equal(h.banner.hidden, false);
+    h.advanceMs(1);
     assert.equal(h.banner.hidden, true);
     assert.ok(!h.hud.classList.contains('has-kill-banner'));
 
-    // Player death stays owned by app.js (killBanner returns model) and hides any personal banner.
+    // The public helper still returns the death model; production HUD owns its visible queue.
     const deathEv = { id: 12, type: 'kill', killerId: 3, victimId: 1, assists: [] };
     world.events.push(deathEv);
     world.player.alive = false;
