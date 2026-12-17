@@ -3412,6 +3412,14 @@ function rangedMeshes(gl, data) {
     [name, mesh(gl, new Float32Array(vertices))]));
 }
 
+// An anticipation gesture inside the first quarter of the existing attack
+// clip, with zero value and slope at both ends. Don't retime strike or gait.
+function fieldAttackLoad(atk) {
+  if (!(atk > 0 && atk < .25)) return 0;
+  const wave = Math.sin(Math.PI * atk * 4);
+  return wave * wave;
+}
+
 function drawRanged(renderer, model, root, st, material) {
   const move=fieldMotion('ranged',st);
   // Two cycles per 2π of accumulated walk for the short baked legs.
@@ -3421,7 +3429,10 @@ function drawRanged(renderer, model, root, st, material) {
   const part=renderer.partMatrix;
   const body=M.mul(root,M.translate(0,0,.035*strike,part),renderer.bodyMatrix);
   if (strike) M.mul(body,M.rotX(-.11*strike,part),body);
-  renderer._draw(model.meshes.body,body,...material);
+  // The packed staff is fused to the robe. Turn that mesh only; the
+  // original leg transforms still use the unmodified body matrix.
+  const load = fieldAttackLoad(st.atk);
+  renderer._draw(model.meshes.body,load ? M.mul(body,M.rotY(-.18*load,part),part) : body,...material);
   for (const name of ['legL','legR']) {
     const side=name==='legL' ? 1 : -1;
     const a=side*angle;
@@ -3478,7 +3489,7 @@ export function fieldUnitPose(variant, input) {
   const step = Math.sin(walk) * move, strike = atk >= 0 ? Math.sin(Math.PI * atk) : 0;
   if (variant === 'siege') {
     const stride=.28*step;
-    return {slide:-.30*strike,lift:groundLift(stride,.68,.16*Math.sin(TAU/6)),
+    return {slide:-.30*strike-.12*fieldAttackLoad(atk),lift:groundLift(stride,.68,.16*Math.sin(TAU/6)),
       legFL:stride,legBR:stride,legFR:-stride,legBL:-stride};
   }
   const rest=(1-move)*(1-strike);
@@ -3501,10 +3512,10 @@ export function fieldUnitPose(variant, input) {
   const ready=variant==='ranged' ? -.26+.055*Math.sin(t*2.8)
     : variant==='super' ? .17+.026*Math.sin(t*1.7)
     : variant==='star_colossus' ? -.21+.065*Math.sin(t*1.32) : -.08+.037*Math.sin(t*2.1);
-  const arm = -.46 + ready*rest + .34*stride - (variant === 'ranged' ? 1.17*strike : 1.83*windup+.56*strike);
+  const arm = -.46 + ready*rest + .34*stride - (variant === 'ranged' ? 1.17*strike-.24*fieldAttackLoad(atk) : 1.83*windup+.56*strike);
   return { lift:groundLift(stride, HIP, variant === 'star_colossus' ? .12 : .21),
     legL:stride, legR:-stride, armR:arm,
-    armL:variant === 'melee' ? -.52-.12*stride : variant === 'star_colossus' ? arm*.80 : -.22-.45*stride,
+    armL:variant === 'melee' ? -.52-.12*stride-.18*fieldAttackLoad(atk) : variant === 'star_colossus' ? arm*.80 : -.22-.45*stride,
     flame:.11*Math.sin(t*8), head:.035*step+rest*(heavy?.06:-.045)*Math.sin(t*2.1), cape:.10+.29*move+.05*Math.sin(t*3) };
 }
 

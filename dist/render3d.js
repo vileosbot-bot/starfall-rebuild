@@ -2961,25 +2961,28 @@ class GLBase {
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
   _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
     const shadowPass = !!this._shadowPass;
-    const targetPose = applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp });
-    const targetQ = poseToQuats(targetPose);
-    let finalQ = targetQ;
-    if (st.blendState) {
-      const bs = st.blendState;
-      if (!shadowPass) {
-        if (bs.curPose && bs.action !== targetPose.action) {
-          bs.fromPose = bs.curPose;
-          bs.blendDur = heroBlendDuration(model.id, targetPose.action);
-          bs.blendT = 0;
-          bs.action = targetPose.action;
-        } else if (!bs.action) {
-          bs.action = targetPose.action;
+    const frame = st.heroFrame;
+    let { targetPose, finalQ } = frame?.pose || {};
+    if (!targetPose) {
+      targetPose = applyPoseOverlay(evaluateHeroPose(model, st), { spawnT: st.spawnT, hitAmp: st.hitAmp });
+      const targetQ = poseToQuats(targetPose);
+      finalQ = targetQ;
+      if (st.blendState) {
+        const bs = st.blendState;
+        if (!shadowPass || frame) {
+          if (bs.curPose && bs.action !== targetPose.action) {
+            bs.fromPose = bs.curPose;
+            bs.blendDur = heroBlendDuration(model.id, targetPose.action);
+            bs.blendT = 0;
+            bs.action = targetPose.action;
+          } else if (!bs.action) {
+            bs.action = targetPose.action;
+          }
         }
+        if (bs.fromPose && bs.blendT < 1) finalQ = blendHeroPose(bs.fromPose, targetQ, bs.blendT);
+        if (!shadowPass || frame) bs.curPose = finalQ;
       }
-      if (bs.fromPose && bs.blendT < 1) {
-        finalQ = blendHeroPose(bs.fromPose, targetQ, bs.blendT);
-      }
-      if (!shadowPass) bs.curPose = finalQ;
+      if (frame) frame.pose = { targetPose, finalQ };
     }
     const P = model.pivots, parents = model.parents, G = model.meshes, W = this._jointMats;
     const rot = this._rotBuf, loc = this._localBuf, off = this._offBuf;
@@ -3032,7 +3035,10 @@ class GLBase {
     };
     let palette = null;
     if (cloth) {
-      if (shadowPass) {
+      if (frame?.palette) {
+        palette = frame.palette;
+        for (let i = 0; i < 3; i++) W['cape'+i].set(palette.subarray(16*(i+1),16*(i+2)));
+      } else if (shadowPass && !frame) {
         palette = cloth.palette || null;
       } else {
         const anchor = model.id === 'tank' ? W.hips : W.torso;
@@ -3052,6 +3058,7 @@ class GLBase {
             offset += 16;
           }
         }
+        if (frame) frame.palette = palette;
       }
     }
     const uploadCloth = u => {
@@ -3109,7 +3116,9 @@ class GLBase {
         ['tassel', tasselRig, M.mul(W.weaponR, M.translate(s.shoulderX,s.handY+A.tasselY,.04))],
       ]) {
         const index = model.cloth.rigs.length + (name === 'plume' ? 1 : 2);
-        const mats = !shadowPass && cloth && step(rig, base, index);
+        const mats = frame && cloth
+          ? ((frame.extraCloth ??= [])[index] ??= step(rig, base, index))
+          : !shadowPass && cloth && step(rig, base, index);
         for (let i=0; i<rig.points.length-1; i++) {
           const mat = M.mul(mats ? mats[i] : base, M.translate(...rig.points[i]));
           extraDraws.push({mesh: EM[name+i], mat});
@@ -4490,6 +4499,9 @@ export class Renderer3D extends GLBase {
       const p = this.prevPos.get(e.id);
       if (p) { p.x = e.x; p.y = e.y; p.alive = !!e.alive; }
       else this.prevPos.set(e.id, { x: e.x, y: e.y, alive: !!e.alive });
+      // Catch-up may execute start and release before anything is drawn.
+      // Keep the latest actual pending windup in the existing per-unit record.
+      if (e.type === 'hero' && e._basicWindup) this.prevPos.get(e.id).basicWindup = e._basicWindup;
     }
     for (const id of this.prevPos.keys()) if (!live.has(id)) this.prevPos.delete(id);
     // GAP-558: snapshot projectile positions for prevPos -> pos render interpolation
@@ -4696,11 +4708,7 @@ export class Renderer3D extends GLBase {
         motion: vp.active ? vp.kind : (e._roll ? 'roll' : null), vanished: !!vp.vanished });
     }
     this.vfx.emitEnvFx(this.envFx.update(envSnaps, dt), quality);
-    this._ingestHeroSkills(world);
-    for (const e of units) {
-      const pos = this._renderPos(e, interp);
-      this._state(e, dt, pos.x, pos.y);
-    }
+    this._updateUnitAnimation(world, units, seen, dt, interp, T, quality);
 
     // Pass 0 (GAP-186): directional shadow map on high/medium tiers; low tier falls back to blob shadow
     let calls = 0, shadowActive = false;
@@ -4830,7 +4838,8 @@ export class Renderer3D extends GLBase {
       if (isStructure(e)) continue;
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
-      const plan = xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
+      const plan = e.type === 'hero' && quality !== 'low' ? st.heroFrame?.xray
+        : xrayPlan({ isPlayer: !!e.isPlayer, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
       if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3), dt });
     }
     if (this.fx.xray.n) {
@@ -4927,37 +4936,63 @@ export class Renderer3D extends GLBase {
       }
     }
   }
-  _ingestHeroSkills(world) {
+  _updateUnitAnimation(world, units, seen, dt, interp, T, quality) {
+    for (const e of units) {
+      const pos = this._renderPos(e, interp);
+      this._state(e, dt, pos.x, pos.y);
+      const st = this.state.get(e.id);
+      if (e.type === 'hero' && st) {
+        // Only X-ray duplicates the solve. With no X-ray the established opaque-only
+        // update and previous shadow palette avoid allocating/cloning any scratch cloth.
+        const playerTeam = world.player?.team || 'blue';
+        const visible = e.team === playerTeam || e.team === 'neutral' ||
+          (e.visibleTo?.[playerTeam] !== false && !(e.invisibleTimer > 0));
+        const willXray = quality !== 'low' && !st.hidden && xrayPlan({
+          isPlayer: !!e.isPlayer, team: e.team, playerTeam, alive: !!e.alive, spawnT: st.spawnT, visible,
+        });
+        // X-ray actors share one scratch sample with the shadow and opaque passes;
+        // only the opaque pass may publish that sample to the live state.
+        st.heroFrame = willXray ? { T, dt, xray: willXray } : null;
+      }
+    }
+    this._ingestHeroSkills(world, seen, dt);
+  }
+  _ingestHeroSkills(world, seen, dt = 0) {
     if (!this._seenFx) this._seenFx = new WeakSet();
+    // _state has advanced older poses; new effects enter the same frame at dt,
+    // matching the former ingest-before-step timing without losing new actors.
+    const age = Math.max(0, dt);
     for (const fx of world.effects || []) {
       if (!fx || this._seenFx.has(fx)) continue;
       this._seenFx.add(fx);
       const uid = fx.unitId;
-      if (!uid) continue;
+      // Consume effects of culled/hidden units without posing them or replaying
+      // their old casts when visible again. Newly visible states already exist.
+      if (!uid || (seen && !seen.has(uid))) continue;
       const st = this.state.get(uid);
       if (!st) continue;
       const hid = fx.heroId;
       if (hid === 'tank') {
-        if (fx.vfx === 'tank_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.55; }
-        else if (fx.vfx === 'tank_s2_burst' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.65; }
-        else if (fx.vfx === 'tank_ult_leap' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = 0.85; }
+        if (fx.vfx === 'tank_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = age; st.skillDur = 0.55; }
+        else if (fx.vfx === 'tank_s2_burst' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = age; st.skillDur = 0.65; }
+        else if (fx.vfx === 'tank_ult_leap' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = age; st.skillDur = 0.85; }
       } else if (hid === 'fighter') {
-        if (fx.vfx === 'fighter_s1_slash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.58; }
-        else if (fx.vfx === 'fighter_s2_dash' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.48; }
-        else if (fx.vfx === 'fighter_ult_tick' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 1.2); }
+        if (fx.vfx === 'fighter_s1_slash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = age; st.skillDur = 0.58; }
+        else if (fx.vfx === 'fighter_s2_dash' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = age; st.skillDur = 0.48; }
+        else if (fx.vfx === 'fighter_ult_tick' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = age; st.skillDur = Math.max(st.skillDur || 0, 1.2); }
       } else if (hid === 'mage') {
-        if (fx.vfx === 'mage_s1_wave' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.65; }
-        else if (fx.vfx === 'mage_s2_well' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.72; }
-        else if (fx.vfx === 'mage_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 1.4); }
+        if (fx.vfx === 'mage_s1_wave' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = age; st.skillDur = 0.65; }
+        else if (fx.vfx === 'mage_s2_well' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = age; st.skillDur = 0.72; }
+        else if (fx.vfx === 'mage_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = age; st.skillDur = Math.max(st.skillDur || 0, 1.4); }
       } else if (hid === 'assassin') {
-        if (fx.vfx === 'assassin_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.45; }
-        else if (fx.vfx === 'assassin_s2_dagger' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.52; }
-        else if (fx.vfx === 'assassin_ult_blink' || fx.vfx === 'assassin_ult_strike' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 0.95); }
+        if (fx.vfx === 'assassin_s1_dash' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = age; st.skillDur = 0.45; }
+        else if (fx.vfx === 'assassin_s2_dagger' || (fx.kind === 'cast' && fx.slot === 1)) { st.skill = 's2'; st.skillT = age; st.skillDur = 0.52; }
+        else if (fx.vfx === 'assassin_ult_blink' || fx.vfx === 'assassin_ult_strike' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = age; st.skillDur = Math.max(st.skillDur || 0, 0.95); }
       } else if (hid === 'marksman') {
-        if (fx.vfx === 'marksman_s1_arrow' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = 0; st.skillDur = 0.62; }
-        else if (fx.kind === 'cast' && fx.slot === 1) { st.skill = 's2'; st.skillT = 0; st.skillDur = 0.52; }
-        else if (fx.vfx === 'marksman_s2_land' && st.skill !== 's2') { st.skill = 's2'; st.skillT = 0.36; st.skillDur = 0.52; }
-        else if (fx.vfx === 'marksman_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = 0; st.skillDur = Math.max(st.skillDur || 0, 0.72); }
+        if (fx.vfx === 'marksman_s1_arrow' || (fx.kind === 'cast' && fx.slot === 0)) { st.skill = 's1'; st.skillT = age; st.skillDur = 0.62; }
+        else if (fx.kind === 'cast' && fx.slot === 1) { st.skill = 's2'; st.skillT = age; st.skillDur = 0.52; }
+        else if (fx.vfx === 'marksman_s2_land' && st.skill !== 's2') { st.skill = 's2'; st.skillT = 0.36 + age; st.skillDur = 0.52; }
+        else if (fx.vfx === 'marksman_ult_wave' || (fx.kind === 'cast' && fx.slot === 2)) { st.skill = 'ult'; st.skillT = age; st.skillDur = Math.max(st.skillDur || 0, 0.72); }
       }
     }
   }
@@ -4982,6 +5017,11 @@ export class Renderer3D extends GLBase {
       st.yaw = e.facing || 0; st.yawVel = 0; st.move = 0; st.moveHold = 0;
       st.blendState = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 };
       st.cape = null; st.simpleCape = null; st.standards = null;
+      if (e.type === 'hero') {
+        st.basicWindup = null; st.atk = -1;
+        st.basicSnapshot = this.prevPos?.get(e.id)?.basicWindup;
+        st.skill = null; st.skillT = 0;
+      }
       delete st.lastClothTime;
     }
     // GAP-313: orig-ref/index.html @1343283 supplies shield/shieldBreak to the body.
@@ -5003,6 +5043,7 @@ export class Renderer3D extends GLBase {
       st.shieldBodyValue = shield;
       st.shieldBodySeenAt = this.clock;
     }
+    if (e.type === 'hero') this._updateBasicPose(e, st, dt);
     if (dt > 0) {
       const d = Math.hypot(rx - st.x, ry - st.y), speed = d / dt, teleported = d > 3; st.x = rx; st.y = ry;
       const isPlayer = e.id === this.playerId;
@@ -5018,8 +5059,11 @@ export class Renderer3D extends GLBase {
       const prevYaw = st.yaw;
       st.yaw += angDiff(e.facing || 0, st.yaw) * (1 - Math.exp(-dt * 14));
       st.yawVel = angDiff(st.yaw, prevYaw) / Math.max(dt, 1e-4);
-      if ((e.attackFlash || 0) > st.flash + .05) { st.atk = 0; st.atkCount = ((st.atkCount || 0) + 1) % 3; } st.flash = e.attackFlash || 0;
-      if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
+      if (e.type !== 'hero') {
+        if ((e.attackFlash || 0) > st.flash + .05) { st.atk = 0; st.atkCount = ((st.atkCount || 0) + 1) % 3; }
+        st.flash = e.attackFlash || 0;
+        if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
+      }
       if (st.skill) { st.skillT = (st.skillT || 0) + dt; if (st.skillT >= (st.skillDur || 0.6)) { st.skill = null; st.skillT = 0; } }
       st.gy += (groundY(rx, ry) - st.gy) * (1 - Math.exp(-dt * 16));
       // Hit-flash cooldown gate (0.25s cooldown, 0.16s quadratic decay)
@@ -5059,6 +5103,47 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
+  _updateBasicPose(e, st, dt) {
+    if (!e.alive) { st.basicWindup = null; st.atk = -1; return; }
+    // Marksman's arrow separates at authored a=.35; mage's pluck glow peaks
+    // at a=.38. The melee contact key is phase .55. Keep these pose curves.
+    const cue = e.heroId === 'marksman' ? .4 + (.35 - .30) * .6 / .7 + 1e-8
+      : e.heroId === 'mage' ? .4 + (.38 - .30) * .6 / .7 : .55;
+    const pending = e._basicWindup;
+    if (Number.isFinite(pending?.at)) {
+      st.basicSnapshot = pending;
+      if (st.basicWindup?.pending !== pending) {
+        // attackFlash is only a start-age hint, not the release or cancellation signal.
+        const age = .24 - clamp(e.attackFlash || 0, 0, .24);
+        st.basicWindup = { pending, start: Math.min(this.time - age, pending.at) };
+        st.atkCount = ((st.atkCount || 0) + 1) % 3;
+      }
+      st.atk = Math.min(cue - 1e-5, cue * clamp((this.time - st.basicWindup.start) /
+        Math.max(1e-8, pending.at - st.basicWindup.start), 0, 1));
+      return;
+    }
+    if (st.basicWindup) {
+      const { pending: resolved } = st.basicWindup;
+      st.basicWindup = null;
+      // Simulation clears a cancelled windup and zeroes attackTimer; a
+      // released attack retains its cooldown. Do not animate a fake strike.
+      st.atk = e.attackTimer > 0 && this.time + 1e-8 >= resolved.at ? cue : -1;
+      return;
+    }
+    const snapshot = this.prevPos?.get(e.id)?.basicWindup;
+    if (snapshot && snapshot !== st.basicSnapshot) {
+      st.basicSnapshot = snapshot;
+      if (e.attackTimer > 0 && e.attackFlash > 0 && this.time + 1e-8 >= snapshot.at) {
+        st.atkCount = ((st.atkCount || 0) + 1) % 3;
+        st.atk = cue;
+        return;
+      }
+    }
+    if (st.atk >= 0) {
+      st.atk += dt / .42; // Keep the prior authored follow-through speed.
+      if (st.atk >= 1) st.atk = -1;
+    }
+  }
   _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null, shadowOnly = false, towerVariant = null) {
     const isHero = e.type === 'hero';
     const heroFlash = !shadowOnly && isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
@@ -5090,7 +5175,8 @@ export class Renderer3D extends GLBase {
     }
     // The occlusion prepass predicts the same frame pose without advancing the live
     // cape/flag solvers or blend state before the opaque draw (even dt=0 can mutate them).
-    if (xray && (isHero || e.variant === 'super')) st = structuredClone(st);
+    const frame = isHero && st.heroFrame?.T === T ? st.heroFrame : null;
+    if (xray && ((isHero && !frame) || e.variant === 'super')) st = structuredClone(st);
     if (xray) dt = xray.dt ?? dt;
     let model, scale = 1;
     if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
@@ -5140,7 +5226,12 @@ export class Renderer3D extends GLBase {
     const activeSkillProg = fighterSpinning ? clamp((spinAura ? spinAura.age : (T % 3)) / 3, 0, 1)
       : vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 's2' && (e.heroId === 'fighter' || e.heroId === 'marksman')) || (activeSkill === 'ult' && e.heroId === 'tank')) ? vp.t
       : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
-    if (isHero && !shadowOnly) {
+    if (frame && !frame.cloth) {
+      frame.cloth = !st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime
+        ? newCapeState() : (shadowOnly || xray ? structuredClone(st.cape) : st.cape);
+      frame.blendState = st.blendState ? { ...st.blendState } : null;
+    }
+    if (!frame && isHero && !shadowOnly) {
       if (quality === 'low') st.cape = null;
       else if (!st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime) st.cape = newCapeState();
       st.lastClothTime = T;
@@ -5153,11 +5244,12 @@ export class Renderer3D extends GLBase {
       dead: e.alive ? 0 : st.dead, stunned: e.alive && e.stunTimer > 0 && !(e.airborneTimer > 0),
       airborne: e.alive && e.airborneTimer > 0 ? e.airborneTimer : 0, airborneProg: st.airborneProg,
       standards: !shadowOnly && e.variant === 'super' ? (st.standards ??= []) : null,
-      cloth: st.cape, clothDt: dt, phase: e.id * .9,
+      cloth: frame ? frame.cloth : st.cape, clothDt: frame ? frame.dt : dt, phase: e.id * .9,
+      heroFrame: frame,
       capeAngles: !shadowOnly && quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
       spawnT: isHero ? st.spawnT : 1,
       hitAmp: isHero && e.alive ? computeHitPoseAmp(this.time - st.lastFlashStart) : 0,
-      blendState: st.blendState,
+      blendState: frame ? frame.blendState : st.blendState,
       attachId: !xray && isHero && e.alive ? e.id : null,
     };
     if (shadowOnly) return this._drawModel(model, root, poseInput, null, null, 0, null, 0, false, null);
@@ -5170,6 +5262,11 @@ export class Renderer3D extends GLBase {
     const calls = xray
       ? this._drawModel(model, root, poseInput, [0, 0, 0, xray.alpha], xray.rgb, 0, null, 0, false, null)
       : this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
+    if (!xray && frame) {
+      st.cape = frame.cloth;
+      st.blendState = frame.blendState;
+      st.lastClothTime = T;
+    }
     if (!xray && fa && isHero && e.alive && (e.shield > 0 || st.shieldBodyBreak)) this._shieldBody(fa, e, vx, st.gy + lift, vy);
     return calls;
   }
