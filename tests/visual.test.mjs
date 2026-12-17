@@ -428,6 +428,8 @@ test('killfeed portraits, assists, sword icon, tower plain row and announce wiri
     ]) {
       const { context, page, errors } = await openGame(browser, server.url, { ...view, query: '?renderer=2d' });
       await startFrozen(page, { heroId: 'assassin', seed: 1122, seconds: 12, clock: 1.5 });
+      // The frozen simulation does not advance the opening banner's real-time dwell/exit timers.
+      await page.locator('#announce-banner-wrap').waitFor({ state: 'hidden', timeout: 15000 });
       const res = await page.evaluate(() => {
         const s = window.__starfall, w = s.world, p = w.player;
         const allies = w.entities.filter(e => e.type === 'hero' && e.team === p.team && e.id !== p.id);
