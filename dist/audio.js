@@ -2371,7 +2371,8 @@ export class GameAudio {
       }
       case 'player_hurt_heavy':
         tone(96,.14,'triangle',.24,0,42); tone(62,.13,'sine',.15,0,35);
-        noise(.095,.115,850,0,'lowpass',330,'brown'); break;
+        // Keep the two bass voices; reuse the noise slot for a short, wider mid-band attack.
+        noise(.085,.115,2100,0,'bandpass',1250,'white',{q:.45}); break;
       case 'fx_heal':
         tone(523.25,.12,'sine',.13); tone(659.25,.12,'sine',.105,.04); tone(783.99,.14,'triangle',.075,.08); break;
       // Three-tier generic hit synthesis (ref: orig-ref/index.html fx_hit_* @40986..41827)
