@@ -4816,7 +4816,10 @@ export class Renderer3D extends GLBase {
       if (!near(e.x-pad,e.x+pad,e.y-pad,e.y+pad) || (!vis && !structure)) {
         // GAP-376: remember a skipped movable unit; do not advance its pose offscreen.
         const st = this.state.get(e.id);
-        if (st && !structure) st.poseCulled = true;
+        if (st && !structure) {
+          st.poseCulled = true;
+          if (e.type === 'minion' || e.type === 'monster') st.windup = e._minionWindup || e._basicWindup;
+        }
         continue;
       }
       units.push(e); seen.add(e.id);
@@ -5124,6 +5127,7 @@ export class Renderer3D extends GLBase {
   }
   _state(e, dt, rx = e.x, ry = e.y) {
     let st = this.state.get(e.id);
+    const culled = st?.poseCulled;
     if (!st) {
       st = {
         yaw: e.facing || 0, yawVel: 0, walk: (e.id * 1.7) % TAU, stride: ((e.id * 0.27) % 1), move: 0,
@@ -5170,6 +5174,27 @@ export class Renderer3D extends GLBase {
       st.shieldBodySeenAt = this.clock;
     }
     if (e.type === 'hero') this._updateBasicPose(e, st, dt);
+    const field = e.type === 'minion' || e.type === 'monster';
+    if (field) {
+      const w = e.type === 'minion' ? e._minionWindup : e._basicWindup;
+      const cue = e.variant === 'star_colossus' ? .366 : e.variant === 'melee' || e.variant === 'super' ? .38 : .5;
+      if (!e.alive || (culled && (!w || w === st.windup || e.attackFlash !== .24))) {
+        st.windup = w; st.atk = -1; // Ignore old pending identities on re-entry.
+      } else if (w) {
+        if (w !== st.windup) {
+          st.windup = w; st.atk = 0; st.atkCount = (st.atkCount + 1) % 3;
+          // Interpolate to the first eligible 30 Hz tick, never past the gate.
+          st.rate = 30 * cue / Math.max(1, Math.ceil((w.at - this.time) * 30 - 1e-8));
+        } else if (st.atk >= 0) st.atk = Math.min(.97 * cue, st.atk + dt * st.rate);
+      } else if (st.windup) {
+        st.atk = st.atk >= 0 && this.time + 1e-8 >= st.windup.at &&
+          Number.isFinite(e.attackTimer) && e.attackTimer > 0 ? cue : -1;
+        st.windup = null;
+      } else if (st.atk >= 0) {
+        st.atk += dt / .42;
+        if (st.atk >= 1) st.atk = -1;
+      }
+    }
     if (dt > 0) {
       const d = Math.hypot(rx - st.x, ry - st.y), speed = d / dt, teleported = d > 3; st.x = rx; st.y = ry;
       const isPlayer = e.id === this.playerId;
@@ -5185,7 +5210,7 @@ export class Renderer3D extends GLBase {
       const prevYaw = st.yaw;
       st.yaw += angDiff(e.facing || 0, st.yaw) * (1 - Math.exp(-dt * 14));
       st.yawVel = angDiff(st.yaw, prevYaw) / Math.max(dt, 1e-4);
-      if (e.type !== 'hero') {
+      if (!field && e.type !== 'hero') {
         if ((e.attackFlash || 0) > st.flash + .05) { st.atk = 0; st.atkCount = ((st.atkCount || 0) + 1) % 3; }
         st.flash = e.attackFlash || 0;
         if (st.atk >= 0) { st.atk += dt / .42; if (st.atk >= 1) st.atk = -1; }
