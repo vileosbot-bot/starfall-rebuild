@@ -32,18 +32,132 @@
     return { positions, normals, colors, indices };
   }
 
+  // One final raw DEFLATE dynamic block emitted by encode_variant.
+  function inflateVariant(s) {
+    const b=atob(s), out=new Uint8Array(16384);
+    let p=0,i=0;
+    const fail=()=>{throw new RangeError('Invalid compressed variant');};
+    const read=n=>{
+      if(p+n>b.length*8)fail();
+      let v=0;
+      for(let j=0;j<n;j++,p++)v|=((b.charCodeAt(p>>3)>>(p&7))&1)<<j;
+      return v;
+    };
+    const table=sizes=>{
+      const map=new Map(),c=Array(16).fill(0),k=c.slice();
+      for(const n of sizes)if(n)c[n]++;
+      for(let j=1;j<=15;j++)k[j]=(k[j-1]+c[j-1])<<1;
+      sizes.forEach((n,j)=>{if(n)map.set((1<<n)+k[n]++,j);});
+      return ()=>{
+        let x=1;
+        for(let j=0;j<15;j++){
+          x=2*x+read(1);
+          if(map.has(x))return map.get(x);
+        }
+        fail();
+      };
+    };
+    if(read(3)!==5)fail();
+    const l=257+read(5),d=1+read(5),h=4+read(4),z=Array(19).fill(0),a=[];
+    const order=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+    for(let j=0;j<h;j++)z[order[j]]=read(3);
+    const get=table(z);
+    while(a.length<l+d){
+      const x=get();
+      if(x<16)a.push(x);
+      else{
+        const n=x===16?3+read(2):x===17?3+read(3):11+read(7);
+        if((x===16&&!a.length)||a.length+n>l+d)fail();
+        a.push(...Array(n).fill(x===16?a.at(-1):0));
+      }
+    }
+    const sym=table(a.slice(0,l)),dist=table(a.slice(l));
+    const lens=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    const back=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    for(;;){
+      const x=sym();
+      if(x<256){if(i===out.length)fail();out[i++]=x;continue;}
+      if(x===256)return out.subarray(0,i);
+      const j=x-257;
+      if(j>=lens.length)fail();
+      const n=lens[j]+read(j<8||j===28?0:(j-4)>>2),k=dist();
+      if(k>=back.length)fail();
+      const off=back[k]+read(k<4?0:(k>>1)-1);
+      if(off>i||i+n>out.length)fail();
+      for(let m=0;m<n;m++,i++)out[i]=out[i-off];
+    }
+  }
+
+  function decodeVariant(raw) {
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.length);
+    let off = 0;
+    const word = sgn => { off += 2; return sgn ? view.getInt16(off-2,true) : view.getUint16(off-2,true); };
+    function uvar() {
+      let x=0, shift=0, b;
+      do {
+        if (off>=raw.length || shift>28) throw new RangeError('Invalid variant integer');
+        b=raw[off++]; x+=(b&127)*2**shift; shift+=7;
+      } while (b&128);
+      return x;
+    }
+    const delta = () => { const v=uvar(); return v%2 ? -(v+1)/2 : v/2; };
+    const count=word(), nc=word(), nv=word(), ni=word();
+    if (count>256 || nc>256 || nv>512 || ni>512 || ni%3) throw new RangeError('Invalid variant header');
+    const pts=Array.from({length:count}, () => [word(true),word(true),word(true)]);
+    const p=raw.subarray(off,off+=nv), n=raw.subarray(off,off+=nv);
+    const ns=Array(nc), ids=[];
+    let top=0;
+    for (let i=0; i<ni; i++) {
+      const k=top-uvar();
+      if (k<0 || k>=nv) throw new RangeError('Invalid variant index');
+      ids.push(k); top=Math.max(top,k+1);
+    }
+    for (let i=0; i<ni; i+=3) {
+      const tri=ids.slice(i,i+3), [a,b,c]=tri.map(k=>pts[p[k]]);
+      const u=b.map((x,j)=>x-a[j]), v=c.map((x,j)=>x-a[j]);
+      const f=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+      const len=Math.sqrt(f.reduce((t,x)=>t+x*x,0));
+      for (const k of tri) if (!ns[n[k]]) ns[n[k]]=f.map(x=>Math.floor(x*10000/len+.5)+delta());
+    }
+    const xyzP=[], xyzN=[], rgb=[], base=[];
+    for (let i=0; i<nv; i++) {
+      const posIndex=p[i], a=base[posIndex];
+      let c;
+      if (!a) c=base[posIndex]=[word(),word(),word()];
+      else {
+        const pivot=a.indexOf(Math.max(...a)), val=a[pivot]+delta(), g=a[pivot];
+        c=a.map((x,j)=>j===pivot ? val : (g ? Math.floor((x*val+Math.floor(g/2))/g) : 0)+delta());
+      }
+      xyzP.push(...pts[posIndex].map(x=>x/10000));
+      xyzN.push(...ns[n[i]].map(x=>x/10000));
+      rgb.push(...c.map(x=>x/10000));
+    }
+    if (off!==raw.length) throw new RangeError('Invalid variant length');
+    return {positions:xyzP,normals:xyzN,colors:rgb,indices:ids};
+  }
+
   const packed = __ASSETS__;
+  const variants = __VARIANTS__;
   const metadata = __METADATA__;
   const pieces = {};
   Object.assign(packed, __WALL_ASSETS__);
   Object.assign(metadata, __WALL_METADATA__);
   const entries = {};
-  for (const [name, encoded] of Object.entries(packed)) {
-    const piece = validate(decode(encoded));
+  function register(name, data, size) {
+    const piece = validate(data);
     Object.values(piece).forEach(Object.freeze);
     pieces[name] = Object.freeze(piece);
-    entries[name] = manifestEntry(name, piece, encoded.length);
+    entries[name] = manifestEntry(name, piece, size);
   }
+  for (const [name, encoded] of Object.entries(packed)) register(name, decode(encoded), encoded.length);
+  const raw = inflateVariant('__VARIANT_STREAM__');
+  let variantOffset = 0;
+  for (const [name, [size, seed]] of Object.entries(variants)) {
+    metadata[name] = {seed, category:'map_static', budget:2000, instances:0, replacedTriangles:0,
+      replacementMode:'variant_wired', round:'r362', script:'scripts/blender/props_v3_r362.py'};
+    register(name, decodeVariant(raw.subarray(variantOffset, variantOffset+=size)), size);
+  }
+  if (variantOffset !== raw.length) throw new RangeError('Invalid variant catalog length');
   if (Object.keys(entries).length !== Object.keys(metadata).length) {
     throw new Error('Packed meshes and manifest metadata must cover the same assets');
   }
@@ -118,11 +232,16 @@
     if (!Object.hasOwn(metadata, name)) throw new RangeError(`Missing manifest metadata for ${name}`);
     const { seed, category, budget, replacementMode, instances, replacedTriangles, round = 'r110', script = 'scripts/blender/gen_map_r110.py', accounting = null } = metadata[name];
     const triangles = piece.indices.length / 3;
+    // A packed shape variant borrows its existing placement's scene budget.
+    const variant = replacementMode === 'variant_wired';
+    const validPlacement = variant
+      ? category === 'map_static' && instances === 0 && replacedTriangles === 0
+      : Number.isSafeInteger(instances) && instances >= 1 &&
+        Number.isSafeInteger(replacedTriangles) && replacedTriangles >= 1 &&
+        (category === 'building' ? replacementMode === 'replace_pending_wire' :
+          ['upgrade_wired', 'replace_wired'].includes(replacementMode));
     if (!Object.hasOwn(CATEGORY_BUDGETS, category) || budget !== CATEGORY_BUDGETS[category] ||
-        !Number.isSafeInteger(seed) || seed < 0 || !Number.isSafeInteger(instances) || instances < 1 ||
-        !Number.isSafeInteger(replacedTriangles) || replacedTriangles < 1 ||
-        (category === 'building' ? replacementMode !== 'replace_pending_wire' :
-          !['upgrade_wired', 'replace_wired'].includes(replacementMode))) {
+        !Number.isSafeInteger(seed) || seed < 0 || !validPlacement) {
       throw new RangeError(`Invalid manifest metadata for ${name}`);
     }
     const instanceTriangles = triangles * instances;
@@ -188,6 +307,9 @@
         case 'replace_pending_wire':
           added += entry.instanceTriangles;
           removed += entry.replacedTriangles;
+          break;
+        case 'variant_wired':
+          // Charged once through the base mesh's replace_wired record.
           break;
       }
     }
