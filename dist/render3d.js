@@ -8,7 +8,7 @@ import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan } from './vfx.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY } from './vfx.js';
 
 export const CAMERA_PITCH = 46 * Math.PI / 180;
 export const CAMERA_FOV = 32 * Math.PI / 180;
@@ -1859,6 +1859,23 @@ export function stepFpsTierState(state, sampleTier, dt) {
   const currentRank = state.tier ? TIER_RANK[state.tier] : TIER_RANK.high;
   const needed = TIER_RANK[sampleTier] < currentRank ? 2.0 : 4.0;
   if (state.holdSec >= needed) { state.tier = sampleTier; state.candidate = null; state.holdSec = 0; }
+  return state.tier;
+}
+
+// Apply a short presentation-only dwell even when an explicit FPS override
+// bypasses DOM FPS hysteresis. This never changes controller quality or age.
+export function stepVfxDecorationTier(state, effectiveTier, dt) {
+  if (!Object.hasOwn(TIER_RANK, effectiveTier)) return state.tier ?? 'high';
+  if (!state.tier || state.tier === effectiveTier) {
+    state.tier = effectiveTier; state.candidate = null; state.elapsed = 0;
+  } else if (Number.isFinite(dt) && dt > 0) {
+    if (state.candidate !== effectiveTier) { state.candidate = effectiveTier; state.elapsed = 0; }
+    state.elapsed += Math.min(dt, .25);
+    const hold = TIER_RANK[effectiveTier] < TIER_RANK[state.tier] ? .25 : .5;
+    if (state.elapsed + 1e-8 >= hold) {
+      state.tier = effectiveTier; state.candidate = null; state.elapsed = 0;
+    }
+  }
   return state.tier;
 }
 
@@ -4634,7 +4651,7 @@ export class Renderer3D extends GLBase {
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
-    if (this.fxWorld !== world) { this.fxWorld = world; this.state.clear(); this.prevPos.clear(); this._projPrev?.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
+    if (this.fxWorld !== world) { this.fxWorld = world; this._vfxDecorationState = null; this._vfxMutedSparks = null; this.state.clear(); this.prevPos.clear(); this._projPrev?.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
     this._blessing = world._blessing || null;
     for (const team of ['blue', 'red']) this._rimFlash[team] = Math.max(0, this._rimFlash[team] - dt);
     for (const f of this._rewardFloats) f.age += dt;
@@ -4816,7 +4833,8 @@ export class Renderer3D extends GLBase {
       const mt = p.moveTarget; if (mt && Number.isFinite(mt.x)) this._flat(fg, mt.x, mt.y, .45 + Math.sin(T * 9) * .08, RING, [1, .95, .68, .8]);
     }
     this._drawMapAtmosphereFx(fg, fa, world, T, profile, near);
-    this._effects(world, dt, fg, fa, p, team, this.fx.xray, interp);
+    const decorationTier = stepVfxDecorationTier(this._vfxDecorationState ??= {}, profile.effectiveTier, dt);
+    this._effects(world, dt, fg, fa, p, team, this.fx.xray, interp, decorationTier);
     gl.useProgram(this.fxP.p); gl.uniformMatrix4fv(this.fxP.u.uVP, false, this.vp); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.atlas); gl.uniform1i(this.fxP.u.uTex, 0);
     this._flush(fg, false); calls++;
     gl.disable(gl.BLEND); gl.depthMask(true);
@@ -5426,7 +5444,48 @@ export class Renderer3D extends GLBase {
     }
     return { source, target };
   }
-  _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null, interp = 1) {
+  _warningOutline(fg, d, plan, y, color) {
+    const outer = d.radius * plan.edgeRadiusScale;
+    if (plan.outline === 'continuous') {
+      this._flat(fg, d.x, d.y, outer, RING, color, 0, y);
+      return;
+    }
+    // One chord quad per dash. Sample the existing ring's radial cross-section;
+    // no _ringArc subdivision and no broader/more opaque replacement texture.
+    const innerRatio = .72; // includes both the bright and secondary atlas bands
+    const inner = outer * innerRatio;
+    const step = TAU / plan.dashCount;
+    const u = UV[RING], mid = (u[0] + u[2]) * .5;
+    const uv = [mid, u[3], mid, lerp((u[1] + u[3]) * .5, u[3], innerRatio)];
+    for (let i = 0; i < plan.dashCount; i++) {
+      const a = i * step, b = a + step * plan.dashDuty;
+      const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+      this._push(fg, [
+        [d.x + ca * outer, y + .045, d.y + sa * outer],
+        [d.x + cb * outer, y + .045, d.y + sb * outer],
+        [d.x + cb * inner, y + .045, d.y + sb * inner],
+        [d.x + ca * inner, y + .045, d.y + sa * inner],
+      ], uv, color);
+    }
+  }
+  _optionalSparkOffscreen(x, y, z, r) {
+    // Same four corners that _bill would submit. Reject only if the whole quad
+    // is beyond one common side plane, with a little edge guard. Near-plane /
+    // nonfinite inputs stay on the old path. Never use this on long segments.
+    let left = true, right = true, top = true, bottom = true;
+    const R = this.right, U = this.up;
+    if (!R || !U || !this.vp || !Number.isFinite(r) || r < 0 || r > .3) return false;
+    for (const side of [-1, 1]) for (const height of [-1, 1]) {
+      const c = M.project(this.vp, x + (side * R[0] + height * U[0]) * r,
+        y + (side * R[1] + height * U[1]) * r, z + (side * R[2] + height * U[2]) * r);
+      if (!(c[3] > 0) || !Number.isFinite(c[0]) || !Number.isFinite(c[1])) return false;
+      const lim = c[3] * 1.05;
+      left &&= c[0] < -lim; right &&= c[0] > lim;
+      top &&= c[1] > lim; bottom &&= c[1] < -lim;
+    }
+    return left || right || top || bottom;
+  }
+  _effects(world, dt, fg, fa, p, playerTeam = 'blue', xb = null, interp = 1, decorationTier = 'high') {
     let decalVis = 1;
     const col = (c, a) => { const h = hex(c || '#ffffff'); return [h[0], h[1], h[2], a * decalVis]; };
     const vfx = this.vfx;
@@ -5441,9 +5500,15 @@ export class Renderer3D extends GLBase {
       const t = clamp(d.age / Math.max(.001, d.life), 0, 1);
       const y = groundY(d.x, d.y) + .055;
       if (d.kind === 'telegraph') {
-        const a = d.hostile ? .92 : .78;
-        this._flat(fg, d.x, d.y, d.radius * 1.11, RING, col(d.color, a), 0, y + .02);
-        this._sector(fg, d.x, d.y, y + .01, d.radius * clamp(t, .08, 1), 0, TAU, col(d.color, d.hostile ? (.16 + .2 * t) : (.12 + .14 * t)), 24);
+        // Eligibility has already been determined above. Priority does not
+        // grant visibility, and releasing cues retain their outline style.
+        const cue = { decal: d, visible: true };
+        if (classifyDecalCue(cue) === VFX_CUE_PRIORITY.inactive) continue;
+        const plan = telegraphReadabilityPlan(cue);
+        if (!plan) continue;
+        this._warningOutline(fg, d, plan, y + .02, col(d.color, plan.edgeAlpha));
+        this._sector(fg, d.x, d.y, y + .01, d.radius * clamp(t, plan.fillMinRatio, 1),
+          0, TAU, col(d.color, plan.fillAlphaBase + plan.fillAlphaRise * t), plan.fillSegments);
       } else if (d.kind === 'cracks') {
         const a = (1 - smooth(.65, 1, t)) * .92;
         if (d.under) this._flat(fg, d.x, d.y, d.radius * 1.04, CRACKS, col(d.under, a * .85), d.rot, y);
@@ -5690,6 +5755,15 @@ export class Renderer3D extends GLBase {
       const sz = lerp(ptc.size0 ?? .3, ptc.size1 ?? .1, t);
       const a = smooth(0, .08, t) * (1 - smooth(.55, 1, t));
       const py = groundY(ptc.x, ptc.z) + ptc.y;
+      if (ptc.kind === 'ember') {
+        // Proven secondary Fighter S2 sparks, not generic ember kinds (which
+        // can have other uses). Arrival flash, slashes, hits and ribbons stay.
+        const slash = ptc.tag === 'fighter_s2_slash_spark';
+        if (slash && decorationTier === 'low') (this._vfxMutedSparks ??= new WeakSet()).add(ptc);
+        if ((slash && this._vfxMutedSparks?.has(ptc))
+            || (decorationTier !== 'high' && (slash || ptc.tag === 'fighter_s2_end_spark')
+                && this._optionalSparkOffscreen(ptc.x, py, ptc.z, sz))) continue;
+      }
       if (ptc.kind === 'dust' || ptc.kind === 'sand') {
         this._bill(fg, ptc.x, py, ptc.z, sz, DUST, col(ptc.color, a * .72));
       } else if (ptc.kind === 'inkSmoke') {
