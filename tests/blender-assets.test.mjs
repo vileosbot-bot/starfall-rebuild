@@ -310,7 +310,19 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
     // both with the Blender catalog and on the procedural fallback path.
     const firstWall = new Geo();
     assert.ok(addJungleWall(firstWall, MAP.walls[0].map(p => [p.x, p.y]), 1.15, rng(20261122)));
-    assert.deepEqual(uploads[0].subarray(0, firstWall.data().length), firstWall.data());
+    // r357 wall-base contact darkening changes only RGB on low vertices.
+    const expectedWall = firstWall.data().slice();
+    const lerp = (a, b, t) => a + (b - a) * t;
+    for (let i = 0; i < expectedWall.length; i += VERTEX_STRIDE) {
+      const h = Math.max(0, Math.min(1, expectedWall[i + 1] / 1.15));
+      if (h >= 0.28) continue;
+      const t = h / 0.28;
+      const k = lerp(0.86, 1, t * t * (3 - 2 * t));
+      expectedWall[i + 6] *= k;
+      expectedWall[i + 7] *= lerp(k * 1.02, 1, t);
+      expectedWall[i + 8] *= k;
+    }
+    assert.deepEqual(uploads[0].subarray(0, expectedWall.length), expectedWall);
     const grass = uploads.slice(renderer.chunks.length, -1);
     return { trees, grass, triangles: renderer.triangles };
   }
