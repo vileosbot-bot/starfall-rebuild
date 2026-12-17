@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>星陨战纪｜正式同队联机</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#09131d;color:#e8edf1;font:16px system-ui,sans-serif}
+main{max-width:640px;margin:10vh auto;padding:24px}
+button,a{color:inherit;font:inherit}button{background:#1a3848;border:1px solid #4893ad;border-radius:8px;padding:10px 16px}
+button:disabled{opacity:.5}input{width:100%;padding:10px;margin:12px 0;background:#101d26;color:inherit;border:1px solid #4893ad}
+iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:#09131d}
+#notice{position:fixed;z-index:2;top:0;left:50%;transform:translateX(-50%);padding:8px;background:#681f19;color:white}
+</style>
+</head>
+<body>
+<main id="lobby">
+<h1>星陨战纪｜同队联机</h1>
+<p>复制邀请链接给队友。两边进入正式选人，确认后开启一场同队对局。</p>
+<button id="host">新建房间</button>
+<button id="copy" disabled>复制邀请</button>
+<input id="invite" aria-label="联机邀请链接" readonly>
+<p id="status" role="status">等待创建房间或打开邀请。</p>
+<a href="./index.html">返回单机</a>
+</main>
+<p id="notice" role="status" hidden></p>
+<script type="module" src="./coop-game-net.js"></script>
+</body>
+</html>

@@ -15,6 +15,14 @@ import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPur
 // Keep the HUD in the bundled entry, including standalone deployments.
 installMatchHud(document, () => window.__starfall, portraitURL);
 
+// Only the dedicated same-origin room iframe opts in; the normal entry is unchanged.
+const coopBridge = (() => {
+  if (!window.parent || window.parent === window || typeof location === 'undefined' ||
+      new URLSearchParams(location.search).get('coop') !== '1') return null;
+  try { return window.parent.__starfallCoopBridge || null; } catch { return null; }
+})();
+let coopStarting = false;
+
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const escape = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -34,7 +42,7 @@ const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
 const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true,muted:false,quality:'high',showFps:false,cameraShake:true,cameraDistance:'medium',autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
-const SETTINGS_KEY = 'sf-rebuild-settings';
+const SETTINGS_KEY = coopBridge ? 'sf-rebuild-settings-coop' : 'sf-rebuild-settings';
 const rawSaved = storage.read(SETTINGS_KEY,{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
 const cameraPreset = typeof normalizeCameraDistance === 'function' ? normalizeCameraDistance : () => DEFAULT_SETTINGS.cameraDistance;
@@ -194,7 +202,7 @@ function syncBattleState(){
       if(id!==null&&btn.hasPointerCapture(id))btn.releasePointerCapture(id);
     }
     if(peek?.pointerId!=null)followHero();
-    if(world)world.input={x:0,y:0};
+    if(world){if(typeof coopBridge!=='undefined'&&coopBridge)coopBridge.setInput({x:0,y:0});else world.input={x:0,y:0};}
   }
   battle.classList.toggle('is-over',isOver);
   battle.classList.toggle('is-locked',locked);
@@ -207,6 +215,11 @@ function syncBattleState(){
   if(screen==='battle'&&world)battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';
 }
 function syncMatchPause(){
+  if(typeof coopBridge!=='undefined'&&coopBridge){
+    if(pauseForModal||document.hidden)coopBridge.setInput({x:0,y:0});
+    syncBattleState();
+    return;
+  }
   const match=screen==='battle'?world:null;
   const shouldPause=match&&!match.winner&&(pauseForModal||document.hidden);
   // Only release a pause acquired here, and only after both reasons clear.
@@ -230,7 +243,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
+function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -416,6 +429,11 @@ function makeRenderer(){
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
 }
 async function startMatch(options={}){
+  const online=typeof coopBridge!=='undefined'&&coopBridge;
+  if(online){
+    if(coopStarting||world||options.resume)return;
+    coopStarting=true;$('#enter-match').disabled=true;
+  }
   closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
   const resumed=options.resume;
   if(!resumed)await new Promise(resolve=>{
@@ -427,7 +445,12 @@ async function startMatch(options={}){
   try{
     audio.syncAreaSounds(null);
       resetDelayedShakes();renderTime=0;
-      if(resumed){
+      if(online){
+        const selected=options.heroId||selectedHero;
+        const lobby=await online.start({heroId:selected,difficulty:options.difficulty||difficulty,autoBuy:settings.autoBuy});
+        if(!lobby?.player)throw new Error('尚未收到联机战局');
+        world=lobby;selectedHero=world.player.heroId;
+      }else if(resumed){
         world=resumed.world;
         world.paused=false;world.input={x:0,y:0};
         selectedHero=world.player.heroId;difficulty=world.options.difficulty;
@@ -462,11 +485,18 @@ async function startMatch(options={}){
     moveRipples.clear();
     if(resumed){clearTimeout(tipsTimer);openingTips.hidden=true;}else showOpeningTips();
     setupPlayerUI();$('#killfeed').innerHTML='';$('#announcement').classList.remove('show');setKillBannerVisible(false);clearAnnounceBanner();
-    if(settings.tutorial&&(resumed?resumed.tutorial.visible:options.tutorial!==false))showTutorial();else $('#tutorial').hidden=true;
+    if(!online&&settings.tutorial&&(resumed?resumed.tutorial.visible:options.tutorial!==false))showTutorial();else $('#tutorial').hidden=true;
     if(!resumed)audio.play('start');
     audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
-  }catch(err){console.error(err);notify('战场载入遇到问题，请返回重试。','warn');changeScreen('selection');}
-  finally{$('#loading').hidden=true;}
+  }catch(err){
+    if(online){world=null;notify(err?.message||'联机战场未就绪，请重试。','warn');}
+    else{console.error(err);notify('战场载入遇到问题，请返回重试。','warn');}
+    changeScreen('selection');
+  }
+  finally{
+    if(online){coopStarting=false;$('#enter-match').disabled=false;}
+    $('#loading').hidden=true;
+  }
 }
 $('#enter-match').addEventListener('click',()=>startMatch());
 function setupPlayerUI(){
@@ -496,7 +526,7 @@ function setupPlayerUI(){
   });
   $('#inventory').innerHTML=Array.from({length:6},(_,i)=>`<button data-inventory="${i}" aria-label="装备栏 ${i+1}"></button>`).join('');
   $$('#inventory button').forEach(btn=>btn.addEventListener('click',openShop));
-  const mates=world.entities.filter(e=>e.type==='hero'&&e.team===world.player.team&&!e.isPlayer);
+  const mates=world.entities.filter(e=>e.type==='hero'&&e.team===world.player.team&&e.id!==world.player.id);
   $('#team-strip').innerHTML=mates.map(m=>`<div class="ts-mate" data-mate="${m.id}">${portrait(m.heroId)}<i><b></b></i><em></em></div>`).join('');
   $('#fps').hidden=!settings.showFps;syncObjectiveHints();
 }
@@ -513,7 +543,10 @@ function command(cmd,{quiet=false}={}){
   const trade=cmd.type==='purchase'||cmd.type==='sell';
   if(!world||world.winner||world.paused||(!trade&&battleState().inputBlocked))return {ok:false};
   const before=world.events?.at(-1);
-  const r=world.command(cmd)||{ok:true};
+  const online=typeof coopBridge!=='undefined'&&coopBridge;
+  const r=online?online.command(cmd):(world.command(cmd)||{ok:true});
+  // A transport enqueue is not success in the sim. Use later HUD snapshots.
+  if(online){if(!quiet&&!r?.ok)notify(r?.message||'暂时无法发送指令','warn');return r||{ok:false};}
   if(!r.ok){
     const rejection=world.events?.at(-1);
     if(rejection!==before&&rejection?.type==='reject')handledRejectEvents.add(rejection);
@@ -1529,6 +1562,7 @@ function updateHUD(){
   }
   let pendingAnnounces=[];
   for(const e of world.events){if(e.id<=lastEventId)continue;lastEventId=e.id;
+    if(e.viewSeatId!=null&&e.viewSeatId!==p.id)continue;
     if(['kill','tower','monster'].includes(e.type)){
       const feed=$('#killfeed'),row=buildFeedRow(e);
       if(row.classList.contains('has-faces')&&e.text){
@@ -1612,6 +1646,7 @@ function validateSavedSettings(values){
   return clean;
 }
 function openSaveSlots(message=''){
+  if(typeof coopBridge!=='undefined'&&coopBridge){notify('联机对局不支持本地存读档。','warn');return;}
   const inMatch=screen==='battle'&&!!world&&!world.winner;
   let store=null;
   try{store=window.localStorage;}catch{}
@@ -1678,8 +1713,9 @@ const DISPLAY_QUALITY_HINTS = {
 };
 function openSettings(){
   clickSound();const inMatch=screen==='battle'&&world&&!world.winner;
+  const online=typeof coopBridge!=='undefined'&&coopBridge;
   const pct=v=>String(Math.round(v*100));
-  showModal('settings',`${inMatch?'<div class="pause-label">对局已暂停</div>':''}
+  showModal('settings',`${inMatch?(online?'<div class="pause-label">联机战斗继续进行</div>':'<div class="pause-label">对局已暂停</div>'):''}
     <section class="setting-section" aria-labelledby="setting-group-assist"><h3 id="setting-group-assist">对战辅助</h3><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div></section>
@@ -1690,7 +1726,7 @@ function openSettings(){
   saveEntry.type='button';saveEntry.className='secondary save-menu-entry';
   saveEntry.textContent=inMatch?'存档 / 读档':'读档 / 管理存档';
   saveEntry.addEventListener('click',()=>openSaveSlots());
-  $('#modal .modal-body').prepend(saveEntry);
+  if(!online)$('#modal .modal-body').prepend(saveEntry);
   const syncAutoBuyNote=()=>{
     const note=autoBuyNote(settings.autoBuy,inMatch?world.player:null);
     const hint=$('#autobuy-note');
@@ -1722,7 +1758,7 @@ function openSettings(){
   for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).addEventListener('change',e=>{
     settings[prop]=e.target.checked;if(prop==='music'&&settings.music)audio.unlock();saveSettings();
     if(prop==='autoBuy'){
-      if(world)world.command({type:'autoBuy',enabled:settings.autoBuy});
+      if(world)(online||world).command({type:'autoBuy',enabled:settings.autoBuy});
       syncAutoBuyNote();
     }
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
@@ -1734,7 +1770,7 @@ function openSettings(){
   $('#settings-reset').addEventListener('click',()=>{
     const {quality:_q,tutorial:_t,...resettable}=DEFAULT_SETTINGS;
     Object.assign(settings,resettable);
-    if(world)world.command({type:'autoBuy',enabled:settings.autoBuy});
+    if(world)(online||world).command({type:'autoBuy',enabled:settings.autoBuy});
     if(world)battleDisplayDirty=true;
     saveSettings();syncControls();syncAutoBuyNote();clickSound();
   });
@@ -1776,7 +1812,7 @@ function openHelp(tab='keys'){
   $$('[data-help]').forEach(btn=>btn.addEventListener('click',()=>openHelp(btn.dataset.help)));
 }
 function openJournal(){
-  clickSound();const records=storage.read('sf-rebuild-history',[]);const rows=Array.isArray(records)?records.slice(0,20):[];
+  clickSound();const records=storage.read(typeof coopBridge!=='undefined'&&coopBridge?'sf-rebuild-history-coop':'sf-rebuild-history',[]);const rows=Array.isArray(records)?records.slice(0,20):[];
   showModal('journal',rows.length?rows.map(r=>`<div class="history-row ${r.won?'win':'loss'}"><strong>${r.won?'胜利':'失败'}</strong><span>${escape(r.hero)}<br><small>${escape(r.kda)} · ${escape(r.duration)}</small></span><span class="history-meta">${escape(r.date)}<br>${escape(r.difficulty)}</span></div>`).join(''):'<div class="history-empty"><span style="font-size:40px;color:#c3a65d">✦</span><strong>你的传奇，由此开始</strong>完成一场对局后，可在这里查看结果与战绩。</div>',{title:'对战记录'});
 }
 $$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:openSettings,help:openHelp,journal:openJournal,saves:()=>openSaveSlots()}[btn.dataset.action])()));
@@ -2033,9 +2069,14 @@ function showResult(){
   if(resultShown||!world?.winner)return;resultShown=true;const p=world.player,won=world.winner==='blue';audio.play(won?'victory':'defeat');clearMusicReturnTimer();musicReturnTimer=setTimeout(()=>{musicReturnTimer=null;audio.setTrack('menu');},won?2200:1800);
   $('#tutorial').hidden=true;
   if(settings.tutorial){settings.tutorial=false;saveSettings();}
-  const old=storage.read('sf-rebuild-history',[]);storage.write('sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
+  const old=storage.read(typeof coopBridge!=='undefined'&&coopBridge?'sf-rebuild-history-coop':'sf-rebuild-history',[]);storage.write(typeof coopBridge!=='undefined'&&coopBridge?'sf-rebuild-history-coop':'sf-rebuild-history',[{won,hero:p.name,kda:`${p.kills} / ${p.deaths} / ${p.assists}`,duration:fmt(world.time),date:new Date().toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}),difficulty:difficultyNames[difficulty]},...(Array.isArray(old)?old:[])].slice(0,30));
   showModal('result',`<div class="result-hero ${won?'':'defeat'}"><div class="result-symbol">✦</div><h2>${won?'胜利':'失败'}</h2><p>${won?'VICTORY':'DEFEAT'}</p></div>${boardHTML(false)}`,{wide:'result-modal',footer:'<button class="secondary" id="result-home">返回标题</button><button class="primary" id="result-replay">再来一局</button>'});
-  $('#result-home').addEventListener('click',()=>{closeModal();world=null;changeScreen('home');});$('#result-replay').addEventListener('click',()=>{closeModal();world=null;heroSelect();});
+  $('#result-home').addEventListener('click',()=>{
+    closeModal();world=null;changeScreen('home');
+  });
+  const replay=$('#result-replay');
+  if(typeof coopBridge!=='undefined'&&coopBridge)replay.hidden=true;
+  else replay.addEventListener('click',()=>{closeModal();world=null;heroSelect();});
 }
 function scheduleResult(){
   if(resultShown||!world?.winner)return;
@@ -2124,7 +2165,7 @@ window.addEventListener('keyup',e=>{
     if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
   }
 });
-window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world)world.input={x:0,y:0};});
+window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world){if(typeof coopBridge!=='undefined'&&coopBridge)coopBridge.setInput({x:0,y:0});else world.input={x:0,y:0};}});
 function onVisibilityChange(){
   lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
@@ -2292,7 +2333,19 @@ function frame(now){
   if(screen==='battle'&&world&&renderer){
     let frameHitShake=0;
     const activeSim=!panelVisible&&!world.paused&&!world.winner&&!frozen;
-    if(activeSim){
+    const online=typeof coopBridge!=='undefined'&&coopBridge;
+    let onlineAlpha;
+    if(online){
+      const v=!activeSim||modalType||document.hidden||battleState().inputBlocked?{x:0,y:0}:moveVector();
+      online.setInput({x:v.x,y:v.y});
+      if(!frozen){
+        renderer.snapshot?.(world);
+        onlineAlpha=online.advance(dt,()=>renderer.snapshot?.(world));
+        audio.tickBattleSounds(world);
+      }
+      if(battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
+      if(activeSim&&(pressed.has(' ')||autoAttackHeld)&&!modalType&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
+    }else if(activeSim){
       const v=modalType||battleState().inputBlocked?{x:0,y:0}:moveVector();world.input={x:v.x,y:v.y};
       accumulator+=dt;let steps=0;while(accumulator>=1/30&&steps<5){renderer.snapshot?.(world);world.step(1/30);audio.tickBattleSounds(world);frameHitShake=Math.min(1,frameHitShake+drainHitShakes());accumulator-=1/30;steps++;}
       if(steps===5)accumulator=0;
@@ -2301,7 +2354,7 @@ function frame(now){
     }
     if(!frozen)frameHitShake=Math.min(1,frameHitShake+drainHitShakes());
     if(frameHitShake>0)renderer?.shake?.(frameHitShake);
-    const alpha=activeSim?clamp(accumulator*30,0,.999999):frozen?1:(frame.lastAlpha??0);
+    const alpha=activeSim?(online?(Number.isFinite(onlineAlpha)?clamp(onlineAlpha,0,1):1):clamp(accumulator*30,0,.999999)):(online||frozen)?1:(frame.lastAlpha??0);
     // GAP-425: Sq/kq @1941827/@1941239 retain interpolation through pause/winner.
     // The explicit debug freeze keeps its existing deterministic current-position snap.
     if(activeSim)frame.lastAlpha=alpha;
@@ -2364,8 +2417,9 @@ window.__starfall={
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
-  advance(seconds=0,clock=null){frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+  advance(seconds=0,clock=null){if(typeof coopBridge!=='undefined'&&coopBridge)return;frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(!renderer.is3D)frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
   },
   hud:()=>updateHUD()
 };
+if(coopBridge)heroSelect();
