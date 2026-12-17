@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "description": "Independent browser-local reconstruction of the Starfall MOBA experience",
-  "scripts": {"check:blender":"node --test tests/blender-assets.test.mjs","build:blender":"\"${BLENDER_BIN:-blender}\" -b --factory-startup --python-exit-code 1 --python tools/blender/gen_map_pieces.py","test":"node --test --test-concurrency=1 tests/*.test.mjs","check":"for file in dist/*.js; do node --check \"$file\" || exit 1; done","sim":"node tests/tools-fullsim.mjs both 1122 mage","shots":"node tests/tools-shots.mjs"}
+  "scripts": {"check:blender":"node --test tests/blender-assets.test.mjs","build:blender":"sh scripts/build-blender.sh","test":"node --test --test-concurrency=1 tests/*.test.mjs","check":"for file in dist/*.js; do node --check \"$file\" || exit 1; done","sim":"node tests/tools-fullsim.mjs both 1122 mage","shots":"node tests/tools-shots.mjs"}
 }

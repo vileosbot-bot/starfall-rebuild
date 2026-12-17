@@ -163,13 +163,13 @@ test('r130: Renderer3D wires atmosphere uniforms/FX and preserves 90000 triangle
   assert.ok(src.includes('this.stats.atmosphere = profile.atmosphere;'));
   assert.ok(src.includes('this.stats.baseGlow = profile.baseGlow;'));
 
-  // Exact shipped static scenery count with BlenderAssets (85902 <= 90000).
+  // Exact shipped static scenery count with BlenderAssets (85294 <= 90000).
   const gl = {
     createVertexArray() {}, createBuffer() {}, bindVertexArray() {}, bindBuffer() {},
     enableVertexAttribArray() {}, vertexAttribPointer() {}, bufferData() {},
   };
   const r = { gl, bound: Number(MAP.bound) };
   Renderer3D.prototype._buildScenery.call(r);
-  assert.equal(r.triangles, 85902);
+  assert.equal(r.triangles, 85294);
   assert.ok(r.triangles <= 90000, `scenery triangles ${r.triangles} must stay within 90000 budget`);
 });

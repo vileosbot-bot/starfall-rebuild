@@ -23,8 +23,8 @@ const ASSETS = [
   ['laneSteps', 498, 222, 'map_static', 2000, 3, 270],
   ['riverBank', 377, 165, 'map_static', 2000, 6, 456],
   ['grassWall', 44, 16, 'grass_instance', 500, 854, 411 * 15 + 443 * 18],
-  ['jungleRock', 172, 74, 'map_static', 2000, 64, 64 * 76],
-  ['jungleTree', 366, 152, 'map_static', 2000, 120, 120 * 190],
+  ['jungleRock', 204, 72, 'map_static', 2000, 64, 64 * 76],
+  ['jungleTree', 421, 148, 'map_static', 2000, 120, 120 * 190],
   ['crystalPedestal', 1446, 800, 'building', 5000, 2, 2 * 800],
   ['towerBase', 776, 394, 'building', 5000, 18, 6 * 432 + 12 * 464],
   ['jungleWall', 348, 116, 'map_static', 2000, 24, 2424],
@@ -106,8 +106,8 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
   const liveSceneryTotal = sceneryTotal - (historicalTowerRemoved - towerRemoved);
   const liveCombined = liveSceneryTotal + bldgAdded - coreRemoved - towerRemoved;
   assert.equal(liveCombined, sceneryTotal + bldgNet, 'packed building total is unchanged');
-  assert.ok(liveSceneryTotal <= 85230, `no growth in the live procedural building scene: ${liveSceneryTotal}`);
-  assert.ok(liveCombined <= 84834, `no growth in the loaded packed-building scene: ${liveCombined}`);
+  assert.ok(liveSceneryTotal <= 84622, `no growth in the live procedural building scene: ${liveSceneryTotal}`);
+  assert.ok(liveCombined <= 84226, `no growth in the loaded packed-building scene: ${liveCombined}`);
   assert.ok(liveCombined < 90000, `live scene including replacements stays below 90000: ${liveCombined}`);
 
   assert.ok(sceneryTotal < 90000, `scenery total ${sceneryTotal} leaves headroom below 90000`);
@@ -122,8 +122,10 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
     assert.strictEqual(validateManifest(name, m), manifests[name]);
     const piece = pieces[name], { triangles } = stats(piece);
     assert.equal(m.name, name);
-    assert.equal(m.round, name === 'jungleWall' ? 'r177' : 'r110');
-    assert.equal(m.script, name === 'jungleWall' ? 'tools/blender/gen_jungle_wall.py' : 'scripts/blender/gen_map_r110.py');
+    const prop = name === 'jungleTree' || name === 'jungleRock';
+    assert.equal(m.round, prop ? 'r353' : name === 'jungleWall' ? 'r177' : 'r110');
+    assert.equal(m.script, prop ? 'scripts/blender/props_r353.py'
+      : name === 'jungleWall' ? 'tools/blender/gen_jungle_wall.py' : 'scripts/blender/gen_map_r110.py');
     assert.equal(m.category, category);
     assert.equal(m.budgetTriangles, budget);
     assert.equal(m.objects, 1);
@@ -142,7 +144,7 @@ test('preview manifests agree with shipped meshes, budgets, previews and replace
     if (name === 'jungleWall') assert.deepEqual(m.accounting, {
       proceduralWallBefore: 5336, proceduralWallAfter: 2912, proceduralWallReduction: 2424,
       assetTrianglesPerInstance: 116, instances: 24, assetTrianglesGross: 2784,
-      netSceneTriangleDelta: 360, resultingSceneTriangles: 85902, sceneBudget: 90000, sceneHeadroom: 4098,
+      netSceneTriangleDelta: 360, resultingSceneTriangles: 85294, sceneBudget: 90000, sceneHeadroom: 4706,
     });
 
     const axes = [0, 1, 2].map(axis => piece.positions.filter((_, i) => i % 3 === axis));
@@ -231,11 +233,11 @@ test('instance data for buildings and scenery can be uploaded through glkit', ()
 
 test('triangle guard keeps positive headroom with buildings and refuses over-budget catalogs', () => {
   const { scenery, buildings } = checkBudget();
-  assert.equal(scenery.total, 85902);
-  assert.equal(scenery.headroom, 4098);
+  assert.equal(scenery.total, 85294);
+  assert.equal(scenery.headroom, 4706);
   assert.equal(buildings.net, -1068);
-  assert.equal(scenery.totalWithBuildingNetDelta, 84834);
-  assert.equal(scenery.headroomWithBuildingNetDelta, 5166);
+  assert.equal(scenery.totalWithBuildingNetDelta, 84226);
+  assert.equal(scenery.headroomWithBuildingNetDelta, 5774);
 
   const limit = scenery.fallbackBaseline + Math.min(scenery.headroom, scenery.headroomWithBuildingNetDelta);
   assert.equal(checkBudget(limit - 1).scenery.headroom, 1);
@@ -277,8 +279,8 @@ test('fixed seeds reproduce the reference geometry, normals, colors and indices'
     laneSteps: 'c9065d78ed0af7cfa205bbf70d9adad86c641ff479315437c5d41462c202b2b4',
     riverBank: 'ff792ef3a7278146c517db752f2af1253546a175238b98e264ce6a9422e14c99',
     grassWall: '03cb37235ed4dc0f04fe49e6ea174fd37580a12e3472887dd0cda9059f859bbd',
-    jungleRock: '446d57ddddc384ce6ba3ef7efbe6c5f63d627bb4473b964e77c20e9cc989567c',
-    jungleTree: '2b705ce4d0e2b3d1713786087dd3600e88e09de955bf1f89917ad778fafd6dba',
+    jungleRock: '8a924c04c2aa36be2d0289a21f0793047ad05c78eb2adb90316d5caec7222db5',
+    jungleTree: 'ca6d1988b19509c4e349082a4936a8627500085436c30dd6053c7f30a478224e',
     crystalPedestal: '64bae38abec88c467024e5338fd5b8f06793434148f2abe80702decfdd0fbcc0',
     towerBase: '33ebd159c2fa0812971582cbc1b590c484875eeea85600eeec9e7ba84dde653a',
     jungleWall: '5db62ee6ac4fcd64cfda68ea9f30406b0990531cfa7eac28ee9b555afb173736',
@@ -319,7 +321,7 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
     fallback = build();
   } finally { globalThis.BlenderAssets = assets; }
   assert.equal(fallback.triangles, 86625);
-  assert.equal(baked.triangles, 85902);
+  assert.equal(baked.triangles, 85294);
   assert.ok(baked.triangles <= 90000 - 4000, `keeps >=4000 triangle headroom (${baked.triangles})`);
   assert.deepEqual(baked.trees, fallback.trees);
   const count = buffers => buffers.reduce((n, data) => n + data.length / VERTEX_STRIDE / 3, 0);
@@ -333,6 +335,38 @@ test('scenery bakes the live wired replacements without moving trees or loose gr
   }
   assert.ok(moving > 0);
   console.log('Renderer3D.this.triangles', baked.triangles);
+});
+
+test('r353 replacement meshes preserve their exact shipped local AABB and instance seeds', () => {
+  const expected = {
+    jungleTree: { min: [-1.1426, -0.04, -0.8606], max: [1.0399, 3.14, 1.009], seed: 11005, instances: 120, faces: 148 },
+    jungleRock: { min: [-0.8396, -0.08, -0.5934], max: [0.6795, 0.8585, 0.6312], seed: 11004, instances: 64, faces: 72 },
+  };
+  for (const [name, { min, max, seed, instances, faces }] of Object.entries(expected)) {
+    const axes = [0, 1, 2].map(axis => pieces[name].positions.filter((_, i) => i % 3 === axis));
+    assert.deepEqual(axes.map(a => Math.min(...a)), min);
+    assert.deepEqual(axes.map(a => Math.max(...a)), max);
+    assert.equal(manifests[name].seed, seed);
+    assert.equal(manifests[name].instances, instances);
+    assert.equal(stats(pieces[name]).triangles, faces);
+  }
+});
+
+test('r353 high-tier static budget includes map details and base decals', () => {
+  const gl = {
+    createVertexArray() {}, createBuffer() {}, bindVertexArray() {}, bindBuffer() {},
+    enableVertexAttribArray() {}, vertexAttribPointer() {}, bufferData() {},
+  };
+  const renderer = { gl, bound: MAP.bound, stats: {} };
+  Renderer3D.prototype._buildScenery.call(renderer);
+  Renderer3D.prototype._buildMapDetails.call(renderer);
+  assert.equal(renderer.baseTriangles, 85294);
+  assert.equal(renderer.detailCounts.total, 802);
+  const decals = renderer.decals.count / 3;
+  assert.equal(decals, 3760);
+  const whole = renderer.baseTriangles + renderer.detailCounts.total + decals;
+  assert.equal(whole, 89856);
+  assert.ok(whole <= 90000);
 });
 
 test('portable build entrypoint forwards arguments and Blender failure status', t => {
@@ -361,21 +395,62 @@ test('Blender rebuild is deterministic and preserves output if the budget fails'
 }, t => {
   const fixture = mkdtempSync(join(tmpdir(), 'starfall-blender-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
-  mkdirSync(join(fixture, 'scripts'), { recursive: true });
-  mkdirSync(join(fixture, 'dist'));
-  cpSync(new URL('../scripts/blender/', import.meta.url), join(fixture, 'scripts', 'blender'), { recursive: true });
-  const script = join(fixture, 'scripts', 'build-blender.sh');
-  cpSync(new URL('../scripts/build-blender.sh', import.meta.url), script);
-  const rebuild = () => spawnSync('sh', [script], {
+  const prepare = root => {
+    mkdirSync(join(root, 'scripts'), { recursive: true });
+    mkdirSync(join(root, 'dist'));
+    cpSync(new URL('../scripts/blender/', import.meta.url), join(root, 'scripts', 'blender'), { recursive: true });
+    cpSync(new URL('../scripts/build-blender.sh', import.meta.url), join(root, 'scripts', 'build-blender.sh'));
+  };
+  prepare(fixture);
+  const rebuild = (root = fixture) => spawnSync('sh', [join(root, 'scripts', 'build-blender.sh')], {
     cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8',
     timeout: 45000, killSignal: 'SIGKILL',
   });
+  const towerOutput = join(fixture, 'dist', 'blender-assets-towers.js');
+  const towerSource = readFileSync(new URL('../dist/blender-assets-towers.js', import.meta.url), 'utf8');
+  const staleTower = towerSource.replace('"baseCombinedSceneTriangles":84226', '"baseCombinedSceneTriangles":84834')
+    .replace('"combinedSceneTriangles":88474', '"combinedSceneTriangles":89082')
+    .replace('"sceneHeadroom":1526', '"sceneHeadroom":918');
+  assert.notEqual(staleTower, towerSource);
+  writeFileSync(towerOutput, staleTower);
   const result = rebuild();
   const output = join(fixture, 'dist', 'blender-assets.js');
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(output, 'utf8'), loaderSource);
+  assert.equal(readFileSync(towerOutput, 'utf8'), towerSource);
   assert.throws(() => statSync(join(fixture, 'assets')), { code: 'ENOENT' });
+
+  const cold = mkdtempSync(join(tmpdir(), 'starfall-blender-cold-'));
+  t.after(() => rmSync(cold, { recursive: true, force: true }));
+  prepare(cold);
+  assert.throws(() => statSync(join(cold, 'dist', 'blender-assets.js')), { code: 'ENOENT' });
+  const repeat = rebuild(cold);
+  assert.ifError(repeat.error);
+  assert.equal(repeat.status, 0, repeat.stdout + repeat.stderr);
+  assert.equal(readFileSync(join(cold, 'dist', 'blender-assets.js'), 'utf8'), loaderSource);
+  assert.match(repeat.stdout, /Exported 8 pieces/);
+
+  const wall = join(fixture, 'scripts', 'blender', 'jungleWall-r177.json');
+  const wallSource = readFileSync(wall, 'utf8');
+  rmSync(wall);
+  const missingWall = rebuild();
+  assert.ifError(missingWall.error);
+  assert.equal(missingWall.status, 1, missingWall.stdout + missingWall.stderr);
+  assert.match(missingWall.stderr, /Missing required jungleWall-r177.json build input/);
+  assert.equal(readFileSync(output, 'utf8'), loaderSource);
+  assert.equal(readFileSync(towerOutput, 'utf8'), towerSource);
+
+  const corrupt = JSON.parse(wallSource);
+  corrupt.sha256 = (corrupt.sha256.startsWith('0') ? '1' : '0') + corrupt.sha256.slice(1);
+  writeFileSync(wall, JSON.stringify(corrupt));
+  const badWall = rebuild();
+  assert.ifError(badWall.error);
+  assert.equal(badWall.status, 1, badWall.stdout + badWall.stderr);
+  assert.match(badWall.stderr, /jungleWall input digest mismatch/);
+  assert.equal(readFileSync(output, 'utf8'), loaderSource);
+  assert.equal(readFileSync(towerOutput, 'utf8'), towerSource);
+  writeFileSync(wall, wallSource);
 
   const generator = join(fixture, 'scripts', 'blender', 'gen_map_r110.py');
   const scenery = checkBudget().scenery;
@@ -389,4 +464,5 @@ test('Blender rebuild is deterministic and preserves output if the budget fails'
   assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
   assert.match(rejected.stderr, /Triangle budget requires headroom below 90000/);
   assert.equal(readFileSync(output, 'utf8'), loaderSource);
+  assert.equal(readFileSync(towerOutput, 'utf8'), towerSource);
 });

@@ -42,21 +42,21 @@
     "instances": 24,
     "assetTrianglesGross": 2784,
     "netSceneTriangleDelta": 360,
-    "resultingSceneTriangles": 85902,
+    "resultingSceneTriangles": 85294,
     "sceneBudget": 90000,
-    "sceneHeadroom": 4098
+    "sceneHeadroom": 4706
   },
   "scenery": {
     "fallbackBaseline": 89049,
     "additiveStepsAndBank": 1656,
-    "replacedAdded": 39424,
+    "replacedAdded": 38816,
     "replacedRemoved": 44227,
-    "netVsFallback": -3147,
-    "total": 85902,
+    "netVsFallback": -3755,
+    "total": 85294,
     "budget": 90000,
-    "headroom": 4098,
-    "totalWithBuildingNetDelta": 84834,
-    "headroomWithBuildingNetDelta": 5166
+    "headroom": 4706,
+    "totalWithBuildingNetDelta": 84226,
+    "headroomWithBuildingNetDelta": 5774
   },
   "buildings": {
     "added": 8692,
