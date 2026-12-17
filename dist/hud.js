@@ -1098,7 +1098,7 @@ export function computeMatchMvp(world) {
       heroId: h.heroId,
       name: h.name,
       team: h.team,
-      isPlayer: Boolean(h.isPlayer),
+      isPlayer: world?.player?.id!=null?h.id===world.player.id:Boolean(h.isPlayer),
       kills,
       deaths,
       assists,
@@ -1220,7 +1220,7 @@ export function decorateResultModal(modal, world, portraitURL) {
   const doc = modal.ownerDocument || globalThis.document;
   modal.dataset.r146Result = '1';
 
-  const won = world.winner === 'blue';
+  const won = world.winner === (world.player?.team || 'blue');
   modal.classList.toggle('is-victory', won);
   modal.classList.toggle('is-defeat', !won);
 
@@ -1378,7 +1378,7 @@ export function refreshScoreboard(content, world, clock, boardSlots) {
   }
   for (const table of tables) {
     const team = table.dataset.team, heading = table.previousElementSibling;
-    boardText(heading.querySelector('strong'), `${team === 'blue' ? '蓝方 · 我方' : '红方 · 敌方'}　${cmp.kills[team]}`);
+    boardText(heading.querySelector('strong'), `${team === 'blue' ? '蓝方' : '红方'} · ${team === (world.player?.team || 'blue') ? '我方' : '敌方'}　${cmp.kills[team]}`);
     boardText(heading.querySelector('span'), `团队经济 ${cmp.gold[team].toLocaleString()}　推塔 ${cmp.towers[team]}`);
     cmp.heroes[team].forEach((model, i) => {
       const hero = world.getEntity(model.id), state = scoreboardRowState(hero);
@@ -1814,15 +1814,17 @@ export function installMatchHud(document, readGame, portraitURL) {
     const level = { easy: '简单', normal: '普通', hard: '困难' }[difficulty] || '普通';
     setText(find('#loading-hero'), hero.name + ' · ' + hero.role);
     setText(find('#loading-difficulty'), level);
-    setText(find('#loading-enemy'), level);
+    setText(find('#loading-enemy'), readGame()?.coopTeam ? '' : level);
   }
 
   function renderTeam(list, heroes) {
+    const badge = hero => hero.isPlayer ? '你' : hero.isHuman ? '玩家' : 'AI';
     // Preserve decoded preview images when the real match confirms the lineup.
     if (list.children?.length === heroes.length && heroes.every((hero, i) => {
       const card = list.children[i];
       return card.firstChild.src === portraitURL(hero.heroId) && card.querySelector('.loading-name').textContent === hero.name &&
-        card.classList.contains('is-player') === !!hero.isPlayer;
+        card.classList.contains('is-player') === !!hero.isPlayer &&
+        (!hero.isHuman || card.querySelector('.loading-badge').textContent === badge(hero));
     })) return Array.from(list.children, card => card.firstChild);
     const cards = heroes.map(hero => {
       const card = document.createElement('li');
@@ -1838,7 +1840,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         return el;
       }
       card.append(img,
-        field('b', 'loading-badge', hero.isPlayer ? '你' : 'AI'),
+        field('b', 'loading-badge', badge(hero)),
         field('em', 'loading-role role-' + info.id, info.role),
         field('span', 'loading-name', hero.name),
         field('small', 'loading-title', info.title),
@@ -1856,6 +1858,11 @@ export function installMatchHud(document, readGame, portraitURL) {
     stopProgress();
     panel.classList.remove('is-closing');
     fitLoadingPanel();
+    const onlineTeam = game.coopTeam;
+    if (onlineTeam) {
+      setText(find('#loading-blue-side'), onlineTeam === 'blue' ? '我方' : '敌方');
+      setText(find('#loading-red-side'), onlineTeam === 'red' ? '我方' : '敌方');
+    }
     if (!loading.hidden) {
       previousWorld = game.world;
       // Mirror the selected-first order in World while the renderer starts.
@@ -1863,8 +1870,11 @@ export function installMatchHud(document, readGame, portraitURL) {
       const selected = HEROES.find(hero => hero.id === selectedId) || HEROES[0];
       renderMatchInfo(selected, find('[data-difficulty][aria-checked="true"]')?.dataset?.difficulty);
       const order = [selected, ...HEROES.filter(hero => hero !== selected)];
-      renderTeam(blue, order.map(hero => ({ ...hero, heroId: hero.id, isPlayer: hero === selected })));
-      renderTeam(red, order.map(hero => ({ ...hero, heroId: hero.id })));
+      const preview = team => order.map(hero => ({
+        ...hero, heroId: hero.id, isPlayer: team === (onlineTeam || 'blue') && hero === selected,
+      }));
+      renderTeam(blue, preview('blue'));
+      renderTeam(red, preview('red'));
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
@@ -2075,7 +2085,8 @@ export function installMatchHud(document, readGame, portraitURL) {
     }
     if (match.player.lane === 'jungle') setText(tip, '小贴士 · 清理野怪可以获得金币和经验。');
     setProgress(50);
-    const team = side => match.entities.filter(unit => unit.type === 'hero' && unit.team === side);
+    const team = side => match.entities.filter(unit => unit.type === 'hero' && unit.team === side)
+      .map(unit => onlineTeam ? { ...unit, isPlayer: unit.id === match.player.id, isHuman: unit.isHuman || unit.isPlayer } : unit);
     const images = [...renderTeam(blue, team('blue')), ...renderTeam(red, team('red'))]
       .map(async img => img.decode());
     let settled = 0;

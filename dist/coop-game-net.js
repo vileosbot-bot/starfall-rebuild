@@ -1,5 +1,6 @@
 import { HEROES } from './sim.js';
-import { GAME_VERSION, GAME_SEATS, roomKeyOk, newRoomKey, createDraft } from './coop-game-lobby.js';
+import { LEGACY_GAME_VERSION, GAME_SEATS, codeRoom, legacyRoom, normalizeRoomCode, roomKeyOk,
+  newRoomKey, createDraft } from './coop-game-lobby.js';
 import { makeHostGame, makeGuestGame } from './coop-game-world.js';
 
 const SDK = {
@@ -7,13 +8,14 @@ const SDK = {
   local: 'https://esm.sh/@trystero-p2p/ws-relay@0.27.0/es2022/ws-relay.bundle.mjs',
 };
 const $ = id => document.getElementById(id);
-const heroIds = HEROES.map(h => h.id), version = GAME_VERSION, fixed = 1 / 30;
+const heroIds = HEROES.map(h => h.id), fixed = 1 / 30;
 const testing = window.__COOP_NETWORK_TEST;
 delete window.__COOP_NETWORK_TEST;
 const signalUrl = testing?.signalUrl;
 if (signalUrl && !/^ws:\/\/(127\.0\.0\.1|localhost):[0-9]+\/?$/.test(signalUrl)) throw Error('非回环测试信令');
 
 let role, stage = 'lobby', room, control, inputs, snapshots, peer, match, frame;
+let mode, version, helloNonce, pending, connectTimeout;
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
 let inFlight = false, poll, route, newestFrame, started = false, disconnected = false;
@@ -26,16 +28,20 @@ function record(type, detail = {}) {
   resultLog = [...resultLog.slice(-39), { type, ...detail }];
 }
 const keyFromURL = () => new URLSearchParams(location.hash.slice(1)).get('invite');
-const send = (action, data) => peer && action.send({ v: version, match, ...data }, { target: peer });
-async function safeSend(action, data) {
-  try { await send(action, data); }
+const legacy = () => version === LEGACY_GAME_VERSION;
+const peerLabel = () => mode === 'pk' ? '对手' : '队友';
+const send = (action, data, target=peer) => target && action.send({
+  v:version, match, ...(legacy() ? {} : {mode}), ...data,
+}, { target });
+async function safeSend(action, data, target) {
+  try { await send(action, data, target); }
   catch { record('send-failed', { kind:data.kind || 'packet' }); }
 }
 async function installFrame() {
   if (frame) return;
   frame = document.createElement('iframe');
   frame.id = 'game';
-  frame.title = '星陨战纪正式对局';
+  frame.title = mode === 'pk' ? '星陨战纪 PK 对局' : '星陨战纪正式对局';
   frame.allow = 'fullscreen; autoplay';
   frame.src = './index.html?coop=1';
   $('lobby').hidden = true;
@@ -55,7 +61,10 @@ function publish() {
     lastSentTick = tickAtSend;
     sent++;
   }).catch(() => record('snapshot-send-failed')).finally(() => {
-    if (generation === run) inFlight = false;
+    if (generation !== run) return;
+    inFlight = false;
+    // A previous in-flight frame may still be settling at the terminal tick.
+    if (host?.world.winner && tick !== tickAtSend) publish();
   });
   metrics.bytesMax = Math.max(metrics.bytesMax, new TextEncoder().encode(JSON.stringify(value)).length);
 }
@@ -64,7 +73,7 @@ function settleHost() {
   picks = draft.picks;
   const seed = new Uint32Array(1);
   crypto.getRandomValues(seed);
-  host = makeHostGame({ seed: seed[0], hostHero: picks.host, guestHero: picks.guest });
+  host = makeHostGame({ seed: seed[0], hostHero: picks.host, guestHero: picks.guest, mode });
   started = true;
   stage = 'live';
   record('draft-locked', { ...picks });
@@ -81,7 +90,8 @@ function acceptPick(hero, seat) {
   return result;
 }
 function rejectPick(reason) {
-  const error = new Error(reason === 'taken-pick' ? '这名英雄已被队友选中，请换一位。' : '选人未能确认。');
+  const error = new Error(reason === 'taken-pick' ? '这名英雄已被' + peerLabel() + '选中，请换一位。' :
+    reason === 'disconnected' ? peerLabel() + '已断开。' : '选人未能确认。');
   if (pickWait) { pickWait.reject(error); pickWait = null; }
   requested = null;
 }
@@ -89,11 +99,11 @@ function bootGuest(picked) {
   if (!picked || picked.guest !== requested || picked.host === picked.guest ||
       !heroIds.includes(picked.guest) || !heroIds.includes(picked.host)) return;
   picks = { host: picked.host, guest: picked.guest };
-  guest ||= makeGuestGame({ hostHero: picks.host, guestHero: picks.guest });
+  guest ||= makeGuestGame({ guestHero:picks.guest, mode, legacy:legacy() });
   if (newestFrame) tryAccept(newestFrame);
 }
 function tryAccept(message) {
-  if (!Number.isSafeInteger(message.tick) || message.tick <= remoteTick) return;
+  if (!Number.isSafeInteger(message.tick) || message.tick <= remoteTick || message.value?.tick !== message.tick) return;
   if (!guest) { if (!newestFrame || newestFrame.tick < message.tick) newestFrame = message; return; }
   if (guest.accept(message.value) === false) return;
   remoteTick = message.tick;
@@ -121,6 +131,8 @@ function enqueue(command) {
 }
 window.__starfallCoopBridge = {
   get role() { return role; },
+  get mode() { return mode; },
+  get team() { return mode === 'pk' && role === 'guest' ? 'red' : 'blue'; },
   start({ heroId }) {
     if (disconnected || !peer || !heroIds.includes(heroId) || pickWait || started) return Promise.reject(Error('无法锁定英雄。'));
     return new Promise((resolve, reject) => {
@@ -179,48 +191,111 @@ async function inspectPair() {
     local: a.candidateType, remote: b.candidateType, protocol: a.protocol,
   };
 }
-async function open(side, key) {
-  if (role || !roomKeyOk(key)) return;
+function lockLobby(busy) {
+  for (const id of ['host', 'join', 'mode-coop', 'mode-pk']) {
+    const input = $(id);
+    if (input) input.disabled = busy;
+  }
+  if ($('key')) $('key').readOnly = busy;
+  if ($('leave-room')) {
+    $('leave-room').hidden = !busy;
+    $('leave-room').disabled = !busy;
+  }
+  if ($('copy-code')) $('copy-code').disabled = !busy || role !== 'host' || legacy();
+}
+function enterDraft() {
+  clearTimeout(connectTimeout);
+  stage = 'draft';
+  void installFrame();
+}
+async function open(side, spec) {
+  if (role || !spec) return;
   role = side;
+  ({mode, version} = spec);
   disconnected = false;
   stage = 'connecting';
-  $('host').disabled = true;
-  status(side === 'host' ? '房间已创建，复制邀请，等队友加入。' : '正在通过邀请加入房间……');
+  lockLobby(true);
+  status(side === 'host'
+    ? '房间已创建，等' + peerLabel() + '输入相同模式和口令加入。'
+    : legacy() ? '正在通过邀请加入房间……' : '正在查找同一模式和口令的房间……');
   const run = ++generation;
   if (side === 'host') { match = newRoomKey(); draft = createDraft(heroIds); }
-  const { joinRoom } = await import(signalUrl ? SDK.local : SDK.public);
-  if (generation !== run) return;
-  const config = { appId:'starfall-formal-coop-1', password:key, identity:'none', maxUsers:2, trickleIce:true };
-  if (signalUrl) config.relayConfig = { urls:[signalUrl] };
-  if (testing?.iceServers) config.rtcConfig = { iceServers:testing.iceServers, iceTransportPolicy:testing.iceTransportPolicy ?? 'all' };
-  const current = room = joinRoom(config, 'formal-' + key);
+  else if (!legacy()) helloNonce = newRoomKey();
+  // Bound unresolved joins, including the case where there is no real host.
+  if (side === 'guest') connectTimeout = setTimeout(() => {
+    if (generation === run && stage === 'connecting')
+      void close('没找到房主，请确认已建房、模式和口令一致后重试。');
+  }, 20000);
+  try {
+    const { joinRoom } = await import(signalUrl ? SDK.local : SDK.public);
+    if (generation !== run) return;
+    const config = { appId:spec.appId, password:spec.password, identity:'none', maxUsers:2, trickleIce:true };
+    if (signalUrl) config.relayConfig = { urls:[signalUrl] };
+    if (testing?.iceServers) config.rtcConfig = { iceServers:testing.iceServers, iceTransportPolicy:testing.iceTransportPolicy ?? 'all' };
+    wireRoom(joinRoom(config, spec.roomId), side, run);
+  } catch {
+    if (generation === run) {
+      void close(side === 'host' ? '开房失败，请重试。' : '加入失败，请重试。');
+    }
+  }
+}
+function wireRoom(current, side, run) {
+  room = current;
   control = current.makeAction('game-ctrl');
   inputs = current.makeAction('game-input');
   snapshots = current.makeAction('game-snap');
   const fresh = () => room === current && generation === run;
-  const valid = (msg, from) => fresh() && msg?.v === version && from === peer && msg.match === match && !disconnected;
+  const rightRoom = msg => msg?.v === version && (legacy() || msg.mode === mode);
+  const valid = (msg, from) => fresh() && rightRoom(msg) && from === peer && msg.match === match && !disconnected;
   current.onPeerJoin(({ peerId }) => {
     if (!fresh() || peer || disconnected) return;
-    if (side === 'guest') { peer = peerId; void safeSend(control, { kind:'hello' }); }
+    if (side === 'guest') {
+      if (legacy()) { peer = peerId; void safeSend(control, { kind:'hello' }); }
+      else void safeSend(control, {kind:'hello', nonce:helloNonce}, peerId);
+    } else if (!legacy()) {
+      void safeSend(control, {kind:'room-host'}, peerId);
+    }
   }, { replay:true });
   control.onMessage((msg, { peerId: from }) => {
-    if (!fresh() || msg?.v !== version) return;
-    if (side === 'host' && msg.kind === 'hello' && !started && !disconnected && (!peer || peer === from)) {
-      peer = from;
-      stage = 'draft';
-      void safeSend(control, { kind:'welcome' });
-      void installFrame();
+    if (!fresh() || !rightRoom(msg) || disconnected) return;
+    if (side === 'host' && stage === 'connecting' && !legacy() && msg.kind === 'room-host') {
+      status('检测到相同口令的另一个房主。请取消并换一个口令。');
       return;
     }
-    if (side === 'guest' && msg.kind === 'welcome' && from === peer && !match && roomKeyOk(msg.match)) {
-      match = msg.match; stage = 'draft'; void installFrame(); return;
+    if (side === 'host' && msg.kind === 'hello' && !started && (!peer || peer === from)) {
+      if (legacy()) {
+        peer = from;
+        void safeSend(control, {kind:'welcome'});
+        enterDraft();
+      } else if (stage === 'connecting' && roomKeyOk(msg.nonce) &&
+                 (!pending || pending.from === from || pending.expires < performance.now())) {
+        pending = {from, nonce:msg.nonce, expires:performance.now()+10000};
+        void safeSend(control, {kind:'welcome', nonce:msg.nonce}, from);
+      }
+      return;
+    }
+    if (side === 'guest' && stage === 'connecting' && msg.kind === 'welcome' && !match &&
+        roomKeyOk(msg.match) && (legacy() ? from === peer : msg.nonce === helloNonce)) {
+      peer = from;
+      match = msg.match;
+      if (!legacy()) void safeSend(control, {kind:'ack', nonce:helloNonce});
+      enterDraft();
+      return;
+    }
+    if (side === 'host' && !legacy() && stage === 'connecting' && msg.kind === 'ack' &&
+        msg.match === match && pending?.from === from && msg.nonce === pending.nonce &&
+        pending.expires >= performance.now()) {
+      peer = from;
+      pending = null;
+      enterDraft();
+      return;
     }
     if (!valid(msg, from)) return;
     if (side === 'host' && msg.kind === 'pick' && !started) {
       try {
         const result = acceptPick(msg.heroId, 'guest');
-        if (!result.ok) void safeSend(control, { kind:'pick-rejected', reason:result.reason });
-      } catch (error) { notice('开局失败，请重新建房。'); record('host-start-error', { error:error.message }); }
+        if (!result.ok) void safeSend(control, {kind:'pick-rejected', reason:result.reason});
+      } catch (error) { notice('开局失败，请重新建房。'); record('host-start-error', {error:error.message}); }
     }
     if (side === 'guest' && msg.kind === 'draft' && !started) picks = msg.picks;
     if (side === 'guest' && msg.kind === 'pick-rejected' && !started) rejectPick(msg.reason);
@@ -229,61 +304,85 @@ async function open(side, key) {
   inputs.onMessage((msg, { peerId:from }) => {
     if (!valid(msg, from) || side !== 'host' || !host || !started) return;
     const ok = host.enqueue('guest', msg.packet);
-    if (ok === true || ok?.ok) record('input-accepted', { seq:msg.packet.seq, type:msg.packet.command?.type, tick });
+    if (ok === true || ok?.ok) record('input-accepted', {seq:msg.packet.seq, type:msg.packet.command?.type, tick});
     else rejected++;
   });
   snapshots.onMessage((msg, { peerId:from }) => {
     if (side === 'guest' && valid(msg, from)) tryAccept(msg);
   });
   current.onPeerLeave(({ peerId }) => {
-    if (!fresh() || peerId !== peer) return;
+    if (!fresh()) return;
+    if (pending?.from === peerId) pending = null;
+    if (peerId !== peer) return;
     disconnected = true; route = null;
     host?.dropGuest?.();
     if (pickWait) rejectPick('disconnected');
-    notice('队友已断开，本阶段请重新开房。');
-    status('队友已断开，请刷新并创建新房间。');
+    if (!frame) { void close(peerLabel() + '已断开，请重新加入。'); return; }
+    notice(peerLabel() + '已断开，本局请返回并重新开房。');
   });
   current.onError(error => {
-    if (fresh()) record('transport-error', { code:error.code || 'unknown' });
-    if (!peer) status('正在尝试连接信令；若一直未连接，请重新开房。');
+    if (!fresh()) return;
+    record('transport-error', {code:error.code || 'unknown'});
+    if (!peer) status('正在尝试连接信令；若一直未连接，请检查网络后重试。');
   });
   poll = setInterval(() => { void inspectPair().catch(() => {}); }, 350);
 }
-async function close() {
+async function close(message='已离开联机房间。') {
   generation++;
   clearInterval(poll);
+  clearTimeout(connectTimeout);
   if (pickWait) rejectPick('disconnected');
   frame?.remove(); frame = null;
   const existing = room;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
+  mode = version = helloNonce = pending = null;
   resultLog = []; metrics.bytesMax = 0;
   started = disconnected = inFlight = false;
   tick = seq = sent = received = submitted = rejected = accumulator = 0; lastSentTick = remoteTick = -1;
   lastRx = lastStickAt = -Infinity; inputVec = null;
   history.replaceState(null, '', location.pathname + location.search);
-  $('lobby').hidden = false; $('host').disabled = false; $('copy').disabled = true; $('invite').value = '';
-  notice(''); stage = 'lobby'; status('已离开联机房间。');
+  $('lobby').hidden = false; lockLobby(false); $('copy').disabled = true; $('invite').value = '';
+  notice(''); stage = 'lobby'; status(message);
   if (existing) await existing.leave().catch(() => {});
 }
 window.coopGame = Object.freeze({ view: () => structuredClone({
-  role, stage, picks, seats:GAME_SEATS, route, hostTick:host ? tick : null,
+  role, mode, roomCodeMode:role ? legacy() ? 'legacy' : 'manual' : null, stage, picks, seats:GAME_SEATS,
+  viewTeam:role==='host'&&host ? host.world.player.team : guest?.world.player?.team??null,
+  route, hostTick:host ? tick : null,
   guestTick:guest ? remoteTick : null, renderedTick:guest?.renderedTick ?? null,
   received, sent, submitted, rejected,
   hostId:host?.hostId ?? null, guestId:host?.guestId ?? null, lastApplied:host?.lastApplied ?? null,
   events:resultLog, bytesMax:metrics.bytesMax, disconnected,
 }) });
-$('host').onclick = () => {
-  const key = newRoomKey(), invite = new URL(location.href);
-  invite.hash = new URLSearchParams({ invite:key });
-  history.replaceState(null, '', invite);
-  $('invite').value = invite.href;
-  $('copy').disabled = false;
-  void open('host', key).catch(error => { status('开房失败，请刷新重试。'); record('open-error',{error:error.message}); });
+function manual(side) {
+  if (role) return;
+  const key = $('key'), code = normalizeRoomCode(key?.value);
+  if (!code) {
+    status('请输入 4–32 位英文字母或数字作为口令，例如 1234。');
+    key?.focus();
+    return;
+  }
+  const chosen = $('mode-pk')?.checked ? 'pk' : 'coop';
+  void codeRoom(chosen, code).then(spec => open(side, spec)).catch(() => {
+    if (!role) status('口令房间需要 HTTPS 或本地安全环境。');
+  });
+}
+$('host').onclick = () => manual('host');
+if ($('join')) $('join').onclick = () => manual('guest');
+if ($('leave-room')) $('leave-room').onclick = () => { void close(); };
+if ($('copy-code')) $('copy-code').onclick = async () => {
+  try { await navigator.clipboard.writeText(normalizeRoomCode($('key').value)); }
+  catch { $('key').select(); }
 };
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText($('invite').value); }
   catch { $('invite').select(); }
 };
 window.addEventListener('pagehide', () => { void room?.leave().catch(() => {}); });
-const key = keyFromURL();
-if (roomKeyOk(key)) void open('guest', key).catch(error => { status('加入失败，请刷新重试。'); record('open-error',{error:error.message}); });
+lockLobby(false);
+const invitation = legacyRoom(keyFromURL());
+if (invitation) {
+  $('invite').value = location.href;
+  $('copy').disabled = false;
+  void open('guest', invitation);
+}

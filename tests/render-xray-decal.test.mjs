@@ -155,7 +155,7 @@ test('one xray pass rechecks gated units before flushing decals and restoring de
   for (const line of ['this._useMesh(1);', 'for (const e of units)', 'if (!st || st.hidden) continue;',
     "const friendly = e.team === team || e.team === 'neutral';",
     'const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));',
-    'xrayPlan({ isPlayer: !!e.isPlayer', 'spawnT: st.spawnT, visible'])
+    'xrayPlan({ isPlayer: e.id === this.playerId', 'spawnT: st.spawnT, visible'])
     assert.ok(pass.includes(line), line);
   assert.ok(!pass.includes('world.entities'));
   const unit = pass.indexOf('this._unit(e, st, p, T, fa, 0, quality');

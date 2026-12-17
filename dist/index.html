@@ -27,7 +27,7 @@
         <p class="tagline">坠星召来历代英杰 · 5v5 对决</p>
       </div>
       <div class="home-menu">
-        <div class="start-options"><button class="primary start-button" id="start">横屏全屏开始<small>推荐</small></button><button class="secondary" id="portrait-start">竖屏游玩</button></div>
+        <div class="start-options"><button class="primary start-button" id="start">横屏全屏开始<small>推荐</small></button><button class="secondary" id="portrait-start">竖屏游玩</button><a id="dual-mode" class="secondary" href="/coop-game.html" hidden>双人模式</a></div>
         <small id="ios-hint" hidden>旋转手机横屏游玩，或从 Safari 分享菜单添加到主屏幕。</small>
         <label class="tutorial-toggle"><input type="checkbox" id="tutorial-toggle" checked><span>新手引导</span><small>（第一次玩建议打开）</small></label>
         <div class="home-actions"><button class="secondary" data-action="help"><span class="button-icon">⌨</span>操作说明</button><button class="secondary" data-action="journal"><span class="button-icon">▤</span>对战记录</button><button class="secondary" data-action="settings"><span class="button-icon">⚙</span>设置</button><button class="secondary" data-action="saves">读档</button></div>
@@ -103,9 +103,9 @@
         <p id="loading-subtitle">5v5 对战 <i>◆</i> 你的英雄：<strong id="loading-hero"></strong> <i>◆</i> 对手难度：<strong id="loading-difficulty"></strong></p>
       </header>
       <div class="loading-lineup">
-        <div><h3><b>蓝色方</b> 我方</h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
+        <div><h3><b>蓝色方</b> <span id="loading-blue-side">我方</span></h3><ul id="loading-blue" aria-label="蓝方阵容"></ul></div>
         <b class="loading-vs">VS</b>
-        <div><h3>敌方 · AI <span id="loading-enemy"></span> <b>红色方</b></h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
+        <div><h3><span id="loading-red-side">敌方 · AI</span> <span id="loading-enemy"></span> <b>红色方</b></h3><ul id="loading-red" aria-label="红方阵容"></ul></div>
       </div>
       <p id="loading-tip"></p>
       <div class="loading-meter">
@@ -117,6 +117,14 @@
     </section>
   </main>
   <noscript><p>游戏需要启用 JavaScript。请使用支持 JavaScript 的现代浏览器。</p></noscript>
+  <script>
+    // The offline single file and embedded co-op match have no lobby entry.
+    if (window.self === window.top && /^(https?:)$/.test(location.protocol)) {
+      const dualMode = document.getElementById('dual-mode');
+      dualMode.hidden = false;
+      dualMode.parentElement.classList.add('has-dual-mode');
+    }
+  </script>
   <script src="./blender-assets.js"></script>
   <script src="./blender-assets-towers.js"></script>
   <script type="module" src="./defense-tower-render.js"></script>

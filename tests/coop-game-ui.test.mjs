@@ -61,3 +61,32 @@ test('official co-op iframe forwards the hero choice, stick, skill and shop with
     assert.deepEqual(failures,[]);
   } finally { await browser.close(); await server.close(); }
 });
+
+test('single-player home links to both room choices without affecting the single-player start', async t => {
+  const { browser, skip } = await launch();
+  if (!browser) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    await page.goto(server.url);
+    const dual = page.getByRole('link', { name: '双人模式', exact: true });
+    assert.equal(await dual.isVisible(), true);
+    await dual.click();
+    assert.match(new URL(page.url()).pathname, /\/coop-game\.html$/);
+    assert.equal(await page.locator('#mode-coop').isChecked(), true);
+    await page.locator('#mode-pk').check();
+    assert.equal(await page.locator('#mode-pk').isChecked(), true);
+    await page.locator('#key').fill('1234');
+    assert.equal(await page.locator('#key').inputValue(), '1234');
+    assert.equal(await page.getByRole('button', { name: '新建房间', exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: '加入房间', exact: true }).isVisible(), true);
+    await page.locator('#back-single').click();
+    await page.waitForFunction(() => window.__starfall?.screen === 'home');
+    await page.locator('#portrait-start').click();
+    await page.locator('#selection').waitFor();
+    assert.equal(await page.locator('#battle').isVisible(), false);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
