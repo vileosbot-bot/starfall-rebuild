@@ -737,6 +737,17 @@ const AREA_RELEASE_SEC = .25;
 export const STRUM_NOTES=Object.freeze([76,79,81,83,86,83,81,79]);
 export function strumNote(v) { return midiToFreq(STRUM_NOTES[v%STRUM_NOTES.length]); }
 
+// Repeating the same target and time constant only adds AudioParam automation
+// events. Scope the last target to the actual voice, not its reusable zone ID.
+function updateLoopSpatial(voice,mix,now,smoothing) {
+  if(voice.lastMixGain===mix.gain&&voice.lastMixPan===mix.pan&&voice.lastMixSmoothing===smoothing) return;
+  voice.spatial.gain.setTargetAtTime(mix.gain,now,smoothing);
+  voice.panner?.pan.setTargetAtTime(mix.pan,now,smoothing);
+  voice.lastMixGain=mix.gain;
+  voice.lastMixPan=mix.pan;
+  voice.lastMixSmoothing=smoothing;
+}
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -1583,9 +1594,7 @@ export class GameAudio {
         if(!voice) {
           this.areaStart(id,key,mix);
         } else if(this.ctx.state==='running') {
-          const now=this.ctx.currentTime;
-          voice.spatial.gain.setTargetAtTime(mix.gain,now,smoothing);
-          voice.panner?.pan.setTargetAtTime(mix.pan,now,smoothing);
+          updateLoopSpatial(voice,mix,this.ctx.currentTime,smoothing);
         }
       };
       if(player.alive!==false&&Number.isFinite(player.x)&&Number.isFinite(player.y)&&this.ambienceVolume>0) {
@@ -1733,9 +1742,7 @@ export class GameAudio {
         }
       } else if(this.ctx.state==='running') {
         const mix=locate(activeDrake.x-player.x,activeDrake.y-player.y,32,.2);
-        const now=this.ctx.currentTime;
-        this.breathVoice.spatial.gain.setTargetAtTime(mix.gain,now,.04);
-        this.breathVoice.panner?.pan.setTargetAtTime(mix.pan,now,.04);
+        updateLoopSpatial(this.breathVoice,mix,this.ctx.currentTime,.04);
       }
     } else {
       if(this.breathVoice) this.stopBreathVoice(.15);
