@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>星陨战纪｜同队联机 MVP</title>
+<style>
+:root{color-scheme:dark;color:#edf3f8;background:#10171d;font:15px system-ui,sans-serif;--muted:#a6bbce;--edge:#405568}*{box-sizing:border-box}
+body{margin:0;padding:1rem}main{max-width:1040px;margin:auto}h1{font-size:clamp(1.3rem,4vw,1.8rem);margin:.3rem 0}
+p{line-height:1.5;margin:.6rem 0}button,input{font:inherit;color:inherit;background:#203245;border:1px solid var(--edge);border-radius:6px;padding:.5rem .7rem}button:disabled{opacity:.45}button{cursor:pointer}input{flex:1;min-width:12rem}
+.row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.tag{font-size:.85rem;color:#9fd8ff;background:#193047;border:1px solid #476884;padding:.2rem .5rem;border-radius:99px}small{color:var(--muted)}
+.layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(14rem,1fr);gap:1rem;margin-top:.8rem}canvas{display:block;width:100%;max-height:75vh;aspect-ratio:1;object-fit:contain;background:#162820;border:1px solid var(--edge);border-radius:8px;touch-action:manipulation}
+aside{min-width:0}h2{font-size:1rem;margin:.7rem 0 .35rem}pre{padding:.55rem;background:#162330;border:1px solid #263c50;border-radius:6px;font:12px/1.5 ui-monospace,monospace;min-height:2.5rem;max-height:14rem;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+#status{font-weight:700;color:#a4ddff;min-height:1.35em}#score{font-variant-numeric:tabular-nums;font-weight:610}kbd{padding:.15rem .28rem;border:1px solid #496279;border-radius:4px}
+@media(max-width:730px){.layout{grid-template-columns:1fr}canvas{max-height:none}body{padding:.55rem}}
+</style>
+</head>
+<body>
+<main>
+<h1>星陨战纪｜同队联机 MVP <span class="tag">独立 2D 战略视图</span></h1>
+<p>两名蓝队玩家 + 八个人机。房主运行战局，客机只发指令、接收快照。<small>通过 HTTPS 或 localhost 打开，不替换单人版入口。</small></p>
+<div class="row"><button id="host">新建房间</button><button id="join">加入／重连</button><button id="copy" disabled>复制邀请</button><button id="leave" disabled>离开</button><input id="invite" readonly placeholder="等待房主生成邀请链接" aria-label="邀请链接"></div>
+<p id="status" role="status">等待创建房间或打开邀请</p>
+<div id="score" aria-live="off">蓝方 0 : 0 红方</div>
+<div class="layout">
+<canvas id="map" width="720" height="720" aria-label="2D 战局快照；点击地面移动，点击可见敌人普攻" tabindex="0"></canvas>
+<aside>
+<h2>操作</h2>
+<p>点地面移动，点可见的敌人普攻。<kbd>1</kbd>/<kbd>2</kbd>/<kbd>3</kbd> 朝指针施放，<kbd>H</kbd> 治疗，<kbd>S</kbd> 停止。</p>
+<div class="row"><button id="stop" disabled>停止</button><button id="heal" disabled>治疗</button></div>
+<h2>战局与链路</h2><pre id="link">尚未连接</pre>
+<h2>本地记录</h2><pre id="log" aria-label="本地记录"></pre>
+</aside>
+</div>
+</main>
+<script type="module" src="./coop-app.js"></script>
+</body>
+</html>
