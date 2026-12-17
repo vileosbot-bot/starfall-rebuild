@@ -98,10 +98,12 @@ test('P7 hit proposals choose one existing main layer and consume fewer secondar
   assert.equal(vfx.hitReadabilityPlan({ effect: { kind: 'hit', life: .2 } }), null);
 });
 
-test('P7 guard: the deliberately unwired legacy controller is still FIFO and capped', () => {
+test('P7/P8 integration guard: production keeps the enemy warning and rotates decoration within cap', () => {
   const controller = new vfx.VfxController();
   const first = controller._addDecal(hostile.decal);
-  for (let i = 0; i < 160; i++) controller._addDecal(deco.decal);
+  const decoration = Array.from({ length: 160 }, () => controller._addDecal(deco.decal));
   assert.equal(controller.decals.length, 160);
-  assert.equal(controller.decals.includes(first), false);
+  assert.equal(controller.decals.includes(first), true);
+  assert.equal(controller.decals.includes(decoration[0]), false);
+  controller.decals.forEach((decal, i) => assert.equal(decal, i === 0 ? first : decoration[i]));
 });

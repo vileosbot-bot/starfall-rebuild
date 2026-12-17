@@ -320,6 +320,8 @@ export function voicePriorityFor(key) {
   if (k === 'epic_roar' || k === 'epic_fall' || k === 'fx_drake_breath' || k === 'fx_drake_breath_warn' || k === 'kill' || k === 'death' || k === 'tower' || k === 'start' || k === 'level_up' || k === 'execute') return 80;
   if (k.includes('_ult') || k === 'recall_channel' || k === 'player_hurt_heavy') return 70;
   if (k === 'player_hurt') return 60;
+  // Local player skill confirmation beats routine attacks, not health cues or warnings.
+  if (k === 'skill_hit') return 50;
   if (k.startsWith('fx_') || k.startsWith('cast_') || k === 'cast' || k === 'hit_crit' || k === 'recall' || k === 'purchase' || k === 'heartbeat') return 60;
   if (k.startsWith('atk_') || k.startsWith('monster_') || k === 'attack') return 45;
   if (k === 'hit' || k === 'hit_physical' || k === 'hit_magic') return 35;
