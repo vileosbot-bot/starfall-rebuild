@@ -293,6 +293,116 @@ export function advanceDecal(d, dt, follow = null) {
   return { alive, age, delay, x, y, mode, vis, fadeRate };
 }
 
+// P7 renderer-facing contract. The existing controller and its FIFO pool are
+// unchanged. A downstream caller must pass its existing visibility/liveness
+// result as `visible: true`; these helpers never authorize fog or X-ray access.
+export const VFX_DECAL_CAPACITY = 160; // Matches VfxController._addDecal.
+export const VFX_CUE_PRIORITY = Object.freeze({
+  inactive: -1, decorative: 0, heroImpact: 1, allyWarning: 2, hostileWarning: 3,
+});
+
+function activeDecalCue(decal, visible) {
+  if (visible !== true || !decal || decal.alive === false || (decal.delay ?? 0) > 0
+      || !((decal.vis ?? 1) > 0)) return false;
+  if (decal.mode === 'hold' || decal.mode === 'releasing') return true;
+  return Number.isFinite(decal.life) && (decal.age ?? 0) < decal.life && decal.life > 0;
+}
+
+// The input envelope is { decal, visible, heroImpact? }. For an existing
+// hit-created ground ring, set heroImpact only with known hit provenance,
+// never by the ring kind alone. Missing eligibility is deliberately inactive.
+export function classifyDecalCue(input) {
+  const { decal, visible, heroImpact } = input ?? {};
+  const p = VFX_CUE_PRIORITY;
+  if (!activeDecalCue(decal, visible)) return p.inactive;
+  if (decal.kind === 'telegraph') {
+    // A warning already fading out need not evict an active warning.
+    if (decal.mode === 'releasing') return p.decorative;
+    return decal.hostile === true ? p.hostileWarning
+      : decal.hostile === false ? p.allyWarning : p.inactive;
+  }
+  return heroImpact === true ? p.heroImpact : p.decorative;
+}
+
+// Plan a drawable list only, not controller admission: delayed or initially
+// transparent held decals must remain in the existing lifecycle pool.
+// Inspect caller-owned envelopes in oldest-first order; no array/decal
+// mutation. On overflow select the oldest member of the *lowest* tier.
+// A same-tier active warning keeps its slot; ordinary equal tiers rotate FIFO.
+export function planVisibleDecalAdmission(current, incoming) {
+  const priority = classifyDecalCue(incoming);
+  const p = VFX_CUE_PRIORITY;
+  if (priority === p.inactive || !Array.isArray(current) || current.length > VFX_DECAL_CAPACITY) {
+    return { admit: false, evictIndex: -1 };
+  }
+  if (current.length < VFX_DECAL_CAPACITY) return { admit: true, evictIndex: -1 };
+  let weakest = Infinity, evictIndex = -1;
+  for (let i = 0; i < current.length; i++) {
+    const candidate = classifyDecalCue(current[i]);
+    if (candidate < weakest) { weakest = candidate; evictIndex = i; }
+  }
+  if (priority < weakest || (priority === weakest && priority >= p.allyWarning)) {
+    return { admit: false, evictIndex: -1 };
+  }
+  return { admit: true, evictIndex };
+}
+
+// A legacy warning submits 24 fill quads (one nondegenerate triangle each)
+// and one textured outline quad (two), totals 25 quads / 26 useful triangles.
+// Hostile draws eight 22.5-degree two-endpoint chords as one quad each at the
+// existing radius, plus eight fill sectors: 16 quads / 24 useful triangles.
+// Do not use adaptive arc subdivisions or change the normalized radii/alpha.
+const ALLY_WARNING_CUE = Object.freeze({
+  outline: 'continuous', dashCount: 0, dashDuty: 1, maxQuadsPerDash: 0,
+  outlineQuads: 1, fillSegments: 24, maxNondegenerateTriangles: 26, edgeRadiusScale: 1.11, fillMinRatio: .08,
+  edgeAlpha: .78, fillAlphaBase: .12, fillAlphaRise: .14,
+});
+const HOSTILE_WARNING_CUE = Object.freeze({
+  outline: 'dashed', dashCount: 8, dashDuty: .5, maxQuadsPerDash: 1,
+  outlineQuads: 8, fillSegments: 8, maxNondegenerateTriangles: 24, edgeRadiusScale: 1.11, fillMinRatio: .08,
+  edgeAlpha: .92, fillAlphaBase: .16, fillAlphaRise: .20,
+});
+
+export function telegraphReadabilityPlan(input) {
+  const { decal, visible } = input ?? {};
+  if (decal?.kind !== 'telegraph' || !activeDecalCue(decal, visible)) return null;
+  if (decal.hostile === true) return HOSTILE_WARNING_CUE;
+  if (decal.hostile === false) return ALLY_WARNING_CUE;
+  return null;
+}
+
+// Nominate exactly one primary motif from the existing hit layers. Plans
+// replace, never stack with, the existing primary of known hit provenance.
+// secondaryBudget caps the debris/mote loop before scaleN; it does not
+// change controller limits, event age, damage, or visibility semantics.
+const CRIT_HIT_CUE = Object.freeze({
+  tier: 'crit', primaryLayer: 'particle', primaryKind: 'streak',
+  life: .14, size0: .55, size1: .16, secondaryBudget: 8,
+});
+const MAGIC_HIT_CUE = Object.freeze({
+  tier: 'magic', primaryLayer: 'decal', primaryKind: 'ring',
+  life: .24, radius0: .3, radius: 1.08, secondaryBudget: 4,
+});
+const MAGIC_SMALL_HIT_CUE = Object.freeze({ ...MAGIC_HIT_CUE, radius: .78, secondaryBudget: 2 });
+const PHYSICAL_HIT_CUE = Object.freeze({
+  tier: 'physical', primaryLayer: 'particle', primaryKind: 'crescent',
+  life: .14, size0: .7, size1: 1.45, secondaryBudget: 5,
+});
+const PHYSICAL_SMALL_HIT_CUE = Object.freeze({
+  tier: 'physical', primaryLayer: 'particle', primaryKind: 'flash',
+  life: .12, size0: .45, size1: 1.15, secondaryBudget: 3,
+});
+
+export function hitReadabilityPlan(input) {
+  const { effect, visible } = input ?? {};
+  if (visible !== true || effect?.kind !== 'hit' || !(effect.life > 0) || !Number.isFinite(effect.life)) return null;
+  const tier = effect.hitType || (effect.critical ? 'crit' : effect.dtype === 'magic' ? 'magic' : 'physical');
+  if (tier === 'crit') return CRIT_HIT_CUE;
+  const small = effect.isHeroTarget === false;
+  if (tier === 'magic') return small ? MAGIC_SMALL_HIT_CUE : MAGIC_HIT_CUE;
+  return small ? PHYSICAL_SMALL_HIT_CUE : PHYSICAL_HIT_CUE;
+}
+
 export const XRAY_PULL = 0.7;
 export const XRAY_ALPHA = 0.6;
 export const XRAY_COLORS = { self: '#9dff5a', ally: '#58aaff', enemy: '#ff5a48', neutral: '#f2c860' };
