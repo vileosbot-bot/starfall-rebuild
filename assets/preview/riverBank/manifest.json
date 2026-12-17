@@ -11,18 +11,18 @@
   "materials": 1,
   "boundsXYZ": {
     "min": [
-      -3.0,
+      -3,
       -0.05,
       -1.2
     ],
     "max": [
-      3.0,
+      3,
       0.615,
       1.16
     ]
   },
   "dimensionsXYZ": [
-    6.0,
+    6,
     0.665,
     2.36
   ],
@@ -37,14 +37,14 @@
   "scenery": {
     "fallbackBaseline": 89049,
     "additiveStepsAndBank": 1656,
-    "replacedAdded": 39424,
+    "replacedAdded": 38816,
     "replacedRemoved": 44227,
-    "netVsFallback": -3147,
-    "total": 85902,
+    "netVsFallback": -3755,
+    "total": 85294,
     "budget": 90000,
-    "headroom": 4098,
-    "totalWithBuildingNetDelta": 84834,
-    "headroomWithBuildingNetDelta": 5166
+    "headroom": 4706,
+    "totalWithBuildingNetDelta": 84226,
+    "headroomWithBuildingNetDelta": 5774
   },
   "buildings": {
     "added": 8692,

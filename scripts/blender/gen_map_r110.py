@@ -1,9 +1,11 @@
 """r110 Blender procedural map & base-building asset generator.
 
-Run headless with Blender 4.5+:
+Run the eight-piece build with Blender 4.5+:
   sh scripts/build-blender.sh
 
-To also regenerate preview PNGs and JSON, run:
+Seven procedural pieces can also regenerate preview PNGs and JSON.
+The eighth uses the preserved, shipped r177 mesh; its authoring experiment
+is not a byte-equivalent source. To regenerate procedural previews, run:
   blender -b --factory-startup --python-exit-code 1 --python scripts/blender/gen_map_r110.py
 
 Coordinate convention:
@@ -12,20 +14,31 @@ Coordinate convention:
 - Vertex colors baked into COLOR_0 corner attribute (no external textures).
 - All geometry uses deterministic per-piece RNG seeds.
 """
-from base64 import b64encode
+from base64 import b64decode, b64encode
+from hashlib import sha256
 import json
 from math import cos, sin, tau
 from pathlib import Path
 from random import Random
-from struct import pack
+from struct import iter_unpack, pack, unpack_from
 import sys
+from tempfile import NamedTemporaryFile
 
 import bpy
 from mathutils import Vector
 
+# Blender's --python launcher does not necessarily put this directory on sys.path.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from props_r353 import build_jungle_rock as build_r353_rock, build_jungle_tree as build_r353_tree
+from scene_accounting import synchronize_tower
+
 REPO = Path(__file__).resolve().parents[2]
 LOADER_TEMPLATE = Path(__file__).with_name("loader.js.in")
 OUT_JS = REPO / "dist/blender-assets.js"
+TOWER_JS = REPO / "dist/blender-assets-towers.js"
+R353_PROPS = ("jungleRock", "jungleTree")
+R353_SCRIPT = "scripts/blender/props_r353.py"
 PREVIEW_ROOT = REPO / "assets/preview"
 
 SUN = Vector((-0.45, -0.35, 0.82)).normalized()
@@ -747,6 +760,10 @@ def render_preview_and_manifest(name, assets, encoded_map, scenery_summary, buil
     scene.render.engine = "CYCLES"
     scene.cycles.samples = 12
     scene.cycles.use_denoising = True
+    if name in R353_PROPS:
+        # Keep review images cheap and reproducible on headless CPU workers.
+        scene.cycles.samples = 16
+        scene.cycles.use_denoising = False
     scene.render.resolution_x, scene.render.resolution_y = 960, 540
     scene.render.resolution_percentage = 100
     scene.world.use_nodes = True
@@ -802,8 +819,8 @@ def render_preview_and_manifest(name, assets, encoded_map, scenery_summary, buil
 
     manifest = {
         "name": name,
-        "round": "r110",
-        "script": "scripts/blender/gen_map_r110.py",
+        "round": meta.get("round", "r110"),
+        "script": meta.get("script", "scripts/blender/gen_map_r110.py"),
         "seed": meta["seed"],
         "category": meta["category"],
         "budgetTriangles": meta["budget"],
@@ -839,17 +856,63 @@ def render_preview_and_manifest(name, assets, encoded_map, scenery_summary, buil
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False) + "\n", encoding="utf8")
 
 
+def load_shipped_wall():
+    """Validate the canonical released r177 input without reading dist/."""
+    path = Path(__file__).with_name("jungleWall-r177.json")
+    if not path.is_file():
+        raise ValueError("Missing required jungleWall-r177.json build input")
+    source = json.loads(path.read_text(encoding="utf8"))
+    blob = b64decode(source["packed"], validate=True)
+    if sha256(blob).hexdigest() != source["sha256"]:
+        raise ValueError("jungleWall input digest mismatch")
+    points, normals, vertices = unpack_from("<3H", blob)
+    vertices_at = 6 + points * 12 + normals * 6
+    indices_at = vertices_at + vertices * 10
+    if not min(points, normals, vertices) or indices_at >= len(blob) or (len(blob) - indices_at) % 6:
+        raise ValueError("Malformed packed jungleWall structure")
+    for position, normal, *color in iter_unpack("<5H", blob[vertices_at:indices_at]):
+        if position >= points or normal >= normals or max(color) > 10000:
+            raise ValueError("Invalid packed jungleWall attribute")
+    if any(index >= vertices for (index,) in iter_unpack("<H", blob[indices_at:])):
+        raise ValueError("Invalid packed jungleWall index")
+    triangles = (len(blob) - indices_at) // 6
+    meta = source["metadata"]
+    if (triangles != meta["accounting"]["assetTrianglesPerInstance"]
+            or triangles * meta["instances"] != meta["accounting"]["assetTrianglesGross"]
+            or meta["replacedTriangles"] != meta["accounting"]["proceduralWallReduction"]
+            or triangles * meta["instances"] - meta["replacedTriangles"] != meta["accounting"]["netSceneTriangleDelta"]
+            or triangles > meta["budget"]):
+        raise ValueError("Packed jungleWall budget accounting mismatch")
+    return source["packed"], meta, triangles
+
+
+def write_atomic(path, text):
+    with NamedTemporaryFile(mode="w", encoding="utf8", dir=path.parent, prefix=path.name + ".",
+                            delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            staged.chmod(0o644)
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.world = bpy.data.worlds.new("Studio")
 
+    for name in R353_PROPS:
+        PIECE_META[name].update(round="r353", script=R353_SCRIPT)
+
     builders = [
         ("laneSteps", build_lane_steps),
         ("riverBank", build_river_bank),
         ("grassWall", build_grass_wall),
-        ("jungleRock", build_jungle_rock),
-        ("jungleTree", build_jungle_tree),
+        ("jungleRock", build_r353_rock),
+        ("jungleTree", build_r353_tree),
         ("crystalPedestal", build_crystal_pedestal),
         ("towerBase", build_tower_base),
     ]
@@ -858,11 +921,14 @@ def main():
         assets[name] = fn(PIECE_META[name]["seed"]).export(name)
 
     encoded_map = {k: encode(v) for k, v in assets.items()}
+    wall_payload, wall_meta, wall_triangles = load_shipped_wall()
     # Compute static scenery & building replacement accounting
     tri_of = lambda k: len(assets[k]["indices"]) // 3
     additive_added = sum(tri_of(k) * PIECE_META[k]["instances"] for k in ("laneSteps", "riverBank"))
     scenery_rep_added = sum(tri_of(k) * PIECE_META[k]["instances"] for k in ("grassWall", "jungleRock", "jungleTree"))
     scenery_rep_removed = sum(PIECE_META[k]["replacedTriangles"] for k in ("grassWall", "jungleRock", "jungleTree"))
+    scenery_rep_added += wall_triangles * wall_meta["instances"]
+    scenery_rep_removed += wall_meta["replacedTriangles"]
     scenery_total = SCENERY_FALLBACK + additive_added + scenery_rep_added - scenery_rep_removed
 
     bldg_added = sum(tri_of(k) * PIECE_META[k]["instances"] for k in ("crystalPedestal", "towerBase"))
@@ -899,19 +965,42 @@ def main():
         if bpy.data.objects[name].data.attributes.get("COLOR_0") is None:
             raise ValueError(f"Missing vertex colors for {name}")
 
-    if "--no-preview" not in sys.argv:
-        for name in assets:
-            render_preview_and_manifest(name, assets, encoded_map, scenery_summary, building_summary)
-
+    wall_meta["accounting"].update(resultingSceneTriangles=scenery_total, sceneBudget=SCENERY_BUDGET,
+                                  sceneHeadroom=SCENERY_BUDGET - scenery_total)
     payload = json.dumps(encoded_map, separators=(",", ":"), allow_nan=False)
     metadata = json.dumps(PIECE_META, separators=(",", ":"), allow_nan=False)
     template = LOADER_TEMPLATE.read_text(encoding="utf8")
     output = (template.replace("__ASSETS__", payload)
               .replace("__METADATA__", metadata)
+              .replace("__WALL_ASSETS__", json.dumps({"jungleWall": wall_payload}, separators=(",", ":"), allow_nan=False))
+              .replace("__WALL_METADATA__", json.dumps({"jungleWall": wall_meta}, separators=(",", ":"), allow_nan=False))
               .replace("__SCENERY_FALLBACK__", str(SCENERY_FALLBACK))
               .replace("__SCENERY_BUDGET__", str(SCENERY_BUDGET)))
-    OUT_JS.write_text(output, encoding="utf8")
-    print(f"Exported {len(assets)} pieces: payload={len(payload)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
+    for name, value in scenery_summary.items():
+        output = output.replace(f"__SCENE_{name}__", str(value))
+    for name in ("added", "removed", "net"):
+        output = output.replace(f"__BUILD_{name}__", str(building_summary[name]))
+    # Validate the optional existing tower sidecar against the new main pack
+    # before either runtime file is replaced. Its blue/red mesh bytes stay intact.
+    tower_output = synchronize_tower(TOWER_JS.read_text(encoding="utf8"), scenery_total + bldg_net) if TOWER_JS.is_file() else None
+    if "--no-preview" not in sys.argv:
+        for name in (R353_PROPS if "--props-preview" in sys.argv else assets):
+            render_preview_and_manifest(name, assets, encoded_map, scenery_summary, building_summary)
+        # Refresh shared numbers in untouched manifest receipts, not their PNGs.
+        paths = [PREVIEW_ROOT / n / "manifest.json" for n in (*assets, "jungleWall")]
+        paths.append(REPO / "tools/blender/jungleWall.manifest.json")
+        for path in paths:
+            if not path.is_file():
+                continue
+            receipt = json.loads(path.read_text(encoding="utf8"))
+            receipt.update(scenery=scenery_summary, buildings=building_summary)
+            if receipt["name"] == "jungleWall":
+                receipt["accounting"] = wall_meta["accounting"]
+            write_atomic(path, json.dumps(receipt, indent=2, allow_nan=False) + "\n")
+    write_atomic(OUT_JS, output)
+    if tower_output is not None:
+        write_atomic(TOWER_JS, tower_output)
+    print(f"Exported {len(assets) + 1} pieces: payload={len(payload)} bytes, dist/blender-assets.js={OUT_JS.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

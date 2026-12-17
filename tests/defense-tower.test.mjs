@@ -52,8 +52,8 @@ test('four high-detail towers fit the combined scene budget', () => {
   assert.equal(accounting.netInstanceDelta, 4248);
   const base = assets.checkBudget().scenery.totalWithBuildingNetDelta;
   assert.equal(base, accounting.baseCombinedSceneTriangles);
-  assert.equal(base + accounting.netInstanceDelta, 89082);
-  assert.equal(90000 - (base + accounting.netInstanceDelta), 918);
+  assert.equal(base + accounting.netInstanceDelta, 88474);
+  assert.equal(90000 - (base + accounting.netInstanceDelta), 1526);
 });
 
 test('all 18 high-detail towers exceed the scene budget', () => {

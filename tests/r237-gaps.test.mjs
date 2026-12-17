@@ -297,7 +297,7 @@ test('GAP-195 & GAP-196: three-tier foliage/props density (0.5/0.75/1), sceneryR
   };
   const r = { gl, bound: Number(MAP.bound), stats: {} };
   Renderer3D.prototype._buildScenery.call(r);
-  assert.equal(r.triangles, 85902, 'shipped base scenery triangle count unchanged');
+  assert.equal(r.triangles, 85294, 'shipped base scenery triangle count unchanged');
   Renderer3D.prototype._buildMapDetails.call(r);
   assert.ok(r.triangles <= MAP_TRIANGLE_BUDGET, `total triangles ${r.triangles} <= ${MAP_TRIANGLE_BUDGET}`);
 

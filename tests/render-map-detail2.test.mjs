@@ -214,9 +214,9 @@ test('r147: Renderer3D wires _buildMapDetails, uMapDetail, setMapDetailOptions a
   };
   const r = { gl, bound: Number(MAP.bound), stats: {} };
   Renderer3D.prototype._buildScenery.call(r);
-  assert.equal(r.triangles, 85902);
+  assert.equal(r.triangles, 85294);
   Renderer3D.prototype._buildMapDetails.call(r);
-  assert.equal(r.baseTriangles, 85902);
+  assert.equal(r.baseTriangles, 85294);
   assert.ok(r.detailTriangles > 0);
   for (const channel of ['river', 'grass', 'jungleDecal', 'base']) {
     assert.ok(r.detailCounts[channel] > 0, `live budget must preserve ${channel} details`);

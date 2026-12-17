@@ -5,9 +5,14 @@ import hashlib
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "scripts" / "blender"))
+from scene_accounting import read_scene_total
+
 EXPORT = ROOT / "assets" / "exported"
 DIST = ROOT / "dist"
 TEMPLATE = Path(__file__).with_name("defense-tower-loader.js.in")
@@ -22,7 +27,6 @@ POTENTIAL_INSTANCES = 18
 LOW_LOD_BASE_TRIANGLES = 394
 LOW_LOD_MIN_GEM_TRIANGLES = 80
 BASE_BUILDING_NET = -1068
-SCENERY_BASELINE = 85902
 SCENERY_BUDGET = 90000
 
 
@@ -124,12 +128,12 @@ def main():
     added = MAX_DETAIL_INSTANCES * triangles
     replaced = MAX_DETAIL_INSTANCES * (LOW_LOD_BASE_TRIANGLES + LOW_LOD_MIN_GEM_TRIANGLES)
     net_delta = added - replaced
-    base_combined = SCENERY_BASELINE + BASE_BUILDING_NET
+    base_combined = read_scene_total(DIST / "blender-assets.js")
     combined_total = base_combined + net_delta
     headroom = SCENERY_BUDGET - combined_total
 
-    if headroom < 0:
-        raise ValueError(f"defense tower exceeds scene budget by {-headroom} triangles")
+    if headroom <= 0:
+        raise ValueError(f"defense tower requires positive scene headroom: {headroom} triangles")
 
     accounting = {
         "potentialInstances": POTENTIAL_INSTANCES,

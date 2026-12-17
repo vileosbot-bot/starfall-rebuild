@@ -35,6 +35,8 @@
   const packed = __ASSETS__;
   const metadata = __METADATA__;
   const pieces = {};
+  Object.assign(packed, __WALL_ASSETS__);
+  Object.assign(metadata, __WALL_METADATA__);
   const entries = {};
   for (const [name, encoded] of Object.entries(packed)) {
     const piece = validate(decode(encoded));
@@ -46,9 +48,16 @@
     throw new Error('Packed meshes and manifest metadata must cover the same assets');
   }
 
+  const LEGACY_SCENERY = Object.freeze({
+    fallbackBaseline: __SCENE_fallbackBaseline__, additiveStepsAndBank: __SCENE_additiveStepsAndBank__, replacedAdded: __SCENE_replacedAdded__,
+    replacedRemoved: __SCENE_replacedRemoved__, netVsFallback: __SCENE_netVsFallback__, total: __SCENE_total__, budget: __SCENE_budget__, headroom: __SCENE_headroom__,
+    totalWithBuildingNetDelta: __SCENE_totalWithBuildingNetDelta__, headroomWithBuildingNetDelta: __SCENE_headroomWithBuildingNetDelta__,
+  });
+  const LEGACY_BUILDINGS = Object.freeze({ added: __BUILD_added__, removed: __BUILD_removed__, net: __BUILD_net__, pendingRender3dWire: true });
   const { scenery, buildings } = checkBudget();
   const manifests = Object.freeze(Object.fromEntries(Object.entries(entries).map(([name, entry]) =>
-    [name, Object.freeze({ ...entry, scenery, buildings })])));
+    [name, Object.freeze({ ...entry, ...(name === 'jungleWall' ? { scenery, buildings } :
+      { scenery: LEGACY_SCENERY, buildings: LEGACY_BUILDINGS }) })])));
 
   function validate(piece) {
     const { positions, normals, colors, indices } = piece ?? {};
@@ -107,7 +116,7 @@
 
   function manifestEntry(name, piece, exportBytes) {
     if (!Object.hasOwn(metadata, name)) throw new RangeError(`Missing manifest metadata for ${name}`);
-    const { seed, category, budget, replacementMode, instances, replacedTriangles } = metadata[name];
+    const { seed, category, budget, replacementMode, instances, replacedTriangles, round = 'r110', script = 'scripts/blender/gen_map_r110.py', accounting = null } = metadata[name];
     const triangles = piece.indices.length / 3;
     if (!Object.hasOwn(CATEGORY_BUDGETS, category) || budget !== CATEGORY_BUDGETS[category] ||
         !Number.isSafeInteger(seed) || seed < 0 || !Number.isSafeInteger(instances) || instances < 1 ||
@@ -129,11 +138,12 @@
     const boundsXYZ = Object.freeze({ min: Object.freeze(min), max: Object.freeze(max) });
     const dimensionsXYZ = Object.freeze(max.map((value, axis) => Number((value - min[axis]).toFixed(4))));
     return {
-      name, round: 'r110', script: 'scripts/blender/gen_map_r110.py', seed, category,
+      name, round, script, seed, category,
       budgetTriangles: budget, replacementMode, objects: 1, triangles, materials: 1,
       boundsXYZ, dimensionsXYZ, vertexColors: true, missingExternalFiles: 0, nanCount: 0,
       instances, instanceTriangles, replacedTriangles, netInstanceDelta: instanceTriangles - replacedTriangles,
       exportBytes,
+      ...(accounting ? { accounting } : {}),
     };
   }
 
