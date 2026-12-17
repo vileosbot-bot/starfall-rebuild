@@ -130,14 +130,22 @@ test('GAP-137: personal death/kill remain immediate and other allied deaths are 
 });
 
 test('GAP-156: player level event uses the existing dedicated level sound, not purchase', () => {
-  const sounds = [], announcements = [];
-  const source = section("if(e.type==='level'&&e.isPlayer)", "if(e.type==='purchase')");
-  const ctx = { e: { type: 'level', isPlayer: true, text: 'Lv.4' }, audio: { play: n => sounds.push(n) }, announce: s => announcements.push(s) };
-  runInNewContext(source, ctx);
-  ctx.e = { type: 'level', isPlayer: false, text: 'Lv.4' };
-  runInNewContext(source, ctx);
-  assert.deepEqual(sounds, ['level_up']);
-  assert.deepEqual(announcements, ['Lv.4']);
+  const source = section("if(e.type==='level'&&(e.unitId!=null?e.unitId===p.id:e.isPlayer))", "if(e.type==='purchase')");
+  const p = { id: 'me' };
+  function checkLevel(event, shouldPlay) {
+    const sounds = [], announcements = [];
+    const ctx = {
+      p, e: { type: 'level', text: 'Lv.4', ...event },
+      audio: { play: n => sounds.push(n) }, announce: s => announcements.push(s),
+    };
+    runInNewContext(source, ctx);
+    assert.deepEqual(sounds, shouldPlay ? ['level_up'] : []);
+    assert.deepEqual(announcements, shouldPlay ? ['Lv.4'] : []);
+  }
+  checkLevel({ unitId: p.id, isPlayer: false }, true);
+  checkLevel({ unitId: 'other', isPlayer: true }, false);
+  checkLevel({ isPlayer: true }, true);
+  checkLevel({ isPlayer: false }, false);
   assert.match(app, /else if\(cmd.type==='purchase'\)\{audio.play\('purchase'\);/);
 });
 
