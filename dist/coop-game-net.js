@@ -155,9 +155,10 @@ function tryAccept(message) {
     if (pickWait && message.picks) bootGuest(message.picks,message.difficulty);
     return;
   }
-  if (guest.accept(message.value) === false) return;
+  const arrivedAt = performance.now();
+  if (guest.accept(message.value, arrivedAt) === false) return;
   remoteTick = message.tick;
-  lastRx = performance.now();
+  lastRx = arrivedAt;
   received++;
   if (connection.state === 'stalled' || guest.world.winner) connectionStatus('ready');
   if (pickWait) {
@@ -177,6 +178,7 @@ function enqueue(command) {
     return typeof accepted === 'object' ? accepted : { ok: accepted !== false };
   }
   submitted++;
+  guest.localInput(packet, performance.now());
   void safeSend(inputs, { packet });
   return { ok:true, pending:true };
 }
@@ -220,7 +222,7 @@ window.__starfallCoopBridge = {
   advance(dt, beforeStep) {
     if (!started || disconnected) return 1;
     if (role === 'guest') {
-      guest.advance(dt);
+      guest.advance(dt, performance.now());
       return 1;
     }
     accumulator += Math.min(.16, Math.max(0, dt || 0));
@@ -235,6 +237,7 @@ window.__starfallCoopBridge = {
     if (host.world.winner) publish();
     return Math.min(1, accumulator / fixed);
   },
+  noteDraw(ms) { if (role === 'guest' && started && !disconnected) guest.noteDraw(ms); },
   command: enqueue,
   setInput(input) {
     const a = Number(input?.x) || 0, b = Number(input?.y) || 0;
@@ -352,7 +355,7 @@ function losePeer(explicit) {
   }
   if (disconnected && !explicit) return;
   disconnected = true; route = null;
-  resetTransport(); host?.dropGuest?.();
+  resetTransport(); host?.dropGuest?.(); guest?.resetPlayback();
   clearRecovery();
   if (explicit) {
     stage = 'interrupted';
@@ -392,8 +395,11 @@ function restorePeer() {
 }
 function watchSnapshots() {
   if (role === 'guest' && started && !disconnected && !roomWinner() &&
-      performance.now() - lastRx >= SNAPSHOT_GRACE_MS)
+      performance.now() - lastRx >= SNAPSHOT_GRACE_MS && connection.state !== 'stalled') {
+    guest.resetPlayback();
+    inputVec = null; lastStickAt = -Infinity;
     connectionStatus('stalled', '暂未收到房主画面，正在等待同步。');
+  }
 }
 function wireRoom(current, side, run) {
   room = current;
@@ -589,7 +595,7 @@ window.coopGame = Object.freeze({ view: () => structuredClone({
   role, mode, difficulty:role ? roomDifficulty() : null, roomCodeMode:role ? legacy() ? 'legacy' : 'manual' : null, stage, picks, seats:GAME_SEATS,
   viewTeam:role==='host'&&host ? host.world.player.team : guest?.world.player?.team??null,
   route, connection:connection.state, hostTick:host ? tick : null,
-  guestTick:guest ? remoteTick : null, renderedTick:guest?.renderedTick ?? null,
+  guestTick:guest ? remoteTick : null, renderedTick:guest?.renderedTick ?? null, playback:guest?.telemetry() ?? null,
   received, sent, submitted, rejected,
   hostId:host?.hostId ?? null, guestId:host?.guestId ?? null, lastApplied:host?.lastApplied ?? null,
   events:resultLog, bytesMax:metrics.bytesMax, disconnected,

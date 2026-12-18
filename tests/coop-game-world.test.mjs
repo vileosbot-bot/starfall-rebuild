@@ -35,12 +35,12 @@ test('sole World drives two allied heroes, guest joystick, cast and real purchas
 test('guest presentation accepts fresh snapshots, interpolates authoritative samples and freezes at last sample',()=>{
   const game=build(), guest=makeGuestGame({hostHero:'fighter',guestHero:'marksman'});
   const a=game.snapshot('guest');
-  assert.ok(guest.accept(a)!==false);
+  assert.ok(guest.accept(a,0)!==false);
   const x=guest.world.player.x;
   assert.ok(game.enqueue('guest',input(1,0,'joystick',{x:1,y:0})));
   for(let i=0;i<3;i++)game.step(1/30);
   const b=game.snapshot('guest');
-  assert.ok(guest.accept(b)!==false);
+  assert.ok(guest.accept(b,100)!==false);
   assert.equal(guest.accept(a),false);
   assert.equal(guest.world.step,undefined);
   guest.advance(5/60);
