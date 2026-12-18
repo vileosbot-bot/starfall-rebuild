@@ -750,6 +750,21 @@ function updateLoopSpatial(voice,mix,now,smoothing) {
   voice.lastMixSmoothing=smoothing;
 }
 
+// Guest painting replaces entity objects but retains one world per match.
+// Scope player IDs to that world without holding the world after leaving it.
+const battleAudioWorldKeys=new WeakMap();
+function battleAudioActor(world) {
+  let match=battleAudioWorldKeys.get(world);
+  if(!match) battleAudioWorldKeys.set(world,match={});
+  const player=world.player, id=player?.id;
+  return {match,ref:id==null?player:null,id,team:player?.team,heroId:player?.heroId};
+}
+function sameBattleAudioActor(actor,world) {
+  if(!actor||actor.match!==battleAudioWorldKeys.get(world)) return false;
+  const p=world.player;
+  return actor.id==null ? actor.ref===p : actor.id===p?.id&&actor.team===p.team&&actor.heroId===p.heroId;
+}
+
 export class GameAudio {
   constructor() {
     this.ctx=null;
@@ -775,7 +790,7 @@ export class GameAudio {
     this.battleLayerLevel=0;
     this.battleEmotion=0;
     this.lastBattleMusicTime=null;
-    this.battleMusicPlayer=null;
+    this.battleMusicActor=null;
     this.musicDelay=null;
     this.musicDelayRight=null;
     this.musicDelayIn=null;
@@ -1177,7 +1192,7 @@ export class GameAudio {
   }
   _resetBattleMusic() {
     this.lastBattleMusicTime=null;
-    this.battleMusicPlayer=null;
+    this.battleMusicActor=null;
     this.battleEmotion=0;
     this._setMusicMuffled(false);
     this.setBattleMusicMix({exploration:1,battle:0});
@@ -1857,13 +1872,14 @@ export class GameAudio {
   tickPlayerBeds(world) {
     const p=world.player;
     if(world.winner || !p?.alive || !(p.hp>0 && p.hp<p.maxHp*.25)) {
-      this.beatPlayer=null;
+      this.beatActor=null;
       return;
     }
     if(world.paused||!this._sfxAudible()) return;
     const {interval,gain}=heartbeatCurve(p.hp/p.maxHp);
-    if(this.beatPlayer===p && world.time<this.lastBeat+interval) return;
-    this.beatPlayer=p;
+    const same=sameBattleAudioActor(this.beatActor,world);
+    if(same&&world.time>=this.lastBeat&&world.time<this.lastBeat+interval) return;
+    if(!same) this.beatActor=battleAudioActor(world);
     this.lastBeat=world.time;
     this.play('heartbeat',p.team,null,null,undefined,null,gain);
   }
@@ -1873,8 +1889,10 @@ export class GameAudio {
       this.executeTargets.clear();
       return;
     }
-    for(const target of this.executeTargets) {
-      if(!target.alive||target.hp>=target.maxHp*EXECUTE_THRESHOLD) this.executeTargets.delete(target);
+    for(const id of this.executeTargets) {
+      const target=world.getEntity(id);
+      // A fog placeholder is not evidence that a target healed above the threshold.
+      if(!target?.alive||(!target.hidden&&target.hp>=target.maxHp*EXECUTE_THRESHOLD)) this.executeTargets.delete(id);
     }
     if(!this._sfxAudible()) return;
     for(let i=start;i<effects.length;i++) {
@@ -1882,18 +1900,20 @@ export class GameAudio {
       if(fx.kind!=='hit'||fx.sourceId!==player.id) continue;
       const target=world.getEntity(fx.targetId);
       if(target?.type!=='hero'||target.team===player.team||!target.alive||target.visibleTo?.[player.team]===false
-        ||!(target.hp>0&&target.hp<target.maxHp*EXECUTE_THRESHOLD)||this.executeTargets.has(target)) continue;
-      this.executeTargets.add(target);
+        ||!(target.hp>0&&target.hp<target.maxHp*EXECUTE_THRESHOLD)||this.executeTargets.has(target.id)) continue;
+      this.executeTargets.add(target.id);
       this.play('execute',player.team);
     }
   }
   _tickBattleMusic(world) {
     const player=world.player, now=world.time;
     if(this.track!=='battle'||world.winner||!player||!Number.isFinite(now)) return;
-    if(player!==this.battleMusicPlayer||now<this.lastBattleMusicTime) this._resetBattleMusic();
+    if(!sameBattleAudioActor(this.battleMusicActor,world)||now<this.lastBattleMusicTime) {
+      this._resetBattleMusic();
+      this.battleMusicActor=battleAudioActor(world);
+    }
     const previous=this.lastBattleMusicTime??now;
     this.lastBattleMusicTime=now;
-    this.battleMusicPlayer=player;
     this._setMusicMuffled(player.alive===false);
 
     // Use the simulation's hero combat timestamp and clock so pausing the match pauses the mix.
@@ -2081,14 +2101,10 @@ export class GameAudio {
     if(heal) this.play('fx_heal',player.team,null,null,undefined,null,.8);
   }
   tickBattleSounds(world) {
-    this._tickBattleMusic(world);
-    this.tickPlayerBeds(world);
-    this._syncDrakeBreath(world);
-    this._syncRecallChannel(world);
-    if(world.paused) return;
-    if(this.soundPlayer!==world.player) {
-      if(this.soundPlayer) this._resetCombatMix();
-      this.soundPlayer=world.player;
+    if(!sameBattleAudioActor(this.soundActor,world)||world.time<this.lastSoundTime) {
+      if(this.soundActor) this._resetCombatMix();
+      this.soundActor=battleAudioActor(world);
+      this.beatActor=null;
       this.basicFlights.clear();
       this.chargedWindups.clear();
       this.skillHits.clear();
@@ -2098,6 +2114,12 @@ export class GameAudio {
       this.last.delete('player_hurt');
       this.last.delete('fx_heal');
     }
+    this.lastSoundTime=world.time;
+    this._tickBattleMusic(world);
+    this.tickPlayerBeds(world);
+    this._syncDrakeBreath(world);
+    this._syncRecallChannel(world);
+    if(world.paused) return;
     this._playPlayerHealthSounds(world);
     this.playBattleEvents(world);
     this._tickMonsterSpawns(world);
@@ -2886,7 +2908,7 @@ export class GameAudio {
     this.skillHits.clear();
     this.chargedWindups.clear();
     this.seenMonsters.clear();
-    this.beatPlayer=null;
+    this.beatActor=null;
     for(const voice of this.voices) voice.stop(this.ctx?.currentTime??0);
     this.voices.clear();
     for(const source of this.active) { try { source.stop(); } catch {} }

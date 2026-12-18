@@ -1,6 +1,4 @@
-// Keep the original long-invite wire version; manually entered codes use a
-// separate room namespace and verify mode/roles before opening the game iframe.
-export const LEGACY_GAME_VERSION = 1;
+// Formal rooms pair by passcode and verify mode/roles before opening the game iframe.
 export const GAME_VERSION = 3;
 export const GAME_MODES = Object.freeze(['coop', 'pk']);
 export const DEFAULT_GAME_DIFFICULTY = 'normal';
@@ -32,13 +30,6 @@ export async function codeRoom(value) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const roomId = 'formal-code-v3-' + [...hash].map(x => x.toString(16).padStart(2, '0')).join('');
   return { version:GAME_VERSION, roomId, password:code, appId:'starfall-formal-code-3' };
-}
-
-export function legacyRoom(key) {
-  return roomKeyOk(key) ? {
-    mode:'coop', version:LEGACY_GAME_VERSION, roomId:'formal-' + key,
-    password:key, appId:'starfall-formal-coop-1',
-  } : null;
 }
 
 export const picksConflict = (mode, first, second) =>

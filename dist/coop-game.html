@@ -73,10 +73,10 @@ button,.room-back{
 }
 :where(button,.room-back):hover:not(:disabled){filter:brightness(1.15)}
 button:disabled{opacity:.50;cursor:default}
-:where(button,a,input,summary):focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+:where(button,a,input):focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
 .code-row{margin:4px 0}
 .code-row button{flex:none}
-.code-row input,#invite{
+.code-row input{
   width:100%;min-width:0;min-height:44px;padding:6px 9px;border-radius:7px;
   background:rgba(7,13,28,.72);border:1px solid var(--gold-soft);color:var(--text)
 }
@@ -86,9 +86,6 @@ button:disabled{opacity:.50;cursor:default}
   padding:6px 9px;margin:10px 0;font-size:.84rem
 }
 .room-footer{display:flex;align-items:start;gap:8px;flex-wrap:wrap}
-details{flex:1;min-width:130px;color:var(--muted);font-size:.82rem}
-summary{cursor:pointer;min-height:44px;align-content:center}
-#invite{margin:0 0 4px}
 iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:var(--void)}
 #notice{
   position:fixed;z-index:2;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
@@ -138,11 +135,6 @@ iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:var(--v
   <p id="status" role="status">房主创建房间后，把口令告诉客人即可。</p>
   <div class="room-footer">
     <a id="back-single" class="room-back" href="./index.html">返回单机</a>
-    <details>
-      <summary>旧邀请链接</summary>
-      <input id="invite" aria-label="联机邀请链接" readonly>
-      <button type="button" id="copy" disabled>复制邀请</button>
-    </details>
   </div>
 </main>
 <p id="notice" role="status" hidden></p>

@@ -184,7 +184,7 @@ const motionHeader = m => Array.isArray(m) && [4,6].includes(m.length) &&
   Number.isFinite(m[2]) && m[2] >= 1.2 && m[2] <= 20 && (m[3] === 0 || m[3] === 1) &&
   (m.length === 4 || worldNum(m[4]) && worldNum(m[5]));
 
-export function makeGuestGame({mode='coop',guestHero,legacy=false,difficulty=DEFAULT_GAME_DIFFICULTY}={}) {
+export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIFFICULTY}={}) {
   if (!modeOk(mode)) throw RangeError('未知房间模式');
   if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
   const team=teamForSeat(mode,'guest');
@@ -343,7 +343,7 @@ export function makeGuestGame({mode='coop',guestHero,legacy=false,difficulty=DEF
     if (!s || !Number.isSafeInteger(s.tick) || s.tick<0 || !Number.isFinite(s.time) ||
         (s.difficulty === undefined ? difficulty !== DEFAULT_GAME_DIFFICULTY : s.difficulty !== difficulty) ||
         !Number.isSafeInteger(s.viewId) || (viewId!==undefined&&viewId!==s.viewId) ||
-        (!(legacy && s.mode==null && s.viewTeam==null) && (s.mode!==mode||s.viewTeam!==team)) ||
+        (s.mode!==mode||s.viewTeam!==team) ||
         !Array.isArray(s.entities) || !s.entities.some(e=>e?.id===s.viewId&&e.team===team&&
           (!guestHero||e.heroId===guestHero)&&e.type==='hero'&&e.isPlayer&&!e.hidden) || s.tick<=lastTick) return false;
     at(ms);
