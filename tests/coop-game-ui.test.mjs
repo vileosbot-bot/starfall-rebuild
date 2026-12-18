@@ -246,10 +246,14 @@ test('two hosts sharing a code cannot pair a guest ambiguously; cancel and retry
     await host.locator('#status').filter({hasText:'房间已创建'}).waitFor();
     assert.equal(await host.locator('#copy-code').isEnabled(),true);
     await host.evaluate(()=>{window.testPairHoldReady=true;});
-    await guest.locator('#join').click();
+    // A rejected attempt stays on the guest's form, with its code intact.
+    // Wait for teardown to unlock it before repeating the actual submission.
+    assert.equal(await guest.locator('#join').isVisible(),false);
+    assert.equal(await guest.locator('#room-form').isVisible(),true);
+    assert.equal(await guest.locator('#key').inputValue(),'9471');
+    await guest.waitForFunction(()=>!document.querySelector('#room-submit').disabled);
     // Repeated keyboard/tap submission in the same UI event must open just
     // one connection, and closing the first network attempt must be complete.
-    await guest.locator('#key').fill('9471');
     await guest.locator('#room-form').evaluate(form=>{form.requestSubmit();form.requestSubmit();});
     await host.waitForFunction(()=>typeof window.testPairReleaseReady==='function');
     assert.equal(await guest.locator('#game').count(),0,'guest waits until the host acknowledges the room');

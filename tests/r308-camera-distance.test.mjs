@@ -372,6 +372,100 @@ function observeLoadingClose(attempt) {
   });
 }
 
+// Arm this before changing the viewport. Renderer.resize updates its CSS-size
+// fields and drawing buffer in one task; read both at the resulting mutation
+// checkpoint instead of racing that task's expensive first WebGL draw with
+// repeated Playwright page polling. An initial sample handles the unchanged
+// first viewport. No signal passes unless all sizes equal the requested pair.
+function armViewportResize({ width, height }) {
+  const battle = document.querySelector('#battle');
+  const renderer = window.__starfall.renderer;
+  const started = performance.now();
+  let observer, timer, finish;
+  window.r308ResizeProbe = new Promise((resolve, reject) => {
+    const readState = () => {
+      const bounds = battle.getBoundingClientRect();
+      const state = {
+        viewport: [innerWidth, innerHeight],
+        battle: [bounds.width, bounds.height],
+        renderer: [renderer.width, renderer.height]
+      };
+      return state;
+    };
+    const sample = () => {
+      const state = readState();
+      const elapsedMs = performance.now() - started;
+      if (elapsedMs <= 30000 && Object.values(state).every(([w, h]) => w === width && h === height)) {
+        finish(resolve, { ...state, elapsedMs });
+      }
+    };
+    finish = (callback, value) => {
+      observer.disconnect();
+      window.removeEventListener('resize', sample);
+      clearTimeout(timer);
+      callback(value);
+    };
+    observer = new MutationObserver(sample);
+    observer.observe(renderer.canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    window.addEventListener('resize', sample);
+    timer = setTimeout(() => {
+      const state = readState();
+      // Even a delayed timeout callback must not make an overdue resize pass.
+      finish(reject, new Error('renderer viewport did not match within 30000ms: ' + JSON.stringify(state)));
+    }, 30000);
+    sample();
+  });
+  // The driver awaits it after initiating the resize; suppress a premature
+  // page-level unhandled rejection without replacing the original promise.
+  window.r308ResizeProbe.catch(() => {});
+}
+
+test('r308 resize witness requires the requested container and renderer dimensions', async () => {
+  let notify, resize, deadline, now = 0;
+  const renderer = { width: 1280, height: 720, canvas: {} };
+  let bounds = { width: 1280, height: 720 };
+  const window = {
+    __starfall: { renderer },
+    addEventListener(type, callback) { assert.equal(type, 'resize'); resize = callback; },
+    removeEventListener(type, callback) { assert.equal(type, 'resize'); assert.equal(callback, resize); resize = null; }
+  };
+  const ctx = {
+    window, innerWidth: 1280, innerHeight: 720, performance: { now: () => now },
+    document: { querySelector: () => ({ getBoundingClientRect: () => bounds }) },
+    MutationObserver: class {
+      constructor(callback) { notify = callback; }
+      observe(target, options) { assert.equal(target, renderer.canvas); assert.equal(options.attributeFilter.join(), 'width,height'); }
+      disconnect() { notify = null; }
+    },
+    setTimeout(callback, delay) { assert.equal(delay, 30000); deadline = callback; return 1; },
+    clearTimeout(id) { assert.equal(id, 1); deadline = null; }
+  };
+  const arm = runInNewContext(`(${armViewportResize})`, ctx);
+  arm({ width: 390, height: 844 });
+  ctx.innerWidth = 390; ctx.innerHeight = 844;
+  resize();
+  assert.ok(notify, 'viewport alone cannot pass');
+  renderer.width = 390; renderer.height = 844;
+  notify();
+  assert.ok(notify, 'renderer alone cannot pass when battle layout is wrong');
+  bounds = { width: 390, height: 844 };
+  notify();
+  assert.deepEqual(JSON.parse(JSON.stringify(await window.r308ResizeProbe)), {
+    viewport: [390, 844], battle: [390, 844], renderer: [390, 844], elapsedMs: 0
+  });
+  assert.equal(notify, null);
+  assert.equal(resize, null);
+  arm({ width: 844, height: 390 });
+  now = 30001;
+  ctx.innerWidth = renderer.width = 844;
+  ctx.innerHeight = renderer.height = 390;
+  bounds = { width: 844, height: 390 };
+  notify();
+  assert.ok(notify, 'matching only after the deadline cannot pass');
+  deadline();
+  await assert.rejects(window.r308ResizeProbe, /renderer viewport did not match within 30000ms/);
+});
+
 for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
   const { browser, skip } = await launch();
   if (skip) return t.skip(skip);
@@ -446,10 +540,21 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await startReadyFrozen();
     assert.equal(await page.locator('#battle').getAttribute('data-renderer'), mode);
     await check('medium');
+    const resizeReadings = [];
     for (const [width, height] of views) {
-      await page.setViewportSize({ width, height });
-      await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth &&
-        window.__starfall.renderer.height === innerHeight, null, { polling: 50 });
+      await page.evaluate(armViewportResize, { width, height });
+      let resizeDeadline;
+      const resizeStarted = performance.now();
+      try {
+        const { elapsedMs, ...state } = await Promise.race([
+          page.setViewportSize({ width, height }).then(() => page.evaluate(() => window.r308ResizeProbe)),
+          new Promise((_, reject) => {
+            resizeDeadline = setTimeout(() => reject(new Error(`renderer viewport did not match ${width}x${height} within 30000ms`)), 30000);
+          })
+        ]);
+        assert.deepEqual(state, { viewport: [width, height], battle: [width, height], renderer: [width, height] });
+        resizeReadings.push({ viewport: state.viewport, eventMs: elapsedMs, wallMs: performance.now() - resizeStarted });
+      } finally { clearTimeout(resizeDeadline); }
       assert.ok(await zoom.isVisible());
       const issues = await zoom.evaluate(button => {
         const rect = button.getBoundingClientRect(), problems = [];
@@ -481,6 +586,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       increasing(presets.map(p => area(metrics[p].corners)));
       increasing(presets.map(p => metrics[p].size).reverse());
     }
+    t.diagnostic('real resize witnesses: ' + JSON.stringify(resizeReadings));
     await page.setViewportSize({ width:1280, height:720 });
     for (const preset of ['near','far','medium','near','far']) {
       await page.keyboard.press('v');
