@@ -12,15 +12,15 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function loader({ deliverFrames = true } = {}) {
   let now = 0, nextFrame = 0, fill;
-  const nodes = new Map(), timers = new Map(), frames = new Map(), images = [], milestones = [];
+  const nodes = new Map(), timers = new Map(), frames = new Map(), milestones = [];
   const game = { screen: 'selection' };
   const node = () => ({
     hidden: true, classList: { remove() {}, add() {}, toggle() {} },
-    append(child) { this.firstChild = child; }, replaceChildren() {},
+    append(child) { this.firstChild = child; },
+    replaceChildren(...children) { this.children = children; },
     decode() {
-      const image = Promise.withResolvers();
-      images.push(image);
-      return image.promise;
+      this.decoding = Promise.withResolvers();
+      return this.decoding.promise;
     }
   });
   const find = key => {
@@ -73,6 +73,12 @@ function loader({ deliverFrames = true } = {}) {
     find('#loading').hidden = true;
     ctx.renderLoading();
   }
+  // Preview and battle may use different image nodes. Settle only the
+  // portraits mounted in the requested lineup, even when their URLs match.
+  function images() {
+    return ['#loading-blue', '#loading-red'].flatMap(side =>
+      find(side).children.map(card => card.firstChild.decoding));
+  }
   return { tick, start, finish, cancel, images, milestones, panel: find('#match-loading'), timers, frames };
 }
 
@@ -82,14 +88,19 @@ test('1 · visible readout advances before world creation, during decode and on 
   h.start();
   const a = h.tick(40), b = h.tick(40);
   assert.ok(0 < a && a < b && b < 50);
+  const preview = h.images();
   h.finish();
+  assert.equal(h.images().length, 2);
+  preview.forEach(image => image.resolve());
+  await flush();
+  assert.deepEqual(h.milestones, [0, 50]);
   const waiting = h.tick(500);
   assert.ok(waiting >= 50 && h.tick(200) > waiting);
-  h.images[0].resolve();
+  h.images()[0].resolve();
   await flush();
   const partial = h.tick(300);
   assert.ok(partial >= 73 && partial < 100);
-  h.images[1].reject(new Error('broken image'));
+  h.images()[1].reject(new Error('broken image'));
   await flush();
   assert.equal(h.tick(500), 100);
   assert.deepEqual(h.milestones, [0, 50, 100]);
@@ -103,8 +114,9 @@ test('1 · same-task resume, stale callbacks and timeout cannot hide or finish t
   const h = loader();
   h.finish();
   assert.equal(h.panel.hidden, false);
+  const stale = h.images();
   h.start();
-  h.images.forEach(image => image.resolve());
+  stale.forEach(image => image.resolve());
   await flush();
   assert.ok(h.tick(300) < 50);
   h.finish();
@@ -123,7 +135,7 @@ test('1 · cancellation stops scheduled paints and invalidates outstanding decod
   h.finish();
   const shown = h.tick(100);
   h.cancel();
-  h.images.forEach(image => image.resolve());
+  h.images().forEach(image => image.resolve());
   await flush();
   assert.equal(h.tick(3000), shown);
   assert.equal(h.panel.hidden, true);
@@ -141,8 +153,8 @@ for (const outcome of ['decode rejection', 'portrait timeout']) {
     assert.ok(middle > 0 && middle < 100);
     let seenMiddle = middle >= 50;
     if (outcome === 'decode rejection') {
-      h.images[0].resolve();
-      h.images[1].reject(new Error('broken image'));
+      h.images()[0].resolve();
+      h.images()[1].reject(new Error('broken image'));
       await flush();
     } else {
       const pending = h.tick(1899);
@@ -218,7 +230,8 @@ test('7/8 · browser checks selection refresh, damage cells and six aligned item
   const server = await serveDist();
   try {
     const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d' });
-    await page.click('#portrait-start');
+    await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+    await page.click('#start');
     for (const hero of HEROES) {
       await page.click('[data-hero="' + hero.id + '"]');
       const paths = await page.locator('[data-detail-skill] svg path').evaluateAll(nodes => nodes.map(n => n.getAttribute('d')));

@@ -1,5 +1,5 @@
 import { World, HEROES, ITEMS, MAP } from './sim.js';
-import { modeOk, teamForSeat } from './coop-game-lobby.js';
+import { DEFAULT_GAME_DIFFICULTY, gameDifficultyOk, modeOk, picksConflict, teamForSeat } from './coop-game-lobby.js';
 const zero = Object.freeze({x:0,y:0});
 const anchor = (e, team) => e.team === team || e.visibleTo?.[team] === true && !(e.invisibleTimer > 0);
 const entityFields = ('id type team heroId variant name role lane tier color x y radius hp maxHp mp maxMp facing alive moving visible visibleTo protected inBush ' +
@@ -38,15 +38,21 @@ function sanitize(cmd) {
 }
 const eventFields = 'id type text team time key itemId reason auto unitId amount x y isPlayer killerId victimId assists streak firstBlood winner objective lane tier heroId viewSeatId'.split(' ');
 const fxFields = 'id kind x y fromX fromY toX toY endX endY team life maxLife radius color sourceId targetId heroId createdAt crit critical dtype damageType followId text amount slot type angle deg rotation alpha width height spellKey vfx unitId facing startX startY speed dashSpeed critWindow delay telegraph zone wave tickIdx bladeIdx vanish'.split(' ');
-export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop'}={}) {
+export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficulty=DEFAULT_GAME_DIFFICULTY,hostAutoBuy=false,guestAutoBuy=false}={}) {
   if (!modeOk(mode)) throw RangeError('未知房间模式');
-  if (!labelSet.has(hostHero)||!labelSet.has(guestHero)||hostHero===guestHero) throw RangeError('需要两位不同的英雄');
-  const world = new World({seed,heroId:hostHero,difficulty:'normal',autoBuy:true});
+  if (!labelSet.has(hostHero)||!labelSet.has(guestHero)) throw RangeError('未知英雄');
+  if (picksConflict(mode,hostHero,guestHero)) throw RangeError('同队需要两位不同的英雄');
+  if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
+  const world = new World({seed,heroId:hostHero,difficulty,autoBuy:true});
+  // Both teams' AI in a two-player match share the room's tier, including
+  // team strategy and each bot's decisions. Single-player handicaps stay in World.
+  world._botDifficulty = () => difficulty;
   const owner = world.player, guestTeam=teamForSeat(mode,'guest');
   const companion = world.entities.find(e=>e.type==='hero'&&e.team===guestTeam&&e.heroId===guestHero);
   companion.isPlayer = true;
   owner.isHuman = companion.isHuman = true;
-  owner.autoBuy = companion.autoBuy = false;
+  owner.autoBuy = hostAutoBuy === true;
+  companion.autoBuy = guestAutoBuy === true;
   const state = Object.fromEntries(Object.keys({host:0,guest:0}).map(k=>[k,{seen:0,joystick:zero,age:0,queue:[],applied:null}]));
   const baseTickHero=world._tickHero.bind(world);
   const privateTypes=new Set(['purchase','sell','reject','respawn','recall']);
@@ -114,7 +120,7 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop'}={}) {
     });
     const visible=new Set(entities.filter(e=>!e.hidden).map(e=>e.id));
     return JSON.parse(JSON.stringify({tick,time:world.time,winner:world.winner,endTime:world.endTime,
-      score:world.score,wave:world.wave,nextWave:world.nextWave,nextWaveIn:world.nextWaveIn,viewId:viewer.id,viewTeam:team,mode,
+      score:world.score,wave:world.wave,nextWave:world.nextWave,nextWaveIn:world.nextWaveIn,viewId:viewer.id,viewTeam:team,mode,difficulty,
       entities,events:world.events.filter(e=>e.viewSeatId==null||e.viewSeatId===viewer.id).slice(-32).map(e=>{
         const v=short(e,eventFields);
         if (e.team!==team && (!e.unitId||!visible.has(e.unitId))) {delete v.x;delete v.y;}
@@ -129,11 +135,12 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop'}={}) {
     get lastApplied(){return {host:state.host.applied,guest:state.guest.applied};},
     dropGuest(){state.guest.joystick=zero;state.guest.queue.length=0;}};
 }
-export function makeGuestGame({mode='coop',guestHero,legacy=false}={}) {
+export function makeGuestGame({mode='coop',guestHero,legacy=false,difficulty=DEFAULT_GAME_DIFFICULTY}={}) {
   if (!modeOk(mode)) throw RangeError('未知房间模式');
+  if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
   const team=teamForSeat(mode,'guest');
   const world={entities:[],events:[],effects:[],hitShakes:[],camps:[],alerts:[],paused:false,input:zero,
-    options:{difficulty:'normal'},_pending:[],_zones:[],getEntity(id){return this.entities.find(e=>e.id===id);}};
+    options:{difficulty},_pending:[],_zones:[],getEntity(id){return this.entities.find(e=>e.id===id);}};
   let samples=[], render=-1, age=0, viewId;
   const mix=(a,b,t)=>a+(b-a)*t;
   function advance(dt=0) {
@@ -159,6 +166,8 @@ export function makeGuestGame({mode='coop',guestHero,legacy=false}={}) {
   }
   function accept(s) {
     if (!s || !Number.isSafeInteger(s.tick) || s.tick<0 || !Number.isFinite(s.time) ||
+        // Older builds did not include difficulty, and always use normal.
+        (s.difficulty === undefined ? difficulty !== DEFAULT_GAME_DIFFICULTY : s.difficulty !== difficulty) ||
         !Number.isSafeInteger(s.viewId) || (viewId!==undefined&&viewId!==s.viewId) ||
         (!(legacy && s.mode==null && s.viewTeam==null) && (s.mode!==mode||s.viewTeam!==team)) ||
         !Array.isArray(s.entities) || !s.entities.some(e=>e?.id===s.viewId&&e.team===team&&

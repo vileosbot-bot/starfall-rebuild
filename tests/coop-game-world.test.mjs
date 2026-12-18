@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeHostGame, makeGuestGame } from '../dist/coop-game-world.js';
-import { MAP } from "../dist/sim.js";
+import { MAP, World } from "../dist/sim.js";
 const build=()=>makeHostGame({seed:1122,hostHero:'fighter',guestHero:'marksman'});
 const input=(seq,tick,type,rest={})=>({seq,tick,command:{type,...rest}});
+
+test('allied seats cannot share a hero even when bypassing the draft',()=>{
+  assert.throws(()=>makeHostGame({mode:'coop',hostHero:'mage',guestHero:'mage'}), /同队/);
+});
 
 test('sole World drives two allied heroes, guest joystick, cast and real purchase with independent vector',()=>{
   const game=build(), w=game.world, guest=w.getEntity(game.guestId), local=w.getEntity(game.hostId);
@@ -120,4 +124,28 @@ test('red touch auto-aim at an outer fountain can cast without permitting off-ma
   game.step();
   assert.equal(game.lastApplied.guest.ok,true);
   assert.ok(guest.mp<before);
+});
+
+
+test('host setting applies to all eight bots and to the guest view, without changing solo or legacy default', () => {
+  for (const mode of ['coop','pk']) for (const difficulty of ['easy','normal','hard']) {
+    const host = makeHostGame({mode,difficulty,hostHero:'fighter',guestHero:'marksman'});
+    const snapshot = host.snapshot();
+    const guest = makeGuestGame({mode,difficulty,guestHero:'marksman'});
+    assert.equal(host.world.entities.filter(e=>e.type==='hero'&&!e.isHuman).length,8);
+    assert.equal(host.world.options.difficulty,difficulty);
+    assert.equal(host.world._botDifficulty('blue'),difficulty);
+    assert.equal(host.world._botDifficulty('red'),difficulty);
+    assert.equal(snapshot.difficulty,difficulty);
+    assert.equal(guest.accept({...snapshot,difficulty:difficulty==='hard'?'easy':'hard'}),false);
+    assert.equal(guest.accept(snapshot),true);
+    assert.equal(guest.world.options.difficulty,difficulty);
+  }
+  const solo = new World({seed:1122,heroId:'fighter',difficulty:'easy'});
+  assert.equal(solo._botDifficulty('blue'),'novice');
+  assert.equal(solo._botDifficulty('red'),'easy');
+  const {mode,viewTeam,difficulty,...old} = build().snapshot();
+  const legacy = makeGuestGame({legacy:true,guestHero:'marksman'});
+  assert.equal(legacy.accept(old),true);
+  assert.equal(legacy.world.options.difficulty,'normal');
 });

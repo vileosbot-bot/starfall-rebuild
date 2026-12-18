@@ -1374,6 +1374,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         homeTut: document.querySelector('#tutorial-toggle').checked
       }));
       assert.deepEqual(init.s, {
+        screenOrientation: 'landscape',
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'high',
         showFps: false, cameraShake: true, cameraDistance: 'medium', cameraDistanceVersion: 2, autoBuy: true, tutorial: true, objectiveHints: true
@@ -1424,6 +1425,8 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
 
       // Mutate every setting to non-default, then click 恢复默认
       await page.selectOption('#setting-quality', 'low');
+      await page.selectOption('#setting-screen-orientation', 'portrait');
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-orientation'))), 'portrait');
       await page.click('#setting-tutorial'); // -> false
       await page.click('#setting-music'); // -> false
       await page.click('#setting-muted'); // -> true
@@ -1450,6 +1453,7 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
           musicOn: document.querySelector('#setting-music').checked,
           muted: document.querySelector('#setting-muted').checked,
           quality: document.querySelector('#setting-quality').value,
+          screenOrientation: document.querySelector('#setting-screen-orientation').value,
           autoBuy: document.querySelector('#setting-autobuy').checked,
           objectiveHints: document.querySelector('#setting-objective-hints').checked,
           tutorial: document.querySelector('#setting-tutorial').checked,
@@ -1473,12 +1477,14 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         sfx: '90', sfxVal: '90',
         music: '50', musicVal: '50',
         musicOn: true, muted: false,
-        quality: 'low', autoBuy: true, objectiveHints: true,
+        quality: 'low', screenOrientation: 'landscape', autoBuy: true, objectiveHints: true,
         tutorial: false, showFps: false,
         homeTut: false, fpsHidden: true, objHidden: false
       }, 'reset defaults refreshes all controls immediately and preserves quality & tutorial');
       assert.deepEqual(afterReset.audio, { master: .8, sfx: .9, music: .5, muted: false, musicEnabled: true });
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sf-rebuild-orientation'))), 'landscape');
       assert.deepEqual(afterReset.saved, {
+        screenOrientation: 'landscape',
         masterVolume: .8, sfxVolume: .9, musicVolume: .5,
         music: true, muted: false, quality: 'low',
         showFps: false, cameraShake: true, cameraDistance: 'medium', cameraDistanceVersion: 2, autoBuy: true, tutorial: false, objectiveHints: true
@@ -1540,7 +1546,8 @@ test('settings r11: legacy volume migration, 3-channel persistence, tutorial syn
         assert.ok(m.head.bottom <= m.body.top + 1, `${tag} ${mode}: header does not overlap body`);
         assert.ok(m.body.bottom <= m.foot.top + 1, `${tag} ${mode}: body does not overlap footer`);
         assert.ok(m.foot.bottom <= m.modal.bottom + 1, `${tag} ${mode}: footer stays inside modal`);
-        assert.equal(m.rowsTop.length, 11, `${tag} ${mode}: renders all 11 setting rows`);
+        assert.equal(m.rowsTop.length, 12, `${tag} ${mode}: renders all 12 setting rows`);
+        assert.equal(m.rowsTop.filter(r => r.label === '屏幕方向').length, 1, `${tag} ${mode}: renders one orientation preference`);
         for (const r of m.rowsTop) {
           assert.ok(r.h >= 30 && r.left >= m.body.left - 1 && r.right <= m.body.right + 1 && r.sw <= r.cw + 1, `${tag} ${mode}: row "${r.label}" fits cleanly (${JSON.stringify(r)} in ${JSON.stringify(m.body)})`);
         }

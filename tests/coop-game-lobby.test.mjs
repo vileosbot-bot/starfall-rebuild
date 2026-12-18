@@ -2,6 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GAME_SEATS, GAME_VERSION, createDraft, roomKeyOk, codeRoom, legacyRoom, normalizeRoomCode, teamForSeat } from '../dist/coop-game-lobby.js';
 
+test('only teammates block a matching pick, in either confirmation order', () => {
+  for (const [first, second] of [['host','guest'], ['guest','host']]) {
+    for (const mode of ['coop','pk']) {
+      const draft = createDraft(['mage','tank'], mode);
+      assert.deepEqual(draft.pick(first,'mage'), {ok:true,ready:false});
+      if (mode === 'coop') {
+        assert.deepEqual(draft.pick(second,'mage'), {ok:false,reason:'taken-pick'});
+        assert.equal(draft.pick(second,'tank').ready, true);
+      } else {
+        assert.deepEqual(draft.pick(second,'mage'), {ok:true,ready:true});
+        assert.deepEqual(draft.picks, {host:'mage',guest:'mage'});
+      }
+      assert.equal(draft.pick(first,'tank').reason, 'locked-pick');
+    }
+  }
+});
+
 test('both seats lock distinct heroes before one match; PK maps the guest role to red', () => {
   const party = createDraft(['fighter','marksman','mage']);
   assert.deepEqual(party.picks, {host:null,guest:null});
@@ -26,21 +43,35 @@ test('invalid hero does not reserve a seat, invite syntax keeps 128-bit room ide
   assert.equal(roomKeyOk('a'.repeat(31)), false);
 });
 
-test('manually entered room code 1234 works; normalized code pairs only in the same mode namespace', async () => {
-  const host = await codeRoom('coop','1234');
-  const guest = await codeRoom('coop',' 1234 ');
-  const pk = await codeRoom('pk','1234');
+test('only the host changes the shared difficulty and only before confirming a hero', () => {
+  const party = createDraft(['fighter','marksman']);
+  assert.equal(party.difficulty, 'normal');
+  assert.equal(party.setDifficulty('guest','hard'), false);
+  assert.equal(party.setDifficulty('host','legendary'), false);
+  assert.equal(party.setDifficulty('host','hard'), true);
+  party.pick('guest','marksman');
+  assert.equal(party.setDifficulty('host','easy'), true);
+  assert.equal(party.pick('host','marksman').reason, 'taken-pick');
+  assert.equal(party.setDifficulty('host','hard'), true, 'rejected hero choice must not lock difficulty');
+  assert.equal(party.pick('host','fighter').ready,true);
+  assert.equal(party.setDifficulty('host','easy'), false);
+  assert.equal(party.difficulty, 'hard');
+});
+
+test('manual room 1234 pairs by code alone, without a local mode on the guest', async () => {
+  const host = await codeRoom('1234');
+  const guest = await codeRoom(' 1234 ');
   assert.deepEqual(host, guest);
   assert.equal(host.version,GAME_VERSION);
   assert.equal(host.password,'1234');
-  assert.match(host.roomId,/^formal-code-v2-[a-f0-9]{64}$/);
-  assert.notEqual(host.roomId,pk.roomId);
-  assert.notEqual(host.roomId,(await codeRoom('coop','1235')).roomId);
-  assert.equal((await codeRoom('pk','abcD')).roomId,(await codeRoom('pk','ABCD')).roomId);
-  for (const invalid of ['', '123', '中文口令', 'a b c d', 'a'.repeat(33)])
+  assert.equal('mode' in guest,false);
+  assert.match(host.roomId,/^formal-code-v3-[a-f0-9]{64}$/);
+  assert.notEqual(host.roomId,(await codeRoom('1235')).roomId);
+  assert.equal((await codeRoom('abcD')).roomId,(await codeRoom('ABCD')).roomId);
+  for (const invalid of ['', '123', '中文口令', 'a b c d', 'a'.repeat(33)]) {
     assert.equal(normalizeRoomCode(invalid),null,invalid);
-  assert.equal(await codeRoom('other','1234'),null);
-  assert.equal(await codeRoom('pk','123'),null);
+    assert.equal(await codeRoom(invalid),null,invalid);
+  }
   const old = legacyRoom('a'.repeat(32));
   assert.deepEqual(old,{ mode:'coop', version:1, roomId:'formal-'+'a'.repeat(32),
     password:'a'.repeat(32), appId:'starfall-formal-coop-1' });

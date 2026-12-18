@@ -149,18 +149,28 @@ export function canFullscreen(root) {
   return typeof root.requestFullscreen === 'function' && root.ownerDocument.fullscreenEnabled !== false;
 }
 
-export async function enterLandscape(root, orientation, mobile) {
+export const DEFAULT_SCREEN_ORIENTATION = 'landscape';
+export const normalizeScreenOrientation = value => value === 'portrait' ? 'portrait' : DEFAULT_SCREEN_ORIENTATION;
+
+export async function enterGameDisplay(root, orientation, shouldLock, preferred, isCurrent = () => true) {
   try {
+    if (!isCurrent()) return false;
     if (!root.ownerDocument.fullscreenElement) {
       if (!canFullscreen(root)) return false;
       await root.requestFullscreen();
     }
-    if (mobile) {
+    // The fullscreen permission prompt can outlive its draft, connected frame,
+    // visibility epoch or preferred orientation. Do not lock on stale grants.
+    if (!isCurrent()) return false;
+    if (shouldLock) {
       if (typeof orientation?.lock !== 'function') return false;
-      await orientation.lock('landscape');
+      await orientation.lock(normalizeScreenOrientation(preferred));
     }
-    return true;
+    return isCurrent();
   } catch {
     return false;
   }
 }
+
+// Keep the fixed-landscape helper for callers that do not expose a preference.
+export const enterLandscape = (root, orientation, mobile) => enterGameDisplay(root, orientation, mobile, DEFAULT_SCREEN_ORIENTATION);

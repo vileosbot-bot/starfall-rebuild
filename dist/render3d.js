@@ -5,7 +5,7 @@ import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from '
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
-import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, preparePrograms, program, mesh, canvasTexture, noiseTexture, stoneTextureJob, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY } from './vfx.js';
@@ -2882,10 +2882,13 @@ export function resolveProjectileRibbon(def, color) {
 }
 
 // Shared GL plumbing for the battlefield renderer and the hero-select stage.
+function rendererContext(canvas, attrs) {
+  return canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
+}
 class GLBase {
   constructor(canvas, attrs) {
     this.canvas = canvas;
-    const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
+    const gl = this.gl = rendererContext(canvas, attrs);
     if (!gl) throw new Error('WebGL2 unavailable');
     this.meshP = program(gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
     this.outlineP = program(gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
@@ -3655,10 +3658,35 @@ export function bushOpacity(e) {
   return e.alive && e.type === 'hero' && e.inBush >= 0 ? .45 : 1;
 }
 
+const preparedStones = new WeakMap();
+function stoneSize() {
+  return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches ? 256 : 512;
+}
+const battleContextAttributes = { alpha: true, antialias: false };
 export class Renderer3D extends GLBase {
+  static prepare(canvas, groundDetail = 0) {
+    const gl = rendererContext(canvas, battleContextAttributes);
+    if (!gl) return null;
+    const batch = preparePrograms(gl, [
+      [MESH_VS, MESH_FS], [OUTLINE_VS, OUTLINE_FS], [GROUND_VS, CLOUD_FS],
+      [GROUND_VS, BATTLE_GROUND_FS], [FX_VS, FX_FS], [SHADOW_VS, SHADOW_FS],
+      [POST_VS, BLOOM_EXTRACT_FS], [POST_VS, BLOOM_BLUR_FS], [POST_VS, BLOOM_COMPOSITE_FS],
+    ]);
+    if (groundDetail > 0 && globalThis.requestIdleCallback) {
+      const size = stoneSize(), job = stoneTextureJob(size);
+      preparedStones.set(gl, { size, job });
+      requestIdleCallback(function bake(deadline) {
+        if (preparedStones.get(gl)?.job !== job) return;
+        while (deadline.timeRemaining() > 2) if (job.step()) return;
+        requestIdleCallback(bake);
+      });
+    }
+    return batch;
+  }
+
   constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
-    super(canvas, { alpha: true, antialias: false });
+    super(canvas, battleContextAttributes);
     const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
     this.displayTier = displayTier ?? resolveDisplayTier(initialQuality, window.devicePixelRatio, {
       msaaSamples: msaaSamples ?? (antialias ? undefined : 0),
@@ -3667,7 +3695,7 @@ export class Renderer3D extends GLBase {
     this._antialias = false;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
-    this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
+    this.camera = { x: -47, y: 47 }; this.viewSign = 1; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.reachX = 0; this.reachZ = 0; this.reachWantX = 0; this.reachWantZ = 0;
     this.cameraDistance = 'medium';
     this._lensTarget = null;
@@ -4052,8 +4080,10 @@ export class Renderer3D extends GLBase {
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
     gl.activeTexture(gl.TEXTURE3);
     if (!this.stoneTex && detail > 0) {
-      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+      const size = stoneSize(), prepared = preparedStones.get(gl);
+      preparedStones.delete(gl);
+      const job = prepared?.size === size ? prepared.job : stoneTextureJob(size);
+      this.stoneTex = dataTexture(gl, job.finish());
     }
     gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
     gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
@@ -4414,7 +4444,7 @@ export class Renderer3D extends GLBase {
     return trees;
   }
   // ---- camera ---------------------------------------------------------------
-  resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier) {
+  resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier, deferMsaa = false) {
     this.displayTier = displayTier;
     width = Math.max(1, width); height = Math.max(1, height);
     const layoutChanged = !this.proj || this.width !== width || this.height !== height;
@@ -4430,7 +4460,10 @@ export class Renderer3D extends GLBase {
       if (this.overlay.height !== oh) this.overlay.height = oh;
     }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
-    if (displayTier) this._syncMsaaTarget();
+    // Format queries and framebuffer validation can stall behind the old
+    // viewport's draws. Commit projection now and coalesce GPU work until draw.
+    this._msaaPending = deferMsaa;
+    if (displayTier && !deferMsaa) this._syncMsaaTarget();
     // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
     if (!layoutChanged && !this._lensTarget) return;
     this.setCameraDistance(this.cameraDistance, { immediate: true });
@@ -4492,9 +4525,10 @@ export class Renderer3D extends GLBase {
       if (distance > 0 && Number.isFinite(distance)) {
         // Frame the midpoint, respecting both the cast range and the lead budget.
         let reach = Math.min(Math.min(distance, g.range) / 2, -this.lead);
-        if (dz < 0) {
+        const viewZ = dz * (this.viewSign ?? 1);
+        if (viewZ < 0) {
           const room = Math.max(0, this.nearGroundSpan + this.lead - (player.radius || 0));
-          reach = Math.min(reach, room * distance / -dz);
+          reach = Math.min(reach, room * distance / -viewZ);
         }
         x = dx / distance * reach;
         z = dz / distance * reach;
@@ -4553,13 +4587,14 @@ export class Renderer3D extends GLBase {
     const tx = clamp(this.camera.x + (this.reachX || 0), -bound, bound), ty = CAMERA_TARGET_HEIGHT;
     // The lookAt point is above the ground. Offset it along the view ray so
     // the center pixel hits the intended ground point even as pitch changes.
-    const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
-    const tz = this.targetZ = clamp(groundZ, -bound, bound) + (this.groundOffset ?? 0);
+    const sign = this.viewSign ?? 1;
+    const groundZ = this.camera.y + sign * (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
+    const tz = this.targetZ = clamp(groundZ, -bound, bound) + sign * (this.groundOffset ?? 0);
     this.targetX = tx;
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
     const dx = ox, dy = oy * Math.cos(pitch), dz = -oy * Math.sin(pitch);
-    this.eye = [tx + dx, ty + Math.sin(pitch) * d + dy, tz + Math.cos(pitch) * d + dz];
-    M.lookAt(this.eye, [tx, ty, tz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
+    this.eye = [tx + sign * dx, ty + Math.sin(pitch) * d + dy, tz + sign * (Math.cos(pitch) * d + dz)];
+    M.lookAt(this.eye, [tx, ty, tz], roll ? [sign * Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
   get circles() { return this.vfx.castCircles; }
@@ -4755,6 +4790,10 @@ export class Renderer3D extends GLBase {
   // ---- frame ----------------------------------------------------------------
   draw(world, options = {}) {
     if (!world || this.lost) return;
+    if (this._msaaPending) {
+      this._syncMsaaTarget();
+      this._msaaPending = false;
+    }
     const t0 = performance.now(), { aim = null, showRanges = false, quality = 'high', dt = 1 / 60, alpha = 1 } = options, gl = this.gl, p = world.player, team = p?.team || 'blue';
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
@@ -4784,7 +4823,7 @@ export class Renderer3D extends GLBase {
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
     else if (pPos) {
-      const targetY = pPos.y + (options.panY ?? 0);
+      const targetY = pPos.y + (options.panY ?? 0) * (this.viewSign ?? 1);
       const dx = pPos.x - this.camera.x, dy = targetY - this.camera.y;
       if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = targetY; }
       else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }

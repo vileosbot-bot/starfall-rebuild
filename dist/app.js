@@ -1,6 +1,6 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
 import { installMatchHud, bannerTierTiming, killBannerTier, mergeKillBannerDeath, markBannerOut, resetBannerOut, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
-import { canFullscreen, DisplayPerformance, enterLandscape, resolveDisplayTier } from './display.js';
+import { canFullscreen, DisplayPerformance, enterGameDisplay, normalizeScreenOrientation, resolveDisplayTier } from './display.js';
 import { Renderer } from './render.js';
 import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { enableBattleAnimations } from './models3d.js';
@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
 // The solo settings slice can run without the optional room bridge.
 const SETTINGS_KEY = typeof coopBridge !== 'undefined' && coopBridge ? 'sf-rebuild-settings-coop' : 'sf-rebuild-settings';
+// On this device, the standalone page and its same-origin room iframe share screen preference.
+const ORIENTATION_KEY = 'sf-rebuild-orientation';
 const rawSaved = storage.read(SETTINGS_KEY,{});
 const saved = rawSaved && typeof rawSaved==='object' && !Array.isArray(rawSaved) ? rawSaved : {};
 const cameraPreset = typeof normalizeCameraDistance === 'function' ? normalizeCameraDistance : () => DEFAULT_SETTINGS.cameraDistance;
@@ -59,6 +61,7 @@ function readCameraDistance(values){
   return cameraPreset(value);
 }
 const settings = {
+  screenOrientation:normalizeScreenOrientation(storage.read(ORIENTATION_KEY)),
   cameraDistance:readCameraDistance(saved),cameraDistanceVersion:CAMERA_DISTANCE_VERSION,
   masterVolume:saved.masterVolume!==undefined?validVolume(saved.masterVolume,DEFAULT_SETTINGS.masterVolume):validVolume(saved.volume,DEFAULT_SETTINGS.masterVolume),
   sfxVolume:validVolume(saved.sfxVolume,DEFAULT_SETTINGS.sfxVolume),
@@ -189,7 +192,8 @@ function clickSound(){audio.unlock();audio.play('ui');}
 function battleState(){return hudState(world,screen==='battle');}
 // Death blocks commands via hudState, but a held stick still owns its pointer.
 function battleLocked(){
-  return screen!=='battle'||!world?.player||!!world.paused||!!world.winner;
+  return screen!=='battle'||!world?.player||!!world.paused||!!world.winner||
+    (typeof coopBridge!=='undefined'&&!!coopBridge?.inputSuspended);
 }
 function syncBattleState(){
   const {isOver}=battleState();
@@ -213,7 +217,7 @@ function syncBattleState(){
     const button=battle.querySelector?.('#'+id);
     if(button){button.disabled=locked;button.inert=locked;}
   }
-  if(screen==='battle'&&world)battle.dataset.matchState=world.winner?'finished':world.paused?'paused':'running';
+  if(screen==='battle'&&world)battle.dataset.matchState=world.winner?'finished':locked?'paused':'running';
 }
 function syncMatchPause(){
   if(typeof coopBridge!=='undefined'&&coopBridge){
@@ -244,7 +248,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
+function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle(true);}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -301,10 +305,20 @@ document.addEventListener('focusin',e=>{
 });
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
-function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
+function heroSelect(){
+  // Submit before renderSelected constructs and links the showcase renderer.
+  prepareBattle();
+  changeScreen('selection');detailSkill=0;renderRoster();renderSelected();
+}
 function renderRoster(){
   $('#roster').innerHTML=HEROES.map(h=>`<button class="hero-card" data-hero="${h.id}" role="option" aria-selected="${h.id===selectedHero}" style="--hero:${h.color}"><span class="card-portrait">${portrait(h.id)}</span><span class="card-info"><strong>${escape(h.name)}<i class="card-role">${escape(h.role)}</i></strong><small>${escape(h.title)}</small><em><span>${lanes[h.lane]||''}</span></em><span class="difficulty-stars">${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></span></button>`).join('');
-  $$('#roster button').forEach(btn=>btn.addEventListener('click',()=>{selectedHero=btn.dataset.hero;detailSkill=0;clickSound();renderRoster();renderSelected();}));
+  $$('#roster button').forEach(btn=>btn.addEventListener('click',()=>{
+    if(coopStarting)return;
+    selectedHero=btn.dataset.hero;detailSkill=0;clickSound();renderRoster();renderSelected();
+  }));
+}
+function setCoopHeroLock(locked){
+  $$('#roster button,#hero-prev,#hero-next').forEach(button=>{button.disabled=locked;});
 }
 const SLOT_NAMES=['一技能','二技能','大招'];
 function skillTags(s,label){
@@ -379,24 +393,80 @@ function renderSelected(){
     if(h.id==='fighter')heroStage?.play(slot==='passive'?'attack':detailSkill);
   }));
 }
-function cycleHero(step){const i=HEROES.findIndex(h=>h.id===selectedHero);selectedHero=HEROES[(i+step+HEROES.length)%HEROES.length].id;detailSkill=0;renderRoster();renderSelected();audio.play('ui');}
+function cycleHero(step){if(coopStarting)return;const i=HEROES.findIndex(h=>h.id===selectedHero);selectedHero=HEROES[(i+step+HEROES.length)%HEROES.length].id;detailSkill=0;renderRoster();renderSelected();audio.play('ui');}
 $('#hero-prev').addEventListener('click',()=>cycleHero(-1));$('#hero-next').addEventListener('click',()=>cycleHero(1));
 const appRoot = $('#app');
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 $('#ios-hint').hidden = !isIOS || matchMedia('(display-mode: standalone)').matches;
-$('#portrait-start').addEventListener('click', () => { clickSound(); heroSelect(); });
-$('#start').addEventListener('click', () => {
-  clickSound();
-  const mobile = navigator.maxTouchPoints > 0 || matchMedia('(orientation: portrait)').matches;
-  const pending = enterLandscape(appRoot, window.screen.orientation, mobile);
-  heroSelect();
-  pending.then(locked => {
-    if (mobile && !locked) notify('请旋转手机横屏游玩','warn');
+// The fullscreen request must run synchronously in the actual entry gesture
+// (not after cooperative signaling, hero confirmation or the loading panel).
+let entryDisplay,displayGeneration=0;
+const roomDisplayFrame=coopBridge?window.frameElement:null;
+function preferredScreenOrientation(){
+  return settings.screenOrientation=normalizeScreenOrientation(storage.read(ORIENTATION_KEY,settings.screenOrientation));
+}
+function showRotationFallback(preferred){
+  if(!matchMedia('(orientation: '+preferred+')').matches)
+    notify('请将设备转为'+(preferred==='portrait'?'竖屏':'横屏')+'游玩','warn');
+}
+function presentGameDisplay(preferred){
+  const generation=++displayGeneration;
+  const current=()=>generation===displayGeneration&&!document.hidden&&appRoot.isConnected&&
+    (!roomDisplayFrame||roomDisplayFrame.isConnected)&&settings.screenOrientation===preferred;
+  const touch=navigator.maxTouchPoints>0||matchMedia('(pointer: coarse)').matches;
+  const mismatched=!matchMedia('(orientation: '+preferred+')').matches;
+  // The native fullscreen request is issued synchronously. A permission prompt
+  // may resolve after the player changed choice, hid the tab or left the room.
+  return enterGameDisplay(appRoot,window.screen.orientation,touch||mismatched,preferred,current)
+    .then(applied=>({applied,current:current(),touch}));
+}
+function requestEntryDisplay(){
+  const preferred=preferredScreenOrientation();
+  if(entryDisplay===preferred)return;
+  entryDisplay=preferred;
+  void presentGameDisplay(preferred).then(({applied,current,touch})=>{
+    if(current&&!applied&&touch)showRotationFallback(preferred);
   });
-});
+}
+// On resume we resize and keep playing, rather than forcing fullscreen without
+// a new trusted user action. A fresh match or the HUD button can request it.
+window.addEventListener('pagehide',()=>{displayGeneration++;});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)displayGeneration++;});
+function beginSoloSelection(trusted){
+  clickSound();
+  if(trusted){entryDisplay=undefined;requestEntryDisplay();}
+  heroSelect();
+}
+$('#start').addEventListener('click',event=>beginSoloSelection(event.isTrusted));
 $('#back-home').addEventListener('click',()=>{clickSound();changeScreen('home');});
 const difficultyNames={easy:'简单',normal:'普通',hard:'困难'};
-$$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{difficulty=btn.dataset.difficulty;clickSound();$$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b===btn)));$('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];}));
+const difficultyDescriptions={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'};
+function showDifficulty(value,{locked=false}={}){
+  if(!Object.hasOwn(difficultyNames,value))return;
+  difficulty=value;
+  const role=coopBridge?.role, guest=role==='guest';
+  const controls=$('#difficulty'), output=$('#coop-difficulty');
+  if(role){
+    controls.hidden=guest;
+    controls.setAttribute('aria-label','人机难度');
+    $('#difficulty-label').textContent='人机难度';
+    output.hidden=!guest;
+    if(guest)output.textContent=difficultyNames[value];
+  }
+  $$('[data-difficulty]').forEach(btn=>{
+    btn.setAttribute('aria-checked',String(btn.dataset.difficulty===value));
+    if(role)btn.disabled=locked||guest;
+  });
+  $('#difficulty-description').textContent=guest?'由房主设置':role==='host'
+    ?locked?'人机难度已锁定':'由你为本局统一设置':difficultyDescriptions[value];
+}
+$$('[data-difficulty]').forEach(btn=>btn.addEventListener('click',()=>{
+  if(coopBridge?.role){
+    if(coopBridge.role==='host'&&coopBridge.setDifficulty?.(btn.dataset.difficulty))clickSound();
+    return;
+  }
+  clickSound();showDifficulty(btn.dataset.difficulty);
+}));
 syncCameraDistanceUi();
 $('#tutorial-toggle').checked=settings.tutorial;$('#tutorial-toggle').addEventListener('change',e=>{settings.tutorial=e.target.checked;saveSettings();});syncObjectiveHints();
 installCoachYield();
@@ -407,7 +477,7 @@ function displayTier(){
 }
 let displayOptions;
 function makeRenderer(){
-  if(query.get('renderer')!=='2d'&&webgl2Available()){
+  if(query.get('renderer')!=='2d'&&(battlePrograms||webgl2Available())){
     try{
       const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
       const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0});
@@ -417,6 +487,7 @@ function makeRenderer(){
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
+    finally{battlePrograms?.dispose();battlePrograms=null;}
   }
   // Only the offscreen, write-once terrain bake needs a software surface.
   // Keep thousands of tiny paths out of the present queue during match entry;
@@ -429,41 +500,60 @@ function makeRenderer(){
   }
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
 }
+let battlePrograms=null;
+function prepareBattle(){
+  if(renderer||battlePrograms||query.get('renderer')==='2d')return;
+  try{battlePrograms=Renderer3D.prepare(canvas,resolveBattleTier().groundDetail);}
+  catch(error){console.warn('Battle shader preparation failed',error);}
+}
 async function startMatch(options={}){
   const online=typeof coopBridge!=='undefined'&&coopBridge;
   if(online){
     if(coopStarting||world||options.resume)return;
     coopStarting=true;$('#enter-match').disabled=true;
+    setCoopHeroLock(true);
+    $('#enter-match').textContent='等对方确认英雄…';
   }
-  closeModal();audio.unlock();$('#loading').hidden=false;pressed.clear();
+  closeModal();audio.unlock();pressed.clear();
+  if(!online)$('#loading').hidden=false;
   const resumed=options.resume;
-  if(!resumed)await new Promise(resolve=>{
+  const paintLoading=()=>new Promise(resolve=>{
     // Give the opening panel a paint opportunity even on a slow display,
     // but don't strand match startup if animation frames are suspended.
     const fallback=setTimeout(()=>{cancelAnimationFrame(frameId);resolve();},500);
     const frameId=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,80);});
   });
+  if(!online&&!resumed){
+    prepareBattle();
+    await paintLoading();
+  }
   try{
     audio.syncAreaSounds(null);
       resetDelayedShakes();renderTime=0;
       if(online){
         const selected=options.heroId||selectedHero;
-        const lobby=await online.start({heroId:selected,difficulty:options.difficulty||difficulty,autoBuy:settings.autoBuy});
+        const lobby=await online.start({heroId:selected,autoBuy:settings.autoBuy});
         if(!lobby?.player)throw new Error('尚未收到联机战局');
         world=lobby;selectedHero=world.player.heroId;
+        showDifficulty(world.options?.difficulty,{locked:true});
+        // Draft waiting stays visible so a guest can see live room settings.
+        // Reuse the loading panel only once both picks actually start the match.
+        $('#loading').hidden=false;prepareBattle();await paintLoading();
       }else if(resumed){
         world=resumed.world;
         world.paused=false;world.input={x:0,y:0};
-        selectedHero=world.player.heroId;difficulty=world.options.difficulty;
-        $$('[data-difficulty]').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.difficulty===difficulty)));
-      $('#difficulty-description').textContent={easy:'对手更宽容，适合第一次来到星陨高原',normal:'均衡的对抗，适合熟悉 MOBA 的玩家',hard:'更果断的对手，需要更好的走位与配合'}[difficulty];
+        selectedHero=world.player.heroId;
+        showDifficulty(world.options.difficulty);
         Object.assign(settings,resumed.settings);settings.cameraDistance=normalizeCameraDistance(settings.cameraDistance);saveSettings();
       }else{
         if(options.heroId)selectedHero=options.heroId;
         world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
         world.command({type:'autoBuy',enabled:settings.autoBuy});
       }
+    if(battlePrograms)await battlePrograms.wait();
     renderer??=makeRenderer();
+    // Rotate only the red online seat's view. Simulation and packets keep world coordinates.
+    renderer.viewSign=online&&world.player.team==='red'?-1:1;
     renderer.setCameraDistance?.(settings.cameraDistance,{immediate:true});
     syncCameraDistanceUi();
     resetBattlePerformance();renderTime=0;
@@ -495,11 +585,14 @@ async function startMatch(options={}){
     changeScreen('selection');
   }
   finally{
-    if(online){coopStarting=false;$('#enter-match').disabled=false;}
+    if(online){coopStarting=false;setCoopHeroLock(false);$('#enter-match').disabled=false;$('#enter-match').textContent='确认英雄';}
     $('#loading').hidden=true;
   }
 }
-$('#enter-match').addEventListener('click',()=>startMatch());
+$('#enter-match').addEventListener('click',event=>{
+  if(event.isTrusted&&!coopStarting)requestEntryDisplay();
+  startMatch();
+});
 function setupPlayerUI(){
   const h=getHero(world.player.heroId);$('#player-portrait').innerHTML=portrait(h.id);$('#player-name').textContent=h.name;
   const movementSlot = skillDisplay[h.id][0][1] === '位移' ? 0 : 1;
@@ -617,12 +710,13 @@ function issueAt(x,y,button='left',touch=false){
   const p=world.player,target=pickEntityAt(world.entities,renderer,x,y,p.team);
   if(target){command({type:'attack',targetId:target.id});advanceTutorial('attack');}
   else if(button==='right'||touch){
-    if(command({type:'move',...pointer},{quiet:true}).ok)showMoveRipple(pointer);
+    if(command({type:'move',...pointer},{quiet:true}).ok){showMoveRipple(pointer);return true;}
   }
 }
 function moveVector(){
   let x=(pressed.has('d')||pressed.has('arrowright')?1:0)-(pressed.has('a')||pressed.has('arrowleft')?1:0)+joystickVector.x;
   let y=(pressed.has('s')||pressed.has('arrowdown')?1:0)-(pressed.has('w')||pressed.has('arrowup')?1:0)+joystickVector.y;
+  if(renderer?.viewSign===-1){x=-x;y=-y;}
   const len=Math.hypot(x,y);return len>1?{x:x/len,y:y/len}:{x,y};
 }
 // Flash follows the held direction (joystick or keys) first, then the mouse cursor, then the facing.
@@ -634,6 +728,7 @@ function flashTarget(){
 }
 function useFlash(){if(world)command({type:'flash',...flashTarget()});}
 let pointerY=0, pointerHeight=0;
+const acceptedOnlineGroundClicks=new WeakSet();
 function bindCanvas(el){
   function localPoint(e){
     const rect=el.getBoundingClientRect(), x=e.clientX-rect.left, y=e.clientY-rect.top;
@@ -644,7 +739,7 @@ function bindCanvas(el){
   if(typeof interruptBattleSampling==='function')el.addEventListener('webglcontextlost',interruptBattleSampling);
   if(typeof battleDisplayDirty!=='undefined')el.addEventListener('webglcontextrestored',()=>{battleDisplayDirty=true;});
   el.addEventListener('pointermove',e=>{if(!renderer||e.pointerType!=='mouse')return;const {x,y}=localPoint(e);pointer=renderer.screenToWorld(x,y);pointerSeen=true;lastPointerType='mouse';});
-  el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const {x,y}=localPoint(e);issueAt(x,y,e.button===2?'right':'left',e.pointerType!=='mouse');});
+  el.addEventListener('pointerdown',e=>{e.preventDefault();lastPointerType=e.pointerType;el.focus({preventScroll:true});const {x,y}=localPoint(e);const moved=issueAt(x,y,e.button===2?'right':'left',e.pointerType!=='mouse');if(moved&&typeof coopBridge!=='undefined'&&coopBridge)acceptedOnlineGroundClicks.add(e);});
 }
 bindCanvas(canvas);
 // Every control below owns its own pointerId (see touch.js), so they work simultaneously.
@@ -652,7 +747,7 @@ const skillPresses=$$('.sk-skill[data-skill]').map(btn=>{
   const slot=Number(btn.dataset.skill);
   const press=bindPress(btn,{
     down:()=>{audio.unlock();},
-    drag:(dx,dy)=>{if(battleState().inputBlocked)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9);aimCancel=isAimCancelDrag(dx,dy);aimDragging=true;syncAimCancel();pointer={x:world.player.x+dx/len*dist,y:world.player.y+dy/len*dist};pointerSeen=true;},
+    drag:(dx,dy)=>{if(battleState().inputBlocked)return;const s=getHero(world.player.heroId).skills[slot];if(!(world.player.skillLevels?.[slot])||world.player.cooldowns[slot]>.05)return;aimSlot=slot;const len=Math.hypot(dx,dy)||1,dist=Math.min(s.range||9,len/9),sign=renderer?.viewSign??1;aimCancel=isAimCancelDrag(dx,dy);aimDragging=true;syncAimCancel();pointer={x:world.player.x+sign*dx/len*dist,y:world.player.y+sign*dy/len*dist};pointerSeen=true;},
     up:({dragged,event})=>{aimDragging=false;if(modalType||battleState().inputBlocked)return;if(dragged&&aimSlot===slot){if(!aimCancel)command({type:'cast',slot,...pointer});aimSlot=null;aimCancel=false;}else useSkill(slot,{instant:event.pointerType!=='mouse'});syncAimCancel();},
     cancel:()=>{aimDragging=false;if(aimSlot===slot){aimSlot=null;aimCancel=false;}syncAimCancel();},
     key:()=>useSkill(slot)
@@ -684,17 +779,18 @@ function setMinimapPeekVisual(active){
     minimap.style.boxShadow=active?'0 0 12px rgba(72,200,255,.6)':'';
   }
 }
+function viewedMiniToMap(x,y,size){return miniToMap(x,y,size,renderer?.viewSign);}
 function minimapPoint(e){
   const rect=minimap.getBoundingClientRect();
   if(!(rect.width>0&&rect.height>0))return null;
-  return miniToMap((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,1);
+  return viewedMiniToMap((e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height,1);
 }
 minimap.addEventListener('contextmenu',e=>e.preventDefault());
 minimap.addEventListener('pointerdown',e=>{
   if(!world||e.button===1)return;
   e.preventDefault();
   if(e.pointerType==='mouse'&&e.button===2){
-    const cmd=minimapMoveCommand(e,minimap.getBoundingClientRect(),miniToMap);
+    const cmd=minimapMoveCommand(e,minimap.getBoundingClientRect(),viewedMiniToMap);
     if(cmd&&!modalType&&!battleState().inputBlocked&&command(cmd,{quiet:true}).ok)showMoveRipple(cmd);
     return;
   }
@@ -1207,7 +1303,7 @@ function shakeStrengthForPos(pos,nearAmount,farFloor=0){
   if(!pos||!renderer?.camera)return nearAmount;
   const {camera,targetX,targetZ,groundOffset=0}=renderer;
   // WebGL raises its look-at along the view ray. Use the corresponding ground focus.
-  const x=targetX??camera.x,y=targetZ==null?camera.y:targetZ-groundOffset;
+  const x=targetX??camera.x,y=targetZ==null?camera.y:targetZ-groundOffset*(renderer.viewSign??1);
   const dist=Math.hypot(pos.x-x,pos.y-y);
   const atten=dist<=12?1:dist>=32?0:1-(dist-12)/20;
   return farFloor+(nearAmount-farFloor)*atten;
@@ -1686,7 +1782,7 @@ function openSaveSlots(message=''){
       : action==='load'?`读取档位 ${slot}？${inMatch?'当前未保存的进度将丢失。':''}`:`删除档位 ${slot}？此操作不可撤销。`;
     confirmBox.hidden=false;$('#save-confirm').focus({preventScroll:true});
   }));
-  $('#save-confirm').addEventListener('click',()=>{
+  $('#save-confirm').addEventListener('click',event=>{
     if(!pending)return;
     const {slot,action}=pending;cancel();
     try{
@@ -1701,6 +1797,7 @@ function openSaveSlots(message=''){
         const loaded=loadSaveSlot(store,slot);
         loaded.settings=validateSavedSettings(loaded.settings);
         if(loaded.tutorial.step>tutorialSteps.length)throw new Error('存档引导数据损坏');
+        if(event.isTrusted)requestEntryDisplay();
         startMatch({resume:loaded});
       }
     }catch(err){
@@ -1724,9 +1821,9 @@ function openSettings(){
     <section class="setting-section" aria-labelledby="setting-group-assist"><h3 id="setting-group-assist">对战辅助</h3><div class="setting-row"><div><strong>推荐出装</strong><small id="autobuy-note" aria-live="polite"></small></div><input id="setting-autobuy" aria-describedby="autobuy-note" type="checkbox" ${settings.autoBuy?'checked':''} aria-label="推荐出装"></div><div class="setting-row"><div><strong>当前目标提示</strong><small>在屏幕上方提示现在该做什么</small></div><input id="setting-objective-hints" type="checkbox" ${settings.objectiveHints?'checked':''} aria-label="当前目标提示"></div><div class="setting-row"><div><strong>新手引导</strong><small>开局一步步教操作；打完一局后自动关闭。</small></div>
     ${inMatch?'<button type="button" id="tutorial-replay" aria-live="polite">重看</button>':''}
     <input id="setting-tutorial" type="checkbox" ${settings.tutorial?'checked':''} aria-label="新手引导"></div></section>
-    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div></section>
+    <section class="setting-section" aria-labelledby="setting-group-display"><h3 id="setting-group-display">画面</h3><div class="setting-row"><div><strong>画面质量</strong><small id="setting-quality-note" aria-live="polite">${DISPLAY_QUALITY_HINTS[settings.quality]}</small><small id="setting-adaptive-note">3D 战场会随帧率自动降低或恢复分辨率。</small></div><select id="setting-quality" aria-label="画面质量" aria-describedby="setting-quality-note setting-adaptive-note"><option value="high" ${settings.quality==='high'?'selected':''}>高</option><option value="medium" ${settings.quality==='medium'?'selected':''}>中</option><option value="low" ${settings.quality==='low'?'selected':''}>低</option></select></div><div class="setting-row"><div><strong>显示帧率</strong><small>在战场上显示当前运行帧率</small></div><input id="setting-fps" type="checkbox" ${settings.showFps?'checked':''} aria-label="显示帧率"></div><div class="setting-row"><div><strong>镜头震动</strong><small>防御塔与水晶摧毁、玩家阵亡、史诗野怪倒下及技能命中与暴击时轻微震动</small></div><input id="setting-camera-shake" type="checkbox" ${settings.cameraShake?'checked':''} aria-label="镜头震动"></div><div class="setting-row"><div><strong>屏幕方向</strong><small id="setting-screen-orientation-note">全屏入场或全屏选人时应用；设备不支持时可手动转动。</small></div><select id="setting-screen-orientation" aria-label="屏幕方向" aria-describedby="setting-screen-orientation-note"><option value="landscape" ${settings.screenOrientation!=='portrait'?'selected':''}>横屏（默认）</option><option value="portrait" ${settings.screenOrientation==='portrait'?'selected':''}>竖屏</option></select></div></section>
     <section class="setting-section" aria-labelledby="setting-group-audio"><h3 id="setting-group-audio">声音</h3><div class="setting-row"><div><strong>主音量</strong><small>控制游戏全部声音的总音量</small></div><div class="setting-slider"><input id="setting-volume" type="range" min="0" max="100" value="${pct(settings.masterVolume)}" aria-label="主音量"><span class="setting-val" id="setting-volume-val">${pct(settings.masterVolume)}</span></div></div><div class="setting-row"><div><strong>音效</strong><small>技能、攻击、播报与界面音效</small></div><div class="setting-slider"><input id="setting-sfx-volume" type="range" min="0" max="100" value="${pct(settings.sfxVolume)}" aria-label="音效"><span class="setting-val" id="setting-sfx-volume-val">${pct(settings.sfxVolume)}</span></div></div><div class="setting-row"><div><strong>音乐</strong><small>背景音乐音量（需开启背景音乐）</small></div><div class="setting-slider"><input id="setting-music-volume" type="range" min="0" max="100" value="${pct(settings.musicVolume)}" aria-label="音乐"><span class="setting-val" id="setting-music-volume-val">${pct(settings.musicVolume)}</span></div></div><div class="setting-row"><div><strong>背景音乐</strong><small>默认开启的合成配乐，可随时关闭</small></div><input id="setting-music" type="checkbox" ${settings.music?'checked':''} aria-label="背景音乐"></div><div class="setting-row"><div><strong>静音</strong><small>关闭全部声音</small></div><input id="setting-muted" type="checkbox" ${settings.muted?'checked':''} aria-label="静音"></div></section>
-    <p class="setting-note">电脑使用键鼠，手机建议横屏并使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
+    <p class="setting-note">电脑使用键鼠，手机使用摇杆。设置和对战记录保存在当前浏览器。</p>`,{title:inMatch?'暂停与设置':'设置',wide:'settings-modal',pause:!!inMatch,footer:`<button class="setting-reset" id="settings-reset" type="button">恢复默认</button>${inMatch?'<button class="quit-link" id="quit-match" type="button">返回标题</button>':''}<button class="primary" id="settings-done" type="button">${inMatch?'继续对战':'完成'}</button>`});
   const saveEntry=document.createElement('button');
   saveEntry.type='button';saveEntry.className='secondary save-menu-entry';
   saveEntry.textContent=inMatch?'存档 / 读档':'读档 / 管理存档';
@@ -1754,6 +1851,7 @@ function openSettings(){
     }
     for(const [id,prop] of [['music','music'],['muted','muted'],['autobuy','autoBuy'],['objective-hints','objectiveHints'],['tutorial','tutorial'],['fps','showFps'],['camera-shake','cameraShake']])$('#setting-'+id).checked=settings[prop];
     $('#setting-quality').value=settings.quality;
+    $('#setting-screen-orientation').value=settings.screenOrientation;
   };
   for(const [id,prop,preview] of [['volume','masterVolume',true],['sfx-volume','sfxVolume',true],['music-volume','musicVolume',false]]){
     const input=$('#setting-'+id),valEl=$('#setting-'+id+'-val');
@@ -1768,6 +1866,18 @@ function openSettings(){
     }
     if(prop==='tutorial'&&inMatch){if(settings.tutorial){if(tutorialStep>=tutorialSteps.length)tutorialStep=0;showTutorial();}else $('#tutorial').hidden=true;}
   });
+  const setScreenOrientation=value=>{
+    settings.screenOrientation=normalizeScreenOrientation(value);
+    storage.write(ORIENTATION_KEY,settings.screenOrientation);
+  };
+  const applyOrientationInDraft=()=>{
+    if(screen==='selection'&&document.fullscreenElement&&document.fullscreenElement===appRoot)
+      requestEntryDisplay();
+  };
+  $('#setting-screen-orientation').addEventListener('change',e=>{
+    setScreenOrientation(e.target.value);
+    applyOrientationInDraft();
+  });
   $('#setting-quality').addEventListener('change', e=>{
     setDisplayQuality(e.target.value);
     $('#setting-quality-note').textContent=DISPLAY_QUALITY_HINTS[settings.quality];
@@ -1775,6 +1885,8 @@ function openSettings(){
   $('#settings-reset').addEventListener('click',()=>{
     const {quality:_q,tutorial:_t,...resettable}=DEFAULT_SETTINGS;
     Object.assign(settings,resettable);
+    setScreenOrientation(undefined);
+    applyOrientationInDraft();
     if(world)(online||world).command({type:'autoBuy',enabled:settings.autoBuy});
     if(world)battleDisplayDirty=true;
     saveSettings();syncControls();syncAutoBuyNote();clickSound();
@@ -1825,9 +1937,14 @@ $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
   if(battleLocked())return;
   try{
-    if(document.fullscreenElement){await document.exitFullscreen();return;}
+    if(document.fullscreenElement){displayGeneration++;await document.exitFullscreen();return;}
     if(!canFullscreen(appRoot)){notify('当前浏览器不支持全屏显示','warn');return;}
-    await appRoot.requestFullscreen();
+    const preferred=preferredScreenOrientation();
+    const {applied,current,touch}=await presentGameDisplay(preferred);
+    if(current&&!applied){
+      if(document.fullscreenElement!==appRoot)notify('全屏请求被浏览器拒绝','warn');
+      else if(touch)showRotationFallback(preferred);
+    }
   }catch{notify('全屏请求被浏览器拒绝','warn');}
 }
 function syncFullscreenButton(){
@@ -2108,7 +2225,7 @@ window.addEventListener('keydown',e=>{
       if(key==='escape'){e.preventDefault();if(!e.repeat)$('#result-home').click();return;}
       if(enter){
         if(e.repeat){e.preventDefault();return;}
-        if(!e.target.closest?.('button:focus-visible')){e.preventDefault();$('#result-replay').click();}
+        if(!e.target.closest?.('button:focus-visible')){e.preventDefault();const replay=$('#result-replay');(replay.hidden?$('#result-home'):replay).click();}
       }
       return;
     }
@@ -2141,14 +2258,14 @@ window.addEventListener('keydown',e=>{
     e.preventDefault();if(aimSlot!==null||flashAim){aimSlot=null;flashAim=false;return;}
     if(screen==='battle'&&!world?.winner)openSettings();else if(screen==='selection')changeScreen('home');return;
   }
-  if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();$('#start').click();return;}
+  if(screen==='home'&&key==='enter'&&!e.target.closest('button,input')){e.preventDefault();beginSoloSelection(e.isTrusted);return;}
   if(screen==='selection'){
     // GAP-498: orig-ref/index.html @1521493, Xx @1394866. A focused
     // non-hero button owns Enter; only the general/hero-card shortcut starts.
     if(key==='enter'){
       const focusedButton=e.target.closest?.('button:focus-visible');
       if(focusedButton&&!focusedButton.matches?.('.hero-card'))return;
-      e.preventDefault();startMatch();return;
+      e.preventDefault();if(e.isTrusted&&!coopStarting)requestEntryDisplay();startMatch();return;
     }
     if(['arrowleft','arrowright','arrowup','arrowdown'].includes(key))cycleHero(['arrowleft','arrowup'].includes(key)?-1:1);return;
   }
@@ -2243,21 +2360,31 @@ function setDisplayQuality(quality){
 function resolveBattleTier(resolutionScale=1){
   return resolveDisplayTier(settings.quality,window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale});
 }
-function resizeBattle(){
+function resizeBattle(deferMsaa=false){
   const box=battle.getBoundingClientRect();
   if(!(box.width>0&&box.height>0)){battleLayoutDirty=true;return false;}
   if(battleLayoutDirty&&(renderer.width!==box.width||renderer.height!==box.height))interruptBattleSampling();
   const nativeDpr=Math.min(2,Math.max(1,window.devicePixelRatio||1));
   const tier=resolveBattleTier(displayPerformance?.resolutionScale);
   displayOptions={quality:settings.quality,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples};
-  renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier);
+  renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier,deferMsaa);
   renderer.setPostOptions?.({quality:settings.quality,fps});
   battleLayoutDirty=battleScaleDirty=false;
   battleDisplayDirty=true;
   return true;
 }
 function queueBattleLayout(){
-  if(screen==='battle'&&renderer)battleLayoutDirty=true;
+  if(screen!=='battle'||!renderer)return;
+  battleLayoutDirty=true;
+  // WebGL viewport and camera geometry must not wait for the battle draw
+  // loop. Canvas2D retains its existing resize-and-paint frame behavior.
+  // RAF still retries hidden/empty layout or a lost context.
+  if(!renderer.is3D||queueBattleLayout.pending||typeof window.queueMicrotask!=='function')return;
+  queueBattleLayout.pending=true;
+  window.queueMicrotask(()=>{
+    queueBattleLayout.pending=false;
+    if(screen==='battle'&&renderer?.is3D&&!renderer.lost&&!document.hidden&&battleLayoutDirty)resizeBattle(true);
+  });
 }
 function resize(){
   setupStars();
@@ -2390,7 +2517,15 @@ function frame(now){
     // A frozen software frame can itself take longer than a frame interval.
     // Leave time after the fade and each completed draw for input and timers.
     const frozenCanvas=frozen&&!renderer.is3D;
-    const resting=frozenCanvas&&!layoutPending&&!scalePending&&now-frame.lastFrozenPaint<200;
+    // Frozen WebGL has no clock to animate. Repaint changed views and
+    // interactive previews, without flooding the GPU with identical frames.
+    const preview=!!(aim||peek.pointerId!=null||moveRipples.size);
+    const panInput=pointerSeen?pointerY:null;
+    const frozenStill=frozen&&renderer.is3D&&!battleDisplayDirty&&!preview&&!frame.hadPreview&&
+      frame.frozenWorld===world&&frame.frozenCamera===settings.cameraDistance&&frame.frozenPan===panInput;
+    frame.hadPreview=preview;
+    if(!frozen)frame.frozenWorld=null;
+    const resting=!layoutPending&&!scalePending&&(frozenStill||(frozenCanvas&&now-frame.lastFrozenPaint<200));
     drawBattle=!loading&&!resting&&!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
@@ -2402,6 +2537,7 @@ function frame(now){
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
+      if(frozen&&renderer.is3D){frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=panInput;}
       renderTime=0;if(typeof battleDisplayDirty!=='undefined')battleDisplayDirty=false;
     }
     if(moveRipples.size)updateMoveRipples();
@@ -2422,11 +2558,38 @@ window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.messa
 window.__starfall={
   get world(){return world;},get coopTeam(){return coopBridge?(coopBridge.team||'blue'):null;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
+  // Repeated mouse/keyboard gestures must use the same queue as the initial tap.
+  inputCommand:order=>command(order,{quiet:true}),
+  acceptedOnlineGroundClick:event=>acceptedOnlineGroundClicks.has(event),
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
   advance(seconds=0,clock=null){if(typeof coopBridge!=='undefined'&&coopBridge)return;frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
-    if(!renderer.is3D)frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
+    // The explicit redraw already presented the new lens at this clock.
+    if(renderer.is3D){
+      frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=null;
+      if(!renderer.lost)battleDisplayDirty=false;
+    }else frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
   },
   hud:()=>updateHUD()
 };
-if(coopBridge)heroSelect();
+// Use spare home-screen time even when selection is followed by an immediate start.
+window.requestIdleCallback?.(prepareBattle);
+if(coopBridge){
+  if(coopBridge.role){
+    document.body.dataset.coopRole=coopBridge.role;
+    const roomBadge=$('#coop-room-badge');
+    roomBadge.textContent=(coopBridge.mode==='pk'?'PK':'同队')+' · '+(coopBridge.role==='host'?'房主':'客人');
+    roomBadge.hidden=false;
+    $('#enter-match').textContent='确认英雄';
+    $('#back-home').setAttribute('aria-label','退出房间');
+    coopBridge.observeDifficulty?.((value,locked)=>showDifficulty(value,{locked}));
+    const connectionPanel=$('#coop-connection');
+    $('#coop-connection-exit').addEventListener('click',()=>coopBridge.leave?.());
+    coopBridge.observeConnection?.(({state,text})=>{
+      connectionPanel.hidden=state==='ready';
+      $('#coop-connection-status').textContent=text;
+      if(screen==='battle')syncBattleState();
+    });
+  }
+  heroSelect();
+}

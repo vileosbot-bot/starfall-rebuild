@@ -81,7 +81,8 @@ for (const [width,height,query=''] of [[1280,720],[390,844],[844,390],[320,880],
       const { page, errors } = await openGame(browser, server?.url ?? pathToFileURL(packed).href,
         { width,height,touch,query });
       const press = selector => touch ? page.tap(selector) : page.click(selector);
-      await press('#portrait-start');
+      await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+      await press('#start');
       await press('[data-hero="mage"]');
       const selected = await page.textContent('#stage-name');
       await page.evaluate(observeEntry);

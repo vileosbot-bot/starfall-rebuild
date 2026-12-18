@@ -116,6 +116,7 @@ export function bindKeyboardMouse(view) {
   let conflictNotice = null, conflictTimer = null;
 
   const app = () => view.__starfall;
+  const issue = (world, command) => app().coopTeam ? app().inputCommand(command) : world.command(command);
   const field = () => doc.getElementById('battlefield');
   const activeWorld = () => {
     const game = app(), world = game?.world;
@@ -193,14 +194,14 @@ export function bindKeyboardMouse(view) {
       return;
     }
     const { x, y } = app().input;
-    if (!attackSuppressed && Math.hypot(x, y) <= .05) world.command({ type: 'attack' });
+    if (!attackSuppressed && Math.hypot(x, y) <= .05) issue(world, { type: 'attack' });
   }
   function startAttack(key) {
     if (heldAttacks.has(key)) return;
     heldAttacks.add(key);
     const { world, input } = app();
     if (Math.hypot(input.x, input.y) <= .05) {
-      if (aim || hasSkillPress(doc)) world.command({ type: 'attack' });
+      if (aim || hasSkillPress(doc)) issue(world, { type: 'attack' });
       else {
         keyEvent('keydown', ' ');
         keyEvent('keyup', ' ');
@@ -371,8 +372,9 @@ export function bindKeyboardMouse(view) {
     const { goal } = pendingRight;
     pendingRight = null;
     // The canvas may have consumed the right click to cancel a HUD aim.
-    const { world } = app();
-    if (!world.player.moveTarget || world.player.moveTarget === goal) return;
+    const game = app(), {world} = game;
+    if (game.coopTeam ? !game.acceptedOnlineGroundClick(event)
+      : !world.player.moveTarget || world.player.moveTarget === goal) return;
     suppressAttack();
     endRight();
     const canvas = field(), id = event.pointerId;
@@ -411,7 +413,7 @@ export function bindKeyboardMouse(view) {
     const { x, y } = app().renderer.screenToWorld(p.x, p.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     right.time = event.timeStamp;
-    right.world.command({ type: 'move', x, y });
+    issue(right.world, { type: 'move', x, y });
   }, true);
 
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {

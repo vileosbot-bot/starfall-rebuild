@@ -45,7 +45,8 @@ test('r113 loading and six-step guide work through the match UI', { timeout: 900
     await page.click('#home [data-action="settings"]');
     await page.locator('#setting-autobuy').uncheck();
     await page.click('#settings-done');
-    await page.click('#portrait-start');
+    await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+    await page.click('#start');
     await page.click('[data-hero="fighter"]');
     await page.evaluate(() => {
       const progress = document.querySelector('#loading-progress');

@@ -571,25 +571,67 @@ export function computeOutlineNormals(data, stride = VERTEX_STRIDE) {
 }
 
 // ---- GL wrappers -----------------------------------------------------------
-function compile(gl, type, src) {
-  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(s);
-    gl.deleteShader(s);
-    throw new Error('shader: ' + log);
-  }
-  return s;
-}
-export function program(gl, vs, fs, uniforms) {
+// Queue both shaders and the link before asking the driver for any result.
+function submitProgram(gl, vs, fs) {
   const p = gl.createProgram();
   try {
     for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const shader = compile(gl, type, source);
-      gl.attachShader(p, shader);
-      gl.deleteShader(shader);
+      const shader = gl.createShader(type);
+      try {
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(p, shader);
+      } finally {
+        gl.deleteShader(shader); // Remains alive while attached.
+      }
     }
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+    return p;
+  } catch (error) {
+    gl.deleteProgram(p);
+    throw error;
+  }
+}
+
+// Each entry transfers ownership to program() once, on its original context.
+const pendingPrograms = new WeakMap();
+export function preparePrograms(gl, sources) {
+  const entries = [];
+  const ext = gl.getExtension('KHR_parallel_shader_compile');
+  function dispose() {
+    if (pendingPrograms.get(gl) === entries) pendingPrograms.delete(gl);
+    for (const { p } of entries) gl.deleteProgram(p);
+    entries.length = 0;
+  }
+  try {
+    for (const [vs, fs] of sources) entries.push({ vs, fs, p: submitProgram(gl, vs, fs) });
+    gl.flush();
+    pendingPrograms.set(gl, entries);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  async function wait() {
+    if (!ext) return;
+    // Timers also run when RAF is suspended. Bound polling for broken drivers.
+    const deadline = performance.now() + 4000;
+    while (!gl.isContextLost() && performance.now() < deadline &&
+           entries.some(({ p }) => !gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR))) {
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+  }
+  return { wait, dispose };
+}
+
+export function program(gl, vs, fs, uniforms) {
+  const entries = pendingPrograms.get(gl);
+  const index = entries?.findIndex(entry => entry.vs === vs && entry.fs === fs);
+  const p = index >= 0 ? entries.splice(index, 1)[0].p : submitProgram(gl, vs, fs);
+  try {
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const logs = Array.from(gl.getAttachedShaders?.(p) || []).map(shader => gl.getShaderInfoLog(shader));
+      throw new Error('link: ' + [gl.getProgramInfoLog(p), ...logs].filter(Boolean).join('\n'));
+    }
     const u = {}; for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
     return { p, u };
   } catch (error) {
@@ -1518,22 +1560,48 @@ export function noiseTexture(size = 256) {
 }
 /** Tiling irregular-flagstone texture (periodic Voronoi cells with dark grout), 13 world units per tile. */
 export function stoneTexture(size = 512, cells = 8) {
+  return stoneTextureJob(size, cells).finish();
+}
+
+// Keep the RNG and row cursor together so entry can finish a partial bake
+// without repeating work or changing even the speckle pattern.
+export function stoneTextureJob(size, cells = 8) {
   const r = rng(4242), pts = [], data = new Uint8Array(size * size * 4);
   for (let j = 0; j < cells; j++) for (let i = 0; i < cells; i++) pts.push([i + .15 + .7 * r(), j + .15 + .7 * r(), r(), r()]);
-  const P = (i, j) => pts[((j % cells) + cells) % cells * cells + ((i % cells) + cells) % cells];
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const fx = x / size * cells, fy = y / size * cells, cx = Math.floor(fx), cy = Math.floor(fy); let d1 = 9, d2 = 9, best = null, bevelDir = 0;
-    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const p = P(cx + i, cy + j), dx = cx + i - ((cx + i) % cells + cells) % cells + p[0] - fx, dy = cy + j - ((cy + j) % cells + cells) % cells + p[1] - fy, d = dx * dx + dy * dy; if (d < d1) { d2 = d1; d1 = d; best = p; bevelDir = clamp((dx + dy) * 1.5, -1, 1); } else if (d < d2) d2 = d; }
-    // Periodic erosion pockets chip the bevel without breaking the tile at its borders.
-    const chips = Math.max(0, Math.sin(fx*TAU*3) * Math.cos(fy*TAU*4) - .55);
-    const edge = Math.sqrt(d2) - Math.sqrt(d1) - chips*.21, grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 + .19 * bevelDir * (1 - smooth(.035, .27, edge));
-    const veinX = Math.abs(Math.sin((fx * 5.7 + Math.sin(fy * 3.2) * .24) * Math.PI * 2)), veinY = Math.abs(Math.sin((fy * 6.1 + Math.sin(fx * 2.7) * .22) * Math.PI * 2));
-    const vein = 1 - smooth(.008, .075, Math.min(veinX, veinY)), pit = r() > .997 ? .76 : 1;
-    const c = [lerp(.60, .77, tone), lerp(.57, .73, tone), lerp(.51, .65, tone)], o = (y * size + x) * 4;
-    for (let k = 0; k < 3; k++) data[o + k] = Math.round(255 * lerp([.40, .39, .35][k], c[k] * speck * bevel * (1 - vein * .045) * pit, grout));
-    data[o + 3] = Math.round(255 * smooth(.04,.23,edge)); // intact face coverage
+  // Resolve periodic neighbours once per cell instead of nine times per pixel.
+  const neighbours = pts.map((_, index) => {
+    const cx = index % cells, cy = Math.floor(index / cells), list = [];
+    for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
+      const i = (x + cells) % cells, j = (y + cells) % cells;
+      const p = pts[j * cells + i];
+      list.push([x - i + p[0], y - j + p[1], p[2]]);
+    }
+    return list;
+  });
+  let row = 0;
+  function step(rows = 8) {
+    const end = Math.min(size, row + rows);
+    for (; row < end; row++) for (let x = 0; x < size; x++) {
+      const y = row, fx = x / size * cells, fy = y / size * cells;
+      let d1 = 9, d2 = 9, best = null, bevelDir = 0;
+      for (const p of neighbours[Math.floor(fy) * cells + Math.floor(fx)]) {
+        const dx = p[0] - fx, dy = p[1] - fy, d = dx * dx + dy * dy;
+        if (d < d1) {
+          d2 = d1; d1 = d; best = p; bevelDir = clamp((dx + dy) * 1.5, -1, 1);
+        } else if (d < d2) d2 = d;
+      }
+      // Periodic erosion pockets chip the bevel without breaking the tile at its borders.
+      const chips = Math.max(0, Math.sin(fx*TAU*3) * Math.cos(fy*TAU*4) - .55);
+      const edge = Math.sqrt(d2) - Math.sqrt(d1) - chips*.21, grout = smooth(.03, .1, edge), tone = best[2], speck = .94 + .12 * r(), bevel = 1 + .19 * bevelDir * (1 - smooth(.035, .27, edge));
+      const veinX = Math.abs(Math.sin((fx * 5.7 + Math.sin(fy * 3.2) * .24) * Math.PI * 2)), veinY = Math.abs(Math.sin((fy * 6.1 + Math.sin(fx * 2.7) * .22) * Math.PI * 2));
+      const vein = 1 - smooth(.008, .075, Math.min(veinX, veinY)), pit = r() > .997 ? .76 : 1;
+      const c = [lerp(.60, .77, tone), lerp(.57, .73, tone), lerp(.51, .65, tone)], o = (y * size + x) * 4;
+      for (let k = 0; k < 3; k++) data[o + k] = Math.round(255 * lerp([.40, .39, .35][k], c[k] * speck * bevel * (1 - vein * .045) * pit, grout));
+      data[o + 3] = Math.round(255 * smooth(.04,.23,edge)); // intact face coverage
+    }
+    return row === size;
   }
-  return { data, size };
+  return { step, finish() { step(size); return { data, size }; } };
 }
 /** Tiling procedural water-caustic texture (GAP-194, orig-ref caust 256): R primary Voronoi web, G fine secondary web, B combined filaments, A soft glow. */
 export function causticTexture(size = 256) {

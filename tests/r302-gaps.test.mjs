@@ -90,7 +90,8 @@ test('GAP-556: real selection refreshes advice with roster, arrows and tabs at d
       await t.test(width+'x'+height, async () => {
         const {context,page,errors} = await openGame(browser,server.url,{width,height,query:'?renderer=2d'});
         try {
-          await page.click('#portrait-start');
+          await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+          await page.click('#start');
           const role = page.locator('#hero-detail .selection-role-brief');
           const tip = page.locator('#hero-detail .selection-hero-tip');
           for (const hero of HEROES) {

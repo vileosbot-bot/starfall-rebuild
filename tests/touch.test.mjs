@@ -227,7 +227,8 @@ test('HUD hit targets, live record and central play area in both orientations', 
     for (const [width,height] of [[390,844],[844,390],[1280,720]]) {
       const {page,context} = await openGame(browser,server.url,{width,height,touch:true,query:'?renderer=2d'});
       await page.locator('#tutorial-toggle').check();
-      await page.locator('#portrait-start').click();
+      await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+      await page.locator('#start').click();
       await page.locator('#enter-match').click();
       await page.locator('#tutorial').waitFor();
       const bounds = await page.evaluate(() => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { M } from '../dist/glkit.js';
+import { normalizeScreenOrientation } from '../dist/display.js';
 import { CAMERA_DISTANCE_ORDER, Renderer3D, computeCameraLens, normalizeCameraDistance } from '../dist/render3d.js';
 import { Renderer, CAMERA_FOLLOW_OFFSET_Y } from '../dist/render.js';
 import { launch, serveDist, startFrozen } from './browser-harness.mjs';
@@ -159,9 +160,9 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   let stored = '{"cameraDistance":"invalid","muted":true}';
   const zoom = { setAttribute(k,v){ this[k]=v; } };
   const ctx = {
-    CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
+    CAMERA_DISTANCE_ORDER, normalizeCameraDistance, normalizeScreenOrientation, renderer:camera(),
     localStorage: {
-      getItem(key) { assert.equal(key, 'sf-rebuild-settings'); return stored; },
+      getItem(key) { if(key==='sf-rebuild-orientation')return null; assert.equal(key, 'sf-rebuild-settings'); return stored; },
       setItem(key, value) { assert.equal(key, 'sf-rebuild-settings'); stored = value; },
     },
     $: id => ({ '#camera-zoom':zoom }[id] ?? {}),
@@ -371,6 +372,100 @@ function observeLoadingClose(attempt) {
   });
 }
 
+// Arm this before changing the viewport. Renderer.resize updates its CSS-size
+// fields and drawing buffer in one task; read both at the resulting mutation
+// checkpoint instead of racing that task's expensive first WebGL draw with
+// repeated Playwright page polling. An initial sample handles the unchanged
+// first viewport. No signal passes unless all sizes equal the requested pair.
+function armViewportResize({ width, height }) {
+  const battle = document.querySelector('#battle');
+  const renderer = window.__starfall.renderer;
+  const started = performance.now();
+  let observer, timer, finish;
+  window.r308ResizeProbe = new Promise((resolve, reject) => {
+    const readState = () => {
+      const bounds = battle.getBoundingClientRect();
+      const state = {
+        viewport: [innerWidth, innerHeight],
+        battle: [bounds.width, bounds.height],
+        renderer: [renderer.width, renderer.height]
+      };
+      return state;
+    };
+    const sample = () => {
+      const state = readState();
+      const elapsedMs = performance.now() - started;
+      if (elapsedMs <= 30000 && Object.values(state).every(([w, h]) => w === width && h === height)) {
+        finish(resolve, { ...state, elapsedMs });
+      }
+    };
+    finish = (callback, value) => {
+      observer.disconnect();
+      window.removeEventListener('resize', sample);
+      clearTimeout(timer);
+      callback(value);
+    };
+    observer = new MutationObserver(sample);
+    observer.observe(renderer.canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    window.addEventListener('resize', sample);
+    timer = setTimeout(() => {
+      const state = readState();
+      // Even a delayed timeout callback must not make an overdue resize pass.
+      finish(reject, new Error('renderer viewport did not match within 30000ms: ' + JSON.stringify(state)));
+    }, 30000);
+    sample();
+  });
+  // The driver awaits it after initiating the resize; suppress a premature
+  // page-level unhandled rejection without replacing the original promise.
+  window.r308ResizeProbe.catch(() => {});
+}
+
+test('r308 resize witness requires the requested container and renderer dimensions', async () => {
+  let notify, resize, deadline, now = 0;
+  const renderer = { width: 1280, height: 720, canvas: {} };
+  let bounds = { width: 1280, height: 720 };
+  const window = {
+    __starfall: { renderer },
+    addEventListener(type, callback) { assert.equal(type, 'resize'); resize = callback; },
+    removeEventListener(type, callback) { assert.equal(type, 'resize'); assert.equal(callback, resize); resize = null; }
+  };
+  const ctx = {
+    window, innerWidth: 1280, innerHeight: 720, performance: { now: () => now },
+    document: { querySelector: () => ({ getBoundingClientRect: () => bounds }) },
+    MutationObserver: class {
+      constructor(callback) { notify = callback; }
+      observe(target, options) { assert.equal(target, renderer.canvas); assert.equal(options.attributeFilter.join(), 'width,height'); }
+      disconnect() { notify = null; }
+    },
+    setTimeout(callback, delay) { assert.equal(delay, 30000); deadline = callback; return 1; },
+    clearTimeout(id) { assert.equal(id, 1); deadline = null; }
+  };
+  const arm = runInNewContext(`(${armViewportResize})`, ctx);
+  arm({ width: 390, height: 844 });
+  ctx.innerWidth = 390; ctx.innerHeight = 844;
+  resize();
+  assert.ok(notify, 'viewport alone cannot pass');
+  renderer.width = 390; renderer.height = 844;
+  notify();
+  assert.ok(notify, 'renderer alone cannot pass when battle layout is wrong');
+  bounds = { width: 390, height: 844 };
+  notify();
+  assert.deepEqual(JSON.parse(JSON.stringify(await window.r308ResizeProbe)), {
+    viewport: [390, 844], battle: [390, 844], renderer: [390, 844], elapsedMs: 0
+  });
+  assert.equal(notify, null);
+  assert.equal(resize, null);
+  arm({ width: 844, height: 390 });
+  now = 30001;
+  ctx.innerWidth = renderer.width = 844;
+  ctx.innerHeight = renderer.height = 390;
+  bounds = { width: 844, height: 390 };
+  notify();
+  assert.ok(notify, 'matching only after the deadline cannot pass');
+  deadline();
+  await assert.rejects(window.r308ResizeProbe, /renderer viewport did not match within 30000ms/);
+});
+
 for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved preference in ' + mode, async t => {
   const { browser, skip } = await launch();
   if (skip) return t.skip(skip);
@@ -445,10 +540,21 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await startReadyFrozen();
     assert.equal(await page.locator('#battle').getAttribute('data-renderer'), mode);
     await check('medium');
+    const resizeReadings = [];
     for (const [width, height] of views) {
-      await page.setViewportSize({ width, height });
-      await page.waitForFunction(() => window.__starfall.renderer.width === innerWidth &&
-        window.__starfall.renderer.height === innerHeight, null, { polling: 50 });
+      await page.evaluate(armViewportResize, { width, height });
+      let resizeDeadline;
+      const resizeStarted = performance.now();
+      try {
+        const { elapsedMs, ...state } = await Promise.race([
+          page.setViewportSize({ width, height }).then(() => page.evaluate(() => window.r308ResizeProbe)),
+          new Promise((_, reject) => {
+            resizeDeadline = setTimeout(() => reject(new Error(`renderer viewport did not match ${width}x${height} within 30000ms`)), 30000);
+          })
+        ]);
+        assert.deepEqual(state, { viewport: [width, height], battle: [width, height], renderer: [width, height] });
+        resizeReadings.push({ viewport: state.viewport, eventMs: elapsedMs, wallMs: performance.now() - resizeStarted });
+      } finally { clearTimeout(resizeDeadline); }
       assert.ok(await zoom.isVisible());
       const issues = await zoom.evaluate(button => {
         const rect = button.getBoundingClientRect(), problems = [];
@@ -480,6 +586,7 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
       increasing(presets.map(p => area(metrics[p].corners)));
       increasing(presets.map(p => metrics[p].size).reverse());
     }
+    t.diagnostic('real resize witnesses: ' + JSON.stringify(resizeReadings));
     await page.setViewportSize({ width:1280, height:720 });
     for (const preset of ['near','far','medium','near','far']) {
       await page.keyboard.press('v');
@@ -499,5 +606,54 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
   } finally {
     await browser.close();
     await server?.close();
+  }
+});
+
+test('r308 WebGL applies a real portrait viewport with the visual frame loop stopped', async t => {
+  const { browser, skip } = await launch();
+  if (skip) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    const page = await browser.newPage({ viewport: { width: 844, height: 390 } });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(server.url);
+    await startFrozen(page);
+    await page.locator('#match-loading').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#battle').getAttribute('data-renderer'), 'webgl2');
+    const original = await page.evaluate(async () => {
+      const nativeFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = () => 0;
+      // Let callbacks already submitted before the switch finish. Real browser
+      // layout/events remain active; only new app animation frames stop.
+      await new Promise(resolve => nativeFrame(() => nativeFrame(resolve)));
+      const { renderer, world } = window.__starfall;
+      return { corners: renderer.viewCorners(), time: world.time };
+    });
+    await page.evaluate(armViewportResize, { width: 390, height: 844 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const state = await page.evaluate(() => window.r308ResizeProbe);
+    assert.deepEqual(state.viewport, [390, 844]);
+    assert.deepEqual(state.battle, [390, 844]);
+    assert.deepEqual(state.renderer, [390, 844]);
+    assert.ok(state.elapsedMs <= 30000);
+    const after = await page.evaluate(() => {
+      const { renderer, world } = window.__starfall;
+      return {
+        canvas: [renderer.canvas.width, renderer.canvas.height],
+        buffer: [renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        corners: renderer.viewCorners(), time: world.time, lost: renderer.gl.isContextLost()
+      };
+    });
+    assert.deepEqual(after.canvas, [390, 844]);
+    assert.deepEqual(after.buffer, after.canvas);
+    assert.equal(after.lost, false);
+    assert.equal(after.time, original.time);
+    assert.notDeepEqual(after.corners, original.corners);
+    assert.deepEqual(errors, []);
+    t.diagnostic('actual WebGL buffer + camera resized at ' + state.elapsedMs + 'ms without RAF');
+  } finally {
+    await browser.close();
+    await server.close();
   }
 });

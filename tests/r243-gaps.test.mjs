@@ -79,7 +79,11 @@ test('GAP-367: scoreboard and fullscreen are inert and disabled on lock, not aft
     syncAimCancel(){},followHero(){},
     $:key=>buttons[key],clickSound(){sounds++;},showModal(){modalCalls++;},modalType:null,scoreboardPinned:false,
     document:{fullscreenElement:null},appRoot:{async requestFullscreen(){fullscreenCalls++;}},
-    canFullscreen:()=>true,notify:()=>assert.fail('unexpected fullscreen toast')};
+    canFullscreen:()=>true,preferredScreenOrientation:()=> 'landscape',
+    presentGameDisplay:async preferred=>{
+      assert.equal(preferred,'landscape');fullscreenCalls++;return {applied:true,current:true,touch:false};
+    },
+    notify:()=>assert.fail('unexpected fullscreen toast')};
   runInNewContext(section('function battleState()', 'function syncMatchPause()')+
     section('async function toggleBattleFullscreen()', "document.addEventListener('fullscreenchange'")+
     section('function openScoreboard(', 'function showResult()'),ctx);
