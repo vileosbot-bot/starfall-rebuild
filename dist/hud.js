@@ -1851,6 +1851,10 @@ export function installMatchHud(document, readGame, portraitURL) {
     return cards.map(card => card.firstChild);
   }
 
+  // Decode during the preview, before the GPU prewarm. Only reuse promises
+  // for the very same image nodes when the actual roster is confirmed.
+  let previewDecodes;
+  async function decodePortrait(img) { await img.decode(); }
   function renderLoading() {
     const game = readGame();
     if (!game) return;
@@ -1873,8 +1877,12 @@ export function installMatchHud(document, readGame, portraitURL) {
       const preview = team => order.map(hero => ({
         ...hero, heroId: hero.id, isPlayer: team === (onlineTeam || 'blue') && hero === selected,
       }));
-      renderTeam(blue, preview('blue'));
-      renderTeam(red, preview('red'));
+      const cache = previewDecodes = new WeakMap();
+      for (const img of [...renderTeam(blue, preview('blue')), ...renderTeam(red, preview('red'))]) {
+        const decoding = decodePortrait(img);
+        cache.set(img, decoding);
+        decoding.catch(() => cache.delete(img));
+      }
       setText(tip, '小贴士 · 等己方小兵进入塔下，再跟上打塔。');
       setProgress(0);
       panel.hidden = false;
@@ -2088,7 +2096,8 @@ export function installMatchHud(document, readGame, portraitURL) {
     const team = side => match.entities.filter(unit => unit.type === 'hero' && unit.team === side)
       .map(unit => onlineTeam ? { ...unit, isPlayer: unit.id === match.player.id, isHuman: unit.isHuman || unit.isPlayer } : unit);
     const images = [...renderTeam(blue, team('blue')), ...renderTeam(red, team('red'))]
-      .map(async img => img.decode());
+      .map(img => previewDecodes?.get(img) ?? decodePortrait(img));
+    previewDecodes = undefined;
     let settled = 0;
     const ready = Promise.allSettled(images.map(image => image.finally(() => {
       if (id === loadId && target < 100) target = 50 + Math.floor(46 * ++settled / images.length);

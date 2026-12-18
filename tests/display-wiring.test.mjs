@@ -659,3 +659,46 @@ test('Canvas2D viewport still reflows on the existing paint frame', () => {
   assert.equal(resizes.length, prior.sizes + 1);
   assert.equal(draws.length, prior.draws + 1);
 });
+
+test('frozen WebGL repaints changed views once and commits portrait before MSAA validation', () => {
+  const { ctx, renderer, world, draws, frames, box, listeners, layoutTasks } = battleFrameHarness();
+  ctx.frozen = true;
+  ctx.window.devicePixelRatio = 1;
+  const syncs = [];
+  Object.setPrototypeOf(renderer, Renderer3D.prototype);
+  delete renderer.resize;
+  Object.assign(renderer, {
+    canvas: {}, overlay: {}, camera: { x: 0, y: 0 }, bound: 57.5,
+    view: new Float32Array(16), vp: new Float32Array(16), ivp: new Float32Array(16),
+    _syncMsaaTarget() { syncs.push([this.width, this.height]); },
+  });
+  Object.assign(box, { width: 1812, height: 2176 });
+  ctx.resizeBattle();
+  const time = world.time, prior = draws.length;
+  frames(15, 200);
+  assert.equal(draws.length, prior + 1);
+  ctx.settings.cameraDistance = 'near';
+  frames(15, 200);
+  assert.equal(draws.length, prior + 2);
+  const before = renderer.viewCorners();
+  Object.assign(box, { width: 390, height: 844 });
+  listeners.resize();
+  layoutTasks.shift()();
+  assert.deepEqual([renderer.width, renderer.height], [390, 844]);
+  assert.deepEqual([renderer.canvas.width, renderer.canvas.height], [390, 844]);
+  assert.notDeepEqual(renderer.viewCorners(), before);
+  assert.equal(world.time, time);
+  assert.deepEqual(syncs, [[1812, 2176]]);
+  // Stop at the first scene access after the actual draw prologue.
+  const stop = new Error('scene reached');
+  assert.throws(() => Renderer3D.prototype.draw.call(renderer, {
+    get player() { throw stop; },
+  }), error => error === stop);
+  assert.deepEqual(syncs, [[1812, 2176], [390, 844]]);
+  frames(15, 200);
+  assert.equal(draws.length, prior + 3);
+  assert.equal(world.time, time);
+  ctx.frozen = false;
+  frames(3, 16);
+  assert.equal(draws.length, prior + 6);
+});

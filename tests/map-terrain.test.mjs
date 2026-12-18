@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { campTerrain, stoneTexture, GROUND_FS } from '../dist/glkit.js';
+import { campTerrain, stoneTexture, stoneTextureJob, GROUND_FS } from '../dist/glkit.js';
 import { MAP } from '../dist/sim.js';
 
 const glkit = fs.readFileSync(new URL('../dist/glkit.js', import.meta.url), 'utf8');
@@ -110,4 +110,18 @@ test('river foam uses the rendered half-width and stone steps exclude plazas', (
   assert.ok(GROUND_FS.includes(`float shore = ${(MAP.riverWidth*.86/2).toFixed(3)} - bankDist`));
   assert.match(ground,/float road = a\.r\*\(1\.-b\.g\)/);
   assert.match(ground,/lip\*\.16-riser\*\.32/);
+});
+
+test('an interrupted idle bake preserves the original flagstone pixels', async () => {
+  const { createHash } = await import('node:crypto');
+  for (const [size, hash] of [
+    [256, '6d28be685b458556a4e46b6a025363895ad2bc78c15023f75e105d1439c18552'],
+    [512, '1c6c99a7c66c9bcfe94b0ff1da2789b1c69dae7031bef751675585b2d262a1d6'],
+  ]) {
+    const job = stoneTextureJob(size);
+    for (let i = 0; i < 7; i++) assert.equal(job.step(), false);
+    const { data } = job.finish();
+    assert.equal(createHash('sha256').update(data).digest('hex'), hash);
+    assert.equal(job.step(), true);
+  }
 });

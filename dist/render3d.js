@@ -5,7 +5,7 @@ import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from '
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
-import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, preparePrograms, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, preparePrograms, program, mesh, canvasTexture, noiseTexture, stoneTextureJob, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY } from './vfx.js';
@@ -3658,16 +3658,30 @@ export function bushOpacity(e) {
   return e.alive && e.type === 'hero' && e.inBush >= 0 ? .45 : 1;
 }
 
+const preparedStones = new WeakMap();
+function stoneSize() {
+  return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches ? 256 : 512;
+}
 const battleContextAttributes = { alpha: true, antialias: false };
 export class Renderer3D extends GLBase {
-  static prepare(canvas) {
+  static prepare(canvas, groundDetail = 0) {
     const gl = rendererContext(canvas, battleContextAttributes);
     if (!gl) return null;
-    return preparePrograms(gl, [
+    const batch = preparePrograms(gl, [
       [MESH_VS, MESH_FS], [OUTLINE_VS, OUTLINE_FS], [GROUND_VS, CLOUD_FS],
       [GROUND_VS, BATTLE_GROUND_FS], [FX_VS, FX_FS], [SHADOW_VS, SHADOW_FS],
       [POST_VS, BLOOM_EXTRACT_FS], [POST_VS, BLOOM_BLUR_FS], [POST_VS, BLOOM_COMPOSITE_FS],
     ]);
+    if (groundDetail > 0 && globalThis.requestIdleCallback) {
+      const size = stoneSize(), job = stoneTextureJob(size);
+      preparedStones.set(gl, { size, job });
+      requestIdleCallback(function bake(deadline) {
+        if (preparedStones.get(gl)?.job !== job) return;
+        while (deadline.timeRemaining() > 2) if (job.step()) return;
+        requestIdleCallback(bake);
+      });
+    }
+    return batch;
   }
 
   constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
@@ -4066,8 +4080,10 @@ export class Renderer3D extends GLBase {
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this.noiseTex); gl.uniform1i(u.uNoise, 2);
     gl.activeTexture(gl.TEXTURE3);
     if (!this.stoneTex && detail > 0) {
-      const mobile = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches;
-      this.stoneTex = dataTexture(gl, stoneTexture(mobile ? 256 : 512));
+      const size = stoneSize(), prepared = preparedStones.get(gl);
+      preparedStones.delete(gl);
+      const job = prepared?.size === size ? prepared.job : stoneTextureJob(size);
+      this.stoneTex = dataTexture(gl, job.finish());
     }
     gl.bindTexture(gl.TEXTURE_2D, this.stoneTex || this.noiseTex); gl.uniform1i(u.uStone, 3);
     gl.bindVertexArray(this.ground.vao); gl.drawArrays(gl.TRIANGLES, 0, this.ground.count);
@@ -4428,7 +4444,7 @@ export class Renderer3D extends GLBase {
     return trees;
   }
   // ---- camera ---------------------------------------------------------------
-  resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier) {
+  resize(width, height, dpr = 1, overlayDpr = null, displayTier = this.displayTier, deferMsaa = false) {
     this.displayTier = displayTier;
     width = Math.max(1, width); height = Math.max(1, height);
     const layoutChanged = !this.proj || this.width !== width || this.height !== height;
@@ -4444,7 +4460,10 @@ export class Renderer3D extends GLBase {
       if (this.overlay.height !== oh) this.overlay.height = oh;
     }
     if (this._nameCacheDpr !== this.overlayDpr) { this.nameCache?.clear(); this._nameCacheDpr = this.overlayDpr; }
-    if (displayTier) this._syncMsaaTarget();
+    // Format queries and framebuffer validation can stall behind the old
+    // viewport's draws. Commit projection now and coalesce GPU work until draw.
+    this._msaaPending = deferMsaa;
+    if (displayTier && !deferMsaa) this._syncMsaaTarget();
     // DPR and MSAA affect the buffers. Camera projection follows the CSS viewport.
     if (!layoutChanged && !this._lensTarget) return;
     this.setCameraDistance(this.cameraDistance, { immediate: true });
@@ -4771,6 +4790,10 @@ export class Renderer3D extends GLBase {
   // ---- frame ----------------------------------------------------------------
   draw(world, options = {}) {
     if (!world || this.lost) return;
+    if (this._msaaPending) {
+      this._syncMsaaTarget();
+      this._msaaPending = false;
+    }
     const t0 = performance.now(), { aim = null, showRanges = false, quality = 'high', dt = 1 / 60, alpha = 1 } = options, gl = this.gl, p = world.player, team = p?.team || 'blue';
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;

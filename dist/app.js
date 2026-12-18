@@ -248,7 +248,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle();}
+function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle(true);}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -306,9 +306,9 @@ document.addEventListener('focusin',e=>{
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
 function heroSelect(){
-  changeScreen('selection');detailSkill=0;renderRoster();renderSelected();
-  // Submit before the first showcase draw queues expensive GPU work.
+  // Submit before renderSelected constructs and links the showcase renderer.
   prepareBattle();
+  changeScreen('selection');detailSkill=0;renderRoster();renderSelected();
 }
 function renderRoster(){
   $('#roster').innerHTML=HEROES.map(h=>`<button class="hero-card" data-hero="${h.id}" role="option" aria-selected="${h.id===selectedHero}" style="--hero:${h.color}"><span class="card-portrait">${portrait(h.id)}</span><span class="card-info"><strong>${escape(h.name)}<i class="card-role">${escape(h.role)}</i></strong><small>${escape(h.title)}</small><em><span>${lanes[h.lane]||''}</span></em><span class="difficulty-stars">${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></span></button>`).join('');
@@ -503,7 +503,7 @@ function makeRenderer(){
 let battlePrograms=null;
 function prepareBattle(){
   if(renderer||battlePrograms||query.get('renderer')==='2d')return;
-  try{battlePrograms=Renderer3D.prepare(canvas);}
+  try{battlePrograms=Renderer3D.prepare(canvas,resolveBattleTier().groundDetail);}
   catch(error){console.warn('Battle shader preparation failed',error);}
 }
 async function startMatch(options={}){
@@ -2360,14 +2360,14 @@ function setDisplayQuality(quality){
 function resolveBattleTier(resolutionScale=1){
   return resolveDisplayTier(settings.quality,window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale});
 }
-function resizeBattle(){
+function resizeBattle(deferMsaa=false){
   const box=battle.getBoundingClientRect();
   if(!(box.width>0&&box.height>0)){battleLayoutDirty=true;return false;}
   if(battleLayoutDirty&&(renderer.width!==box.width||renderer.height!==box.height))interruptBattleSampling();
   const nativeDpr=Math.min(2,Math.max(1,window.devicePixelRatio||1));
   const tier=resolveBattleTier(displayPerformance?.resolutionScale);
   displayOptions={quality:settings.quality,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples};
-  renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier);
+  renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier,deferMsaa);
   renderer.setPostOptions?.({quality:settings.quality,fps});
   battleLayoutDirty=battleScaleDirty=false;
   battleDisplayDirty=true;
@@ -2383,7 +2383,7 @@ function queueBattleLayout(){
   queueBattleLayout.pending=true;
   window.queueMicrotask(()=>{
     queueBattleLayout.pending=false;
-    if(screen==='battle'&&renderer?.is3D&&!renderer.lost&&!document.hidden&&battleLayoutDirty)resizeBattle();
+    if(screen==='battle'&&renderer?.is3D&&!renderer.lost&&!document.hidden&&battleLayoutDirty)resizeBattle(true);
   });
 }
 function resize(){
@@ -2517,7 +2517,15 @@ function frame(now){
     // A frozen software frame can itself take longer than a frame interval.
     // Leave time after the fade and each completed draw for input and timers.
     const frozenCanvas=frozen&&!renderer.is3D;
-    const resting=frozenCanvas&&!layoutPending&&!scalePending&&now-frame.lastFrozenPaint<200;
+    // Frozen WebGL has no clock to animate. Repaint changed views and
+    // interactive previews, without flooding the GPU with identical frames.
+    const preview=!!(aim||peek.pointerId!=null||moveRipples.size);
+    const panInput=pointerSeen?pointerY:null;
+    const frozenStill=frozen&&renderer.is3D&&!battleDisplayDirty&&!preview&&!frame.hadPreview&&
+      frame.frozenWorld===world&&frame.frozenCamera===settings.cameraDistance&&frame.frozenPan===panInput;
+    frame.hadPreview=preview;
+    if(!frozen)frame.frozenWorld=null;
+    const resting=!layoutPending&&!scalePending&&(frozenStill||(frozenCanvas&&now-frame.lastFrozenPaint<200));
     drawBattle=!loading&&!resting&&!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
@@ -2529,6 +2537,7 @@ function frame(now){
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
+      if(frozen&&renderer.is3D){frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=panInput;}
       renderTime=0;if(typeof battleDisplayDirty!=='undefined')battleDisplayDirty=false;
     }
     if(moveRipples.size)updateMoveRipples();
@@ -2555,10 +2564,16 @@ window.__starfall={
   freeze(value=true){if(frozen!==!!value)renderTime=0;frozen=!!value;if(frozen)interruptBattleSampling();},
   /** Advance the simulation deterministically (frame loop frozen), then redraw with a fixed clock and FPS tier. */
   advance(seconds=0,clock=null){if(typeof coopBridge!=='undefined'&&coopBridge)return;frozen=true;interruptBattleSampling();for(let i=0;i<Math.round(seconds*30);i++){world.step(1/30);audio.tickBattleSounds(world);}if(clock!==null)renderer.setClock?.(clock);renderer.resetCamera(world.player);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:Math.min(.3,seconds)});if(clock!==null)renderer.setClock?.(clock);renderer.draw(world,{...displayOptions,quality:settings.quality,fps,fpsTier:'high',dt:0});updateHUD();renderer.clearShake?.();drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
-    if(!renderer.is3D)frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
+    // The explicit redraw already presented the new lens at this clock.
+    if(renderer.is3D){
+      frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=null;
+      if(!renderer.lost)battleDisplayDirty=false;
+    }else frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():Date.now();
   },
   hud:()=>updateHUD()
 };
+// Use spare home-screen time even when selection is followed by an immediate start.
+window.requestIdleCallback?.(prepareBattle);
 if(coopBridge){
   if(coopBridge.role){
     document.body.dataset.coopRole=coopBridge.role;
