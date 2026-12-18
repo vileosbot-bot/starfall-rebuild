@@ -608,3 +608,52 @@ for (const mode of ['webgl2', 'canvas2d']) test('r308 controls, layout and saved
     await server?.close();
   }
 });
+
+test('r308 WebGL applies a real portrait viewport with the visual frame loop stopped', async t => {
+  const { browser, skip } = await launch();
+  if (skip) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    const page = await browser.newPage({ viewport: { width: 844, height: 390 } });
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.goto(server.url);
+    await startFrozen(page);
+    await page.locator('#match-loading').waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('#battle').getAttribute('data-renderer'), 'webgl2');
+    const original = await page.evaluate(async () => {
+      const nativeFrame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = () => 0;
+      // Let callbacks already submitted before the switch finish. Real browser
+      // layout/events remain active; only new app animation frames stop.
+      await new Promise(resolve => nativeFrame(() => nativeFrame(resolve)));
+      const { renderer, world } = window.__starfall;
+      return { corners: renderer.viewCorners(), time: world.time };
+    });
+    await page.evaluate(armViewportResize, { width: 390, height: 844 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const state = await page.evaluate(() => window.r308ResizeProbe);
+    assert.deepEqual(state.viewport, [390, 844]);
+    assert.deepEqual(state.battle, [390, 844]);
+    assert.deepEqual(state.renderer, [390, 844]);
+    assert.ok(state.elapsedMs <= 30000);
+    const after = await page.evaluate(() => {
+      const { renderer, world } = window.__starfall;
+      return {
+        canvas: [renderer.canvas.width, renderer.canvas.height],
+        buffer: [renderer.gl.drawingBufferWidth, renderer.gl.drawingBufferHeight],
+        corners: renderer.viewCorners(), time: world.time, lost: renderer.gl.isContextLost()
+      };
+    });
+    assert.deepEqual(after.canvas, [390, 844]);
+    assert.deepEqual(after.buffer, after.canvas);
+    assert.equal(after.lost, false);
+    assert.equal(after.time, original.time);
+    assert.notDeepEqual(after.corners, original.corners);
+    assert.deepEqual(errors, []);
+    t.diagnostic('actual WebGL buffer + camera resized at ' + state.elapsedMs + 'ms without RAF');
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});

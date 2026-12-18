@@ -50,7 +50,11 @@ test('GAP-445: settings have the three original groups, retain the 11 controls a
   const groups = [...$('#modal').innerHTML.matchAll(/<section class="setting-section" aria-labelledby="([^"]+)"><h3 id="\1">([^<]+)<\/h3>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(groups.map(m => m[2]), ['对战辅助', '画面', '声音']);
   assert.deepEqual(groups.map(m => [...m[3].matchAll(/<strong>([^<]+)<\/strong>/g)].map(row => row[1])), [
-    ['推荐出装', '当前目标提示', '新手引导'], ['屏幕方向', '画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
+    ['推荐出装', '当前目标提示', '新手引导'],
+    // Keep the established display controls in order. Orientation follows
+    // camera shake so the 1280x720 settings body does not clip that row.
+    ['画面质量', '显示帧率', '镜头震动', '屏幕方向'],
+    ['主音量', '音效', '音乐', '背景音乐', '静音']
   ]);
   assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 12);
   assert.doesNotMatch($('#modal').innerHTML, /战场视角|setting-camera-distance|camera-segments/);

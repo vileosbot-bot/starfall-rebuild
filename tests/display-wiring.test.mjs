@@ -135,7 +135,7 @@ function battleFrameHarness() {
   const box = { width: 640, height: 360 };
   const battleClasses = new Set();
   const listeners = {};
-  const setupStarsCalls = [];
+  const setupStarsCalls = [], layoutTasks = [];
   let voiceStops = 0, joystickResets = 0, captureReleases = 0, fullscreenUpdates = 0;
   const skillButton = {
     hasPointerCapture: () => true,
@@ -161,6 +161,7 @@ function battleFrameHarness() {
     settings: { quality: 'high' }, navigator: { webdriver: false },
     window: {
       devicePixelRatio: 3,
+      queueMicrotask: task => layoutTasks.push(task),
       addEventListener: (event, callback) => { listeners[event] = callback; },
       visualViewport: { addEventListener: (event, callback) => { listeners.visualResize = callback; } },
     },
@@ -214,7 +215,7 @@ function battleFrameHarness() {
   };
   ctx.frame(now);
   return {
-    ctx, world, renderer, frames, resizes, draws, fps, box, listeners, setupStarsCalls, minimaps,
+    ctx, world, renderer, frames, resizes, draws, fps, box, listeners, setupStarsCalls, minimaps, layoutTasks,
     get voiceStops() { return voiceStops; },
     get joystickResets() { return joystickResets; },
     get captureReleases() { return captureReleases; },
@@ -616,4 +617,45 @@ test('battle settings apply all three tiers to the next draw without replacing t
     canvas: [1640, 920], overlay: [1640, 920], viewport: [820, 460],
   });
   assert.deepEqual(errors, []);
+});
+
+
+test('battle viewport commits before the next frame, without drawing or advancing a paused match', () => {
+  const { ctx, world, renderer, frames, resizes, draws, box, listeners, layoutTasks } = battleFrameHarness();
+  ctx.resizeBattle();
+  ctx.showModal('settings', '', { pause: true });
+  const prior = { time: world.time, draws: draws.length, sizes: resizes.length };
+  Object.assign(box, { width: 390, height: 844 });
+  listeners.resize();
+  listeners.visualResize();
+  listeners.orientationchange();
+  listeners.containerResize();
+  assert.equal(layoutTasks.length, 1, 'coalesce repeated visibility/layout signals within the task');
+  assert.equal(resizes.length, prior.sizes);
+  layoutTasks.shift()();
+  assert.deepEqual([renderer.width,renderer.height],[390,844]);
+  assert.equal(resizes.length, prior.sizes + 1);
+  assert.equal(draws.length, prior.draws, 'layout is not a scene draw');
+  assert.equal(world.time, prior.time);
+  frames(1, 16);
+  assert.equal(resizes.length, prior.sizes + 1, 'first frame presents the existing viewport, not a second allocation');
+  assert.equal(draws.length, prior.draws + 1);
+  assert.equal(world.time, prior.time);
+});
+
+
+test('Canvas2D viewport still reflows on the existing paint frame', () => {
+  const { ctx, renderer, frames, box, listeners, layoutTasks, resizes, draws } = battleFrameHarness();
+  renderer.is3D = false;
+  ctx.resizeBattle();
+  const prior = { sizes: resizes.length, draws: draws.length };
+  Object.assign(box, { width: 390, height: 844 });
+  listeners.resize();
+  listeners.containerResize();
+  assert.equal(layoutTasks.length, 0);
+  assert.equal(resizes.length, prior.sizes);
+  frames(1, 16);
+  assert.deepEqual([renderer.width,renderer.height],[390,844]);
+  assert.equal(resizes.length, prior.sizes + 1);
+  assert.equal(draws.length, prior.draws + 1);
 });

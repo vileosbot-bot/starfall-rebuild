@@ -2359,7 +2359,17 @@ function resizeBattle(){
   return true;
 }
 function queueBattleLayout(){
-  if(screen==='battle'&&renderer)battleLayoutDirty=true;
+  if(screen!=='battle'||!renderer)return;
+  battleLayoutDirty=true;
+  // WebGL viewport and camera geometry must not wait for the battle draw
+  // loop. Canvas2D retains its existing resize-and-paint frame behavior.
+  // RAF still retries hidden/empty layout or a lost context.
+  if(!renderer.is3D||queueBattleLayout.pending||typeof window.queueMicrotask!=='function')return;
+  queueBattleLayout.pending=true;
+  window.queueMicrotask(()=>{
+    queueBattleLayout.pending=false;
+    if(screen==='battle'&&renderer?.is3D&&!renderer.lost&&!document.hidden&&battleLayoutDirty)resizeBattle();
+  });
 }
 function resize(){
   setupStars();
