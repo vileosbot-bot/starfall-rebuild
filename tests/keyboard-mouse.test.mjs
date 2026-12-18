@@ -455,3 +455,22 @@ test('starting a skill cancels the prior HUD attack hold so it cannot clear the 
   touch(skills[0], 'pointerup', 2, 945, 620);
   assert.deepEqual(calls.map(order => order.type), ['attack', 'cast']);
 });
+
+test('red-side held keys, joystick, flash and touch aim resolve once into canonical world axes', () => {
+  const { state,world,renderer,key,skills,touch }=setup('tank');
+  renderer.viewSign=-1;
+  key('keydown','KeyD','d');
+  key('keydown','KeyW','w');
+  let v=state.moveVector();
+  assert.ok(v.x<-.7&&v.y>.7);
+  const flash=state.flashTarget();
+  assert.ok(flash.x<world.player.x-4&&flash.y>world.player.y+4);
+  key('keyup','KeyD','d');
+  key('keyup','KeyW','w');
+  state.joystickVector={x:.75,y:-.6};
+  v=state.moveVector();
+  assert.deepEqual({...v},{x:-.75,y:.6});
+  touch(skills[0],'pointerdown',5,900,600);
+  touch(skills[0],'pointermove',5,936,574);
+  assert.ok(state.pointer.x<world.player.x&&state.pointer.y>world.player.y);
+});

@@ -218,7 +218,8 @@ test('7/8 · browser checks selection refresh, damage cells and six aligned item
   const server = await serveDist();
   try {
     const { page, errors } = await openGame(browser, server.url, { query: '?renderer=2d' });
-    await page.click('#portrait-start');
+    await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+    await page.click('#start');
     for (const hero of HEROES) {
       await page.click('[data-hero="' + hero.id + '"]');
       const paths = await page.locator('[data-detail-skill] svg path').evaluateAll(nodes => nodes.map(n => n.getAttribute('d')));

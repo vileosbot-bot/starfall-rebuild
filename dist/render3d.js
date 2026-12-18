@@ -3667,7 +3667,7 @@ export class Renderer3D extends GLBase {
     this._antialias = false;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
-    this.camera = { x: -47, y: 47 }; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
+    this.camera = { x: -47, y: 47 }; this.viewSign = 1; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
     this.reachX = 0; this.reachZ = 0; this.reachWantX = 0; this.reachWantZ = 0;
     this.cameraDistance = 'medium';
     this._lensTarget = null;
@@ -4492,9 +4492,10 @@ export class Renderer3D extends GLBase {
       if (distance > 0 && Number.isFinite(distance)) {
         // Frame the midpoint, respecting both the cast range and the lead budget.
         let reach = Math.min(Math.min(distance, g.range) / 2, -this.lead);
-        if (dz < 0) {
+        const viewZ = dz * (this.viewSign ?? 1);
+        if (viewZ < 0) {
           const room = Math.max(0, this.nearGroundSpan + this.lead - (player.radius || 0));
-          reach = Math.min(reach, room * distance / -dz);
+          reach = Math.min(reach, room * distance / -viewZ);
         }
         x = dx / distance * reach;
         z = dz / distance * reach;
@@ -4553,13 +4554,14 @@ export class Renderer3D extends GLBase {
     const tx = clamp(this.camera.x + (this.reachX || 0), -bound, bound), ty = CAMERA_TARGET_HEIGHT;
     // The lookAt point is above the ground. Offset it along the view ray so
     // the center pixel hits the intended ground point even as pitch changes.
-    const groundZ = this.camera.y + (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
-    const tz = this.targetZ = clamp(groundZ, -bound, bound) + (this.groundOffset ?? 0);
+    const sign = this.viewSign ?? 1;
+    const groundZ = this.camera.y + sign * (this.manualTime > 0 ? 0 : (this.lead ?? 0) + TALL_FOCUS_OFFSET * tallK) + (this.reachZ || 0);
+    const tz = this.targetZ = clamp(groundZ, -bound, bound) + sign * (this.groundOffset ?? 0);
     this.targetX = tx;
     const { x: ox = 0, y: oy = 0, roll = 0 } = this.cameraShake?.offset || {};
     const dx = ox, dy = oy * Math.cos(pitch), dz = -oy * Math.sin(pitch);
-    this.eye = [tx + dx, ty + Math.sin(pitch) * d + dy, tz + Math.cos(pitch) * d + dz];
-    M.lookAt(this.eye, [tx, ty, tz], roll ? [Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
+    this.eye = [tx + sign * dx, ty + Math.sin(pitch) * d + dy, tz + sign * (Math.cos(pitch) * d + dz)];
+    M.lookAt(this.eye, [tx, ty, tz], roll ? [sign * Math.sin(roll), Math.cos(roll), 0] : undefined, this.view); M.mul(this.proj, this.view, this.vp); M.invert(this.vp, this.ivp);
     const v = this.view; this.right = [v[0], v[4], v[8]]; this.up = [v[1], v[5], v[9]];
   }
   get circles() { return this.vfx.castCircles; }
@@ -4784,7 +4786,7 @@ export class Renderer3D extends GLBase {
     if (!this.hasCamera && pPos) this.resetCamera(pPos);
     if (this.manualTime > 0) this.manualTime = Math.max(0, this.manualTime - dt);
     else if (pPos) {
-      const targetY = pPos.y + (options.panY ?? 0);
+      const targetY = pPos.y + (options.panY ?? 0) * (this.viewSign ?? 1);
       const dx = pPos.x - this.camera.x, dy = targetY - this.camera.y;
       if (dx * dx + dy * dy > 2025) { this.camera.x = pPos.x; this.camera.y = targetY; }
       else { const k = 1 - Math.exp(-dt * 9); this.camera.x += dx * k; this.camera.y += dy * k; }

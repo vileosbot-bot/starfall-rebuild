@@ -154,7 +154,7 @@ test('the app steps peek before drawing and forwards world markers', () => {
 });
 
 test('right click moves quietly without capturing the map or stealing a peek', () => {
-  assert.match(app, /minimapMoveCommand\(e,minimap.getBoundingClientRect\(\),miniToMap\)/);
+  assert.match(app, /minimapMoveCommand\(e,minimap.getBoundingClientRect\(\),viewedMiniToMap\)/);
   const { state, map, renderer } = setup();
   const calls = [], ripples = [];
   state.command = (cmd, options) => { calls.push([cmd, options.quiet]); return {ok:calls.length===1}; };
@@ -233,4 +233,19 @@ test('middle mouse is ignored and pen barrel press peeks on a rectangular map', 
   map.fire('pointermove', 3, {pointerType:'pen', clientX:60, clientY:95});
   state.peek.step(10);
   assert.deepEqual(renderer.camera, miniToMap(.25, .75, 1));
+});
+
+test('red side click-to-move and drag peek use the same mirrored minimap point', () => {
+  const { state,map,renderer }=setup();
+  map.fire('pointerup');
+  renderer.viewSign=-1;
+  let move;
+  state.command=cmd=>{move=cmd;return {ok:true};};
+  map.fire('pointerdown',2,{button:2,pointerType:'mouse',clientX:75,clientY:25});
+  const point = miniToMap(25,75,100);
+  assert.deepEqual(move,{type:'move',...point});
+  map.fire('pointerdown',3,{button:0,pointerType:'mouse',clientX:75,clientY:25});
+  state.peek.step(1);
+  assert.ok(Math.abs(renderer.camera.x-point.x)<.001);
+  assert.ok(Math.abs(renderer.camera.y-point.y)<.001);
 });

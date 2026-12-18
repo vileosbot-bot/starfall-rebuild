@@ -10,7 +10,8 @@ test('hero details switch between each passive and Q on click', async t => {
   try {
     const { page, errors } = await openGame(browser, server.url);
     await page.evaluate(() => window.__starfall.freeze(true));
-    await page.locator('#portrait-start').click();
+    await page.evaluate(() => Object.defineProperty(document,'fullscreenEnabled',{configurable:true,value:false}));
+    await page.locator('#start').click();
     const panel = page.locator('#hero-detail .skill-description');
     const selected = page.locator('#hero-detail button.selected[aria-pressed="true"]');
 

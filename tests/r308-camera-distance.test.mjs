@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { M } from '../dist/glkit.js';
+import { normalizeScreenOrientation } from '../dist/display.js';
 import { CAMERA_DISTANCE_ORDER, Renderer3D, computeCameraLens, normalizeCameraDistance } from '../dist/render3d.js';
 import { Renderer, CAMERA_FOLLOW_OFFSET_Y } from '../dist/render.js';
 import { launch, serveDist, startFrozen } from './browser-harness.mjs';
@@ -159,9 +160,9 @@ test('r308 actual settings handlers migrate old saves and keep one storage key',
   let stored = '{"cameraDistance":"invalid","muted":true}';
   const zoom = { setAttribute(k,v){ this[k]=v; } };
   const ctx = {
-    CAMERA_DISTANCE_ORDER, normalizeCameraDistance, renderer:camera(),
+    CAMERA_DISTANCE_ORDER, normalizeCameraDistance, normalizeScreenOrientation, renderer:camera(),
     localStorage: {
-      getItem(key) { assert.equal(key, 'sf-rebuild-settings'); return stored; },
+      getItem(key) { if(key==='sf-rebuild-orientation')return null; assert.equal(key, 'sf-rebuild-settings'); return stored; },
       setItem(key, value) { assert.equal(key, 'sf-rebuild-settings'); stored = value; },
     },
     $: id => ({ '#camera-zoom':zoom }[id] ?? {}),

@@ -12,9 +12,10 @@ const campSchedules = new Map(MAP.camps.map(c => [c.id, c]));
 const CAMP_COUNTDOWN_WINDOW = 10;
 let cache = null;
 
-export function mapToMini(x, y, size) { return { x: (x + B) / (2 * B) * size, y: (y + B) / (2 * B) * size }; }
-export function miniToMap(px, py, size) {
-  const toWorld = pixel => Math.max(-BOUND, Math.min(BOUND, pixel / size * 2 * B - B));
+const mapPixel = (coord, size, viewSign) => (viewSign * coord + B) * (size / (2 * B));
+export function mapToMini(x, y, size, viewSign = 1) { return { x: mapPixel(x, size, viewSign), y: mapPixel(y, size, viewSign) }; }
+export function miniToMap(px, py, size, viewSign = 1) {
+  const toWorld = pixel => viewSign * Math.max(-BOUND, Math.min(BOUND, pixel / size * 2 * B - B));
   return { x: toWorld(px), y: toWorld(py) };
 }
 
@@ -177,10 +178,10 @@ function signalVisible(signal, world) {
   return target.type === 'tower' || target.type === 'core' || visibleToTeam(target, world.player?.team || 'blue');
 }
 
-export function drawMinimapMarkers(c, world, markers, size) {
+export function drawMinimapMarkers(c, world, markers, size, viewSign = 1) {
   if (!c || !markers) return;
   const now = Number.isFinite(markers.now) ? markers.now : (world?.time || 0);
-  const d = markerScale(size), X = v => (v + B) * size / (2 * B);
+  const d = markerScale(size), X = v => mapPixel(v, size, viewSign);
   c.save();
   const baseAlpha = c.globalAlpha;
   const ping = markers.ping && signalVisible(markers.ping, world) ? { ...markers.ping } : null;
@@ -308,8 +309,12 @@ function drawHero(c, hero, player, team, x, y, d, color) {
 export function drawMinimap(canvas, world, renderer, markers) {
   if (!canvas || !world) return;
   const size = canvas.width, c = canvas.getContext('2d'), d = markerScale(size);
-  const k = size / (2 * B), X = v => (v + B) * k, team = world.player?.team || 'blue';
-  c.setTransform(1, 0, 0, 1, 0, 0); c.globalAlpha = 1; c.drawImage(terrain(size), 0, 0);
+  const sign = renderer?.viewSign ?? 1, team = world.player?.team || 'blue';
+  const X = v => mapPixel(v, size, sign);
+  // Rotate the cached terrain only. Markers and labels use rotated points but stay upright.
+  const origin = sign < 0 ? size : 0;
+  c.setTransform(sign, 0, 0, sign, origin, origin); c.globalAlpha = 1; c.drawImage(terrain(size), 0, 0);
+  if (sign < 0) c.setTransform(1, 0, 0, 1, 0, 0);
   // Live silhouettes and waiting rings. Only imminent ordinary spawns need a label.
   c.textAlign = 'center'; c.textBaseline = 'middle';
   for (const camp of world.camps || []) {
@@ -376,5 +381,5 @@ export function drawMinimap(canvas, world, renderer, markers) {
   }
   // An explicit overlay (including null to hide it) takes precedence over world data.
   if (markers === undefined && (world.ping || world.alerts?.length)) markers = world;
-  if (markers) drawMinimapMarkers(c, world, markers, size);
+  if (markers) drawMinimapMarkers(c, world, markers, size, sign);
 }

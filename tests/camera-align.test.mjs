@@ -131,3 +131,34 @@ test('draw follows and snaps to the same pan target while manual peek takes prio
   frame();
   close(r.camera.y, hero.y - .75);
 });
+
+test('red-side yaw mirrors world axes, reach and shake without changing pitch or screen geometry', () => {
+  const blue = camera(), red = camera();
+  red.viewSign = -1;
+  const redHero = { x: -hero.x, y: -hero.y, alive: true };
+  red.resetCamera(redHero);
+  for (const [width,height] of [[1280,720],[390,844]]) {
+    blue.resize(width,height);
+    red.resize(width,height);
+    const aim = { x: hero.x+4, y: hero.y-7, range: 9 };
+    blue._stepReach(aim,hero,hero,[],1);
+    red._stepReach({...aim,x:-aim.x,y:-aim.y},redHero,redHero,[],1);
+    blue.cameraShake.offset = red.cameraShake.offset = { x:.16,y:.24,roll:.02 };
+    blue._updateCamera();
+    red._updateCamera();
+    close(red.pitchDegrees,blue.pitchDegrees,.001);
+    close(red.eye[0],-blue.eye[0]);
+    close(red.eye[2],-blue.eye[2]);
+    close(red.eye[1],blue.eye[1]);
+    for (const point of [[width*.25,height*.75],[width*.75,height*.25]]) {
+      const a=blue.screenToWorld(...point), b=red.screenToWorld(...point);
+      close(b.x,-a.x,.0003);
+      close(b.y,-a.y,.0003);
+      const p=red.project(b.x,0,b.y);
+      close(p.x,point[0],.005);
+      close(p.y,point[1],.005);
+    }
+    const p=red.project(redHero.x,0,redHero.y), q=red.project(redHero.x,2.5,redHero.y);
+    assert.ok(q.y<p.y,'heroes remain upright');
+  }
+});

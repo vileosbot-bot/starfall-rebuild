@@ -482,20 +482,15 @@
   .killfeed .feed-ico{width:12px;height:12px}
 }
 
-.start-options{display:grid;grid-template-columns:2.1fr 1fr;gap:10px;align-items:stretch}
+.start-options{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch}
 .start-options .start-button{position:relative;overflow:hidden;font-size:clamp(16px,2.8vmin,25px);white-space:nowrap;box-shadow:inset 0 1px #fff8d6,0 6px 24px #e2b64e38,0 0 0 1px #ffe8a944}
 .start-options .start-button:after{content:"";position:absolute;inset:-40% -70%;background:linear-gradient(115deg,transparent 38%,rgba(255,250,224,.46) 49%,rgba(255,232,162,.16) 54%,transparent 64%);transform:translateX(-120%);animation:goldSweep 4.8s ease-in-out infinite;pointer-events:none}
-.start-button small{display:inline-block;vertical-align:middle;margin-left:.5em;padding:2px 6px;border-radius:999px;background:#3a2406cc;color:#ffe9a8;font-size:.46em;letter-spacing:.08em;text-shadow:none}
 .start-options .secondary{display:grid;place-items:center;padding:10px 12px;font-size:clamp(13px,2vmin,16px);letter-spacing:.1em;color:#d6c89d;background:linear-gradient(165deg,#212f52e0,#0a1226eb 72%);border-color:#a58e5a88;white-space:nowrap}
-/* Keep the two original controls as-is when the offline or embedded entry is hidden. */
-.start-options.has-dual-mode{grid-template-columns:minmax(0,1fr) auto auto}
+/* Offline and iframe entries have only the solo control; the hosted menu pairs both modes. */
+.start-options.has-dual-mode{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
 .start-options.has-dual-mode .start-button{padding-inline:12px}
-.start-options #dual-mode{text-decoration:none;touch-action:manipulation;border-color:#70b4c68f;color:#cbf5fc}
+.start-options #dual-mode{text-decoration:none;touch-action:manipulation}
 .start-options #dual-mode:hover{filter:brightness(1.18)}
-@media (orientation:portrait) and (max-width:520px){
-  .start-options.has-dual-mode{grid-template-columns:1fr 1fr}
-  .start-options.has-dual-mode .start-button{grid-column:1/-1}
-}
 @media (orientation:portrait) and (max-height:530px){
   .home:has(.has-dual-mode){padding:10px 12px 46px}
   .home:has(.has-dual-mode) .home-logo{margin-top:0}

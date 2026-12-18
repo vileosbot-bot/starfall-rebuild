@@ -27,8 +27,8 @@
         <p class="tagline">坠星召来历代英杰 · 5v5 对决</p>
       </div>
       <div class="home-menu">
-        <div class="start-options"><button class="primary start-button" id="start">横屏全屏开始<small>推荐</small></button><button class="secondary" id="portrait-start">竖屏游玩</button><a id="dual-mode" class="secondary" href="/coop-game.html" hidden>双人模式</a></div>
-        <small id="ios-hint" hidden>旋转手机横屏游玩，或从 Safari 分享菜单添加到主屏幕。</small>
+        <div class="start-options"><button class="primary start-button" id="start">单人模式</button><a id="dual-mode" class="secondary" href="/coop-game.html" hidden>双人模式</a></div>
+        <small id="ios-hint" hidden>如浏览器无法自动旋转，请按画面设置转动设备。也可从 Safari 分享菜单添加到主屏幕。</small>
         <label class="tutorial-toggle"><input type="checkbox" id="tutorial-toggle" checked><span>新手引导</span><small>（第一次玩建议打开）</small></label>
         <div class="home-actions"><button class="secondary" data-action="help"><span class="button-icon">⌨</span>操作说明</button><button class="secondary" data-action="journal"><span class="button-icon">▤</span>对战记录</button><button class="secondary" data-action="settings"><span class="button-icon">⚙</span>设置</button><button class="secondary" data-action="saves">读档</button></div>
       </div>
@@ -36,8 +36,8 @@
       <footer class="home-footer">1 名玩家 + 9 名 AI <i>·</i> 全部美术与音效均为程序化生成 <i>·</i> WebGL2 3D 复刻版</footer>
     </section>
     <section id="selection" class="screen selection" aria-label="选择英雄" hidden>
-      <header class="selection-header"><button class="icon-button" id="back-home" aria-label="返回标题">‹</button><h2>选择英雄</h2><p>星陨高原的坠星之力，召来了不同时代的英杰。</p><div class="header-right"><span class="keyboard-hint"><kbd>←</kbd><kbd>→</kbd> 切换英雄 <kbd>Enter</kbd> 开始</span><button class="icon-button" data-action="settings" aria-label="设置">⚙</button></div></header>
-      <div class="selection-layout"><div id="roster" class="roster" role="listbox" aria-label="英雄列表"></div><div class="hero-stage"><div class="stage-stars"></div><div class="stage-orbit orbit-1"></div><div class="stage-orbit orbit-2"></div><canvas id="hero-stage-canvas" class="hero-stage-canvas" aria-hidden="true"></canvas><div id="hero-art" class="hero-art"></div><div class="stage-plate"><h3 id="stage-name"></h3><span id="stage-role" class="stage-role"></span><small id="stage-title"></small></div><button class="stage-arrow prev" id="hero-prev" aria-label="上一位英雄">‹</button><button class="stage-arrow next" id="hero-next" aria-label="下一位英雄">›</button></div><aside id="hero-detail" class="hero-detail panel"></aside><div class="selection-go"><div class="difficulty-row"><span>对手难度</span><div class="difficulty-seg" id="difficulty" role="radiogroup" aria-label="对手难度"><button data-difficulty="easy" role="radio" aria-checked="false">简单</button><button data-difficulty="normal" role="radio" aria-checked="true">普通</button><button data-difficulty="hard" role="radio" aria-checked="false">困难</button></div><small id="difficulty-description">均衡的对抗，适合熟悉 MOBA 的玩家</small></div><button id="enter-match" class="primary">开始对战</button></div></div>
+      <header class="selection-header"><button class="icon-button" id="back-home" aria-label="返回标题">‹</button><h2>选择英雄</h2><span id="coop-room-badge" class="coop-selection-badge" hidden></span><p>星陨高原的坠星之力，召来了不同时代的英杰。</p><div class="header-right"><span class="keyboard-hint"><kbd>←</kbd><kbd>→</kbd> 切换英雄 <kbd>Enter</kbd> 开始</span><button class="icon-button" data-action="settings" aria-label="设置">⚙</button></div></header>
+      <div class="selection-layout"><div id="roster" class="roster" role="listbox" aria-label="英雄列表"></div><div class="hero-stage"><div class="stage-stars"></div><div class="stage-orbit orbit-1"></div><div class="stage-orbit orbit-2"></div><canvas id="hero-stage-canvas" class="hero-stage-canvas" aria-hidden="true"></canvas><div id="hero-art" class="hero-art"></div><div class="stage-plate"><h3 id="stage-name"></h3><span id="stage-role" class="stage-role"></span><small id="stage-title"></small></div><button class="stage-arrow prev" id="hero-prev" aria-label="上一位英雄">‹</button><button class="stage-arrow next" id="hero-next" aria-label="下一位英雄">›</button></div><aside id="hero-detail" class="hero-detail panel"></aside><div class="selection-go"><div class="difficulty-row"><span id="difficulty-label">对手难度</span><div class="difficulty-seg" id="difficulty" role="radiogroup" aria-label="对手难度"><button data-difficulty="easy" role="radio" aria-checked="false">简单</button><button data-difficulty="normal" role="radio" aria-checked="true">普通</button><button data-difficulty="hard" role="radio" aria-checked="false">困难</button></div><output id="coop-difficulty" hidden></output><small id="difficulty-description">均衡的对抗，适合熟悉 MOBA 的玩家</small></div><button id="enter-match" class="primary">开始对战</button></div></div>
     </section>
     <section id="battle" class="screen battle" aria-label="对局战场" hidden>
       <canvas id="battlefield" aria-label="战场；WASD 移动，右键移动或攻击，Q E R 释放技能" tabindex="0"></canvas>
@@ -96,6 +96,10 @@
     </section>
     <div id="overlay" class="overlay" hidden><div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="游戏对话框"></div></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <aside id="coop-connection" class="coop-connection" hidden>
+      <span id="coop-connection-status" role="status"></span>
+      <button type="button" id="coop-connection-exit" class="secondary">返回联机大厅</button>
+    </aside>
     <div id="loading" hidden aria-hidden="true"></div>
     <section id="match-loading" aria-label="对局加载" hidden>
       <header>

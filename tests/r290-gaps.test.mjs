@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { normalizeScreenOrientation } from '../dist/display.js';
 import { HEROES, World } from '../dist/sim.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,8 +30,8 @@ function nodes() {
   return key => { if (!map.has(key)) map.set(key, fakeNode()); return map.get(key); };
 }
 
-test('GAP-445: settings have the three original groups, retain 11 rows and live controls', () => {
-  const $ = nodes(), writes = [], commands = [];
+test('GAP-445: settings have the three original groups, retain the 11 controls and add screen orientation', () => {
+  const $ = nodes(), writes = [], orientationWrites = [], commands = [];
   const settings = { masterVolume: .8, sfxVolume: .9, musicVolume: .5, music: true,
     muted: false, quality: 'high', showFps: false, cameraShake: true,
     autoBuy: true, tutorial: true, objectiveHints: true };
@@ -39,6 +40,8 @@ test('GAP-445: settings have the three original groups, retain 11 rows and live 
     document: { createElement: fakeNode }, autoBuyNote: enabled => ({ text: String(enabled), warn: !enabled }),
     showModal(type, body, options) { assert.equal(type, 'settings'); assert.equal(options.pause, true); $('#modal').innerHTML = body; },
     setDisplayQuality(q) { settings.quality = q; }, saveSettings() { writes.push({ ...settings }); },
+    normalizeScreenOrientation, ORIENTATION_KEY:'sf-rebuild-orientation',
+    storage:{write(key,value){orientationWrites.push([key,value]);}},
     clamp: (x, a, b) => Math.max(a, Math.min(b, x)), audio: { unlock() {}, play() {} },
     closeModal() {}, setTimeout, clearTimeout
   };
@@ -47,9 +50,9 @@ test('GAP-445: settings have the three original groups, retain 11 rows and live 
   const groups = [...$('#modal').innerHTML.matchAll(/<section class="setting-section" aria-labelledby="([^"]+)"><h3 id="\1">([^<]+)<\/h3>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(groups.map(m => m[2]), ['对战辅助', '画面', '声音']);
   assert.deepEqual(groups.map(m => [...m[3].matchAll(/<strong>([^<]+)<\/strong>/g)].map(row => row[1])), [
-    ['推荐出装', '当前目标提示', '新手引导'], ['画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
+    ['推荐出装', '当前目标提示', '新手引导'], ['屏幕方向', '画面质量', '显示帧率', '镜头震动'], ['主音量', '音效', '音乐', '背景音乐', '静音']
   ]);
-  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 11);
+  assert.equal(($('#modal').innerHTML.match(/class="setting-row"/g) || []).length, 12);
   assert.doesNotMatch($('#modal').innerHTML, /战场视角|setting-camera-distance|camera-segments/);
   assert.match(groups[0][3], /id="tutorial-replay"/);
   $('#setting-autobuy').handlers.change({ target: { checked: false } });
@@ -60,7 +63,13 @@ test('GAP-445: settings have the three original groups, retain 11 rows and live 
   assert.equal(settings.quality, 'low'); assert.match($('#setting-quality-note').textContent, /关闭抗锯齿/);
   $('#setting-volume').handlers.input({ target: { value: '35' } });
   assert.equal(settings.masterVolume, .35); assert.equal($('#setting-volume-val').textContent, '35');
+  $('#setting-screen-orientation').handlers.change({ target:{value:'portrait'} });
+  assert.equal(settings.screenOrientation,'portrait');
+  assert.deepEqual(orientationWrites,[['sf-rebuild-orientation','portrait']]);
   $('#settings-reset').handlers.click();
+  assert.equal(settings.screenOrientation,'landscape');
+  assert.equal($('#setting-screen-orientation').value,'landscape');
+  assert.deepEqual(orientationWrites.at(-1),['sf-rebuild-orientation','landscape']);
   assert.equal(settings.masterVolume, .8); assert.equal(settings.autoBuy, true);
   assert.equal(settings.quality, 'low', 'reset keeps the existing quality policy');
   assert.ok(writes.length >= 3);

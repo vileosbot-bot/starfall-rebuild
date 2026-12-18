@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { GameAudio } from '../dist/audio.js';
+import { normalizeScreenOrientation } from '../dist/display.js';
 
 const app=readFileSync(new URL('../dist/app.js',import.meta.url),'utf8');
 const settingsKey='sf-rebuild-settings';
@@ -33,7 +34,7 @@ function startSettings(localStorage) {
     appSection('const DISPLAY_QUALITY_HINTS','function showQuit()'),
     'openSettings(); audio;'
   ].join('\n'),{
-    $,localStorage,document,GameAudio,screen:'home',world:null,renderer:null,
+    $,localStorage,document,GameAudio,normalizeScreenOrientation,screen:'home',world:null,renderer:null,
     showModal(type,html){
       for(const [,id,attrs] of html.matchAll(/<input id="(setting-[^"]+)"([^>]*)>/g)) {
         const control=$('#'+id);
@@ -56,10 +57,10 @@ function startSettings(localStorage) {
 }
 
 function memoryStorage(initial=null) {
-  let value=initial;
+  const values=new Map([[settingsKey,initial],['sf-rebuild-orientation',null]]);
   return {
-    getItem(key){assert.equal(key,settingsKey);return value;},
-    setItem(key,next){assert.equal(key,settingsKey);value=next;}
+    getItem(key){assert.ok(values.has(key),key);return values.get(key);},
+    setItem(key,next){assert.ok(values.has(key),key);values.set(key,next);}
   };
 }
 

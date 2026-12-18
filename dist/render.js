@@ -203,7 +203,7 @@ export class Renderer {
     this._zoomMul = this._zoomMulTarget = 1;
     this._followOffsetY = this._followOffsetYTarget = CAMERA_FOLLOW_OFFSET_Y;
     this.width = 1; this.height = 1; this.dpr = 1; this.scale = 28;
-    this.camera = { x: -47, y: 47 }; this.rig = { focus: this.camera }; this.manualTime = 0; this.hasCamera = false;
+    this.camera = { x: -47, y: 47 }; this.viewSign = 1; this.rig = { focus: this.camera }; this.manualTime = 0; this.hasCamera = false;
     this.cameraShake = { enabled: true, trauma: 0, time: 0, offset: { x: 0, y: 0, roll: 0 } };
     this.delayedShakes = []; this.minimap = null; this.minimapFrame = 0;
     this.time = 0; this.frame = 0; this.decorations = []; this.previous = new Map();
@@ -263,7 +263,7 @@ export class Renderer {
     } else {
       this._zoomMul = this._zoomMulTarget;
       this._followOffsetY = this._followOffsetYTarget;
-      if (this.hasCamera && !this.manualTime) this.camera.y += this._followOffsetY - previous;
+      if (this.hasCamera && !this.manualTime) this.camera.y += (this.viewSign ?? 1) * (this._followOffsetY - previous);
     }
     this._applyScale();
   }
@@ -430,16 +430,18 @@ export class Renderer {
     const o = this.cameraShake.offset, angle = o.roll || 0;
     const x = px - this.originX - o.x * this.scale, y = py - this.originY - o.y * this.scale;
     const c = Math.cos(angle), s = Math.sin(angle);
-    return { x: (c * x - s * y) / this.scale + this.camera.x, y: (s * x + c * y) / (this.scale * DEPTH) + this.camera.y };
+    const sign = this.viewSign ?? 1;
+    return { x: sign * (c * x - s * y) / this.scale + this.camera.x, y: sign * (s * x + c * y) / (this.scale * DEPTH) + this.camera.y };
   }
   viewCorners() { return [[0, 0], [this.width, 0], [this.width, this.height], [0, this.height]].map(([x, y]) => this.screenToWorld(x, y)); }
   worldToScreen(x, y, includeRoll = true) {
     const o = this.cameraShake.offset, angle = includeRoll ? -(o.roll || 0) : 0;
-    const dx = (x - this.camera.x) * this.scale, dy = (y - this.camera.y) * this.scale * DEPTH;
+    const sign = this.viewSign ?? 1;
+    const dx = sign * (x - this.camera.x) * this.scale, dy = sign * (y - this.camera.y) * this.scale * DEPTH;
     const c = Math.cos(angle), s = Math.sin(angle);
     return { x: c * dx - s * dy + this.originX + o.x * this.scale, y: s * dx + c * dy + this.originY + o.y * this.scale };
   }
-  resetCamera(player) { this._stepCameraLens(0); if (player) { this.camera.x = player.x; this.camera.y = player.y + (this._followOffsetY ?? CAMERA_FOLLOW_OFFSET_Y); } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
+  resetCamera(player) { this._stepCameraLens(0); if (player) { this.camera.x = player.x; this.camera.y = player.y + (this.viewSign ?? 1) * (this._followOffsetY ?? CAMERA_FOLLOW_OFFSET_Y); } this.hasCamera = true; this.manualTime = 0; this._syncRigFocus(); this.clearShake(); }
   panTo(x, y) { this.camera.x = clamp(x, -this.bound, this.bound); this.camera.y = clamp(y, -this.bound, this.bound); this.manualTime = 3.5; this.hasCamera = true; this._syncRigFocus(); }
   follow() { this.manualTime = 0; }
 
@@ -661,12 +663,12 @@ export class Renderer {
   draw(world, options = {}) {
     if(!world)return;
     const {aim=null,pointer=null,showRanges=false,quality='high',dt:rawDt=1/60,minimap=undefined,minimapMarkers=undefined}=options;
-    const dt=clampFrameDt(rawDt);
+    const dt=clampFrameDt(rawDt),sign=this.viewSign??1;
     const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
     this._stepCameraLens(dt);
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
-    else if(p){const targetY=p.y+(this._followOffsetY??CAMERA_FOLLOW_OFFSET_Y),dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
+    else if(p){const targetY=p.y+sign*(this._followOffsetY??CAMERA_FOLLOW_OFFSET_Y),dx=p.x-this.camera.x,dy=targetY-this.camera.y;if(dx*dx+dy*dy>2025){this.camera.x=p.x;this.camera.y=targetY;}else{const smooth=1-Math.exp(-dt*9);this.camera.x+=dx*smooth;this.camera.y+=dy*smooth;}}
     this._syncRigFocus();
     this._stepShake(dt);
     this.vfx.update(world,dt,quality,playerTeam);
@@ -688,7 +690,7 @@ export class Renderer {
       ctx.save();ctx.translate(pivot.x,pivot.y);ctx.rotate(-roll);ctx.translate(-pivot.x,-pivot.y);
     }
     const E=this.worldExtent,worldOrigin=this.worldToScreen(0,0,false);
-    ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(this.scale,this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
+    ctx.save();ctx.translate(worldOrigin.x,worldOrigin.y);ctx.scale(sign*this.scale,sign*this.scale*DEPTH);ctx.imageSmoothingEnabled=true;
     if(this.rim && (Math.abs(this.camera.x)+this._halfViewX>E || Math.abs(this.camera.y)+this._halfViewY>E)){
       const R=this.rimExtent;
       ctx.drawImage(this.rim,-R,-R,R*2,R*2);
@@ -718,13 +720,13 @@ export class Renderer {
     ctx.restore();
     const units=(world.entities||[]).filter(e=>(e.alive!==false||e.type==='tower'||e.type==='core')&&(e.team===p?.team||e.team==='neutral'||((e.visibleTo?.[p?.team||'blue']!==false)&&!(e.invisibleTimer>0))));
     const visible=e=>{const vp=e.type==='hero'?this.vfx.visualPos(e):e;const s=this.worldToScreen(vp.x,vp.y);return s.x>-230&&s.x<this.width+230&&s.y>-100&&s.y<this.height+300;};
-    const objects=[...this.decorations.filter(visible).map(item=>({isDecoration:true,item,y:item.y})),...units.filter(visible).map(item=>({item,y:item.type==='hero'?this.vfx.visualPos(item).y:item.y}))].sort((a,b)=>a.y-b.y);
+    const objects=[...this.decorations.filter(visible).map(item=>({isDecoration:true,item,y:item.y})),...units.filter(visible).map(item=>({item,y:item.type==='hero'?this.vfx.visualPos(item).y:item.y}))].sort((a,b)=>sign*(a.y-b.y));
     for(const entry of objects){
       const e=entry.item;
       const vp=!entry.isDecoration&&e.type==='hero'?this.vfx.visualPos(e):{x:e.x,y:e.y,lift:0};
       const s=this.worldToScreen(vp.x,vp.y,false);ctx.save();ctx.translate(s.x,s.y);ctx.scale(this.scale,this.scale);
       if(entry.isDecoration){
-        if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&e.y>p.y-.2&&e.y<p.y+5)ctx.globalAlpha=.32;
+        if(e.kind==='tree'&&p&&Math.abs(e.x-p.x)<2.8&&sign*(e.y-p.y)>-.2&&sign*(e.y-p.y)<5)ctx.globalAlpha=.32;
         this._decoration(ctx,e,quality,playerPos);
       }
       else {if(vp.vanished)ctx.globalAlpha=vp.alpha||.22;else if(e.invisibleTimer>0)ctx.globalAlpha=.42;this._entity(ctx,e,e===p,dt,vp.lift||0);}
@@ -776,12 +778,14 @@ export class Renderer {
   }
 
   _decoration(c,d,quality,player){
+    const sign=this.viewSign??1;
     if(d.kind==='wall'){
-      ellipse(c,.4,.55,Math.max(1,...d.pts.map(p=>Math.abs(p[0]))),1.3,'#263c3b30');
+      const points=sign<0?d.pts.map(([x,y])=>[-x,-y]):d.pts;
+      ellipse(c,.4,.55,Math.max(1,...points.map(p=>Math.abs(p[0]))),1.3,'#263c3b30');
       c.globalAlpha *= 1 - .72 * (d.reveal || 0);
-      prism(c,d.pts,d.height,'#a3ad8c','#7c8b79','#65786e');
-      const top=d.pts.map(([x,y])=>[x*.84,y*.84*DEPTH-d.height*HEIGHT]);polygon(c,top,'#7e965c');
-      if(quality!=='low')for(let i=0;i<d.pts.length;i+=2){const[x,y]=d.pts[i];line(c,[[x,y*DEPTH-d.height*HEIGHT*.1],[x*.8,y*.8*DEPTH-d.height*HEIGHT*.9]],'#65786b',.05);}
+      prism(c,points,d.height,'#a3ad8c','#7c8b79','#65786e');
+      const top=points.map(([x,y])=>[x*.84,y*.84*DEPTH-d.height*HEIGHT]);polygon(c,top,'#7e965c');
+      if(quality!=='low')for(let i=0;i<points.length;i+=2){const[x,y]=points[i];line(c,[[x,y*DEPTH-d.height*HEIGHT*.1],[x*.8,y*.8*DEPTH-d.height*HEIGHT*.9]],'#65786b',.05);}
       return;
     }
     if(d.kind==='rock'){
@@ -792,9 +796,9 @@ export class Renderer {
       const wind = this.time * 1.8, alpha = c.globalAlpha;
       const reveal = obstruction(d, player);
       for (const blade of blades) {
-        const { x, y: groundY, height, lean, phase, color } = blade;
-        const y = groundY * DEPTH;
-        const distance = reveal ? Math.hypot(d.x + x - player.x, d.y + groundY - player.y) : Infinity;
+        const { x: dx, y: groundY, height, lean, phase, color } = blade;
+        const x = sign * dx, y = sign * groundY * DEPTH;
+        const distance = reveal ? Math.hypot(d.x + dx - player.x, d.y + groundY - player.y) : Infinity;
         const press = reveal * (1 - smoothstep(1.5, 3.4, distance));
         const h = height * (1 - .65 * press);
         const tip = x + lean + Math.sin(wind + phase) * .11;
@@ -830,7 +834,7 @@ export class Renderer {
       else ellipse(c,0,0,.65,.65*DEPTH,null,pal.main+'bb',.04);
       const old=this.previous.get(e.id),moving=e.moving||(old&&Math.hypot(e.x-old.x,e.y-old.y)>.001);
       this.previous.set(e.id,{x:e.x,y:e.y});const bob=moving?Math.sin(this.time*11+hash(e.id))*.05:Math.sin(this.time*2.3)*.018;
-      const attackLean=Math.sin(clamp((e.attackFlash||0)/.24,0,1)*Math.PI)*.12;
+      const attackLean=(this.viewSign??1)*Math.sin(clamp((e.attackFlash||0)/.24,0,1)*Math.PI)*.12;
       const spinAura=e.heroId==='fighter'?this.vfx.spinAuras.get(e.id):null;
       c.save();c.translate(Math.cos(e.facing||0)*attackLean,bob-lift*HEIGHT);c.rotate(spinAura?Math.sin(spinAura.age*12)*.35:(Math.cos(e.facing||0)*attackLean*.3));this._hero(c,e,moving);c.restore();
       if(e.stunTimer>0){for(let i=0;i<3;i++){const a=this.time*5+i*TAU/3;ellipse(c,Math.cos(a)*.35,-2.7-lift*HEIGHT+Math.sin(a)*.08,.04,.04,'#f7e7a9');}}
@@ -874,7 +878,7 @@ export class Renderer {
 
   _hero(c,e,moving){
     const id=e.heroId||'fighter',s=HERO_STYLE[id]||HERO_STYLE.fighter,team=PALETTE[e.team]||PALETTE.blue;
-    const face=Math.cos(e.facing||0)>=0?1:-1; c.save();c.scale(face,1);
+    const face=Math.cos(e.facing||0)>=0?(this.viewSign??1):-(this.viewSign??1); c.save();c.scale(face,1);
     const step=moving?Math.sin(this.time*11+hash(e.id))* .12:0,bulky=id==='tank'?1.2:id==='fighter'?1.12:1;
     c.scale(bulky,1);
     // Layered capes/robes, boots and faceted armour produce silhouettes without bitmaps.
@@ -1039,7 +1043,7 @@ export class Renderer {
     }
     const variant=entry.model.variant, old=this.previous.get(e.id);
     const moving=old && Math.hypot(e.x-old.x,e.y-old.y)>.001;
-    const angle=Math.round((Math.PI/2-(e.facing || 0))*8/TAU);
+    const angle=Math.round((Math.PI/2-(e.facing || 0))*8/TAU)+(this.viewSign===-1?4:0);
     const facing=(angle%8+8)%8;
     const airborne=variant==='glimwing' || variant==='abyss_drake';
     const speed=variant==='glimwing' ? 16 : variant==='abyss_drake' ? 3 : 8;
@@ -1206,7 +1210,7 @@ export class Renderer {
   }
 
   _drawVfxAir(c){
-    const vfx=this.vfx;
+    const vfx=this.vfx, yawOffset=this.viewSign===-1?Math.PI:0;
     const proj=(x,y,h=0)=>{const s=this.worldToScreen(x,y,false);return{x:s.x,y:s.y-h*this.scale*HEIGHT};};
     const drawPlate=(sx,sy,sz,col,col2)=>{
       c.save();c.translate(sx,sy);
@@ -1265,7 +1269,7 @@ export class Renderer {
         drawPlate(p.x,p.y,sc,s.color,s.color2);
       }else if(s.kind==='slashWave'||s.kind==='groundWave'){
         const sc=((s.scale0||1.0)+((s.scale1||1.8)-(s.scale0||1.0))*t)*this.scale;
-        c.translate(p.x,p.y);c.rotate(s.yaw||0);
+        c.translate(p.x,p.y);c.rotate((s.yaw||0)+yawOffset);
         c.beginPath();c.arc(0,0,sc*.7,-Math.PI*.48,Math.PI*.48);c.strokeStyle=s.color;c.lineWidth=Math.max(2.5,sc*.18);c.lineCap='round';c.stroke();
       }else if(s.kind==='hoop'){
         const sc=((s.scale0||.4)+((s.scale1||1.6)-(s.scale0||.4))*t)*this.scale;
@@ -1291,7 +1295,7 @@ export class Renderer {
         c.strokeStyle=s.accent;c.lineWidth=Math.max(2.5,this.scale*.22);c.globalAlpha=.65;c.beginPath();c.moveTo(tail.x,tail.y);c.lineTo(p.x,p.y);c.stroke();
         for(let ei=0;ei<=(s.echo||2);ei++){
           const lag=ei*(s.echoGap||.56),ep=proj(s.x-s.dirX*lag,s.z-s.dirY*lag,1.25);
-          c.save();c.globalAlpha=(1-ei*.3)*(1-clamp((t-.82)/.18,0,1));c.translate(ep.x,ep.y);c.rotate(s.yaw||0);
+          c.save();c.globalAlpha=(1-ei*.3)*(1-clamp((t-.82)/.18,0,1));c.translate(ep.x,ep.y);c.rotate((s.yaw||0)+yawOffset);
           c.beginPath();c.arc(0,0,sc*(1-ei*.08),-Math.PI*.48,Math.PI*.48);c.strokeStyle=ei===0?s.color:s.color2;c.lineWidth=Math.max(3,this.scale*(.18-ei*.03));c.lineCap='round';c.stroke();c.restore();
         }
       }else if(s.kind==='goose'){
@@ -1302,7 +1306,7 @@ export class Renderer {
         const sc=(s.scale||.86)*this.scale*.55;
         const tail=proj(s.startX+(s.x-s.startX)*.32,s.startY+(s.z-s.startY)*.32,1.12);
         c.strokeStyle=s.trailColor||VFX_PALETTES.assassin.glow;c.lineWidth=Math.max(2,this.scale*.11);c.globalAlpha=.72;c.beginPath();c.moveTo(tail.x,tail.y);c.lineTo(p.x,p.y);c.stroke();
-        c.globalAlpha=.96;c.translate(p.x,p.y);c.rotate(s.yaw||0);
+        c.globalAlpha=.96;c.translate(p.x,p.y);c.rotate((s.yaw||0)+yawOffset);
         polygon(c,[[sc,0],[0,-sc*.28],[-sc*.75,0],[0,sc*.28]],s.color,s.color2,1.5);
       }else if(s.kind==='stuckDagger'){
         const sc=(s.scale||.86)*this.scale*.48;c.globalAlpha=1-clamp((t-.65)/.35,0,1);
@@ -1324,7 +1328,7 @@ export class Renderer {
         const sc=(s.scale||2.0)*this.scale*.44;
         const tail=proj(s.startX+(s.x-s.startX)*.25,s.startY+(s.z-s.startY)*.25,1.38);
         c.strokeStyle=s.color||'#fbfaf4';c.lineWidth=Math.max(3,(s.ribbonWidth||1.25)*this.scale*.28);c.globalAlpha=.78;c.beginPath();c.moveTo(tail.x,tail.y);c.lineTo(p.x,p.y);c.stroke();
-        c.globalAlpha=.98;c.translate(p.x,p.y);c.rotate(s.yaw||0);
+        c.globalAlpha=.98;c.translate(p.x,p.y);c.rotate((s.yaw||0)+yawOffset);
         polygon(c,[[sc*1.1,0],[sc*.3,-sc*.34],[sc*.45,0],[sc*.3,sc*.34]],s.color,s.color2,1.5);
         line(c,[[-sc*.95,0],[sc*.5,0]],s.color,Math.max(2.5,sc*.14));
       }else if(s.kind==='stuckArrow'){
@@ -1342,7 +1346,7 @@ export class Renderer {
         c.strokeStyle=s.color||'#fbfaf4';c.lineWidth=Math.max(2,this.scale*.08);c.lineCap='round';c.beginPath();c.moveTo(p0.x,p0.y);c.lineTo(p.x,p.y);c.stroke();
         ellipse(c,p.x,p.y,Math.max(2,this.scale*.09),Math.max(2,this.scale*.09),s.color2||'#2ee096');
       }else if(s.kind==='axeArc'){
-        const half=(s.angle||1.92)*.5,yaw=s.yaw||0,grow=s.spin?(.45+.55*clamp(t/.35,0,1)):1;
+        const half=(s.angle||1.92)*.5,yaw=(s.yaw||0)+yawOffset,grow=s.spin?(.45+.55*clamp(t/.35,0,1)):1;
         const rMid=((s.radius0||1.2)+(s.radius1||4.8))*.5*grow*this.scale;
         const band=Math.max(3,((s.radius1||4.8)-(s.radius0||1.2))*grow*this.scale*.55);
         const tilt=s.tilt||0;

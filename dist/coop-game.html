@@ -5,80 +5,145 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>星陨战纪｜正式双人联机</title>
 <style>
+/* The standalone room is shipped without the game stylesheet. Match the same
+   r117 glass, borders and primary/secondary hierarchy used by its overlays. */
+:root{
+  color-scheme:dark;--void:#060a16;--gold:#ecd18d;--cyan:#92e7f5;--text:#edf2fc;--muted:#a9bbd6;
+  --gold-line:rgba(226,182,78,.48);--gold-soft:rgba(226,182,78,.30);
+  --glass:linear-gradient(155deg,rgba(12,22,42,.80),rgba(6,11,24,.88));
+  --glass-soft:linear-gradient(150deg,rgba(15,26,48,.68),rgba(7,13,28,.78));
+  --inner-hl:inset 0 1px rgba(255,243,196,.15);
+  font:16px/1.48 "Microsoft YaHei","PingFang SC",system-ui,sans-serif
+}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-body{margin:0;background:radial-gradient(ellipse at 50% 0,#162645,transparent 65%),#09131d;color:#e8edf1;font:16px/1.45 system-ui,sans-serif}
-main{max-width:640px;margin:clamp(14px,6vh,70px) auto;padding:clamp(16px,4vw,30px)}
-header{margin:0 0 16px}h1{margin:4px 0;font-size:clamp(22px,4vw,32px);line-height:1.2}
-.eyebrow{margin:0;color:#eacb8d;letter-spacing:.14em;font-size:13px}
-header p:last-child,#key-hint,#status{color:#c7d6e4}
-header p:last-child{margin:7px 0 0}
-fieldset{margin:0 0 12px;border:0;padding:0;min-width:0}
-legend,.field-label{font-weight:700;font-size:14px}
-.modes,.room-actions{display:flex;gap:8px;flex-wrap:wrap}
-.modes label{flex:1;display:flex;gap:8px;align-items:center;min-height:44px;background:#102239;border:1px solid #4f7190;border-radius:8px;padding:8px 11px;cursor:pointer}
+body{
+  min-height:100dvh;margin:0;display:grid;place-items:center;color:var(--text);
+  padding:max(14px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));
+  background:
+    radial-gradient(ellipse at 20% 82%,rgba(34,73,115,.32),transparent 46%),
+    radial-gradient(ellipse at 80% 11%,rgba(70,68,111,.36),transparent 51%),var(--void)
+}
+body::before{
+  content:"";position:fixed;inset:0;pointer-events:none;opacity:.60;
+  background:
+    radial-gradient(circle at 18% 34%,#d0effe 0px,transparent 1.5px),
+    radial-gradient(circle at 39% 13%,#adc8ef 0px,transparent 1.5px),
+    radial-gradient(circle at 74% 29%,#f7d991 0px,transparent 2px),
+    radial-gradient(circle at 91% 71%,#adc8ef 0px,transparent 1.5px),
+    radial-gradient(circle at 21% 87%,#e9c479 0px,transparent 1.5px)
+}
+body:has(#game)::before{display:none}
+.room-card{
+  position:relative;width:min(100%,580px);padding:clamp(14px,4vw,28px);
+  background:var(--glass);border:1.5px solid var(--gold-line);border-radius:12px;
+  box-shadow:0 16px 44px rgba(0,0,0,.50),var(--inner-hl);backdrop-filter:blur(14px) saturate(1.16)
+}
+.room-card header{margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--gold-soft)}
+h1{margin:3px 0 0;font-size:clamp(23px,5vw,32px);letter-spacing:.10em;line-height:1.2;color:#fff1c8}
+.eyebrow{margin:0;color:var(--gold);font-size:.78rem;font-weight:700;letter-spacing:.16em}
+.eyebrow::before{content:"✦";margin-inline-end:.42em}
+.intro,#key-hint,#status{color:var(--muted)}
+.intro{margin:7px 0 0;font-size:.9rem}
+h2{margin:0 0 9px;font-size:1.05rem;letter-spacing:.08em;color:#f1dfac}
+fieldset{padding:0;margin:0 0 10px;border:0;min-width:0}
+legend,.field-label{font-weight:700;font-size:.88rem;color:#e8d39f}
+legend{margin-bottom:5px}
+.modes,.room-actions,.code-row{display:flex;gap:8px}
+.room-actions{flex-wrap:wrap}
+.modes label{
+  flex:1;display:flex;align-items:center;gap:7px;min-height:44px;
+  background:var(--glass-soft);border:1px solid var(--gold-soft);border-radius:8px;padding:6px 9px;cursor:pointer
+}
 .modes label strong{white-space:nowrap}
-.modes label small{color:#adbed0;font-size:12px}
-.modes input{margin:0;accent-color:#eacb8d}
-.modes label:has(:checked){background:#203753;border-color:#91bdce}
+.modes label small{color:var(--muted);font-size:.73rem}
+.modes input{margin:0;accent-color:var(--gold)}
+.modes label:has(:checked){border-color:var(--gold);box-shadow:inset 3px 0 #d5aa55,var(--inner-hl)}
+.modes label:has(:disabled){cursor:default}
 button,a,input{color:inherit;font:inherit}
-button{min-height:44px;background:#1a3848;border:1px solid #4893ad;border-radius:8px;padding:8px 13px;cursor:pointer}
-#host{background:#614a2b;border-color:#d4af68}
-button:disabled{opacity:.5;cursor:default}
-button:focus-visible,a:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid #9feaff;outline-offset:2px}
-.code-row{display:flex;gap:8px;margin:3px 0}
+button,.room-back{
+  min-height:44px;display:inline-grid;place-items:center;padding:7px 13px;border-radius:7px;cursor:pointer;
+  background:linear-gradient(165deg,#212f52e0,#0a1226eb 72%);border:1px solid #a58e5a88;
+  color:#ebd9ab;text-decoration:none;touch-action:manipulation
+}
+#room-entry button{flex:1}
+.gold-button{
+  background:linear-gradient(#f8e2a6,#d3a548);color:#261804;
+  border-color:#ffe8a9;font-weight:800;box-shadow:var(--inner-hl)
+}
+:where(button,.room-back):hover:not(:disabled){filter:brightness(1.15)}
+button:disabled{opacity:.50;cursor:default}
+:where(button,a,input,summary):focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+.code-row{margin:4px 0}
 .code-row button{flex:none}
-.code-row input,#invite{width:100%;min-width:0;min-height:44px;padding:8px 10px;background:#101d26;border:1px solid #4893ad;border-radius:8px}
-#key-hint{margin:0 0 10px;font-size:13px}
-#status{margin:10px 0;min-height:1.45em}
-details{margin:12px 0;color:#c7d6e4;font-size:13px}
-summary{cursor:pointer}
-#invite{margin:4px 0}
-#back-single{color:#a6e2ef}
-iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:#09131d}
-#notice{position:fixed;z-index:2;top:0;left:50%;transform:translateX(-50%);max-width:calc(100vw - 20px);margin:0;padding:8px;background:#681f19;color:white}
+.code-row input,#invite{
+  width:100%;min-width:0;min-height:44px;padding:6px 9px;border-radius:7px;
+  background:rgba(7,13,28,.72);border:1px solid var(--gold-soft);color:var(--text)
+}
+#key-hint{margin:0 0 8px;font-size:.78rem}
+#status{
+  background:rgba(6,12,26,.62);border:1px solid rgba(139,174,214,.24);border-radius:7px;
+  padding:6px 9px;margin:10px 0;font-size:.84rem
+}
+.room-footer{display:flex;align-items:start;gap:8px;flex-wrap:wrap}
+details{flex:1;min-width:130px;color:var(--muted);font-size:.82rem}
+summary{cursor:pointer;min-height:44px;align-content:center}
+#invite{margin:0 0 4px}
+iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:var(--void)}
+#notice{
+  position:fixed;z-index:2;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+  max-width:calc(100vw - 24px);width:max-content;margin:0;padding:7px 12px;
+  border:1px solid rgba(236,182,108,.65);border-radius:8px;color:#ffdf9d;
+  background:var(--glass);box-shadow:0 4px 14px rgba(0,0,0,.28),var(--inner-hl);backdrop-filter:blur(8px);
+  font-size:.85rem;text-align:center;pointer-events:none
+}
+@media (max-width:420px){.modes label{flex-wrap:wrap;gap:4px}.modes label small{width:100%}}
 @media (orientation:landscape) and (max-height:450px){
-  main{margin:10px auto;padding:12px 20px}
-  header{margin-bottom:8px}
-  h1{font-size:24px}
-  header p:last-child{margin-top:4px;font-size:14px}
-  fieldset{margin-bottom:8px}
-  #status{margin:6px 0}
+  .room-card{padding:10px 16px}.room-card header{margin-bottom:8px;padding-bottom:6px}
+  .intro{margin-top:4px}#status{margin:6px 0}
 }
 </style>
 </head>
 <body>
-<main id="lobby">
+<main id="lobby" class="room-card" aria-labelledby="lobby-title">
   <header>
     <p class="eyebrow">星陨战纪 · 双人模式</p>
-    <h1>正式联机房间</h1>
-    <p>选择同一模式、输入同一口令。双方选定英雄后开打，其余席位由人机补齐。</p>
+    <h1 id="lobby-title">正式联机房间</h1>
+    <p class="intro">房主决定同队或 PK，客人凭口令加入。双方各选一位英雄，其余席位由人机补齐。</p>
   </header>
-  <fieldset id="mode-panel">
-    <legend>对局模式</legend>
-    <div class="modes">
-      <label><input type="radio" id="mode-coop" name="mode" value="coop" checked><strong>同队</strong><small>并肩作战</small></label>
-      <label><input type="radio" id="mode-pk" name="mode" value="pk"><strong>PK</strong><small>分在两队</small></label>
-    </div>
-  </fieldset>
-  <label class="field-label" for="key">房间口令</label>
-  <div class="code-row">
-    <input id="key" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="4" maxlength="32" placeholder="例如 1234" aria-describedby="key-hint">
-    <button type="button" id="copy-code" disabled>复制口令</button>
-  </div>
-  <p id="key-hint">4–32 位英文字母或数字，不区分大小写。口令仅用于配对。</p>
-  <div class="room-actions">
-    <button id="host">新建房间</button>
+  <div class="room-actions" id="room-entry">
+    <button type="button" class="gold-button" id="host">新建房间</button>
     <button type="button" id="join">加入房间</button>
-    <button type="button" id="leave-room" disabled>退出房间</button>
   </div>
-  <p id="status" role="status">房主输入口令后创建，客人输入相同口令后加入。</p>
-  <a id="back-single" href="./index.html">返回单机</a>
-  <details>
-    <summary>旧邀请链接</summary>
-    <input id="invite" aria-label="联机邀请链接" readonly>
-    <button type="button" id="copy" disabled>复制邀请</button>
-  </details>
+  <form id="room-form" novalidate hidden>
+    <h2 id="room-role"></h2>
+    <fieldset id="mode-panel" hidden>
+      <legend>对局模式</legend>
+      <div class="modes">
+        <label><input type="radio" id="mode-coop" name="mode" value="coop" checked><strong>同队</strong><small>并肩作战</small></label>
+        <label><input type="radio" id="mode-pk" name="mode" value="pk"><strong>PK</strong><small>分在两队</small></label>
+      </div>
+    </fieldset>
+    <label class="field-label" for="key">房间口令</label>
+    <div class="code-row">
+      <input id="key" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="4" maxlength="32" placeholder="例如 1234" aria-describedby="key-hint">
+      <button type="button" id="copy-code" hidden disabled>复制口令</button>
+    </div>
+    <p id="key-hint">4–32 位英文字母或数字，不区分大小写。口令仅用于配对。</p>
+    <div class="room-actions">
+      <button type="submit" class="gold-button" id="room-submit">确认创建</button>
+      <button type="button" id="leave-room">取消</button>
+    </div>
+  </form>
+  <p id="status" role="status">房主创建房间后，把口令告诉客人即可。</p>
+  <div class="room-footer">
+    <a id="back-single" class="room-back" href="./index.html">返回单机</a>
+    <details>
+      <summary>旧邀请链接</summary>
+      <input id="invite" aria-label="联机邀请链接" readonly>
+      <button type="button" id="copy" disabled>复制邀请</button>
+    </details>
+  </div>
 </main>
 <p id="notice" role="status" hidden></p>
 <script type="module" src="./coop-game-net.js"></script>

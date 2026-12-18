@@ -399,3 +399,21 @@ test('Canvas minimap entry points share terrain, markers, and the active camera 
     assert.equal(suppressed.filter(c => c.name === 'arc').length, 3);
   }
 });
+
+test('red minimap rotates terrain, camera frame and map points but keeps countdowns upright', () => {
+  const { x,y,variant,id }=MAP.camps.find(c=>c.variant==='star_colossus');
+  const camps=[{x,y,variant,id,alive:false,respawnIn:100}];
+  const world={camps, time:100};
+  const frame=[{x:2,y:12},{x:3,y:12},{x:3,y:13},{x:2,y:13}];
+  const red=draw(world,{ping:{x,y,t0:100}}, {viewSign:-1,viewCorners:()=>frame});
+  const blue=draw(world,{ping:{x,y,t0:100}}, {viewCorners:()=>frame});
+  assert.deepEqual(red('setTransform').map(c=>c.args),[[-1,0,0,-1,172,172],[1,0,0,1,0,0]]);
+  for (const prop of ['arc','fillText']) {
+    assert.ok(red(prop).length>0);
+    const a=red(prop)[0].args, b=blue(prop)[0].args;
+    if (prop==='fillText') { assert.equal(a[0],b[0]); near(a[1]+b[1],172); }
+    else { near(a[0]+b[0],172); near(a[1]+b[1],172); }
+  }
+  const a=red('moveTo').at(-1).args, b=blue('moveTo').at(-1).args;
+  near(a[0]+b[0],172); near(a[1]+b[1],172);
+});

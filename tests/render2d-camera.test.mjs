@@ -366,3 +366,27 @@ test('GAP-408: 2D resetCamera, far snap, and smooth follow all unify on -1.65 Y 
   near(r.rig.focus.x, -40);
   near(r.rig.focus.y, 40 - 1.65);
 });
+
+test('Canvas red-side yaw mirrors the ground and painter depth, never inverts sprites', () => {
+  const calls=[];
+  const { r }=makeRenderer();
+  r.ctx=mockCtx(calls);
+  r.viewSign=-1;
+  const world=makeWorld({x:12,y:-8});
+  r.resetCamera(world.player);
+  assert.ok(r.camera.y>world.player.y);
+  r.cameraShake.offset={x:.16,y:.24,roll:.02};
+  const w={x:18,y:-14}, p=r.worldToScreen(w.x,w.y), roundTrip=r.screenToWorld(p.x,p.y);
+  assert.ok(Math.abs(roundTrip.x-w.x)<1e-9);
+  assert.ok(Math.abs(roundTrip.y-w.y)<1e-9);
+  assert.ok(p.x<r.originX&&p.y>r.originY);
+  const near={...world.player,id:'near',y:-10}, far={...world.player,id:'far',y:-5};
+  world.entities=[near,far];
+  r._entity=(_ctx,e)=>calls.push({name:'entity',args:[e.id]});
+  r._healthbar=()=>{};
+  r.draw(world,{dt:0});
+  const scales=calls.filter(c=>c.name==='scale').map(c=>c.args);
+  assert.ok(scales[0][0]<0&&scales[0][1]<0,'terrain rotated 180°');
+  assert.ok(scales.slice(1).every(([x,y])=>x>0&&y>0),'sprites upright');
+  assert.deepEqual(calls.filter(c=>c.name==='entity').map(c=>c.args[0]),['far','near']);
+});

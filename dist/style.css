@@ -436,6 +436,19 @@
   background:linear-gradient(#f8e2a6,#d3a548);
   color:#261804;
 }
+/* Co-op-only labels share the same translucent selection surfaces. */
+#selection .roster .hero-card[aria-selected="true"]:disabled{opacity:1;filter:none}
+#selection .coop-selection-badge{
+  flex:none;white-space:nowrap;padding:3px 8px;border-radius:999px;
+  border:1px solid var(--r117-gold-soft);background:var(--r117-glass-soft);
+  color:#e8d39f;font-size:12px;font-weight:700
+}
+#selection #coop-difficulty{
+  min-width:4em;text-align:center;padding:4px 8px;border-radius:7px;
+  background:var(--r117-glass-sub);border:1px solid var(--r117-gold-line);color:#e8d39f;font-weight:700
+}
+body[data-coop-role] #selection .difficulty-row small{display:block}
+#selection #difficulty[hidden],#selection #coop-difficulty[hidden],#selection .coop-selection-badge[hidden]{display:none!important}
 #selection .selection-go .primary{
   min-height:48px;
   padding:10px 20px;
@@ -1383,3 +1396,14 @@
     font-size:14.5px;
   }
 }
+
+/* Within the game's own fullscreen element so connection recovery remains
+   reachable when the outer room and its status layer are not painted. */
+.coop-connection {
+  position:fixed;z-index:120;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+  width:min(30rem,calc(100% - 24px));box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;
+  justify-content:center;gap:6px 12px;padding:8px 12px;text-align:center;color:#f2ead6;
+  background:linear-gradient(155deg,rgba(16,29,50,.86),rgba(6,13,29,.94));
+  border:1px solid #c5a86d99;border-radius:9px;box-shadow:0 10px 30px #0008;backdrop-filter:blur(10px);
+}
+.coop-connection button{min-height:44px;padding:4px 13px;font-size:.8rem;touch-action:manipulation}
