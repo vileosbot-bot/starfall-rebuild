@@ -1,5 +1,5 @@
 import { World, HEROES, ITEMS, MAP } from './sim.js';
-import { DEFAULT_GAME_DIFFICULTY, gameDifficultyOk, modeOk, teamForSeat } from './coop-game-lobby.js';
+import { DEFAULT_GAME_DIFFICULTY, gameDifficultyOk, modeOk, picksConflict, teamForSeat } from './coop-game-lobby.js';
 const zero = Object.freeze({x:0,y:0});
 const anchor = (e, team) => e.team === team || e.visibleTo?.[team] === true && !(e.invisibleTimer > 0);
 const entityFields = ('id type team heroId variant name role lane tier color x y radius hp maxHp mp maxMp facing alive moving visible visibleTo protected inBush ' +
@@ -40,7 +40,8 @@ const eventFields = 'id type text team time key itemId reason auto unitId amount
 const fxFields = 'id kind x y fromX fromY toX toY endX endY team life maxLife radius color sourceId targetId heroId createdAt crit critical dtype damageType followId text amount slot type angle deg rotation alpha width height spellKey vfx unitId facing startX startY speed dashSpeed critWindow delay telegraph zone wave tickIdx bladeIdx vanish'.split(' ');
 export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficulty=DEFAULT_GAME_DIFFICULTY,hostAutoBuy=false,guestAutoBuy=false}={}) {
   if (!modeOk(mode)) throw RangeError('未知房间模式');
-  if (!labelSet.has(hostHero)||!labelSet.has(guestHero)||hostHero===guestHero) throw RangeError('需要两位不同的英雄');
+  if (!labelSet.has(hostHero)||!labelSet.has(guestHero)) throw RangeError('未知英雄');
+  if (picksConflict(mode,hostHero,guestHero)) throw RangeError('同队需要两位不同的英雄');
   if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
   const world = new World({seed,heroId:hostHero,difficulty,autoBuy:true});
   // Both teams' AI in a two-player match share the room's tier, including

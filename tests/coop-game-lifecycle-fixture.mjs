@@ -119,6 +119,23 @@ await run('draft guest leaves then re-enters same code',async h=>{
   const hostAfter=h.snap(host);await guest.create('guest');await h.settle();
   const guestAgain=h.snap(guest);return {pass:hostAfter.stage==='connecting'&&guestAgain.stage==='draft'&&host.state().difficulty==='hard',hostBefore,hostAfter,guestAgain,oldPick:await prior};
 });
+await run('PK mirror picks start on separate teams before and after a draft reset',async h=>{
+  for(const reset of [false,true]){
+    const room=reset ? setup() : h;
+    const {host,guest}=await room.pair('pk');
+    if(reset){
+      guest.leave();await room.settle();
+      await guest.create('guest');await room.settle();
+    }
+    const [hw,gw]=await Promise.all([host.pick('mage'),guest.pick('mage')]);
+    assert.equal(hw.player.heroId,'mage');
+    assert.equal(gw.player.heroId,'mage');
+    assert.equal(hw.player.team,'blue');
+    assert.equal(gw.player.team,'red');
+    assert.notEqual(hw.player.id,gw.player.id);
+  }
+  return {pass:true};
+});
 await run('active host quits then guest has a clear recovery route without manufactured winner',async h=>{
   const {host,guest}=await h.pair('pk');
   const H=host.pick('tank');const G=guest.pick('marksman'); const [hw,gw]=await Promise.all([H,G]);

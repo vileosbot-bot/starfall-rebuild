@@ -11,6 +11,6 @@ test('formal room lifecycle preserves authoritative play, retries, and settlemen
   assert.equal(result.status,0,result.error?.message || result.stdout+'\n'+result.stderr);
   const cases=result.stdout.trim().split('\n').map(row=>JSON.parse(row));
   const summary=cases.pop();
-  assert.deepEqual(summary,{tests:14,pass:14});
-  assert.equal(cases.length,14);
+  assert.deepEqual(summary,{tests:15,pass:15});
+  assert.equal(cases.length,15);
 });

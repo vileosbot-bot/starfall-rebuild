@@ -41,7 +41,10 @@ export function legacyRoom(key) {
   } : null;
 }
 
-export function createDraft(heroIds) {
+export const picksConflict = (mode, first, second) =>
+  first === second && teamForSeat(mode, 'host') === teamForSeat(mode, 'guest');
+
+export function createDraft(heroIds, mode = 'coop') {
   const allowed = new Set(heroIds);
   const picks = { host: null, guest: null };
   let locked = false, difficulty = DEFAULT_GAME_DIFFICULTY;
@@ -57,7 +60,7 @@ export function createDraft(heroIds) {
       if (!(seat === 'host' || seat === 'guest') || !allowed.has(hero)) return { ok:false, reason:'invalid-pick' };
       const other = seat === 'host' ? 'guest' : 'host';
       if (locked || picks[seat]) return { ok:false, reason:'locked-pick' };
-      if (picks[other] === hero) return { ok:false, reason:'taken-pick' };
+      if (picksConflict(mode, picks[other], hero)) return { ok:false, reason:'taken-pick' };
       picks[seat] = hero;
       locked = !!picks.host && !!picks.guest;
       return { ok:true, ready:locked };

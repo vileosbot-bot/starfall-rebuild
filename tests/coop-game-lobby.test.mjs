@@ -2,6 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { GAME_SEATS, GAME_VERSION, createDraft, roomKeyOk, codeRoom, legacyRoom, normalizeRoomCode, teamForSeat } from '../dist/coop-game-lobby.js';
 
+test('only teammates block a matching pick, in either confirmation order', () => {
+  for (const [first, second] of [['host','guest'], ['guest','host']]) {
+    for (const mode of ['coop','pk']) {
+      const draft = createDraft(['mage','tank'], mode);
+      assert.deepEqual(draft.pick(first,'mage'), {ok:true,ready:false});
+      if (mode === 'coop') {
+        assert.deepEqual(draft.pick(second,'mage'), {ok:false,reason:'taken-pick'});
+        assert.equal(draft.pick(second,'tank').ready, true);
+      } else {
+        assert.deepEqual(draft.pick(second,'mage'), {ok:true,ready:true});
+        assert.deepEqual(draft.picks, {host:'mage',guest:'mage'});
+      }
+      assert.equal(draft.pick(first,'tank').reason, 'locked-pick');
+    }
+  }
+});
+
 test('both seats lock distinct heroes before one match; PK maps the guest role to red', () => {
   const party = createDraft(['fighter','marksman','mage']);
   assert.deepEqual(party.picks, {host:null,guest:null});

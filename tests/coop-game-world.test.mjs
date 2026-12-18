@@ -5,6 +5,10 @@ import { MAP, World } from "../dist/sim.js";
 const build=()=>makeHostGame({seed:1122,hostHero:'fighter',guestHero:'marksman'});
 const input=(seq,tick,type,rest={})=>({seq,tick,command:{type,...rest}});
 
+test('allied seats cannot share a hero even when bypassing the draft',()=>{
+  assert.throws(()=>makeHostGame({mode:'coop',hostHero:'mage',guestHero:'mage'}), /同队/);
+});
+
 test('sole World drives two allied heroes, guest joystick, cast and real purchase with independent vector',()=>{
   const game=build(), w=game.world, guest=w.getEntity(game.guestId), local=w.getEntity(game.hostId);
   assert.notEqual(local.id,guest.id);

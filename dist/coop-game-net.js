@@ -1,6 +1,6 @@
 import { HEROES } from './sim.js';
 import { LEGACY_GAME_VERSION, GAME_SEATS, codeRoom, legacyRoom, normalizeRoomCode, roomKeyOk,
-  newRoomKey, createDraft, modeOk, DEFAULT_GAME_DIFFICULTY, gameDifficultyOk } from './coop-game-lobby.js';
+  newRoomKey, createDraft, picksConflict, modeOk, DEFAULT_GAME_DIFFICULTY, gameDifficultyOk } from './coop-game-lobby.js';
 import { makeHostGame, makeGuestGame } from './coop-game-world.js';
 
 const SDK = {
@@ -132,7 +132,7 @@ function rejectPick(reason) {
   requested = null;
 }
 function bootGuest(picked, difficulty) {
-  if (!picked || picked.guest !== requested || picked.host === picked.guest ||
+  if (!picked || picked.guest !== requested || picksConflict(mode, picked.host, picked.guest) ||
       !heroIds.includes(picked.guest) || !heroIds.includes(picked.host)) return;
   picks = { host: picked.host, guest: picked.guest };
   if (difficulty === undefined) difficulty = DEFAULT_GAME_DIFFICULTY;
@@ -307,7 +307,7 @@ async function open(side, spec, chosenMode) {
     status(legacy() ? '正在通过邀请加入房间……' : '正在按口令查找房间……');
   }
   const run = ++generation;
-  if (side === 'host') { match = newRoomKey(); draft = createDraft(heroIds); }
+  if (side === 'host') { match = newRoomKey(); draft = createDraft(heroIds, mode); }
   else if (!legacy()) helloNonce = newRoomKey();
   // Bound unresolved joins, including the case where there is no real host.
   if (side === 'guest') connectTimeout = setTimeout(() => {
@@ -336,7 +336,7 @@ function resetHostDraft() {
   difficultyListener = connectionListener = null;
   pending = peer = requested = picks = null;
   route = null; disconnected = false; clearRecovery();
-  match = newRoomKey(); draft = createDraft(heroIds);
+  match = newRoomKey(); draft = createDraft(heroIds, mode);
   hostAutoBuy = guestAutoBuy = false;
   draft.setDifficulty('host', keepDifficulty);
   stage = 'connecting';
