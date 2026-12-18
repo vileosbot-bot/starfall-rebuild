@@ -2535,6 +2535,7 @@ function frame(now){
       const reach=!!(aim&&!aim.cancel&&aim.castType!=='self'&&world.player.alive);
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
+      if(typeof coopBridge!=='undefined')coopBridge?.noteDraw?.(now);
       renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
       if(frozen&&renderer.is3D){frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=panInput;}

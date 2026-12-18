@@ -2677,6 +2677,16 @@ function clearLine(a, b, r, buildings, bodyRadius) {
   }
 }
 
+// Conservative, display-only linear clearance for the co-op thin client.
+// No pathfinding, sliding, or hidden entities; authoritative World is unchanged.
+export function coopDisplayPathClear(actor, from, to, buildings, visibleBodies = []) {
+  const radius = actor.radius;
+  if (!(radius > 0) || !clearLine(from, to, navRadius(radius), buildings, radius)) return false;
+  return !visibleBodies.some(e => e.id !== actor.id && e.alive && e.radius > 0 &&
+    distance(e, to) < (radius + e.radius)*BODY_SCALE &&
+    distance(e, to) <= distance(e, from));
+}
+
 // A small deterministic A* grid is shared across matches; no DOM or graphics API.
 let navigation = null;
 function getNavigation() {
