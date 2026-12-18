@@ -5,7 +5,7 @@ import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from '
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
-import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
+import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, preparePrograms, program, mesh, canvasTexture, noiseTexture, stoneTexture, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY } from './vfx.js';
@@ -2882,10 +2882,13 @@ export function resolveProjectileRibbon(def, color) {
 }
 
 // Shared GL plumbing for the battlefield renderer and the hero-select stage.
+function rendererContext(canvas, attrs) {
+  return canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
+}
 class GLBase {
   constructor(canvas, attrs) {
     this.canvas = canvas;
-    const gl = this.gl = canvas.getContext('webgl2', { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', ...attrs });
+    const gl = this.gl = rendererContext(canvas, attrs);
     if (!gl) throw new Error('WebGL2 unavailable');
     this.meshP = program(gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
     this.outlineP = program(gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
@@ -3655,10 +3658,21 @@ export function bushOpacity(e) {
   return e.alive && e.type === 'hero' && e.inBush >= 0 ? .45 : 1;
 }
 
+const battleContextAttributes = { alpha: true, antialias: false };
 export class Renderer3D extends GLBase {
+  static prepare(canvas) {
+    const gl = rendererContext(canvas, battleContextAttributes);
+    if (!gl) return null;
+    return preparePrograms(gl, [
+      [MESH_VS, MESH_FS], [OUTLINE_VS, OUTLINE_FS], [GROUND_VS, CLOUD_FS],
+      [GROUND_VS, BATTLE_GROUND_FS], [FX_VS, FX_FS], [SHADOW_VS, SHADOW_FS],
+      [POST_VS, BLOOM_EXTRACT_FS], [POST_VS, BLOOM_BLUR_FS], [POST_VS, BLOOM_COMPOSITE_FS],
+    ]);
+  }
+
   constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
-    super(canvas, { alpha: true, antialias: false });
+    super(canvas, battleContextAttributes);
     const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
     this.displayTier = displayTier ?? resolveDisplayTier(initialQuality, window.devicePixelRatio, {
       msaaSamples: msaaSamples ?? (antialias ? undefined : 0),

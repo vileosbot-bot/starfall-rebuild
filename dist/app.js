@@ -305,7 +305,11 @@ document.addEventListener('focusin',e=>{
 });
 $('#overlay').addEventListener('pointerdown',e=>{if(e.target===$('#overlay')&&modalType!=='result')closeModal();});
 
-function heroSelect(){changeScreen('selection');detailSkill=0;renderRoster();renderSelected();}
+function heroSelect(){
+  changeScreen('selection');detailSkill=0;renderRoster();renderSelected();
+  // Submit before the first showcase draw queues expensive GPU work.
+  prepareBattle();
+}
 function renderRoster(){
   $('#roster').innerHTML=HEROES.map(h=>`<button class="hero-card" data-hero="${h.id}" role="option" aria-selected="${h.id===selectedHero}" style="--hero:${h.color}"><span class="card-portrait">${portrait(h.id)}</span><span class="card-info"><strong>${escape(h.name)}<i class="card-role">${escape(h.role)}</i></strong><small>${escape(h.title)}</small><em><span>${lanes[h.lane]||''}</span></em><span class="difficulty-stars">${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></span></button>`).join('');
   $$('#roster button').forEach(btn=>btn.addEventListener('click',()=>{
@@ -473,7 +477,7 @@ function displayTier(){
 }
 let displayOptions;
 function makeRenderer(){
-  if(query.get('renderer')!=='2d'&&webgl2Available()){
+  if(query.get('renderer')!=='2d'&&(battlePrograms||webgl2Available())){
     try{
       const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
       const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0});
@@ -483,6 +487,7 @@ function makeRenderer(){
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
     catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
+    finally{battlePrograms?.dispose();battlePrograms=null;}
   }
   // Only the offscreen, write-once terrain bake needs a software surface.
   // Keep thousands of tiny paths out of the present queue during match entry;
@@ -494,6 +499,12 @@ function makeRenderer(){
     }
   }
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
+}
+let battlePrograms=null;
+function prepareBattle(){
+  if(renderer||battlePrograms||query.get('renderer')==='2d')return;
+  try{battlePrograms=Renderer3D.prepare(canvas);}
+  catch(error){console.warn('Battle shader preparation failed',error);}
 }
 async function startMatch(options={}){
   const online=typeof coopBridge!=='undefined'&&coopBridge;
@@ -512,7 +523,10 @@ async function startMatch(options={}){
     const fallback=setTimeout(()=>{cancelAnimationFrame(frameId);resolve();},500);
     const frameId=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,80);});
   });
-  if(!online&&!resumed)await paintLoading();
+  if(!online&&!resumed){
+    prepareBattle();
+    await paintLoading();
+  }
   try{
     audio.syncAreaSounds(null);
       resetDelayedShakes();renderTime=0;
@@ -524,7 +538,7 @@ async function startMatch(options={}){
         showDifficulty(world.options?.difficulty,{locked:true});
         // Draft waiting stays visible so a guest can see live room settings.
         // Reuse the loading panel only once both picks actually start the match.
-        $('#loading').hidden=false;await paintLoading();
+        $('#loading').hidden=false;prepareBattle();await paintLoading();
       }else if(resumed){
         world=resumed.world;
         world.paused=false;world.input={x:0,y:0};
@@ -536,6 +550,7 @@ async function startMatch(options={}){
         world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
         world.command({type:'autoBuy',enabled:settings.autoBuy});
       }
+    if(battlePrograms)await battlePrograms.wait();
     renderer??=makeRenderer();
     // Rotate only the red online seat's view. Simulation and packets keep world coordinates.
     renderer.viewSign=online&&world.player.team==='red'?-1:1;

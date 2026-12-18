@@ -571,25 +571,67 @@ export function computeOutlineNormals(data, stride = VERTEX_STRIDE) {
 }
 
 // ---- GL wrappers -----------------------------------------------------------
-function compile(gl, type, src) {
-  const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
-  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(s);
-    gl.deleteShader(s);
-    throw new Error('shader: ' + log);
-  }
-  return s;
-}
-export function program(gl, vs, fs, uniforms) {
+// Queue both shaders and the link before asking the driver for any result.
+function submitProgram(gl, vs, fs) {
   const p = gl.createProgram();
   try {
     for (const [type, source] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const shader = compile(gl, type, source);
-      gl.attachShader(p, shader);
-      gl.deleteShader(shader);
+      const shader = gl.createShader(type);
+      try {
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(p, shader);
+      } finally {
+        gl.deleteShader(shader); // Remains alive while attached.
+      }
     }
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+    return p;
+  } catch (error) {
+    gl.deleteProgram(p);
+    throw error;
+  }
+}
+
+// Each entry transfers ownership to program() once, on its original context.
+const pendingPrograms = new WeakMap();
+export function preparePrograms(gl, sources) {
+  const entries = [];
+  const ext = gl.getExtension('KHR_parallel_shader_compile');
+  function dispose() {
+    if (pendingPrograms.get(gl) === entries) pendingPrograms.delete(gl);
+    for (const { p } of entries) gl.deleteProgram(p);
+    entries.length = 0;
+  }
+  try {
+    for (const [vs, fs] of sources) entries.push({ vs, fs, p: submitProgram(gl, vs, fs) });
+    gl.flush();
+    pendingPrograms.set(gl, entries);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  async function wait() {
+    if (!ext) return;
+    // Timers also run when RAF is suspended. Bound polling for broken drivers.
+    const deadline = performance.now() + 4000;
+    while (!gl.isContextLost() && performance.now() < deadline &&
+           entries.some(({ p }) => !gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR))) {
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+  }
+  return { wait, dispose };
+}
+
+export function program(gl, vs, fs, uniforms) {
+  const entries = pendingPrograms.get(gl);
+  const index = entries?.findIndex(entry => entry.vs === vs && entry.fs === fs);
+  const p = index >= 0 ? entries.splice(index, 1)[0].p : submitProgram(gl, vs, fs);
+  try {
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const logs = Array.from(gl.getAttachedShaders?.(p) || []).map(shader => gl.getShaderInfoLog(shader));
+      throw new Error('link: ' + [gl.getProgramInfoLog(p), ...logs].filter(Boolean).join('\n'));
+    }
     const u = {}; for (const name of uniforms) u[name] = gl.getUniformLocation(p, name);
     return { p, u };
   } catch (error) {
