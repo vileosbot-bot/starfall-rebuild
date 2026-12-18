@@ -177,15 +177,15 @@ test('host-only mode and AI difficulty reach both seats; joining needs only the 
       // A guest-side call to the shared bridge must fail as well as the hidden UI.
       assert.equal(await guest.evaluate(()=>window.__starfallCoopBridge.setDifficulty('hard')),false);
       if(mode==='pk'){
-        await away.locator('[data-hero="marksman"]').click();
+        await away.locator('[data-hero="fighter"]').click();
         await away.locator('#enter-match').click();
-        await host.waitForFunction(()=>window.coopGame.view().picks?.guest==='marksman');
+        await host.waitForFunction(()=>window.coopGame.view().picks?.guest==='fighter');
         assert.equal(await away.locator('#enter-match').textContent(),'等对方确认英雄…');
         assert.equal(await away.locator('#match-loading').isVisible(),false);
         assert.equal(await away.locator('[data-hero="mage"]').isEnabled(),false, 'guest cannot show a different hero after confirming');
         assert.equal(await away.locator('#hero-next').isEnabled(),false);
         await away.locator('#enter-match').press('ArrowRight');
-        assert.equal(await away.locator('[data-hero="marksman"]').getAttribute('aria-selected'),'true');
+        assert.equal(await away.locator('[data-hero="fighter"]').getAttribute('aria-selected'),'true');
       }
       await home.locator('[data-difficulty="'+difficulty+'"]').click();
       await away.getByText(label,{exact:true}).and(away.locator('#coop-difficulty')).waitFor();
@@ -207,8 +207,8 @@ test('host-only mode and AI difficulty reach both seats; joining needs only the 
         assert.equal(await page.frameLocator('#game').locator('#battle').getAttribute('data-renderer'),'canvas2d');
         assert.deepEqual(await page.locator('#game').evaluate(frame=>{
           const p=frame.contentWindow.__starfall.world;
-          return [p.options.difficulty,p.player.team];
-        }),[difficulty,expected]);
+          return [p.options.difficulty,p.player.team,p.player.heroId];
+        }),[difficulty,expected,mode==='pk'||page===host?'fighter':'marksman']);
       }
       await context.close();
     }
@@ -266,61 +266,34 @@ test('two hosts sharing a code cannot pair a guest ambiguously; cancel and retry
   } finally { await browser.close(); await server.close(); }
 });
 
-test('older long-invite host still opens the guest draft and match without the optional ready acknowledgement', async t => {
+test('formal lobby ignores old invite URLs and does not request any room transport', async t => {
   const { browser, skip } = await launch();
   if (!browser) return t.skip(skip);
   const server = await serveDist();
-  const key='a'.repeat(32), match='b'.repeat(32);
+  const key='a'.repeat(32);
   try {
-    const context = await browser.newContext({viewport:{width:960,height:680}});
-    await context.route('https://esm.sh/trystero@0.27.0/es2022/trystero.bundle.mjs', route=>route.fulfill({
-      headers:{ 'Access-Control-Allow-Origin':'*' },contentType:'text/javascript',body:pairSdk,
-    }));
-    await context.route(/\/index\.html\?coop=1$/, route=>route.fulfill({
-      status:302,headers:{location:route.request().url()+'&renderer=2d'},body:''
-    }));
-    await context.addInitScript(()=>Object.defineProperty(document,'fullscreenEnabled',{value:false}));
-    await context.route('**/legacy-room-host', route=>route.fulfill({
-      contentType:'text/html',body:`<!doctype html><script type="module">
-        import { joinRoom } from 'https://esm.sh/trystero@0.27.0/es2022/trystero.bundle.mjs';
-        import { makeHostGame } from '/coop-game-world.js';
-        const room=joinRoom({appId:'starfall-formal-coop-1',password:'${key}'},'formal-${key}');
-        const control=room.makeAction('game-ctrl'), snaps=room.makeAction('game-snap');
-        let peer, game;
-        const envelope=data=>({v:1,match:'${match}',...data});
-        control.onMessage(async(msg,{peerId})=>{
-          if(msg.kind==='hello'&&!peer){
-            peer=peerId;await control.send(envelope({kind:'welcome'}),{target:peer});
-          }
-          if(peer===peerId&&msg.kind==='pick'&&!game){
-            const picks={host:'fighter',guest:msg.heroId};
-            game=makeHostGame({hostHero:picks.host,guestHero:picks.guest});
-            await control.send(envelope({kind:'start',picks}),{target:peer});
-            setInterval(()=>{
-              for(let i=0;i<3;i++)game.step();
-              const {mode,viewTeam,difficulty,...value}=game.snapshot();
-              void snaps.send(envelope({tick:value.tick,value}),{target:peer});
-            },100);
-          }
-        });
-        window.legacyFixtureReady=true;
-      </script>`,
-    }));
-    const host=await context.newPage(), guest=await context.newPage();
-    await host.goto(server.url+'legacy-room-host');
-    await host.waitForFunction(()=>window.legacyFixtureReady);
-    await guest.goto(server.url+'coop-game.html#invite='+key);
-    const frame=guest.frameLocator('#game');
-    await frame.locator('#selection').waitFor();
-    assert.equal(await frame.locator('#coop-room-badge').textContent(),'同队 · 客人');
-    assert.equal(await frame.locator('#coop-difficulty').textContent(),'普通');
-    assert.equal(await guest.evaluate(()=>window.coopGame.view().roomCodeMode),'legacy');
-    await frame.locator('[data-hero="marksman"]').click();
-    await frame.locator('#enter-match').click();
-    await frame.locator('#battle').waitFor();
-    assert.deepEqual(await guest.locator('#game').evaluate(el=>{
-      const w=el.contentWindow.__starfall.world;
-      return [w.options.difficulty,w.player.heroId,w.player.team];
-    }),['normal','marksman','blue']);
+    const context=await browser.newContext({viewport:{width:960,height:680}});
+    let sdkRequests=0;
+    await context.route('https://esm.sh/trystero@0.27.0/es2022/trystero.bundle.mjs', route=>{
+      sdkRequests++;
+      return route.fulfill({headers:{'Access-Control-Allow-Origin':'*'},contentType:'text/javascript',body:pairSdk});
+    });
+    const page=await context.newPage();
+    const failures=[];
+    page.on('pageerror',error=>failures.push(error.message));
+    for (const suffix of ['#invite='+key, '?invite='+key, '?invite='+key+'#invite='+key]) {
+      await page.goto(server.url+'coop-game.html'+suffix);
+      await page.waitForFunction(()=>!!window.coopGame);
+      const {stage,role,roomCodeMode}=await page.evaluate(()=>window.coopGame.view());
+      assert.equal(stage,'lobby',suffix);
+      assert.ok(role == null,suffix);
+      assert.equal(roomCodeMode,null,suffix);
+      assert.equal(await page.locator('details, #invite, #copy, #game').count(),0,suffix);
+      assert.equal(await page.getByText('旧邀请链接',{exact:true}).count(),0,suffix);
+      assert.equal(await page.getByRole('button',{name:'新建房间',exact:true}).isVisible(),true,suffix);
+      assert.equal(await page.getByRole('button',{name:'加入房间',exact:true}).isVisible(),true,suffix);
+    }
+    assert.equal(sdkRequests,0,'landing on an obsolete URL must not attempt matchmaking');
+    assert.deepEqual(failures,[]);
   } finally { await browser.close(); await server.close(); }
 });

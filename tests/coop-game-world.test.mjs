@@ -91,7 +91,7 @@ test('PK runs both distinct human heroes in one host World, with red inputs, opp
   assert.equal(guest.world.step,undefined);
 });
 
-test('PK hides opposing coordinates and ledgers until the terminal result; v1 coop snapshots still read as allied',()=>{
+test('PK hides opposing coordinates and ledgers until the terminal result',()=>{
   const game=makeHostGame({mode:'pk',hostHero:'fighter',guestHero:'marksman'});
   const w=game.world, blue=w.getEntity(game.hostId);
   blue.visibleTo.red=false;
@@ -107,9 +107,18 @@ test('PK hides opposing coordinates and ledgers until the terminal result; v1 co
   assert.equal(game.snapshot('guest').winner,'red');
   assert.equal(blueView().x,0);
   assert.deepEqual([blueView().heroDamage,blueView().damageTaken,blueView().structureDamage],[123,456,789]);
-  const {mode,viewTeam,...old}=build().snapshot('guest');
-  assert.equal(makeGuestGame().accept(old),false);
-  assert.ok(makeGuestGame({legacy:true,guestHero:'marksman'}).accept(old));
+});
+
+test('formal guest rejects snapshots without passcode protocol match metadata',()=>{
+  const snapshot=build().snapshot('guest');
+  const {mode,viewTeam,...old}=snapshot;
+  const guest=makeGuestGame({guestHero:'marksman'});
+  assert.equal(guest.accept(old),false);
+  assert.equal(guest.accept({...old,mode}),false);
+  assert.equal(guest.accept({...old,viewTeam}),false);
+  assert.equal(makeGuestGame({legacy:true,guestHero:'marksman'}).accept(old),false,
+    'the retired formal v1 option cannot bypass validation');
+  assert.equal(guest.accept(snapshot),true);
 });
 
 test('red touch auto-aim at an outer fountain can cast without permitting off-map move inputs',()=>{
@@ -127,7 +136,7 @@ test('red touch auto-aim at an outer fountain can cast without permitting off-ma
 });
 
 
-test('host setting applies to all eight bots and to the guest view, without changing solo or legacy default', () => {
+test('host setting applies to all eight bots and to the guest view, without changing solo difficulty', () => {
   for (const mode of ['coop','pk']) for (const difficulty of ['easy','normal','hard']) {
     const host = makeHostGame({mode,difficulty,hostHero:'fighter',guestHero:'marksman'});
     const snapshot = host.snapshot();
@@ -144,8 +153,4 @@ test('host setting applies to all eight bots and to the guest view, without chan
   const solo = new World({seed:1122,heroId:'fighter',difficulty:'easy'});
   assert.equal(solo._botDifficulty('blue'),'novice');
   assert.equal(solo._botDifficulty('red'),'easy');
-  const {mode,viewTeam,difficulty,...old} = build().snapshot();
-  const legacy = makeGuestGame({legacy:true,guestHero:'marksman'});
-  assert.equal(legacy.accept(old),true);
-  assert.equal(legacy.world.options.difficulty,'normal');
 });

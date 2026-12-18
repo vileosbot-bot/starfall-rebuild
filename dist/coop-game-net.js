@@ -1,5 +1,5 @@
 import { HEROES } from './sim.js';
-import { LEGACY_GAME_VERSION, GAME_SEATS, codeRoom, legacyRoom, normalizeRoomCode, roomKeyOk,
+import { GAME_VERSION, GAME_SEATS, codeRoom, normalizeRoomCode, roomKeyOk,
   newRoomKey, createDraft, picksConflict, modeOk, DEFAULT_GAME_DIFFICULTY, gameDifficultyOk } from './coop-game-lobby.js';
 import { makeHostGame, makeGuestGame } from './coop-game-world.js';
 
@@ -16,7 +16,7 @@ const signalUrl = testing?.signalUrl;
 if (signalUrl && !/^ws:\/\/(127\.0\.0\.1|localhost):[0-9]+\/?$/.test(signalUrl)) throw Error('非回环测试信令');
 
 let lobbySide, submitting = false, closing = false, role, stage = 'lobby', room, control, inputs, snapshots, peer, match, frame;
-let mode, version, helloNonce, pending, connectTimeout;
+let mode, helloNonce, pending, connectTimeout;
 const conflictedHosts = new Set();
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
@@ -56,11 +56,9 @@ function resetTransport() {
 function record(type, detail = {}) {
   resultLog = [...resultLog.slice(-39), { type, ...detail }];
 }
-const keyFromURL = () => new URLSearchParams(location.hash.slice(1)).get('invite');
-const legacy = () => version === LEGACY_GAME_VERSION;
 const peerLabel = () => mode === 'pk' ? '对手' : '队友';
 const send = (action, data, target=peer) => target && action.send({
-  v:version, match, ...(!legacy() && mode ? {mode} : {}), ...data,
+  v:GAME_VERSION, match, ...(mode ? {mode} : {}), ...data,
 }, { target });
 async function safeSend(action, data, target) {
   const run = generation;
@@ -139,7 +137,7 @@ function bootGuest(picked, difficulty) {
   if (!gameDifficultyOk(difficulty)) return;
   guestDifficulty = difficulty;
   refreshDifficulty();
-  guest ||= makeGuestGame({ guestHero:picks.guest, mode, legacy:legacy(), difficulty });
+  guest ||= makeGuestGame({ guestHero:picks.guest, mode, difficulty });
   if (newestFrame) {
     const buffered = newestFrame; newestFrame = null;
     tryAccept(buffered);
@@ -278,7 +276,7 @@ function updateLobby() {
   for (const id of ['mode-coop','mode-pk']) $(id).disabled = busy || lobbySide !== 'host';
   $('key').readOnly = busy;
   $('copy-code').hidden = lobbySide !== 'host';
-  $('copy-code').disabled = role !== 'host' || legacy() || conflictedHosts.size > 0;
+  $('copy-code').disabled = role !== 'host' || conflictedHosts.size > 0;
 }
 function chooseSide(side) {
   if (role || submitting || closing) return;
@@ -300,18 +298,17 @@ async function open(side, spec, chosenMode) {
   if (role || closing || !spec || (side === 'host' && !modeOk(chosenMode))) return;
   conflictedHosts.clear();
   role = side;
-  version = spec.version;
-  mode = legacy() ? spec.mode : side === 'host' ? chosenMode : null;
+  mode = side === 'host' ? chosenMode : null;
   disconnected = false;
   stage = 'connecting';
   if (side === 'host') showHostWaiting();
   else {
     updateLobby();
-    status(legacy() ? '正在通过邀请加入房间……' : '正在按口令查找房间……');
+    status('正在按口令查找房间……');
   }
   const run = ++generation;
   if (side === 'host') { match = newRoomKey(); draft = createDraft(heroIds, mode); }
-  else if (!legacy()) helloNonce = newRoomKey();
+  else helloNonce = newRoomKey();
   // Bound unresolved joins, including the case where there is no real host.
   if (side === 'guest') connectTimeout = setTimeout(() => {
     if (generation === run && stage === 'connecting')
@@ -407,12 +404,12 @@ function wireRoom(current, side, run) {
   inputs = current.makeAction('game-input');
   snapshots = current.makeAction('game-snap');
   const fresh = () => room === current && generation === run;
-  const rightRoom = msg => msg?.v === version && (legacy() || msg.mode === mode);
+  const rightRoom = msg => msg?.v === GAME_VERSION && msg.mode === mode;
   const valid = (msg, from) => fresh() && rightRoom(msg) && from === peer && msg.match === match && !disconnected;
   let waitingForReady = false;
   current.onPeerJoin(({ peerId }) => {
     if (!fresh()) return;
-    if (side === 'host' && !legacy() && !disconnected && peerId !== peer)
+    if (side === 'host' && !disconnected && peerId !== peer)
       void safeSend(control, {kind:'room-host'}, peerId);
     if (peer) {
       // Trystero retains the peer ID for a transport rejoin within the same
@@ -425,13 +422,10 @@ function wireRoom(current, side, run) {
       return;
     }
     if (disconnected) return;
-    if (side === 'guest') {
-      if (legacy()) { peer = peerId; void safeSend(control, { kind:'hello' }); }
-      else void safeSend(control, {kind:'hello', nonce:helloNonce}, peerId);
-    }
+    if (side === 'guest') void safeSend(control, {kind:'hello', nonce:helloNonce}, peerId);
   }, { replay:true });
   control.onMessage((msg, { peerId: from }) => {
-    if (!fresh() || msg?.v !== version) return;
+    if (!fresh() || msg?.v !== GAME_VERSION) return;
     const sameSeat = from === peer && rightRoom(msg) && msg.match === match;
     if (sameSeat && msg.kind === 'leave') {
       if (side === 'guest' && started && msg.final?.value?.winner) tryAccept(msg.final);
@@ -457,7 +451,7 @@ function wireRoom(current, side, run) {
       return;
     }
     if (disconnected) return;
-    if (side === 'host' && stage === 'connecting' && !legacy() && msg.kind === 'room-host' && modeOk(msg.mode)) {
+    if (side === 'host' && stage === 'connecting' && msg.kind === 'room-host' && modeOk(msg.mode)) {
       conflictedHosts.add(from);
       if (pending) {
         void safeSend(control, {kind:'room-conflict', nonce:pending.nonce}, pending.from);
@@ -468,11 +462,7 @@ function wireRoom(current, side, run) {
       return;
     }
     if (side === 'host' && msg.kind === 'hello' && !started && (!peer || peer === from)) {
-      if (legacy()) {
-        peer = from;
-        void safeSend(control, {kind:'welcome', difficulty:roomDifficulty()});
-        enterDraft();
-      } else if (stage === 'connecting' && roomKeyOk(msg.nonce)) {
+      if (stage === 'connecting' && roomKeyOk(msg.nonce)) {
         if (conflictedHosts.size) void safeSend(control, {kind:'room-conflict', nonce:msg.nonce}, from);
         else if (!pending || pending.from === from || pending.expires < performance.now()) {
           pending = {from, nonce:msg.nonce, expires:performance.now()+10000};
@@ -481,24 +471,24 @@ function wireRoom(current, side, run) {
       }
       return;
     }
-    if (side === 'guest' && stage === 'connecting' && !legacy() && msg.kind === 'room-conflict' &&
+    if (side === 'guest' && stage === 'connecting' && msg.kind === 'room-conflict' &&
         msg.nonce === helloNonce && modeOk(msg.mode) && (!peer || (from === peer && msg.match === match))) {
       void close('发现多个房主使用同一口令。请与房主换一个口令后再加入。', {retry:true});
       return;
     }
     if (side === 'guest' && stage === 'connecting' && msg.kind === 'welcome' && !match &&
-        roomKeyOk(msg.match) && (legacy() ? from === peer : msg.nonce === helloNonce && modeOk(msg.mode))) {
+        roomKeyOk(msg.match) && msg.nonce === helloNonce && modeOk(msg.mode)) {
       peer = from;
-      if (!legacy()) mode = msg.mode;
+      mode = msg.mode;
       match = msg.match;
       if (gameDifficultyOk(msg.difficulty)) guestDifficulty = msg.difficulty;
-      // Older manual hosts do not advertise this additive confirmation.
-      waitingForReady = !legacy() && msg.readyAck === true;
-      if (!legacy()) void safeSend(control, {kind:'ack', nonce:helloNonce});
+      // Earlier passcode hosts do not advertise this additive confirmation.
+      waitingForReady = msg.readyAck === true;
+      void safeSend(control, {kind:'ack', nonce:helloNonce});
       if (!waitingForReady) enterDraft();
       return;
     }
-    if (side === 'host' && !legacy() && stage === 'connecting' && msg.kind === 'ack' &&
+    if (side === 'host' && stage === 'connecting' && msg.kind === 'ack' &&
         !conflictedHosts.size && rightRoom(msg) && msg.match === match && pending?.from === from &&
         msg.nonce === pending.nonce && pending.expires >= performance.now()) {
       peer = from;
@@ -556,7 +546,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   if (closing) return;
   closing = true;
   const existing = room;
-  const retrySide = retry && !legacy() ? role || lobbySide : null;
+  const retrySide = retry ? role || lobbySide : null;
   let leaving;
   if (farewell && existing && peer) {
     const value = host?.world.winner ? host.snapshot('guest') : null;
@@ -568,16 +558,15 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   if (pickWait) rejectPick('disconnected');
   frame?.remove(); frame = null; difficultyListener = connectionListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
-  mode = version = helloNonce = pending = null;
+  mode = helloNonce = pending = null;
   conflictedHosts.clear();
   resultLog = []; metrics.bytesMax = 0;
   started = disconnected = inFlight = false;
   hostAutoBuy = guestAutoBuy = false;
   tick = seq = sent = received = submitted = rejected = accumulator = 0; lastSentTick = remoteTick = -1;
   lastRx = lastStickAt = -Infinity; inputVec = null;
-  history.replaceState(null, '', location.pathname + location.search);
   lobbySide = retrySide; submitting = false;
-  $('lobby').hidden = false; updateLobby(); $('copy').disabled = true; $('invite').value = '';
+  $('lobby').hidden = false; updateLobby();
   connectionStatus('ready'); notice(''); stage = 'closing'; status(message);
   try {
     // A fast retry must not race teardown for the same Trystero room key.
@@ -592,7 +581,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   }
 }
 window.coopGame = Object.freeze({ view: () => structuredClone({
-  role, mode, difficulty:role ? roomDifficulty() : null, roomCodeMode:role ? legacy() ? 'legacy' : 'manual' : null, stage, picks, seats:GAME_SEATS,
+  role, mode, difficulty:role ? roomDifficulty() : null, roomCodeMode:role ? 'manual' : null, stage, picks, seats:GAME_SEATS,
   viewTeam:role==='host'&&host ? host.world.player.team : guest?.world.player?.team??null,
   route, connection:connection.state, hostTick:host ? tick : null,
   guestTick:guest ? remoteTick : null, renderedTick:guest?.renderedTick ?? null, playback:guest?.telemetry() ?? null,
@@ -636,10 +625,6 @@ if ($('copy-code')) $('copy-code').onclick = async () => {
   try { await navigator.clipboard.writeText(normalizeRoomCode($('key').value)); }
   catch { $('key').select(); }
 };
-$('copy').onclick = async () => {
-  try { await navigator.clipboard.writeText($('invite').value); }
-  catch { $('invite').select(); }
-};
 window.addEventListener('pagehide', () => { void room?.leave().catch(() => {}); });
 window.addEventListener('pageshow', event => {
   // Back/forward cache restores the JavaScript object but its old SDK room was
@@ -647,10 +632,3 @@ window.addEventListener('pageshow', event => {
   if (event.persisted && role) void close('已回到联机大厅，请重新加入房间。', {retry:true});
 });
 updateLobby();
-const invitation = legacyRoom(keyFromURL());
-if (invitation) {
-  $('invite').value = location.href;
-  $('copy').disabled = false;
-  lobbySide = 'guest';
-  void open('guest', invitation);
-}

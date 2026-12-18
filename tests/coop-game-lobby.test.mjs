@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GAME_SEATS, GAME_VERSION, createDraft, roomKeyOk, codeRoom, legacyRoom, normalizeRoomCode, teamForSeat } from '../dist/coop-game-lobby.js';
+import { GAME_SEATS, GAME_VERSION, createDraft, roomKeyOk, codeRoom, normalizeRoomCode, teamForSeat } from '../dist/coop-game-lobby.js';
+import * as formalLobby from '../dist/coop-game-lobby.js';
 
 test('only teammates block a matching pick, in either confirmation order', () => {
   for (const [first, second] of [['host','guest'], ['guest','host']]) {
@@ -34,7 +35,7 @@ test('both seats lock distinct heroes before one match; PK maps the guest role t
   assert.equal(teamForSeat('pk','guest'),'red');
   assert.equal(teamForSeat('pk','host'),'blue');
 });
-test('invalid hero does not reserve a seat, invite syntax keeps 128-bit room identifier', () => {
+test('invalid hero does not reserve a seat, match and handshake IDs still use 128-bit syntax', () => {
   const party = createDraft(['fighter']);
   assert.equal(party.pick('host','other').ok, false);
   assert.equal(party.locked, false);
@@ -72,8 +73,12 @@ test('manual room 1234 pairs by code alone, without a local mode on the guest', 
     assert.equal(normalizeRoomCode(invalid),null,invalid);
     assert.equal(await codeRoom(invalid),null,invalid);
   }
-  const old = legacyRoom('a'.repeat(32));
-  assert.deepEqual(old,{ mode:'coop', version:1, roomId:'formal-'+'a'.repeat(32),
-    password:'a'.repeat(32), appId:'starfall-formal-coop-1' });
-  assert.equal(legacyRoom('1234'),null);
+});
+
+test('formal lobby only exposes the passcode matchmaking protocol', async () => {
+  assert.equal(formalLobby.LEGACY_GAME_VERSION,undefined,'old wire version is retired');
+  assert.equal(formalLobby.legacyRoom,undefined,'old room namespace is retired');
+  const spec = await codeRoom('1234');
+  assert.equal(spec.appId,'starfall-formal-code-3');
+  assert.equal(spec.version,3);
 });
