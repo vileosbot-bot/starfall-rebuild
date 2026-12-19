@@ -845,7 +845,7 @@ $('#camera-zoom').addEventListener('click',()=>{
   cycleCameraDistance();
   canvas.focus({preventScroll:true});
 });
-joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';hostPacing?.latch(moveVector());}});
+joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';if(typeof hostPacing!=='undefined')hostPacing?.latch(moveVector());}});
 const minimap=$('#minimap');
 // GAP-535: orig-ref mG @1705262 / CSS @1694569. Keep styling local to the
 // existing minimap node (hud.css and index.html are outside this batch).
