@@ -224,7 +224,7 @@ test('peeking into a bush uses team sight for units and their signals, with the 
 test('visible enemy, teammate and player have ordered sizes and team rims for either side', () => {
   for (const [team, opponent, allyRim, enemyRim] of [
     ['blue', 'red', '#c4e8ff', '#ffaaa3'],
-    ['red', 'blue', '#ffaaa3', '#c4e8ff'],
+    ['red', 'blue', '#c4e8ff', '#ffaaa3'],
   ]) {
     const hero = { type: 'hero', team, x: 0, y: 0 };
     const player = { ...hero };

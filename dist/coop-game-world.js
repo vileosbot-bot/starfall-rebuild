@@ -1,4 +1,4 @@
-import { World, HEROES, ITEMS, MAP, coopDisplayPathClear } from './sim.js';
+import { World, HEROES, ITEMS, MAP, coopDisplayPathClear, coopDisplayEscapeOverlap } from './sim.js';
 import { DEFAULT_GAME_DIFFICULTY, gameDifficultyOk, modeOk, picksConflict, teamForSeat } from './coop-game-lobby.js';
 const zero = Object.freeze({x:0,y:0});
 const anchor = (e, team) => e.team === team || e.visibleTo?.[team] === true && !(e.invisibleTimer > 0);
@@ -116,13 +116,19 @@ function makeGuestAttackPlayback(team) {
       if(!attackShape(e,team)||!e.alive||!attacksAllowed.has(e.type)||
          start<Math.max(cutoff,hiddenAt.get(id)??0)-.002) continue;
       let state=states.get(id);
-      if(!state) {state={items:new Map(),oldSeq:0};states.set(id,state);}
+      if(!state) {state={items:new Map(),queue:[],oldSeq:0};states.set(id,state);}
       const target=rawTarget!==id&&attackShape(byId.get(rawTarget),team)&&byId.get(rawTarget).team!==e.team?rawTarget:0;
       const existing=state.items.get(seq);
       if(!existing) {
         if(seq<=state.oldSeq||snapshot.time-start>attackHistoryTime) continue;
-        state.items.set(seq,{seq,start,due,kind,resolved,facing,target,hit:target?hit:0,
-          playAt:null,finished:false,releaseSent:false,hitSent:false});
+        const item={seq,start,due,kind,resolved,facing,target,hit:target?hit:0,
+          playAt:null,finished:false,releaseSent:false,hitSent:false};
+        state.items.set(seq,item);
+        // Build the ordered list at packet acceptance, not in every draw for
+        // every attacking minion. Recovered history can insert an older seq.
+        let index=state.queue.length;
+        while(index>0 && state.queue[index-1].seq>seq) index--;
+        state.queue.splice(index,0,item);
       } else if(existing.start===start && existing.due===due &&
                 (existing.kind===0||existing.kind===kind&&existing.resolved===resolved)) {
         Object.assign(existing,{kind,resolved,facing,target,hit:target?hit:0});
@@ -147,11 +153,12 @@ function makeGuestAttackPlayback(team) {
     const state=states.get(e.id);
     let pose=null;
     if(state && attackShape(e,team)&&e.alive) {
-      const queue=[...state.items.values()].sort((a,b)=>a.seq-b.seq);
-      for(const item of queue) {
+      for(let i=0;i<state.queue.length;i++) {
+        const item=state.queue[i];
         if(item.finished && authority-item.start>attackHistoryTime*3) {
           state.oldSeq=Math.max(state.oldSeq,item.seq);
           state.items.delete(item.seq);
+          state.queue.splice(i--,1);
           continue;
         }
         if(item.playAt===null) {
@@ -184,7 +191,9 @@ function makeGuestAttackPlayback(team) {
               (item.kind===1?item.resolved:item.due)-item.start))), facing:item.facing};
       }
     }
-    return {...e,_coopBasicAttack:pose,...(pose?{facing:pose.facing}:{})};
+    // Accepted snapshots already mark replicated actors idle; only an active
+    // windup needs a new presentation object. Legacy snapshots are unmarked.
+    return pose ? {...e,_coopBasicAttack:pose,facing:pose.facing} : e;
   }
   return {reset,accept,rebase,project,drain:()=>cues.splice(0)};
 }
@@ -348,8 +357,11 @@ const steer = (from,to,d) => {
   const k = d/length;
   return {x:mix(from.x,to.x,k),y:mix(from.y,to.y,k)};
 };
-const sameMotion = (a,b) => a && b && !a.hidden && !b.hidden && a.alive === b.alive &&
-  a._teleportedAt === b._teleportedAt && delta(a,b) <= 4;
+const sameEpoch = (a,b) => a && b && !a.hidden && !b.hidden && a.alive === b.alive &&
+  a.team === b.team && a.type === b.type && a.heroId === b.heroId && a._teleportedAt === b._teleportedAt;
+const sameMotion = (a,b) => sameEpoch(a,b) && delta(a,b) <= 4;
+const maxRemoteRepair = .12, remoteRepairRate = 6;
+const worldFields=['time','wave','nextWave','nextWaveIn','winner','endTime','score','events','effects','camps','_blessing'];
 const motionHeader = m => Array.isArray(m) && [4,6].includes(m.length) &&
   Number.isSafeInteger(m[0]) && m[0] >= 0 && Number.isSafeInteger(m[1]) && m[1] >= 0 &&
   Number.isFinite(m[2]) && m[2] >= 1.2 && m[2] <= 20 && (m[3] === 0 || m[3] === 1) &&
@@ -365,19 +377,23 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
   let samples=[], render=-1, viewId, lastTick=-1, now=0, lastArrival=null, lastDraw=null, lastDrawTick=null;
   let publishEvery=3, minDelay=4.5, clock=null, delay=minDelay, jitter=0;
   const arrivals=history(128), jitterHistory=history(128), frames=history(240), corrections=history(128);
+  const remoteSteps=history(240), remoteRepairs=history(240), remoteErrors=history(240), remote=new Map();
+  let maxRemoteStep=0, maxRemoteCorrection=0, currentRemoteError=0, maxRemoteError=0;
   const counts={snapshots:0, missingPublishTicks:0, playbackFrames:0, underrunFrames:0, cappedFrames:0,
-    bufferOverruns:0, resets:0, longDrawGaps:0, predictedFrames:0, hardCorrections:0, unchangedDraws:0};
+    bufferOverruns:0, resets:0, longDrawGaps:0, predictedFrames:0, hardCorrections:0, unchangedDraws:0,
+    remoteTeleports:0, remoteRespawns:0, remoteReacquired:0, remoteTerrainHolds:0, remoteTerrainDetours:0};
   let motion, actor, buildings=[], visibleBodies=[], pose, stick=zero, stickSeq=0, order, predictionStart=0, stickPendingAt=0;
   const clearIntent=()=>{ pose=undefined; stick=zero; stickSeq=0; order=undefined; };
   const at = ms => Number.isFinite(ms) ? (now=Math.max(now,ms)) : now;
 
   // Used on a connection epoch change. Keep event de-duplication and the
   // last accepted host tick, but never carry buffered poses or held inputs.
-  function resetPlayback(attackClockShift=null) {
+  function resetPlayback(attackClockShift=null, keepRemote=false) {
     samples=[]; clock=null; delay=minDelay; jitter=0;
     if(Number.isFinite(attackClockShift)) attacks.rebase(attackClockShift);
     else {
       attacks.reset();
+      if(!keepRemote) remote.clear();
       world.entities=world.entities.map(e=>e._coopBasicAttack?{...e,_coopBasicAttack:null}:e);
       world.player=world.entities.find(e=>e.id===viewId);
     }
@@ -469,40 +485,175 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     }
     return {...out,x:pose.x,y:pose.y,facing:pose.facing,moving:pose.moving??false};
   }
+  function rememberRemote(track,next,tick) {
+    if (!next.hidden && next.alive &&
+        (!track.trail.length || delta(track.trail.at(-1),next)>.025)) {
+      // Keep a bounded trace of already visible waypoints independent of the
+      // interpolation ring; a brief correction can cross several brackets.
+      track.trail.push({x:next.x,y:next.y,tick});
+      if(track.trail.length>36) track.trail.shift();
+    }
+  }
+  function updateRemote(byId,tick) {
+    for (const [id,track] of remote) {
+      const next=byId.get(id);
+      if (!next || id===viewId || next.type!=='hero') { remote.delete(id); continue; }
+      // Do not preserve any spatial state through fog, death, a real blink/
+      // recall, or a new actor incarnation. No interpolation through them.
+      if (!sameEpoch(track.last,next)) {
+        if (track.last.hidden && !next.hidden) counts.remoteReacquired++;
+        else if (!track.last.alive && next.alive && !next.hidden) counts.remoteRespawns++;
+        else if (!track.last.hidden && !next.hidden && track.last._teleportedAt!==next._teleportedAt) counts.remoteTeleports++;
+        track.since=tick; track.trailProgress=tick; track.detourSide=0;
+        track.pose=next.hidden || !next.alive ? null : next;
+        track.trail.length=0;
+      }
+      rememberRemote(track,next,tick);
+      track.last=next;
+    }
+    for (const e of byId.values()) if (e.type==='hero' && e.id!==viewId && !remote.has(e.id)) {
+      const track={last:e,since:tick,pose:e.hidden || !e.alive ? null : e,trail:[],trailProgress:tick,detourSide:0};
+      rememberRemote(track,e,tick);
+      remote.set(e.id,track);
+    }
+  }
+  function detourRemote(last,track,from,target,budget) {
+    const d=delta(from,target), len=Math.min(budget,d);
+    if(len<.015 || d<.08) return from;
+    const aim=Math.atan2(target.y-from.y,target.x-from.x);
+    // Visual-only recovery around static obstacles. Preserve the chosen side
+    // for the episode to prevent alternating between two tangent directions.
+    const turn=track.detourSide ? [track.detourSide] : [1,-1];
+    for(const offset of [Math.PI/8,Math.PI/4,Math.PI*3/8,Math.PI/2,Math.PI*5/8,Math.PI*3/4]) {
+      for(const side of turn) {
+        const angle=aim+offset*side;
+        const point={x:from.x+len*Math.cos(angle),y:from.y+len*Math.sin(angle)};
+        if (!coopDisplayPathClear(last,from,point,buildings)) continue;
+        track.detourSide=side;
+        return point;
+      }
+    }
+    return from;
+  }
   function paint(dt) {
     if (!samples.length) return;
     const newest=samples.at(-1);
-    // Project the local render cursor between snapshots. Extrapolation uses
-    // the newest pair, never an older segment or an unbounded velocity guess.
+    // Independent motion timeline; a large distance from the delayed bracket
+    // to the latest authority is not a teleport. Only authoritative phase,
+    // visibility, and incarnation changes invalidate the remote interval.
     const i=samples.findIndex(s=>s.value.tick>=render);
     const b=i<0?newest:samples[i], a=i<0?samples[Math.max(0,samples.length-2)]:samples[Math.max(0,i-1)];
     const span=b.value.tick-a.value.tick;
     const ratio=span ? (render-a.value.tick)/span : 1;
-    Object.assign(world,short(newest.value,['time','wave','nextWave','nextWaveIn','winner','endTime','score','events','effects','camps','_blessing']));
-    world.entities=newest.value.entities.map(last=>{
-      const x=a.byId.get(last.id),y=b.byId.get(last.id);
-      if (!sameMotion(x,y) || !sameMotion(y,last) || newest.value.winner) return last;
-      const angle=Math.atan2(Math.sin(y.facing-x.facing),Math.cos(y.facing-x.facing));
-      let r=ratio;
-      // A combat-locked local hero still gets at most two ticks of
-      // presentation-only extrapolation when two authoritative snapshots
-      // agree on ordinary travel. Hard motion and a local stop must snap to
-      // authority, and local extrapolation checks collision against bodies.
-      const own=last.id===viewId;
-      if (r>1 && (!['hero','minion'].includes(last.type) || !last.alive || !x.moving ||
-          !y.moving || x._motionUnsafe || y._motionUnsafe || y.stunTimer>0 || y.airborneTimer>0 || y.recallTimer>0 ||
-          y._castingUntil>newest.value.time || span>6 || delta(x,y) > 12*span/30 || Math.abs(angle)>.8 ||
-          (own && (!motion || order?.type==='stop' || order && ['cast','flash','recall'].includes(order.type) && order.seq>motion[1] ||
-            stickSeq>motion[0] && Math.hypot(stick.x,stick.y)<=.05)))) r=1;
-      const to={x:mix(x.x,y.x,r),y:mix(x.y,y.y,r)};
-      if (r>1 && !coopDisplayPathClear(last,y,to,buildings,own?visibleBodies:undefined)) return y;
-      return {...last,...to,facing:Number.isFinite(angle)?x.facing+Math.min(r,1)*angle:last.facing};
-    });
-    const player=world.entities.findIndex(e=>e.id===viewId);
-    world.entities[player]=predict(world.entities[player],dt,newest);
     world.presentationTime=render/30;
-    world.entities=world.entities.map(e=>attacks.project(e,world.presentationTime,newest.value.time,dt>0));
-    world.player=world.entities[player];
+    let largestStep=0, largestRepair=0, largestError=0, remoteDrawn=false;
+    world.entities=newest.value.entities.map(last=>{
+      const x=a.byId.get(last.id),y=b.byId.get(last.id),own=last.id===viewId;
+      const track=remote.get(last.id);
+      let position=last, facing=last.facing, travelSpeed=0;
+      const interpolates=!newest.value.winner && (track ?
+        a.value.tick>=track.since && sameEpoch(x,y) && sameEpoch(y,last) :
+        sameMotion(x,y) && sameMotion(y,last));
+      if (interpolates) {
+        const angle=Math.atan2(Math.sin(y.facing-x.facing),Math.cos(y.facing-x.facing));
+        const distance=delta(x,y);
+        let r=ratio;
+        // Prediction never creates a blink or bypasses terrain/visible bodies.
+        const extrapUnsafe=r>1 && (!['hero','minion'].includes(last.type) || !last.alive || !x.moving ||
+          !y.moving || x._motionUnsafe || y._motionUnsafe || y.stunTimer>0 || y.airborneTimer>0 || y.recallTimer>0 ||
+          y._castingUntil>newest.value.time || span>6 || distance>12*span/30 || Math.abs(angle)>.8 ||
+          (own && (!motion || order?.type==='stop' || order && ['cast','flash','recall'].includes(order.type) && order.seq>motion[1] ||
+            stickSeq>motion[0] && Math.hypot(stick.x,stick.y)<=.05)));
+        if (extrapUnsafe) r=1;
+        const to={x:mix(x.x,y.x,r),y:mix(x.y,y.y,r)};
+        if (r>1 && !coopDisplayPathClear(last,y,to,buildings,own?visibleBodies:undefined)) {
+          position=y; facing=y.facing;
+        } else {
+          position=to; facing=Number.isFinite(angle)?x.facing+Math.min(r,1)*angle:last.facing;
+          // Motion budget is measured from the actual visible bracket, not a
+          // large stale-authority distance. Exclude immobilized or held draws.
+          const speedLimit=x._motionUnsafe||y._motionUnsafe ? 30 : 12;
+          if (r<1 || ratio<=1 || !extrapUnsafe) travelSpeed=span ? Math.min(speedLimit,distance*30/span) : 0;
+        }
+      } else if(track && track.since>render && track.pose && !last.hidden && last.alive) {
+        // Immediately show the first *visible* sample but hold it until the
+        // delayed cursor enters this incarnation; never sample before fog.
+        position=track.pose; facing=track.pose.facing;
+      }
+      if (track?.pose && !last.hidden && last.alive && !newest.value.winner) {
+        const previous=track.pose;
+        const error=delta(previous,position);
+        // No correction on packet callbacks. During the next draws carry
+        // ordinary velocity + at most 0.12u correction in addition; a large
+        // error converges over multiple frames instead of a fake blink.
+        const travelBudget=Math.min(.32,travelSpeed*dt);
+        const repairBudget=Math.min(maxRemoteRepair,remoteRepairRate*dt);
+        let next=error>1e-6 && dt>0 ? steer(previous,position,travelBudget+repairBudget) : previous;
+        // Validate all ordinary projected motion, even a sub-unit corner
+        // stitch. An authoritative roll/dash/leap uses its own motion rules.
+        if (next!==previous && !last._motionUnsafe && !coopDisplayPathClear(last,previous,next,buildings)) {
+          // Recover along a previously observed point if a diagonal
+          // correction would cut a wall. Prefer a hold over guessing a route.
+          next=previous;
+          let checks=0;
+          for(let i=0;i<track.trail.length && checks<8;i++) {
+            const anchor=track.trail[i];
+            if(anchor.tick>render) break;
+            if(anchor.tick<=track.trailProgress) continue;
+            if(delta(previous,anchor)<.065){track.trailProgress=anchor.tick;continue;}
+            checks++;
+            // Validate the full waypoint segment, not just its first pixels.
+            // This can follow a visible bend even when its first leg isn't
+            // directly closer to the far side of the obstacle.
+            if(coopDisplayPathClear(last,previous,anchor,buildings)) {
+              next=steer(previous,anchor,travelBudget+repairBudget);
+              if(delta(next,anchor)<.065) track.trailProgress=anchor.tick;
+              if(i)track.trail.splice(0,i);
+              break;
+            }
+          }
+          if (next===previous) {
+            // A real authority pose can start inside the conservative margin
+            // (e.g. after a shove). Move only outward in that case; otherwise
+            // don't fabricate a path across a wall after missing packets.
+            next=coopDisplayEscapeOverlap(last,previous,position,travelBudget+repairBudget,buildings)??previous;
+            if(next===previous) {
+              next=detourRemote(last,track,previous,position,travelBudget+repairBudget);
+              if(next===previous) counts.remoteTerrainHolds++;
+              else counts.remoteTerrainDetours++;
+            }
+          }
+        }
+        const step=delta(previous,next), repair=Math.max(0,step-travelBudget);
+        if(dt>0) {
+          // Prune only after recovery, and keep the last accepted waypoint
+          // before the cursor, so the next corner starts with valid history.
+          if(delta(next,position)<.15) {
+            track.detourSide=0;
+            while(track.trail.length>1&&track.trail[1].tick<=render) track.trail.shift();
+            const anchor=track.trail[0];
+            if(anchor && anchor.tick<=render && delta(next,anchor)<.22)
+              track.trailProgress=Math.max(track.trailProgress,anchor.tick);
+          }
+          largestStep=Math.max(largestStep,step); largestRepair=Math.max(largestRepair,repair);
+          largestError=Math.max(largestError,delta(next,position));
+          remoteDrawn=true;
+        }
+        position=next;
+        track.pose=next;
+      }
+      let display=position.x===last.x && position.y===last.y && facing===last.facing ? last :
+        {...last,x:position.x,y:position.y,facing};
+      if(own) display=predict({...display},dt,newest);
+      return attacks.project(display,world.presentationTime,newest.value.time,dt>0);
+    });
+    world.player=world.entities.find(e=>e.id===viewId);
+    if(dt>0) currentRemoteError=largestError;
+    if(remoteDrawn) {
+      remoteSteps.push(largestStep); remoteRepairs.push(largestRepair); remoteErrors.push(largestError);
+      maxRemoteError=Math.max(maxRemoteError,largestError);
+      maxRemoteStep=Math.max(maxRemoteStep,largestStep); maxRemoteCorrection=Math.max(maxRemoteCorrection,largestRepair);
+    }
   }
   function advance(dt=0, ms) {
     const seconds=Number.isFinite(dt)?cap(dt,0,.2):0;
@@ -550,16 +701,29 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
       jitterHistory.push(variance);
       jitter+=.2*(variance-jitter);
       counts.missingPublishTicks+=Math.max(0,Math.round(jump/publishEvery)-1);
-      const wanted=cap(minDelay+1.4*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/publishEvery-1)),minDelay,maxDelay);
+      // Widen only after sustained arrival jitter; ordinary links retain the
+      // previous target. Extra look-behind trades remote latency for fewer
+      // buffer underruns without expanding prediction or the two-tick cap.
+      const extra=cap((jitter-70)*.07,0,2.5);
+      const wanted=cap(minDelay+1.4*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/publishEvery-1)),minDelay,maxDelay+extra);
       delay+=Math.max(-.035,Math.min(.9,wanted-delay));
     }
-    if (samples.length && (jump>12 || gap>850)) {
-      // Latest-only can create a short real tick jump without a reconnect.
-      resetPlayback(gap<=850 ? Math.max(0,s.tick-render)/30 : null);
+    if (samples.length && (gap>850 || jump>12 && gap>550)) {
+      // A sparse tick sequence alone is not a reason to discard a healthy
+      // playback clock. Rebase only after an actual media hiatus.
+      // A timer rebase is not a transport reconnect: keep only previous
+      // visible hero positions, never old authority/actions across a pause.
+      resetPlayback(gap<=850 ? Math.max(0,s.tick-render)/30 : null,true);
     }
     viewId=s.viewId; lastTick=s.tick; lastArrival=arrival; counts.snapshots++;
+    // One set of immutable presentation wrappers per accepted packet instead
+    // of a second full entity map and copies at every render. Copy so the
+    // accepted transport object remains untouched for diagnostics/replay.
+    if (Array.isArray(s.attacks)) s={...s,entities:s.entities.map(e=>attacksAllowed.has(e.type)?{...e,_coopBasicAttack:null}:e)};
     const byId=new Map(s.entities.map(e=>[e.id,e]));
     attacks.accept(s,byId);
+    updateRemote(byId,s.tick);
+    Object.assign(world,short(s,worldFields));
     const nextActor=byId.get(viewId);
     if ((actor && !sameMotion(actor,nextActor)) || s.winner) clearIntent();
     if (s.motion?.[3]===1) pose=undefined;
@@ -592,7 +756,9 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
   }
   function telemetry() {
     return {...counts,publishEvery,arrivalMs:arrivals.summary(),arrivalJitterMs:jitterHistory.summary(),drawGapMs:frames.summary(),
-      correctionWorldUnits:corrections.summary(), targetBufferMs:+(delay/ticksPerMs).toFixed(1),
+      correctionWorldUnits:corrections.summary(), remoteStepWorldUnits:{...remoteSteps.summary(),matchMax:+maxRemoteStep.toFixed(3)},
+      remoteCorrectionWorldUnits:{...remoteRepairs.summary(),matchMax:+maxRemoteCorrection.toFixed(3)},
+      remoteRemainingWorldUnits:{...remoteErrors.summary(),current:+currentRemoteError.toFixed(3),matchMax:+maxRemoteError.toFixed(3)}, targetBufferMs:+(delay/ticksPerMs).toFixed(1),
       bufferedMs:lastTick<0?null:+((lastTick-render)/ticksPerMs).toFixed(1),
       extrapolationTicks:+Math.max(0,render-lastTick).toFixed(3),
       movementAck:motion ? {stick:motion[0],order:motion[1]} : null};

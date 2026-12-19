@@ -16,6 +16,9 @@
   font:16px/1.48 "Microsoft YaHei","PingFang SC",system-ui,sans-serif
 }
 *{box-sizing:border-box}
+/* Keep the fullscreen root equal to the device viewport. Short landscape
+   layouts can still scroll the form instead of resizing or clipping the root. */
+html{width:100%;height:100%;overflow:auto;overscroll-behavior:none}
 [hidden]{display:none!important}
 body{
   min-height:100dvh;margin:0;display:grid;place-items:center;color:var(--text);
@@ -94,6 +97,25 @@ iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:var(--v
   background:var(--glass);box-shadow:0 4px 14px rgba(0,0,0,.28),var(--inner-hl);backdrop-filter:blur(8px);
   font-size:.85rem;text-align:center;pointer-events:none
 }
+#room-display-bar{
+  position:fixed;z-index:3;top:max(6px,env(safe-area-inset-top));right:max(7px,env(safe-area-inset-right));
+  display:flex;align-items:center;gap:5px;max-width:calc(100% - 14px);pointer-events:none
+}
+#room-display-bar button{pointer-events:auto;min-height:36px;font-size:.78rem;padding:4px 9px}
+#room-display-note{background:#121d2c;padding:3px 6px;border-radius:4px;font-size:.75rem;color:var(--gold)}
+/* Draft uses free space immediately left of settings. Battle fallback lives
+   between the two thumb control zones, away from the top HUD. */
+body[data-room-display-phase="draft"] #room-display-bar{right:calc(57px + env(safe-area-inset-right))}
+body[data-room-display-phase="draft"] #room-display-note{position:absolute;top:100%;right:0;width:max-content}
+body[data-room-display-phase="battle"] #room-display-bar{
+  top:auto;bottom:max(7px,env(safe-area-inset-bottom));left:50%;right:auto;transform:translateX(-50%)
+}
+@media(max-width:349px){
+  body[data-room-display-phase="draft"] #room-display-bar{
+    top:auto;bottom:max(7px,env(safe-area-inset-bottom));right:max(7px,env(safe-area-inset-right))
+  }
+  body[data-room-display-phase="draft"] #room-display-note{top:auto;bottom:100%}
+}
 @media (max-width:420px){.modes label{flex-wrap:wrap;gap:4px}.modes label small{width:100%}}
 @media (orientation:landscape) and (max-height:450px){
   .room-card{padding:10px 16px}.room-card header{margin-bottom:8px;padding-bottom:6px}
@@ -138,6 +160,10 @@ iframe{border:0;position:fixed;inset:0;width:100%;height:100%;background:var(--v
   </div>
 </main>
 <p id="notice" role="status" hidden></p>
+<div id="room-display-bar" hidden>
+  <small id="room-display-note" aria-live="polite"></small>
+  <button type="button" id="room-display" aria-pressed="false">进入全屏</button>
+</div>
 <script type="module" src="./coop-game-net.js"></script>
 </body>
 </html>

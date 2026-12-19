@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { ANN_VARIANT_KEYS, GameAudio, jitterFor, resolvePitch, strumNote } from '../dist/audio.js';
 import { World } from '../dist/sim.js';
 
@@ -51,11 +52,32 @@ test('GAP-270/271: epic slain and spawn shakes use variant delays', () => {
 const audio = fs.readFileSync(new URL('../dist/audio.js', import.meta.url), 'utf8');
 
 test('GAP-280: audio unlock listeners are permanent and capture all three gestures', () => {
-  for (const event of ['pointerdown', 'touchend', 'keydown']) {
-    assert.ok(app.includes(`window.addEventListener('${event}',unlockAudio,{passive:true,capture:true})`));
-    assert.ok(!app.includes(`removeEventListener('${event}',unlockAudio)`));
+  const gestures = ['pointerdown', 'touchend', 'keydown'];
+  const registrations = [];
+  const window = new class extends EventTarget {
+    addEventListener(type, listener, options) {
+      registrations.push({ type, passive: options?.passive, capture: options?.capture, once: !!options?.once });
+      super.addEventListener(type, listener, options);
+    }
+  }();
+  const start = app.indexOf('const unlockAudio'), end = app.indexOf('const query', start);
+  assert.ok(start >= 0 && end > start, 'audio gesture registration block');
+  let unlocks = 0;
+  runInNewContext(app.slice(start, end), { window, audio: { unlock() { unlocks++; } } });
+  assert.deepEqual(registrations, gestures.map(type => ({ type, passive: true, capture: true, once: false })));
+  for (const type of gestures) assert.ok(!app.includes(`removeEventListener('${type}',unlockAudio)`));
+  function round(expectedDelta) {
+    for (const type of gestures) {
+      const before = unlocks;
+      window.dispatchEvent(new Event(type));
+      assert.equal(unlocks - before, expectedDelta, type);
+    }
   }
-  assert.match(app, /const unlockAudio=\(\)=>\{audio\.unlock\(\);\};/);
+  round(1); round(1);                 // Active page unlocks on every gesture, not just once.
+  window.__starfallMobileRoom = {};   // Parked parent mixer must stay silent.
+  round(0);
+  delete window.__starfallMobileRoom;
+  round(1);                          // Same listeners are still installed on return.
 });
 
 test('GAP-277/279: enemy pitch variants are whitelisted and announcements have zero jitter', () => {

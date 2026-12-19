@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 const dir=resolve(process.argv[2]||fileURLToPath(new URL('../',import.meta.url)));
 const entry=readFileSync(dir+'/dist/coop-game-net.js','utf8');
-const namespaces=Object.fromEntries(await Promise.all(['./sim.js','./coop-game-lobby.js','./coop-game-world.js',...(/coop-game-codec/.test(entry)?['./coop-game-codec.js']:[])].map(async p=>[p,await import(pathToFileURL(dir+'/dist/'+p.slice(2)))])));
+const namespaces=Object.fromEntries(await Promise.all(['./sim.js','./coop-game-lobby.js','./coop-game-world.js',...(/coop-game-codec/.test(entry)?['./coop-game-codec.js']:[]),...(/coop-game-display/.test(entry)?['./coop-game-display.js']:[])].map(async p=>[p,await import(pathToFileURL(dir+'/dist/'+p.slice(2)))])));
 function setup(){
   let id=0,now=1,timerNo=0;
   const users=new Map(),timers=new Map(), failedPick=new Set(),failedStart=new Set(),failedResumeAck=new Set(),pausedSnapshots=new Set(),links=new Set(),leaveGates=new Map();

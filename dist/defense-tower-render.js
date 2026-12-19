@@ -2,6 +2,7 @@ import { Renderer3D } from './render3d.js';
 import { MAP } from './sim.js';
 import { VERTEX_STRIDE, mesh } from './glkit.js';
 import { tower } from './models3d.js';
+import { relativeTeam } from './minimap.js';
 
 export function selectHighDetailTowerSpecs(camera, limit = 4) {
   const x = Number.isFinite(camera?.x) ? camera.x : 0;
@@ -85,12 +86,13 @@ Renderer3D.prototype._unit = function(e, st, p, T, fa, dt = 0, quality = 'high',
     return originalUnit.call(this, e, st, p, T, fa, dt, quality, xray, shadowOnly);
   }
 
-  const paired = !!(pack?.[e.team] && assets?.pieces?.towerBase);
-  const key = e.type + e.team + (e.tier || 0);
+  const paletteTeam = relativeTeam(e.team, p?.team || this.paletteViewer);
+  const paired = !!(pack?.[paletteTeam] && assets?.pieces?.towerBase);
+  const key = e.type + paletteTeam + (e.tier || 0);
   let model = this.towerModels.get(key);
   if (!model) {
-    const source = tower(e.team, e.tier || 1);
-    const dimensions = pack?.metadata?.[e.team]?.dimensionsXYZ;
+    const source = tower(paletteTeam, e.tier || 1);
+    const dimensions = pack?.metadata?.[paletteTeam]?.dimensionsXYZ;
     const fullScale = calibratedScale(source, dimensions);
     const gemY = paired ? SOCKET_Y * fullScale + GEM_CLEARANCE : source.gemY;
     const peak = maxY(source.gem);
@@ -111,13 +113,13 @@ Renderer3D.prototype._unit = function(e, st, p, T, fa, dt = 0, quality = 'high',
 
   let replacement = null;
 
-  if (selected && pack?.[e.team]) {
-    replacement = this._defenseTowerMeshes?.get(e.team);
+  if (selected && pack?.[paletteTeam]) {
+    replacement = this._defenseTowerMeshes?.get(paletteTeam);
     if (!replacement) {
       this._defenseTowerMeshes ??= new Map();
-      const parts = splitTowerCrystal(pack[e.team]);
+      const parts = splitTowerCrystal(pack[paletteTeam]);
       replacement = { base: mesh(this.gl, parts.base), gem: mesh(this.gl, parts.gem) };
-      this._defenseTowerMeshes.set(e.team, replacement);
+      this._defenseTowerMeshes.set(paletteTeam, replacement);
     }
     const scale = model.fullScale;
     replacement = { ...replacement, scale, gemY: SOCKET_Y * scale + GEM_CLEARANCE };

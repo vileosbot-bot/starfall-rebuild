@@ -1,3 +1,18 @@
+import { relativeTeam } from './minimap.js';
+
+// Only these legacy action colors encode faction. Hero/element accents,
+// status tones and neutral effects keep their authored palette.
+const ALLEGIANCE_FX = {
+  projectile: ['#91d7ff', '#ff9286'],
+  death: ['#86bdff', '#ff9d98'],
+};
+export function viewerEffectColor(fx, viewerTeam) {
+  const colors = ALLEGIANCE_FX[fx.kind];
+  if (viewerTeam !== 'red' || !colors || (fx.team !== 'blue' && fx.team !== 'red')) return fx.color;
+  const canonical = fx.team === 'blue' ? 0 : 1;
+  return fx.color === colors[canonical] ? colors[1 - canonical] : fx.color;
+}
+
 export const ENV_FX = { bigRadius: .7, rippleMove: .25, rippleIdle: 1.2, rippleDash: .12, leafCount: 6, landDustCount: 8, landSplashCount: 10 };
 
 export class EnvFxTracker {
@@ -1412,7 +1427,7 @@ export class VfxController {
         const radius = clamp((unit.radius || .6) * 1.85, 1.1, 2.1);
         decal = this.holdDecal({
           kind: 'ripple', x: unit.x, y: unit.y, radius, followId: unit.id, life: Infinity,
-          color: SHIELD_BODY_COLORS[unit.team] || SHIELD_BODY_COLORS.blue,
+          color: SHIELD_BODY_COLORS[relativeTeam(unit.team, playerTeam)] || SHIELD_BODY_COLORS.blue,
           pulseRadius: radius, pulseRate: 10,
         });
         if (!decal) continue; // Full warning pool: retry the aura next update.
@@ -2322,11 +2337,11 @@ export class VfxController {
     const unit = world.entities?.find(e => e.alive === false && e.team === fx.team &&
       e.x === fx.x && e.y === fx.y && (e.type === 'tower' || e.type === 'core' || e.type === 'hero' || e.type === 'minion'));
     if (unit?.type === 'tower' || unit?.type === 'core') {
-      this._spawnStructureCollapse(fx, unit, quality, scaleN);
+      this._spawnStructureCollapse(fx, unit, quality, scaleN, playerTeam);
       return;
     }
     if (unit && !effectVisible(unit, playerTeam)) return;
-    const color = fx.color || (fx.team === 'red' ? '#ff9d98' : '#86bdff');
+    const color = viewerEffectColor(fx, playerTeam) || (relativeTeam(fx.team, playerTeam) === 'red' ? '#ff9d98' : '#86bdff');
     const radius = clamp((fx.radius || 1.5) / 3, .28, 1.1);
     const hero = unit?.type === 'hero';
     const count = scaleN(hero ? 14 : 7);
@@ -2345,11 +2360,12 @@ export class VfxController {
     }
   }
 
-  _spawnStructureCollapse(fx, unit, quality, scaleN) {
+  _spawnStructureCollapse(fx, unit, quality, scaleN, playerTeam = 'blue') {
     const core = unit.type === 'core';
     const { x, y: z } = fx;
-    const color = unit.team === 'red' ? '#ff745f' : '#6db5ff';
-    const hot = unit.team === 'red' ? '#ffd5bd' : '#d5f3ff';
+    const hostile = relativeTeam(unit.team, playerTeam) === 'red';
+    const color = hostile ? '#ff745f' : '#6db5ff';
+    const hot = hostile ? '#ffd5bd' : '#d5f3ff';
     const radius = unit.radius || (core ? 2.5 : 1.4);
     const delay = core ? .5 : 0;
     const r = makeRng(fx.id * 773 + 79);

@@ -1,5 +1,6 @@
 // Pure HUD text helpers (no DOM): objective banner, wave countdown, death and kill banners.
 import { MAP, ITEMS, HEROES, World, WORLD_SAVE_VERSION, saveChecksum } from './sim.js';
+import { relativeTeam, viewedLane } from './minimap.js';
 
 // Five fixed slots; use an explicit envelope version as well as a versioned key.
 export const SAVE_SLOTS = Object.freeze([1, 2, 3, 4, 5]);
@@ -92,7 +93,7 @@ export function waveCountdown(world) { return `${Math.max(0, Math.ceil((world.ne
 /** Text for the "当前目标" banner. */
 export function objectiveText(world) {
   const p = world.player; if (!p) return '';
-  const lane = p.lane === 'jungle' ? 'mid' : p.lane, name = LANE_NAMES[lane] || '中路', enemy = p.team === 'blue' ? 'red' : 'blue';
+  const lane = p.lane === 'jungle' ? 'mid' : p.lane, name = LANE_NAMES[viewedLane(lane, p.team)] || '中路', enemy = p.team === 'blue' ? 'red' : 'blue';
   if (world.winner) return world.winner === p.team ? '胜利！敌方水晶已摧毁' : '我方水晶被摧毁';
   if (!p.alive) return '等待复活，先看看装备';
   if (p.recallTimer > 0) return '回城中，别动';
@@ -149,13 +150,20 @@ const towerTiers = { 1: '一塔', 2: '二塔', 3: '高地塔' };
 const epicNames = { abyss_drake: '河道巨龙', star_colossus: '星陨巨灵' };
 const cleanName = value => typeof value === 'string' ? value.trim() : '';
 
+export function localTowerName(e, viewerTeam) {
+  const named = cleanName(e.towerName);
+  const lane = Object.hasOwn(towerLanes, e.lane) ? towerLanes[e.lane] : '',
+    displayed = lane ? towerLanes[viewedLane(e.lane, viewerTeam)] : '';
+  const tier = Object.hasOwn(towerTiers, e.tier) ? towerTiers[e.tier] : '';
+  if (named) return lane && displayed && named.startsWith(lane) ? displayed + named.slice(lane.length) : named;
+  return displayed && tier ? displayed + tier : '';
+}
+
 export function feedObjectiveModel(e, myTeam) {
   if (e?.team !== 'blue' && e?.team !== 'red') return null;
   const ally = e.team === myTeam;
   if (e.type === 'tower') {
-    const mapped = Object.hasOwn(towerLanes, e.lane) && Object.hasOwn(towerTiers, e.tier)
-      ? towerLanes[e.lane] + towerTiers[e.tier] : '';
-    const name = cleanName(e.towerName) || mapped || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)摧毁/, '').trim() || '防御塔';
+    const name = localTowerName(e, myTeam) || cleanName(e.text).replace(/^(我方|敌方|蓝方|红方)摧毁/, '').trim() || '防御塔';
     return { kind: 'tower', side: ally ? '我方摧毁' : '敌方摧毁', name, icon: 'tower', deadIcon: true };
   }
   if (e.type === 'monster') {
@@ -251,7 +259,7 @@ function closestLanePoint(p, lane) {
 
 export function objectiveTarget(world) {
   const p = world?.player; if (!p) return null;
-  const lane = p.lane === 'jungle' ? 'mid' : p.lane, name = LANE_NAMES[lane] || '中路', enemy = p.team === 'blue' ? 'red' : 'blue';
+  const lane = p.lane === 'jungle' ? 'mid' : p.lane, name = LANE_NAMES[viewedLane(lane, p.team)] || '中路', enemy = p.team === 'blue' ? 'red' : 'blue';
   if (world.winner) return null;
   if (!p.alive) return null;
   if (p.recallTimer > 0) return null;
@@ -1241,7 +1249,7 @@ export function decorateResultModal(modal, world, portraitURL) {
   const compare = scoreboardCompareModel(world);
   if (mvpData.mvp && !heroBanner.querySelector('.result-mvp-strip')) {
     const strip = doc.createElement('div');
-    strip.className = `result-mvp-strip team-${mvpData.mvp.team}`;
+    strip.className = `result-mvp-strip team-${relativeTeam(mvpData.mvp.team, world.player?.team)}`;
     const crest = doc.createElement('span');
     crest.className = 'result-mvp-crest';
     crest.textContent = 'MVP';
@@ -1810,6 +1818,7 @@ export function installMatchHud(document, readGame, portraitURL) {
   };
 
   const laneNames = { top: '上路', mid: '中路', bot: '下路', jungle: '打野' };
+  const redLaneNames = { ...laneNames, top: laneNames.bot, bot: laneNames.top };
   function renderMatchInfo(hero, difficulty) {
     const level = { easy: '简单', normal: '普通', hard: '困难' }[difficulty] || '普通';
     setText(find('#loading-hero'), hero.name + ' · ' + hero.role);
@@ -1826,6 +1835,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         card.classList.contains('is-player') === !!hero.isPlayer &&
         (!hero.isHuman || card.querySelector('.loading-badge').textContent === badge(hero));
     })) return Array.from(list.children, card => card.firstChild);
+    const displayLanes = readGame()?.coopTeam === 'red' ? redLaneNames : laneNames;
     const cards = heroes.map(hero => {
       const card = document.createElement('li');
       const img = document.createElement('img');
@@ -1844,7 +1854,7 @@ export function installMatchHud(document, readGame, portraitURL) {
         field('em', 'loading-role role-' + info.id, info.role),
         field('span', 'loading-name', hero.name),
         field('small', 'loading-title', info.title),
-        field('small', 'loading-lane lane-' + info.lane, laneNames[info.lane]));
+        field('small', 'loading-lane lane-' + info.lane, displayLanes[info.lane]));
       return card;
     });
     list.replaceChildren(...cards);

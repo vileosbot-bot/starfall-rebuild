@@ -1,15 +1,16 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
 import { installMatchHud, bannerTierTiming, killBannerTier, mergeKillBannerDeath, markBannerOut, resetBannerOut, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
 import { canFullscreen, DisplayPerformance, enterGameDisplay, normalizeScreenOrientation, resolveDisplayTier } from './display.js';
+import { makeRoomDisplay } from './coop-game-display.js';
 import { Renderer } from './render.js';
 import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
 import { enableBattleAnimations } from './models3d.js';
-import { drawMinimap, miniToMap, createMinimapPeek } from './minimap.js';
+import { drawMinimap, miniToMap, createMinimapPeek, viewedLane } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG, enableHeroShowcase } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, scheduleAnnounces, ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
+import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, localTowerName, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 // Keep the HUD in the bundled entry, including standalone deployments.
@@ -39,6 +40,7 @@ const skillDisplay = {
   assassin: [['dash','位移'], ['fan','飞匕'], ['dagger','大招']]
 };
 const lanes = {top:'上路',mid:'中路',bot:'下路',jungle:'打野'};
+const selectionLane = lane => lanes[typeof coopBridge!=='undefined'&&coopBridge?.team==='red'?viewedLane(lane,'red'):lane] || '';
 const storage = {read(key,fallback){try{const v=JSON.parse(localStorage.getItem(key));return v ?? fallback;}catch{return fallback;}},write(key,v){try{localStorage.setItem(key,JSON.stringify(v));}catch{}}};
 const DEFAULT_SETTINGS = {masterVolume:.8,sfxVolume:.9,musicVolume:.5,music:true,muted:false,quality:'high',showFps:false,cameraShake:true,cameraDistance:'medium',autoBuy:true,tutorial:true,objectiveHints:true};
 const validVolume = (value,fallback) => typeof value==='number'&&Number.isFinite(value)?clamp(value,0,1):fallback;
@@ -79,7 +81,7 @@ const audio = new GameAudio();
 audio.setVolumes({master:settings.masterVolume,sfx:settings.sfxVolume,music:settings.musicVolume});audio.setMuted(settings.muted);audio.setMusic(settings.music);
 let musicReturnTimer=null;
 function clearMusicReturnTimer(){clearTimeout(musicReturnTimer);musicReturnTimer=null;}
-const unlockAudio=()=>{audio.unlock();};
+const unlockAudio=()=>{if(!window.__starfallMobileRoom)audio.unlock();};
 window.addEventListener('pointerdown',unlockAudio,{passive:true,capture:true});
 window.addEventListener('touchend',unlockAudio,{passive:true,capture:true});
 window.addEventListener('keydown',unlockAudio,{passive:true,capture:true});
@@ -311,7 +313,7 @@ function heroSelect(){
   changeScreen('selection');detailSkill=0;renderRoster();renderSelected();
 }
 function renderRoster(){
-  $('#roster').innerHTML=HEROES.map(h=>`<button class="hero-card" data-hero="${h.id}" role="option" aria-selected="${h.id===selectedHero}" style="--hero:${h.color}"><span class="card-portrait">${portrait(h.id)}</span><span class="card-info"><strong>${escape(h.name)}<i class="card-role">${escape(h.role)}</i></strong><small>${escape(h.title)}</small><em><span>${lanes[h.lane]||''}</span></em><span class="difficulty-stars">${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></span></button>`).join('');
+  $('#roster').innerHTML=HEROES.map(h=>`<button class="hero-card" data-hero="${h.id}" role="option" aria-selected="${h.id===selectedHero}" style="--hero:${h.color}"><span class="card-portrait">${portrait(h.id)}</span><span class="card-info"><strong>${escape(h.name)}<i class="card-role">${escape(h.role)}</i></strong><small>${escape(h.title)}</small><em><span>${selectionLane(h.lane)}</span></em><span class="difficulty-stars">${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></span></button>`).join('');
   $$('#roster button').forEach(btn=>btn.addEventListener('click',()=>{
     if(coopStarting)return;
     selectedHero=btn.dataset.hero;detailSkill=0;clickSound();renderRoster();renderSelected();
@@ -385,7 +387,7 @@ function renderSelected(){
   const description = isPassive
     ? `<h4>被动 · ${escape(h.passive.name)}</h4><p>${escape(h.passive.desc)}</p>`
     : `<h4>${escape(s.name)} <kbd>${s.key}</kbd> <em>${SLOT_NAMES[detailSkill]}</em></h4><div class="skill-tags">${skillTags(s,skillDisplay[h.id][detailSkill][1]).map(t=>`<i>${t}</i>`).join('')}</div><div class="skill-meta"><span>冷却 ${span(s.cooldowns||s.cooldown)} 秒</span><span>消耗 ${span(s.manaCosts||s.mana)}</span><span>${s.castType==='self'?'半径':'距离'} ${s.range} 米</span></div><p>${escape(s.description)}${skillNumbers(h,s)?'<br>'+escape(skillNumbers(h,s)):''}</p><p class="passive-line">被动 · ${escape(h.passive?.name||'')}</p>`;
-  $('#hero-detail').innerHTML=`<div class="detail-eyebrow"><span>定位 <b class="role-tag">${escape(h.role)}</b></span><span>路线 <b>${lanes[h.lane]||''}</b></span><span><b>${h.attackType==='ranged'?'远程':'近战'}</b></span><span class="detail-stars">难度 ${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></div><p class="hero-description">${escape(h.description)}</p>${roleBrief}<h4 class="detail-h">技能</h4><div class="detail-skills">${h.skills.map((k,i)=>`<button class="detail-skill ${i===detailSkill?'selected':''}" data-detail-skill="${i}" aria-pressed="${i===detailSkill}" aria-label="${escape(k.name)}">${iconSVG(skillDisplay[h.id][i][0],{color:h.color})}<kbd>${k.key||['Q','E','R'][i]}</kbd></button>`).join('')}<button type="button" class="detail-skill passive ${isPassive?'selected':''}" data-detail-skill="passive" aria-pressed="${isPassive}" aria-label="被动：${escape(h.passive.name)}" title="被动：${escape(h.passive.name)}">${iconSVG('magic',{color:'#e7bd55'})}<kbd>被动</kbd></button><span class="detail-skill mini" title="闪现">${iconSVG('flash',{color:'#ffe09a'})}</span><span class="detail-skill mini" title="疗伤">${iconSVG('heal',{color:'#a0eab4'})}</span></div><div class="skill-description">${description}</div>${heroTip}<h4 class="detail-h">能力</h4><div class="ability">${radarSVG(ratings,['生存','输出','机动','控制'])}<div class="stat-grid"><span>生命<b>${st.hp}</b></span><span>法力<b>${st.mp}</b></span><span>物攻<b>${st.ad}</b></span><span>攻速<b>${st.attackSpeed.toFixed(2)}</b></span><span>护甲<b>${st.armor}</b></span><span>魔抗<b>${st.mr}</b></span><span>移速<b>${st.speed.toFixed(1)}</b></span><span>射程<b>${st.range.toFixed(1)}</b></span></div></div><p class="selection-note">2 级解锁二技能 · 4 级解锁大招 · 摧毁任意一路高地塔即可进攻敌方水晶。</p>`;
+  $('#hero-detail').innerHTML=`<div class="detail-eyebrow"><span>定位 <b class="role-tag">${escape(h.role)}</b></span><span>路线 <b>${selectionLane(h.lane)}</b></span><span><b>${h.attackType==='ranged'?'远程':'近战'}</b></span><span class="detail-stars">难度 ${'★'.repeat(h.difficulty||1)}${'☆'.repeat(3-(h.difficulty||1))}</span></div><p class="hero-description">${escape(h.description)}</p>${roleBrief}<h4 class="detail-h">技能</h4><div class="detail-skills">${h.skills.map((k,i)=>`<button class="detail-skill ${i===detailSkill?'selected':''}" data-detail-skill="${i}" aria-pressed="${i===detailSkill}" aria-label="${escape(k.name)}">${iconSVG(skillDisplay[h.id][i][0],{color:h.color})}<kbd>${k.key||['Q','E','R'][i]}</kbd></button>`).join('')}<button type="button" class="detail-skill passive ${isPassive?'selected':''}" data-detail-skill="passive" aria-pressed="${isPassive}" aria-label="被动：${escape(h.passive.name)}" title="被动：${escape(h.passive.name)}">${iconSVG('magic',{color:'#e7bd55'})}<kbd>被动</kbd></button><span class="detail-skill mini" title="闪现">${iconSVG('flash',{color:'#ffe09a'})}</span><span class="detail-skill mini" title="疗伤">${iconSVG('heal',{color:'#a0eab4'})}</span></div><div class="skill-description">${description}</div>${heroTip}<h4 class="detail-h">能力</h4><div class="ability">${radarSVG(ratings,['生存','输出','机动','控制'])}<div class="stat-grid"><span>生命<b>${st.hp}</b></span><span>法力<b>${st.mp}</b></span><span>物攻<b>${st.ad}</b></span><span>攻速<b>${st.attackSpeed.toFixed(2)}</b></span><span>护甲<b>${st.armor}</b></span><span>魔抗<b>${st.mr}</b></span><span>移速<b>${st.speed.toFixed(1)}</b></span><span>射程<b>${st.range.toFixed(1)}</b></span></div></div><p class="selection-note">2 级解锁二技能 · 4 级解锁大招 · 摧毁任意一路高地塔即可进攻敌方水晶。</p>`;
   $$('[data-detail-skill]').forEach(btn=>btn.addEventListener('click',()=>{
     const slot=btn.dataset.detailSkill;
     detailSkill=slot==='passive'?slot:Number(slot);
@@ -398,6 +400,43 @@ $('#hero-prev').addEventListener('click',()=>cycleHero(-1));$('#hero-next').addE
 const appRoot = $('#app');
 const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 $('#ios-hint').hidden = !isIOS || matchMedia('(display-mode: standalone)').matches;
+// Mobile navigation unloads the active fullscreen document. Keep the home
+// document as the fullscreen owner while its same-origin lobby takes over.
+const duoLink = $('#dual-mode');
+duoLink?.addEventListener('click', event => {
+  const mobile = isIOS || /Android/.test(navigator.userAgent) || navigator.userAgentData?.mobile;
+  if (!mobile || !event.isTrusted || event.defaultPrevented || event.button!==0 ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      duoLink.hidden || !canFullscreen(document.documentElement)) return;
+  const inherited = document.fullscreenElement === appRoot;
+  if(document.fullscreenElement && !inherited && document.fullscreenElement !== document.documentElement)return;
+  event.preventDefault();
+  // Returning from a fullscreen solo draft can leave #app in the top layer.
+  // Mount within that owner rather than hiding it and obscuring its sibling.
+  const display = makeRoomDisplay(inherited ? appRoot : document.documentElement);
+  display.gesture(preferredScreenOrientation());
+  const room = document.createElement('iframe');
+  room.id = 'mobile-duo-shell';
+  room.title = '星陨战纪双人联机';
+  room.allow = 'fullscreen; autoplay';
+  const parkedChildren = inherited ? [...appRoot.children].map(node=>[node,node.inert]) : [];
+  const close = owner => {
+    if (owner !== room) return;
+    display.dispose({keepFullscreen:inherited});
+    room.remove();
+    for(const [node,inert] of parkedChildren)node.inert=inert;
+    if(!inherited)appRoot.hidden = false;
+    delete window.__starfallMobileRoom;
+    onVisibilityChange();
+    duoLink.focus();
+  };
+  window.__starfallMobileRoom = Object.freeze({ display: owner => owner === room ? display : null, close });
+  room.src = duoLink.href;
+  for(const [node] of parkedChildren)node.inert=true;
+  if(!inherited)appRoot.hidden = true;
+  (inherited ? appRoot : document.body).append(room);
+  onVisibilityChange();
+});
 // The fullscreen request must run synchronously in the actual entry gesture
 // (not after cooperative signaling, hero confirmation or the loading panel).
 let entryDisplay,displayGeneration=0;
@@ -422,6 +461,7 @@ function presentGameDisplay(preferred){
 }
 function requestEntryDisplay(){
   const preferred=preferredScreenOrientation();
+  if(coopBridge?.displayGesture){coopBridge.displayGesture(preferred);return;}
   if(entryDisplay===preferred)return;
   entryDisplay=preferred;
   void presentGameDisplay(preferred).then(({applied,current,touch})=>{
@@ -477,10 +517,11 @@ function displayTier(){
 }
 let displayOptions;
 function makeRenderer(){
+  const room=typeof coopBridge!=='undefined'&&coopBridge,viewerTeam=room?.team||'blue';
   if(query.get('renderer')!=='2d'&&(battlePrograms||webgl2Available())){
     try{
       const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
-      const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0});
+      const r=new Renderer3D(canvas,overlayCanvas,{displayTier,antialias:displayTier.msaaSamples>0,viewerTeam});
       if(typeof enableBattleAnimations==='function')enableBattleAnimations(r);
       r.setCameraShake?.(settings.cameraShake);
       r.setCameraDistance?.(settings.cameraDistance,{immediate:true});
@@ -498,7 +539,7 @@ function makeRenderer(){
       Object.defineProperty(this,'terrain',{value:surface,writable:true,configurable:true,enumerable:true});
     }
   }
-  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas);r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
+  overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas,{viewerTeam,online:!!room});r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
 }
 let battlePrograms=null;
 function prepareBattle(){
@@ -559,7 +600,7 @@ async function startMatch(options={}){
     resetBattlePerformance();renderTime=0;
     peek??=createMinimapPeek(renderer);
     if(peek.pointerId!=null)followHero();
-    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');renderer.resetCamera(world.player);
+    renderer.setCameraShake?.(settings.cameraShake);changeScreen('battle');online?.displayPhase?.('battle');renderer.resetCamera(world.player);
     lastEventId=resumed?world._eventId-1:0;lastSoundEffect=resumed?world._effectId-1:0;
     resultShown=false;accumulator=0;hudTime=0;lastAutoBuy=0;
     frame.lastAlpha=0;
@@ -831,7 +872,7 @@ function buildFeedRow(e){
   const victim=e.type==='kill'&&e.victimId!=null?world.getEntity(e.victimId):null;
   const assists=e.type==='kill'&&Array.isArray(e.assists)?e.assists.map(id=>world.getEntity(id)).filter(h=>h?.type==='hero'&&h.heroId&&h.id!==killer?.id&&h.id!==victim?.id).slice(0,4):[];
   const involvesMe=e.type==='kill'&&(victim?.id===world.player.id||killer?.id===world.player.id||assists.some(h=>h.id===world.player.id));
-  const tone=e.team==='blue'||e.team==='red'?e.team:'';
+  const tone=e.team==='blue'||e.team==='red'?(e.team===world.player.team?'blue':'red'):'';
   row.className=`feed-row${tone?' '+tone:''}${involvesMe?' is-me':''}${killer?.heroId&&victim?.heroId?' has-faces':''}`;
   if(killer?.heroId&&victim?.heroId){
     const assistHTML=assists.length?`<span class="feed-assists">${assists.map(h=>feedFace(h,'assist')).join('')}</span>`:'';
@@ -910,8 +951,6 @@ const ANNOUNCE_BANNERS={
   victory:{title:'敌方水晶已摧毁',tier:4,sound:'ann_victory'},
   defeat:{title:'我方水晶被摧毁',tier:4,sound:'ann_defeat'}
 };
-const TOWER_LANE_NAMES={top:'上路',mid:'中路',bot:'下路'};
-const TOWER_TIER_NAMES={1:'一塔',2:'二塔',3:'高地塔'};
 const EPIC_MONSTER_NAMES={abyss_drake:'河道巨龙',star_colossus:'星陨巨灵'};
 function announceTone(team){
   const myTeam=world?.player?.team||'blue';
@@ -930,9 +969,7 @@ function extractActorName(text){
   return found?found.name:'';
 }
 function towerBannerLabel(e){
-  if(e.towerName)return String(e.towerName);
-  const ln=TOWER_LANE_NAMES[e.lane],tr=TOWER_TIER_NAMES[e.tier];
-  return ln&&tr?`${ln}${tr}`:'防御塔';
+  return localTowerName(e,world?.player?.team) || '防御塔';
 }
 function epicVariantKey(e){
   if(e.variant&&EPIC_MONSTER_NAMES[e.variant])return e.variant;
@@ -1871,6 +1908,7 @@ function openSettings(){
     storage.write(ORIENTATION_KEY,settings.screenOrientation);
   };
   const applyOrientationInDraft=()=>{
+    if(online?.displayOrientation){online.displayOrientation(settings.screenOrientation);return;}
     if(screen==='selection'&&document.fullscreenElement&&document.fullscreenElement===appRoot)
       requestEntryDisplay();
   };
@@ -1936,6 +1974,7 @@ $$('[data-action]').forEach(btn=>btn.addEventListener('click',()=>({settings:ope
 $('#pause-button').addEventListener('click',openSettings);
 async function toggleBattleFullscreen(){
   if(battleLocked())return;
+  if(typeof coopBridge!=='undefined'&&coopBridge?.displayToggle){coopBridge.displayToggle();return;}
   try{
     if(document.fullscreenElement){displayGeneration++;await document.exitFullscreen();return;}
     if(!canFullscreen(appRoot)){notify('当前浏览器不支持全屏显示','warn');return;}
@@ -1948,7 +1987,7 @@ async function toggleBattleFullscreen(){
   }catch{notify('全屏请求被浏览器拒绝','warn');}
 }
 function syncFullscreenButton(){
-  const active=document.fullscreenElement===appRoot,button=$('#fullscreen-button');
+  const active=(typeof coopBridge!=='undefined'&&coopBridge?.displayState?.()?.active)??(document.fullscreenElement===appRoot),button=$('#fullscreen-button');
   button.setAttribute('aria-pressed',String(active));
   button.setAttribute('aria-label',active?'退出全屏':'切换全屏');
   button.title=active?'退出全屏（Esc）':'切换全屏';
@@ -2211,8 +2250,10 @@ function scheduleResult(){
 }
 
 window.addEventListener('keydown',e=>{
+  if(window.__starfallMobileRoom)return;
   const key=e.key.toLowerCase(),enter=key==='enter'||e.code==='NumpadEnter';
-  if(key==='escape'&&document.fullscreenElement)return;
+  if(key==='escape'&&(document.fullscreenElement||
+    (typeof coopBridge!=='undefined'&&coopBridge?.displayState?.()?.active)))return;
   // Modal keyboard navigation takes precedence over gameplay shortcuts.
   if(modalType){
     if(key==='tab'){
@@ -2291,10 +2332,11 @@ window.addEventListener('keyup',e=>{
 });
 window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world){if(typeof coopBridge!=='undefined'&&coopBridge)coopBridge.setInput({x:0,y:0});else world.input={x:0,y:0};}});
 function onVisibilityChange(){
+  const hidden=()=>document.hidden||(typeof window!=='undefined'&&!!window.__starfallMobileRoom);
   lastFrame=null;accumulator=0;renderTime=0;
   pressed.clear();joystick?.reset();
   if(typeof interruptBattleSampling==='function')interruptBattleSampling();
-  if(document.hidden){
+  if(hidden()){
     if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();
     if(heldScoreboard){
       heldScoreboard=false;
@@ -2306,11 +2348,11 @@ function onVisibilityChange(){
   }else{
     resize();
   }
-  syncVisibilityAudio(audio,document.hidden);
+  syncVisibilityAudio(audio,hidden(),hidden);
   if(typeof syncMatchPause==='function')syncMatchPause();
 }
 // GAP-159: orig-ref DT.onVisibility @118438; operate on the actual final master gain.
-function syncVisibilityAudio(mixer,hidden){
+function syncVisibilityAudio(mixer,hidden,isHidden=()=>document.hidden){
   const token=(syncVisibilityAudio.token??0)+1;syncVisibilityAudio.token=token;
   if(typeof clearTimeout==='function')clearTimeout(syncVisibilityAudio.timer);
   syncVisibilityAudio.timer=null;
@@ -2329,12 +2371,12 @@ function syncVisibilityAudio(mixer,hidden){
     fade(0,.015);
     syncVisibilityAudio.timer=setTimeout(()=>{
       syncVisibilityAudio.timer=null;
-      if(current()&&document.hidden&&ctx.state==='running'){
+      if(current()&&isHidden()&&ctx.state==='running'){
         try{Promise.resolve(ctx.suspend()).catch(()=>{});}catch{}
       }
     },90);
   }else{
-    const restore=()=>{if(current()&&!document.hidden&&ctx.state==='running')fade(mixer.muted?0:mixer.masterVolume,.08);};
+    const restore=()=>{if(current()&&!isHidden()&&ctx.state==='running')fade(mixer.muted?0:mixer.masterVolume,.08);};
     try{
       // Always queue resume, even if state still reads running while suspend is pending.
       Promise.resolve(ctx.resume()).then(restore,()=>{});
@@ -2437,7 +2479,7 @@ function sampleBattleFrame(now){
 }
 
 function frame(now){
-  if(document.hidden){
+  if(document.hidden||(typeof window!=='undefined'&&window.__starfallMobileRoom)){
     if(lastBattleDraw!==null)interruptBattleSampling();
     requestAnimationFrame(frame);return;
   }
@@ -2574,16 +2616,26 @@ window.__starfall={
   hud:()=>updateHUD()
 };
 // Use spare home-screen time even when selection is followed by an immediate start.
-window.requestIdleCallback?.(prepareBattle);
+window.requestIdleCallback?.(()=>{if(!window.__starfallMobileRoom)prepareBattle();});
 if(coopBridge){
   if(coopBridge.role){
     document.body.dataset.coopRole=coopBridge.role;
     const roomBadge=$('#coop-room-badge');
-    roomBadge.textContent=(coopBridge.mode==='pk'?'PK':'同队')+' · '+(coopBridge.role==='host'?'房主':'客人');
+    const side=coopBridge.team==='red'?'red':'blue';
+    document.body.dataset.coopSide=side;
+    roomBadge.textContent=(coopBridge.mode==='pk'?'PK':'同队')+' · '+(coopBridge.role==='host'?'房主':'客人')+' · '+(side==='red'?'红方':'蓝方')+'（我方）';
+    for(const team of ['blue','red']){
+      const relation=team===side?'我方':'敌方', counter=$('#'+team+'-towers');
+      const label=$('.sb-team.'+team+' > span');
+      label.textContent=(team==='blue'?'蓝':'红')+'·'+relation;
+      counter.title=relation+'已推掉的塔';
+      counter.setAttribute('aria-label',counter.title+' '+counter.querySelector('small').textContent);
+    }
     roomBadge.hidden=false;
     $('#enter-match').textContent='确认英雄';
     $('#back-home').setAttribute('aria-label','退出房间');
     coopBridge.observeDifficulty?.((value,locked)=>showDifficulty(value,{locked}));
+    coopBridge.observeDisplay?.(()=>{syncFullscreenButton();resize();});
     const connectionPanel=$('#coop-connection');
     $('#coop-connection-exit').addEventListener('click',()=>coopBridge.leave?.());
     coopBridge.observeConnection?.(({state,text})=>{

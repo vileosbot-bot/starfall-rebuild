@@ -2,8 +2,8 @@ import { RADAR_AXES, heroRadarValues } from "./portraits.js";
 import { buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, TEAM, fieldPartMatrix } from './models3d.js';
 import { campTerrain, M, VERTEX_STRIDE } from './glkit.js';
 import { MAP, HEROES } from './sim.js';
-import { drawMinimap as drawSharedMinimap } from './minimap.js';
-import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES } from './vfx.js';
+import { drawMinimap as drawSharedMinimap, relativeTeam } from './minimap.js';
+import { VfxController, aimGeometry, prepareFloatingTexts, VFX_PALETTES, viewerEffectColor } from './vfx.js';
 import { computeCameraLens, CAMERA_DISTANCE_PRESETS, CAMERA_ZOOM_SMOOTH_RATE, normalizeCameraDistance } from './render3d.js';
 
 // Original, dependency-free 2.5D renderer. Ground coordinates match the simulation.
@@ -196,8 +196,10 @@ function fieldSprite(model, yaw, pose) {
 }
 
 export class Renderer {
-  constructor(canvas) {
+  constructor(canvas, { viewerTeam = 'blue', online = false } = {}) {
     this.canvas = canvas;
+    this.paletteViewer = viewerTeam;
+    this.relativeNames = online;
     this.ctx = canvas.getContext('2d', { alpha: false });
     this.cameraDistance = 'medium';
     this._zoomMul = this._zoomMulTarget = 1;
@@ -579,15 +581,15 @@ export class Renderer {
       }
     }
     for (const [team, core] of Object.entries(MAP.cores || {blue:{x:-47,y:47},red:{x:47,y:-47}})) {
-      const p=point(core), pal=PALETTE[team]||PALETTE.blue;
+      const paletteTeam=relativeTeam(team,this.paletteViewer),p=point(core),pal=PALETTE[paletteTeam];
       ellipse(c,p.x,p.y,11.6,11.6, '#8a9e80'); ellipse(c,p.x,p.y,10.5,10.5, '#aeb39b','#788977',.35);
-      ellipse(c,p.x,p.y,9.6,9.6, team==='red'?'#a9a397':'#b8c4ae', '#d1d1b6',.16);
+      ellipse(c,p.x,p.y,9.6,9.6, paletteTeam==='red'?'#a9a397':'#b8c4ae', '#d1d1b6',.16);
       for(let a=0;a<TAU;a+=Math.PI/8) line(c,[[p.x+Math.cos(a)*3,p.y+Math.sin(a)*3],[p.x+Math.cos(a)*9.5,p.y+Math.sin(a)*9.5]],'#889d8c',.12);
       ellipse(c,p.x,p.y,6.4,6.4,null,'#d4d3b4',.16); ellipse(c,p.x,p.y,3.6,3.6,'#9ea99a',pal.dark,.14);
       for(let i=0;i<8;i++){ const a=i*Math.PI/4; polygon(c,[[p.x+Math.cos(a)*8.7,p.y+Math.sin(a)*8.7],[p.x+Math.cos(a+.08)*9.2,p.y+Math.sin(a+.08)*9.2],[p.x+Math.cos(a+.16)*8.7,p.y+Math.sin(a+.16)*8.7]],pal.main); }
     }
     for(const [team, fountain] of Object.entries(MAP.fountains||{blue:{x:-54,y:54},red:{x:54,y:-54}})){
-      const p=point(fountain),pal=PALETTE[team]||PALETTE.blue;
+      const p=point(fountain),pal=PALETTE[relativeTeam(team,this.paletteViewer)];
       ellipse(c,p.x,p.y,4.6,4.6,'#8daba4','#ced7bc',.24);ellipse(c,p.x,p.y,3.7,3.7,'#507e87',pal.main,.16);ellipse(c,p.x,p.y,2.9,2.9,'#77c5ce',pal.light,.08);
       for(let i=0;i<12;i++){const a=i*TAU/12;line(c,[[p.x+Math.cos(a)*3.9,p.y+Math.sin(a)*3.9],[p.x+Math.cos(a)*4.4,p.y+Math.sin(a)*4.4]],pal.trim,.14);}
     }
@@ -664,7 +666,7 @@ export class Renderer {
     if(!world)return;
     const {aim=null,pointer=null,showRanges=false,quality='high',dt:rawDt=1/60,minimap=undefined,minimapMarkers=undefined}=options;
     const dt=clampFrameDt(rawDt),sign=this.viewSign??1;
-    const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.time=world.time||0;this.frame++;
+    const ctx=this.ctx, p=world.player, playerTeam=p?.team||'blue'; this.paletteViewer=playerTeam; this.time=world.time||0;this.frame++;
     this._stepCameraLens(dt);
     if(!this.hasCamera&&p)this.resetCamera(p);
     if(this.manualTime>0)this.manualTime=Math.max(0,this.manualTime-dt);
@@ -698,7 +700,7 @@ export class Renderer {
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
     this._drawRiverMotion(ctx);
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
-      const f=point(fountain), pal=PALETTE[team]||PALETTE.blue;ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
+      const f=point(fountain), pal=PALETTE[relativeTeam(team,playerTeam)];ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
     }
     if(p&&p.alive){
       if(showRanges){
@@ -824,7 +826,7 @@ export class Renderer {
     if(e.type==='tower'){this._tower(c,e);return;}
     if(e.type==='core'){this._core(c,e);return;}
     if(e.alive===false)return;
-    const pal=PALETTE[e.team]||PALETTE.neutral;
+    const pal=PALETTE[relativeTeam(e.team,this.paletteViewer)];
     if(e.type==='hero'){
       unitShadow(c,.66,.27,lift,.44);
       if(isPlayer){
@@ -845,10 +847,10 @@ export class Renderer {
   }
 
   _tower(c,e){
-    const p=PALETTE[e.team]||PALETTE.neutral;
+    const paletteTeam=relativeTeam(e.team,this.paletteViewer),p=PALETTE[paletteTeam];
     ellipse(c,.5,.6,2,1.1,'#263e3e40');prism(c,ringPoints(1.65,8),.32,'#c1c6b0','#9ba58f','#788c7d');prism(c,ringPoints(1.3,8),.24,p.stone,'#9ba9a2','#738a87',.32);
     if(e.alive===false||e.hp<=0){prism(c,ringPoints(.74,5,.3),.6,'#929c95','#687f78','#536b68',.56);polygon(c,[[.15,-.6],[.9,-.4],[.8,.2],[.4,.1]],'#8fa59c');return;}
-    prism(c,ringPoints(.73,6),2.2,p.stone,e.team==='red'?'#68565e':'#a4b9bb',e.team==='red'?'#51434e':'#6f919d',.56);
+    prism(c,ringPoints(.73,6),2.2,p.stone,paletteTeam==='red'?'#68565e':'#a4b9bb',paletteTeam==='red'?'#51434e':'#6f919d',.56);
     prism(c,ringPoints(.84,6),.18,p.trim,'#a89c76','#878469',.7);
     prism(c,ringPoints(.85,6),.23,p.trim,'#aaa17a','#7d8d83',2.6);
     for(let i=0;i<3;i++){const x=(i-1)*.35;polygon(c,[[x-.07,-.95],[x+.07,-.95],[x+.07,-1.72],[x-.07,-1.72]],p.dark);}
@@ -867,7 +869,7 @@ export class Renderer {
   }
 
   _core(c,e){
-    const p=PALETTE[e.team]||PALETTE.neutral;
+    const p=PALETTE[relativeTeam(e.team,this.paletteViewer)];
     ellipse(c,.8,.7,3.3,1.55,'#20383d4d');prism(c,ringPoints(2.7,8),.4,'#adb9a7','#829e93','#6a8d89');prism(c,ringPoints(2.25,8),.3,p.stone,'#a3afa3','#768c87',.4);prism(c,ringPoints(1.7,6),.42,'#9aafa6','#6e9393','#456d7b',.7);
     if(e.alive===false||e.hp<=0){prism(c,ringPoints(.9,5),.65,'#8d9990','#6c837e','#506c6b',1.1);return;}
     ellipse(c,0,-.9,1.7,.6,p.dark,p.trim,.09);ellipse(c,0,-.97,1.35,.42,p.main+'70',p.light,.055);
@@ -877,7 +879,7 @@ export class Renderer {
   }
 
   _hero(c,e,moving){
-    const id=e.heroId||'fighter',s=HERO_STYLE[id]||HERO_STYLE.fighter,team=PALETTE[e.team]||PALETTE.blue;
+    const id=e.heroId||'fighter',s=HERO_STYLE[id]||HERO_STYLE.fighter,team=PALETTE[relativeTeam(e.team||'blue',this.paletteViewer)];
     const face=Math.cos(e.facing||0)>=0?(this.viewSign??1):-(this.viewSign??1); c.save();c.scale(face,1);
     const step=moving?Math.sin(this.time*11+hash(e.id))* .12:0,bulky=id==='tank'?1.2:id==='fighter'?1.12:1;
     c.scale(bulky,1);
@@ -1035,10 +1037,10 @@ export class Renderer {
   }
 
   _fieldUnit(c,e) {
-    const key = `${e.type}:${e.variant}:${e.team}`;
+    const paletteTeam=relativeTeam(e.team,this.paletteViewer),key = `${e.type}:${e.variant}:${paletteTeam}`;
     let entry = this.fieldModels.get(key);
     if (!entry) {
-      entry = {model:buildFieldUnit(e.type,e.variant,e.team), sprites:new Map()};
+      entry = {model:buildFieldUnit(e.type,e.variant,paletteTeam), sprites:new Map()};
       this.fieldModels.set(key,entry);
     }
     const variant=entry.model.variant, old=this.previous.get(e.id);
@@ -1073,7 +1075,7 @@ export class Renderer {
     const lift = variant === 'glimwing' ? (.68 + sprite.lift) * worldScale : 0;
     unitShadow(c,radius*.86,radius*.42,lift,.33);
     if (e.type==='minion' && e.alive)
-      ellipse(c,0,0,radius*1.15,radius*1.15*DEPTH,null,TEAM[e.team],.085);
+      ellipse(c,0,0,radius*1.15,radius*1.15*DEPTH,null,TEAM[paletteTeam],.085);
     c.drawImage(sprite.canvas,sprite.left*scale,sprite.top*scale,
       sprite.canvas.width*scale,sprite.canvas.height*scale);
   }
@@ -1422,7 +1424,7 @@ export class Renderer {
     // Uninstall western magic circle: cast effects without zone/cone are handled per hero in _drawVfxGround/_drawVfxAir.
     if(e.kind==='cast'&&!e.zone&&!e.cone)return;
     if(e.vfx==='mage_ult_wave'||e.vfx==='marksman_ult_wave'||e.vfx==='tank_s1_impact'||e.vfx==='tank_s2_burst'||e.vfx==='tank_shield_break'||e.vfx==='mage_s2_well'||e.vfx==='mage_s2_burst'||e.vfx==='mage_passive_burst'||e.vfx==='marksman_s2_land')return;
-    const ratio=clamp((e.life??.3)/(e.maxLife||e.duration||1),0,1),color=e.color||(PALETTE[e.team]||PALETTE.blue).glow,r=e.radius||1.5;
+    const ratio=clamp((e.life??.3)/(e.maxLife||e.duration||1),0,1),color=e.color||PALETTE[relativeTeam(e.team||'blue',playerTeam)].glow,r=e.radius||1.5;
     if(e.kind==='ring'&&e.zone==='tank'){
       const elapsed=(e.maxLife||1)-(e.life??0);if(elapsed<(e.leapTime||0))return;
       const hostile=e.team!==playerTeam;
@@ -1452,7 +1454,7 @@ export class Renderer {
   _effect(c,e){
     if(e.kind==='beam'&&(e.vfx==='tank_s1_dash'||e.vfx==='tank_ult_leap'||e.vfx==='fighter_s2_dash'||e.vfx==='mage_s1_wave'||e.vfx==='assassin_s1_dash'||e.vfx==='assassin_s2_dagger'||e.vfx==='assassin_ult_blink'||e.vfx==='marksman_s1_arrow'))return;
     if(e.kind==='slash'&&(e.vfx==='assassin_ult_strike'||e.vfx==='fighter_s1_slash'||e.vfx==='fighter_ult_tick'))return;
-    const s=this.worldToScreen(e.x,e.y,false),ratio=clamp((e.life??.3)/(e.maxLife||e.duration||.7),0,1),color=e.color||(PALETTE[e.team]||PALETTE.blue).glow;
+    const s=this.worldToScreen(e.x,e.y,false),ratio=clamp((e.life??.3)/(e.maxLife||e.duration||.7),0,1),color=viewerEffectColor(e,this.paletteViewer)||PALETTE[relativeTeam(e.team||'blue',this.paletteViewer)].glow;
     c.save();c.globalAlpha=clamp(ratio*1.5,0,1);c.lineCap='round';
     if(e.kind==='projectile'||e.kind==='beam'){
       const t=this.worldToScreen(e.toX??e.x,e.toY??e.y,false),k=e.kind==='beam'?1:1-ratio,x=s.x+(t.x-s.x)*k,y=s.y+(t.y-s.y)*k-this.scale*.9;
@@ -1470,7 +1472,7 @@ export class Renderer {
     if (e.type === 'minion' && e.hp >= e.maxHp) return;
     const hero = e.type === 'hero', structure = e.type === 'tower' || e.type === 'core';
     const pos = hero ? this.vfx.visualPos(e) : e;
-    const screen = this.worldToScreen(pos.x, pos.y, false), palette = PALETTE[e.team] || PALETTE.neutral;
+    const screen = this.worldToScreen(pos.x, pos.y, false), paletteTeam = relativeTeam(e.team,this.paletteViewer), palette = PALETTE[paletteTeam];
     const raise = e.type === 'core' ? 5.4 : e.type === 'tower' ? 4.25 : hero ? 2.7 : (this.previous.get(e.id)?.barHeight ?? 2.2);
     const w = Math.round(hero ? clamp(this.scale * 1.75, 48, 78)
       : structure ? clamp(this.scale * 2, 60, 92) : clamp(this.scale * 1.2, 27, 50));
@@ -1496,7 +1498,7 @@ export class Renderer {
         c.font = `${isPlayer ? 800 : 700} ${Math.round(clamp(this.scale * .3, 12, 15))}px "Microsoft YaHei","PingFang SC",sans-serif`;
         c.textBaseline = 'bottom'; c.lineWidth = 3;
         c.strokeText(name, sx, y - 5);
-        c.fillStyle = isPlayer ? '#fff4bb' : '#fffdf3'; c.fillText(name, sx, y - 5);
+        c.fillStyle = isPlayer ? '#fff4bb' : this.relativeNames || this.paletteViewer==='red' ? (paletteTeam==='blue'?'#cfe6ff':'#ffd0cb') : '#fffdf3'; c.fillText(name, sx, y - 5);
       }
       c.fillStyle = '#182f36'; c.fillRect(x - 14, y - 2, 12, 12);
       c.fillStyle = '#fff4cf'; c.font = 'bold 10px sans-serif'; c.textBaseline = 'middle';

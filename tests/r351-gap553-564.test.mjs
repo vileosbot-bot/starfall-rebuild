@@ -32,6 +32,7 @@ function announceFixture() {
   const ctx={world,screen:'battle',battle:{dataset:{}},HEROES:[],escape:String,
     announceBannerTimer:null,announceBannerOutTimer:null,activeAnnounce:null,fallbackKillPending:null,
     bannerTierTiming:hud.bannerTierTiming,markBannerOut:hud.markBannerOut,mergeKillBannerDeath:hud.mergeKillBannerDeath,
+    localTowerName:hud.localTowerName,
     ensureAnnounceBannerWrap:()=>wrap,$:sel=>sel==='#announce-banner-wrap'?wrap:{classList:{add(){},remove(){}}},
     performance:{now:()=>now},
     setTimeout(fn,delay){timers.set(++id,{fn,at:now+delay});return id;},
