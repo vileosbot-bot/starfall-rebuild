@@ -76,9 +76,10 @@ test('GAP-535: minimap feedback follows only the owning pointer and manual follo
   const peek = { pointerId: null, begin(id, pos) { if (!pos) return false; this.pointerId = id; return true; },
     move() {}, end(id) { if (id === this.pointerId) this.pointerId = null; },
     cancel() { const active = this.pointerId !== null; this.pointerId = null; return active; } };
-  const calls = [], ctx = { peek, world: {}, renderer: { follow() {} }, canvas: element(),
+  let idleFollows = 0;
+  const calls = [], ctx = { peek, world: {}, renderer: { follow() { idleFollows++; } }, canvas: element(),
     $: id => ({ '#minimap': map, '#camera-zoom': zoom, '#joystick': stick, '#joystick-knob': knob })[id],
-    createJoystick: () => ({}), miniToMap: (x, y) => ({ x, y }), minimapMoveCommand: () => ({ type: 'move' }),
+    createJoystick: () => ({ reset() {} }), miniToMap: (x, y) => ({ x, y }), minimapMoveCommand: () => ({ type: 'move' }),
     battleState: () => ({ inputBlocked: false }), modalType: null,
     command(cmd) { calls.push(cmd.type); return { ok: true }; }, showMoveRipple() {} };
   runInNewContext(section(app, 'function followHero(', 'function setKillBannerVisible('), ctx);
@@ -93,8 +94,31 @@ test('GAP-535: minimap feedback follows only the owning pointer and manual follo
   }
   fire('pointerdown', 4); ctx.followHero(); assert.equal(peek.pointerId, null); assert.ok(!map.classes.has('is-peek'));
   fire('pointerdown', 5, { pointerType: 'mouse', button: 2 }); assert.deepEqual(calls, ['move']); assert.ok(!map.classes.has('is-peek'));
-  assert.match(app, /addEventListener\('blur',[^\n]+peek[^\n]+followHero\(\)/);
-  assert.match(app, /if\(document.hidden\)\{\s*if\(typeof peek!=='undefined'&&peek\?\.pointerId!=null\)followHero\(\)/);
+  // Exercise the actual registered listeners; a parked home screen is effectively hidden too.
+  const window = new EventTarget(), document = new EventTarget();
+  Object.assign(ctx, { window, document, pressed: new Set(), heldScoreboard: false,
+    audio: { syncAreaSounds() {} }, resize() {} });
+  runInNewContext(section(app, "window.addEventListener('blur'", 'const starCanvas'), ctx);
+  function assertPeek(id) {
+    assert.equal(peek.pointerId, id);
+    assert.equal(map.classes.has('is-peek'), id !== null);
+    if (id === null) assert.equal(map.style.boxShadow, '');
+    else assert.match(map.style.boxShadow, /rgba/);
+  }
+  document.hidden = false;
+  fire('pointerdown', 6); document.dispatchEvent(new Event('visibilitychange')); assertPeek(6);
+  window.dispatchEvent(new Event('blur')); assertPeek(null);
+  fire('pointerdown', 7); document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange')); assertPeek(null);
+  document.hidden = false;
+  fire('pointerdown', 8); window.__starfallMobileRoom = {};
+  document.dispatchEvent(new Event('visibilitychange')); assertPeek(null);
+  // followHero() would force renderer.follow() if called with no active peek.
+  window.dispatchEvent(new Event('blur'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  delete window.__starfallMobileRoom; document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(idleFollows, 0, 'blur, hidden and parked events must not recenter an idle camera');
 });
 
 function feedExpiryFixture(type) {

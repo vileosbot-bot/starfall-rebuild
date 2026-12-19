@@ -1,24 +1,14 @@
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { compileFunction } from 'node:vm';
+import { Renderer3D } from '../dist/render3d.js';
 
-// Run the actual renderer methods against recording Canvas2D doubles, without
-// requiring WebGL, a browser or installed CJK fonts. No sprite math is copied.
-const source = readFileSync(new URL('../dist/render3d.js', import.meta.url), 'utf8');
-const classStart = source.indexOf('export class Renderer3D extends GLBase {');
-assert.ok(classStart >= 0, 'Renderer3D source');
-const rendererSource = source.slice(classStart);
-function method(name) {
-  const match = rendererSource.match(new RegExp(`^  ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
-  assert.ok(match, `Renderer3D.${name} source`);
-  return match[0];
-}
-const makeRenderer = compileFunction(`return class Renderer3D {
-${method('_nameSprite')}
-${method('resize')}
-${method('_overlay')}
-}`, ['document', 'clamp', 'TAU', 'HERO_SPECS', 'HERO_HEIGHT', 'fieldUnitScale', 'prepareFloatingTexts']);
+// Exercise the production ESM methods (including their dependencies), without
+// constructing a GL context. Only Canvas/DOM measurement and projection are doubles.
+const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+afterEach(() => {
+  if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+  else delete globalThis.document;
+});
 
 function harness(dpr = 1) {
   const canvases = [], measured = [], images = [], stack = [];
@@ -34,8 +24,7 @@ function harness(dpr = 1) {
     canvases.push(canvas);
     return canvas;
   } };
-  const Renderer3D = makeRenderer(document, (v, lo, hi) => Math.max(lo, Math.min(hi, v)), 2 * Math.PI,
-    {}, 2, () => 1, effects => { assert.deepEqual(effects, []); return []; });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: document });
   const octx = {
     globalAlpha: 1, setTransform() {}, clearRect() {}, fillRect() {}, fillText() {},
     beginPath() {}, moveTo() {}, lineTo() {}, arc() {}, fill() {}, stroke() {},
@@ -43,7 +32,7 @@ function harness(dpr = 1) {
     restore() { assert.ok(stack.length); this.globalAlpha = stack.pop(); },
     drawImage(canvas, ...args) { images.push({ canvas, args, alpha: this.globalAlpha }); },
   };
-  const r = Object.assign(new Renderer3D(), {
+  const r = Object.assign(Object.create(Renderer3D.prototype), {
     nameCache: new Map(), _nameCacheDpr: dpr, overlayDpr: dpr, dpr: 1,
     // An unchanged CSS viewport exercises resize's actual DPR/cache path,
     // stopping before unrelated camera/projection construction.
@@ -179,4 +168,19 @@ test('GAP-566 real overlay uses the new sprite dimensions for heroes and both ep
   assert.equal(r.nameCache.size, 5);
   assert.equal(stack.length, 0);
   assert.equal(r.octx.globalAlpha, 1);
+});
+
+test('GAP-566 overlay resolves field-model heights from the viewer-relative model cache', () => {
+  const { r } = harness();
+  const p = { id: 1, team: 'red' };
+  const units = [
+    { id: 2, team: 'red', type: 'minion', variant: 'melee' },
+    { id: 3, team: 'blue', type: 'minion', variant: 'ranged' },
+    { id: 4, team: 'neutral', type: 'monster', variant: 'abyss_drake' },
+  ].map(e => ({ ...e, alive: true, hp: 500, maxHp: 500 }));
+  for (const e of units) r.state.set(e.id, { x: 80 * e.id, y: 300, gy: 0, fade: 1 });
+  const keys = [];
+  r.models = { get(key) { keys.push(key); return { height: 2 }; } };
+  r._overlay({ time: 0, effects: [] }, units, p, p.team);
+  assert.deepEqual(keys, ['minion:melee:blue', 'minion:ranged:red', 'monster:abyss_drake:neutral']);
 });
