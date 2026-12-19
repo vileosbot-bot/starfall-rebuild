@@ -4192,7 +4192,7 @@ export class World {
     this._effect('ring', center, { team: h.team, radius, life: duration, color: h.color, zone: style, followId: follow ? h.id : undefined, delay, telegraph: delay > 0, heroId: h.heroId, unitId: h.id, ...(extra || {}) });
     if (this._zones.length > 64) this._zones.shift();
   }
-  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false, bonusMagic = 0) {
+  _damage(source, target, amount, dtype = 'physical', reason = 'attack', reflected = false, critical = false, bonusMagic = 0, basicSeq) {
     // GAP-533: orig-ref/index.html Bo @1896100: over blocks all unit damage.
     if (this.winner) return 0;
     if (!target.alive || target.invulnerableTimer > 0 || target.invisibleTimer > 0 || !this.isStructureVulnerable(target) || !(amount > 0)) return 0;
@@ -4277,10 +4277,11 @@ export class World {
     }
     if (target.type === 'monster' && source?.alive && source.team !== 'neutral') this._wakeCamp(target, source);
     if (source?.type === 'hero') source._lastCombat = this.time;
+    if (basicSeq !== undefined) this._recordCoopBasic?.('hit', source, target, basicSeq);
     const hitType = critical ? 'crit' : dtype === 'magic' ? 'magic' : 'physical';
     const dirAngle = source ? Math.atan2(target.y - source.y, target.x - source.x) : 0;
-    this._effect('hit', target, { life: critical ? .26 : .2, color: critical ? '#ffcf5c' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: critical ? 1.15 : .75, hitType, dtype, critical, dirAngle, sourceId: source?.id ?? null, targetId: target.id, heroId: source?.heroId || null, isHeroTarget: target.type === 'hero' || target.type === 'monster' });
-    if ((source?.isPlayer || target.isPlayer) && amount >= 1) this._effect('text', target, { life: .75, text: String(Math.round(amount)), amount: Math.round(amount), color: target.isPlayer ? '#ff9c9c' : critical ? '#ffd866' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: .1, critical, dtype, sourceId: source?.id ?? null, targetId: target.id, createdAt: this.time });
+    this._effect('hit', target, { life: critical ? .26 : .2, color: critical ? '#ffcf5c' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: critical ? 1.15 : .75, hitType, dtype, critical, dirAngle, sourceId: source?.id ?? null, targetId: target.id, heroId: source?.heroId || null, isHeroTarget: target.type === 'hero' || target.type === 'monster', ...(basicSeq === undefined ? {} : { atkSeq: basicSeq }) });
+    if ((source?.isPlayer || target.isPlayer) && amount >= 1) this._effect('text', target, { life: .75, text: String(Math.round(amount)), amount: Math.round(amount), color: target.isPlayer ? '#ff9c9c' : critical ? '#ffd866' : dtype === 'magic' ? '#8cc4ff' : '#ffb866', radius: .1, critical, dtype, sourceId: source?.id ?? null, targetId: target.id, createdAt: this.time, ...(basicSeq === undefined ? {} : { atkSeq: basicSeq }) });
     if (reason === 'attack' && source && !reflected) {
       // GAP-415: orig-ref/index.html thorns/cripple_aura exclude structure attackers.
       if (source.type !== 'tower' && source.type !== 'core') {
@@ -4499,14 +4500,18 @@ export class World {
     const windupRatio = source.type === 'hero'
       ? (HERO_BY_ID.get(source.heroId)?.attackWindup ?? .3)
       : (structure ? .3 : .35);
-    source[windupKey] = { at: this.time + Math.min(source.attackTimer, .7) * windupRatio, targetId: target.id };
+    const windup = source[windupKey] = { at: this.time + Math.min(source.attackTimer, .7) * windupRatio, targetId: target.id };
+    if (!structure && this._recordCoopBasic) windup.atkSeq = this._recordCoopBasic('start', source, target, windup.at);
     if (!structure && source.type !== 'hero') this._stop(source);
     return true;
   }
   _cancelBasicWindup(e) {
     // GAP-250/062/105/521: orig-ref/index.html Ga @1899088: cancel and reset atkCd.
     const key = e.type === 'minion' ? '_minionWindup' : '_basicWindup';
-    if (e[key]) e.attackFlash = 0;
+    if (e[key]) {
+      e.attackFlash = 0;
+      if (e[key].atkSeq !== undefined) this._recordCoopBasic?.('cancel', e, this.getEntity(e[key].targetId), e[key].atkSeq);
+    }
     e[key] = null;
     e.attackTimer = 0;
   }
@@ -4531,12 +4536,14 @@ export class World {
     if (this.time + 1e-8 >= windup.at) {
       e[key] = null;
       // Preserve the authored release deadline for projectile flight timing.
-      this._releaseBasic(e, locked, windup.at);
+      this._releaseBasic(e, locked, windup.at, windup.atkSeq);
     }
     return true;
   }
-  _releaseBasic(source, target, launchAt = this.time) {
+  _releaseBasic(source, target, launchAt = this.time, atkSeq) {
     source.facing = Math.atan2(target.y - source.y, target.x - source.x);
+    if (atkSeq !== undefined) this._recordCoopBasic?.('release', source, target, atkSeq);
+    const basicFx = atkSeq === undefined ? null : { atkSeq, targetId: target.id, sourceId: source.id };
     source._revealedUntil = this.time + 1.5;
     const ranged = source.range > 3;
     const liveHeroProjectile = ranged && source.type === 'hero';
@@ -4564,16 +4571,17 @@ export class World {
       // GAP-251/252/521: keep the launch pair recognized by audio.js playBasicLaunches.
       // 'at' is only an ETA for tracked non-hero shots, never their impact gate.
       const visualTravel = Math.max(1e-6, launchAt + travel - this.time);
-      const fx = this._effect('projectile', source, { toX: target.x, toY: target.y, life: visualTravel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22 });
+      const fx = this._effect('projectile', source, { toX: target.x, toY: target.y, life: visualTravel, color: source.team === 'blue' ? '#91d7ff' : source.team === 'red' ? '#ff9286' : '#e7d2a1', radius: source.type === 'core' ? .4 : .22, ...basicFx });
       const job = { kind: 'basic', at: this.time + fx.maxLife, sourceId: source.id, targetId: target.id };
+      if (atkSeq !== undefined) job.atkSeq = atkSeq;
       if (tracked) {
         Object.assign(job, { amount: raw, dtype, critical });
         job.flight = { x: source.x, y: source.y, speed, lastAt: launchAt, source, fx };
       } else job.dtype = dtype; // audio.js tickBattleSounds matches fx.dtype === job.dtype.
       this._pending.push(job);
     } else {
-      this._applyBasic(source, target, raw, dtype, critical);
-      this._effect('slash', source, { sourceId: source.id, toX: target.x, toY: target.y, facing: source.facing, life: .24, radius: Math.min(2.5, source.range), color: source.color || '#ead4b0' });
+      this._applyBasic(source, target, raw, dtype, critical, atkSeq);
+      this._effect('slash', source, { sourceId: source.id, toX: target.x, toY: target.y, facing: source.facing, life: .24, radius: Math.min(2.5, source.range), color: source.color || '#ead4b0', ...basicFx });
     }
     return true;
   }
@@ -4597,7 +4605,7 @@ export class World {
     const d = Math.hypot(dx, dy), step = p.speed * dt;
     if (d <= step + target.radius * .5 + 1e-8) {
       finish();
-      this._applyBasic(source, target, job.amount, job.dtype, job.critical);
+      this._applyBasic(source, target, job.amount, job.dtype, job.critical, job.atkSeq);
       return false;
     }
     const oldX = p.x, oldY = p.y;
@@ -4617,7 +4625,7 @@ export class World {
     }
     return true;
   }
-  _applyBasic(source, target, raw, dtype, critical) {
+  _applyBasic(source, target, raw, dtype, critical, atkSeq) {
     if (!target.alive || target.team === source.team) return;
     const structure = target.type === 'tower' || target.type === 'core';
     if ((source.type === 'tower' || source.type === 'core') && target.type === 'hero') {
@@ -4651,7 +4659,7 @@ export class World {
     if (heavyAxe) raw += heavyAxe.damage + source.ad * heavyAxe.adRatio;
     // GAP-419: panyue modifyBasicAttack adds the third-hit magic to the attack packet.
     const bonusMagic = (!structure && source.items?.includes('sunchaser_bow') ? 45 : 0) + shieldDamage;
-    this._damage(source, target, raw, dtype, 'attack', false, critical, bonusMagic);
+    this._damage(source, target, raw, dtype, 'attack', false, critical, bonusMagic, atkSeq);
     if (heavyAxe && source.alive) {
       source._empoweredUntil = 0;
       this._heal(source, source.maxHp * heavyAxe.healHpRatio);
@@ -4810,7 +4818,7 @@ export class World {
       if (job.at > this.time + 1e-8) { remaining.push(job); continue; }
       if (job.kind === 'spawn') { this._spawnMinion(job); continue; }
       const source = this.getEntity(job.sourceId); if (!source) continue;
-      if (job.kind === 'basic') { const target = this.getEntity(job.targetId); if (target?.alive) this._applyBasic(source, target, job.amount, job.dtype, job.critical); }
+      if (job.kind === 'basic') { const target = this.getEntity(job.targetId); if (target?.alive) this._applyBasic(source, target, job.amount, job.dtype, job.critical, job.atkSeq); }
       if (job.kind === 'skill_hit') {
         const target = this.getEntity(job.targetId);
         // GAP-417: BW @1891953 / Bo @1896178: launched line projectiles survive owner death.

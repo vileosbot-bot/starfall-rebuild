@@ -1952,6 +1952,29 @@ export class GameAudio {
       }
     }
   }
+  _tickReplicatedBasics(world) {
+    if (!world.drainCoopAttackCues) return;
+    const seen=this.coopBasicCues??=new Set();
+    for(const event of world.drainCoopAttackCues()) {
+      const owner=world.getEntity(event.sourceId);
+      if(!owner||owner.hidden||owner.visibleTo?.[world.player?.team]===false) continue;
+      const basic=BASIC_SOUNDS[owner.heroId], monster=owner.type==='monster';
+      if(!basic&&!monster) continue; // Minions' authored basics have no cue.
+      const ranged=monster ? owner.range>3 : !!basic.fire;
+      const target=event.phase==='hit'?world.getEntity(event.targetId):null;
+      if(event.phase==='hit'&&(!target||target.hidden||target.visibleTo?.[world.player?.team]===false)) continue;
+      const cue=event.phase==='start' ? (monster ? (!ranged&&MONSTER_SOUNDS.swing) : basic.charge||basic.swing)
+        : event.phase==='release' ? (monster ? (ranged&&MONSTER_SOUNDS.spit) : basic.fire)
+        : monster ? (ranged?MONSTER_SOUNDS.spitHit:MONSTER_SOUNDS.hit) : basic.hit;
+      if(!cue) continue;
+      const key=event.seq+':'+event.phase;
+      if(seen.has(key)) continue;
+      seen.add(key);
+      if(seen.size>1024) seen.delete(seen.values().next().value);
+      const note=event.phase==='release'&&owner.heroId==='mage'?this.strum(owner,world.presentationTime):null;
+      this.play(cue,owner.team,target??owner,world.player,undefined,note);
+    }
+  }
   playMageBasics(world) {
     this.playBasicLaunches(world,'mage');
   }
@@ -2106,6 +2129,7 @@ export class GameAudio {
       this.soundActor=battleAudioActor(world);
       this.beatActor=null;
       this.basicFlights.clear();
+      this.coopBasicCues?.clear();
       this.chargedWindups.clear();
       this.skillHits.clear();
       this.seenMonsters.clear();
@@ -2125,6 +2149,7 @@ export class GameAudio {
     this._tickMonsterSpawns(world);
     this._tickBasicWindups(world);
     this.playBasicLaunches(world);
+    this._tickReplicatedBasics(world);
     const effects=world.effects;
     let start=effects.length;
     while(start && effects[start-1].life===effects[start-1].maxLife) start--;
@@ -2156,7 +2181,8 @@ export class GameAudio {
     // _applyBasic emits damage immediately before the untagged melee slash.
     for(let i=start;i<effects.length;i++) {
       const slash=effects[i];
-      if(slash.kind!=='slash' || slash.vfx || this.basicEffects.has(slash)) continue;
+      if(slash.kind!=='slash' || slash.vfx || this.basicEffects.has(slash) ||
+         slash.atkSeq!==undefined&&world.drainCoopAttackCues) continue;
       const owner=world.entities.find(e=>e.team===slash.team && (BASIC_SOUNDS[e.heroId]?.swing||e.type==='monster') &&
         (slash.sourceId != null ? e.id === slash.sourceId : e.attackFlash===slash.maxLife && e.facing===slash.facing && Math.hypot(e.x-slash.x,e.y-slash.y)<1));
       if(!owner) continue;

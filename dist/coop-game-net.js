@@ -2,6 +2,8 @@ import { HEROES } from './sim.js';
 import { GAME_VERSION, GAME_SEATS, codeRoom, normalizeRoomCode, roomKeyOk,
   newRoomKey, createDraft, picksConflict, modeOk, DEFAULT_GAME_DIFFICULTY, gameDifficultyOk } from './coop-game-lobby.js';
 import { makeHostGame, makeGuestGame } from './coop-game-world.js';
+import { SNAPSHOT_CODEC, SNAPSHOT_WIRE_LIMIT, SNAPSHOT_DECODE_LIMIT, decodeSnapshotWire, hasSnapshotCodec, isSnapshotBinary,
+  makeSnapshotCodecState, snapshotActionBytes, prepareSnapshotWire, sendSnapshotWire } from './coop-game-codec.js';
 
 const SDK = {
   public: 'https://esm.sh/trystero@0.27.0/es2022/trystero.bundle.mjs',
@@ -9,6 +11,7 @@ const SDK = {
 };
 const $ = id => document.getElementById(id);
 const heroIds = HEROES.map(h => h.id), fixed = 1 / 30;
+const SNAPSHOT_EVERY_TICKS = 3; // 15 Hz needs a measured wire-size and weak-link gate.
 const SNAPSHOT_GRACE_MS = 1500, RECONNECT_GRACE_MS = 12000, RESUME_RETRY_MS = 900;
 const testing = window.__COOP_NETWORK_TEST;
 delete window.__COOP_NETWORK_TEST;
@@ -17,10 +20,13 @@ if (signalUrl && !/^ws:\/\/(127\.0\.0\.1|localhost):[0-9]+\/?$/.test(signalUrl))
 
 let lobbySide, submitting = false, closing = false, role, stage = 'lobby', room, control, inputs, snapshots, peer, match, frame;
 let mode, helloNonce, pending, connectTimeout;
+const localSnapshotCodec=hasSnapshotCodec();
+let peerSnapshotCodec=false;
+const snapshotTx=makeSnapshotCodecState(),snapshotRx=makeSnapshotCodecState();
 const conflictedHosts = new Set();
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
-let inFlight = false, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
+let inFlightTick = -1, pendingPublishTick = -1, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
 let connectionListener, connection = { state:'ready', text:'' };
 let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity;
 let resultLog = [], rejected = 0, sent = 0, received = 0, submitted = 0, inputVec = null;
@@ -36,7 +42,44 @@ function syncDraft() {
   void safeSend(control, { kind:'draft', picks, difficulty:roomDifficulty() });
   refreshDifficulty();
 }
-const metrics = { bytesMax: 0 };
+// Bounded rolling histograms are diagnostic only; no per-packet logs or
+// growing buffers are needed to inspect transport pressure during a match.
+const samples = () => {
+  const data = new Float64Array(256);
+  let next = 0, count = 0, max = 0;
+  return {
+    add(value) {
+      if (!Number.isFinite(value) || value < 0) return;
+      data[next] = value;
+      next = (next + 1) % data.length;
+      count = Math.min(count + 1, data.length);
+      max = Math.max(max, value);
+    },
+    summary() {
+      const values = data.slice(0, count).sort();
+      const at = q => count ? +values[Math.ceil(count * q) - 1].toFixed(2) : null;
+      return { count, p50:at(.5), p95:at(.95), max:count ? +max.toFixed(2) : null };
+    },
+  };
+};
+const newPublishMetrics = () => ({
+  attempts:0, inFlightSkipped:0, overwritten:0, refused:0, failed:0,
+  prepareMs:samples(), sendPromiseMs:samples(), rawBytes:samples(), wireBytes:samples(),
+  entities:samples(), effects:samples(), codecs:{},
+  receiveRawBytes:samples(), receiveWireBytes:samples(), receiveEntities:samples(), receiveEffects:samples(),
+});
+let metrics = newPublishMetrics();
+function publishMetrics() {
+  return {
+    cadenceTicks:SNAPSHOT_EVERY_TICKS,
+    attempts:metrics.attempts, inFlightSkipped:metrics.inFlightSkipped, overwritten:metrics.overwritten,
+    refused:metrics.refused, failed:metrics.failed, inFlightTick, pendingTick:pendingPublishTick,
+    codecs:{...metrics.codecs},
+    ...Object.fromEntries(['prepareMs','sendPromiseMs','rawBytes','wireBytes','entities','effects',
+      'receiveRawBytes','receiveWireBytes','receiveEntities','receiveEffects']
+      .map(k => [k, metrics[k].summary()])),
+  };
+}
 function status(text) { $('status').textContent = text; }
 function notice(text) { $('notice').textContent = text; $('notice').hidden = !text; }
 function connectionStatus(state, text='') {
@@ -51,7 +94,8 @@ function clearRecovery() {
   recoveryDeadline = 0; resumeNonce = null; lastResumeAt = -Infinity;
 }
 function resetTransport() {
-  wireEpoch++; inFlight = false; inputVec = null; lastStickAt = -Infinity;
+  wireEpoch++; inFlightTick = pendingPublishTick = -1; inputVec = null; lastStickAt = -Infinity;
+  snapshotTx.reset(); snapshotRx.reset();
 }
 function record(type, detail = {}) {
   resultLog = [...resultLog.slice(-39), { type, ...detail }];
@@ -79,25 +123,68 @@ async function installFrame() {
   document.body.append(frame);
 }
 function publish() {
-  if (!host || !peer || !started || disconnected || inFlight || lastSentTick === tick) return;
-  const value = host.snapshot('guest');
-  inFlight = true;
-  const run = generation, epoch = wireEpoch;
-  const target = peer, tickAtSend = tick;
-  Promise.resolve().then(() => {
-    if (generation !== run || wireEpoch !== epoch || peer !== target || disconnected) return;
-    return send(snapshots, { tick:tickAtSend, value, picks, difficulty:roomDifficulty() });
-  }).then(() => {
-    if (generation !== run || wireEpoch !== epoch || peer !== target || disconnected) return;
+  if (!host || !peer || !started || disconnected || lastSentTick === tick ||
+      inFlightTick === tick || pendingPublishTick === tick) return;
+  metrics.attempts++;
+  if (inFlightTick >= 0) {
+    metrics.inFlightSkipped++;
+    if (pendingPublishTick >= 0) metrics.overwritten++;
+    // Do not construct, compress or queue obsolete world states. The slot
+    // merely says that the authority has changed while we were occupied.
+    pendingPublishTick = tick;
+    return;
+  }
+  void sendLatestSnapshot();
+}
+async function sendLatestSnapshot() {
+  if (!host || !peer || !started || disconnected || inFlightTick >= 0 || lastSentTick === tick) return;
+  const run = generation, epoch = wireEpoch, target = peer, sendingHost = host;
+  const valid = () => generation === run && wireEpoch === epoch && peer === target &&
+    host === sendingHost && !disconnected;
+  const tickAtSend = tick;
+  inFlightTick = tickAtSend;
+  pendingPublishTick = -1;
+  const prepareAt = performance.now();
+  try {
+    const value = sendingHost.snapshot('guest');
+    const outbound = await prepareSnapshotWire({
+      v:GAME_VERSION, match, mode, tick:tickAtSend, value, picks, difficulty:roomDifficulty(),
+      publishEvery:SNAPSHOT_EVERY_TICKS,
+    }, peerSnapshotCodec, snapshotTx);
+    if (!valid()) return;
+    metrics.prepareMs.add(performance.now() - prepareAt);
+    metrics.entities.add(value.entities.length);
+    metrics.effects.add(value.effects.length);
+    metrics.rawBytes.add(outbound?.rawBytes);
+    if (!outbound?.packet) {
+      metrics.refused++;
+      record('snapshot-size-refused', { tick:tickAtSend, bytes:outbound?.wireBytes, reason:outbound?.reason });
+      if (outbound?.codec === 'json' && outbound.reason === 'wire-limit')
+        void close('当前对端版本不支持联机画面，请双方刷新后重试。', {retry:true, farewell:true});
+      return;
+    }
+    metrics.wireBytes.add(outbound.wireBytes);
+    const codec = outbound.codec;
+    metrics.codecs[codec] = (metrics.codecs[codec] || 0) + 1;
+    const sentAt = performance.now();
+    try {
+      await sendSnapshotWire(snapshots, outbound, target);
+    } finally {
+      if (valid()) metrics.sendPromiseMs.add(performance.now() - sentAt);
+    }
+    if (!valid()) return;
+    outbound.commit?.();
     lastSentTick = tickAtSend;
     sent++;
-  }).catch(() => { if (generation === run && wireEpoch === epoch) record('snapshot-send-failed'); }).finally(() => {
-    if (generation !== run || wireEpoch !== epoch) return;
-    inFlight = false;
-    // A previous in-flight frame may still be settling at the terminal tick.
-    if (host?.world.winner && tick !== tickAtSend) publish();
-  });
-  metrics.bytesMax = Math.max(metrics.bytesMax, new TextEncoder().encode(JSON.stringify(value)).length);
+  } catch {
+    if (valid()) { metrics.failed++; record('snapshot-send-failed', { tick:tickAtSend }); }
+  } finally {
+    if (valid()) {
+      inFlightTick = -1;
+      if (pendingPublishTick > tickAtSend) void sendLatestSnapshot();
+      else pendingPublishTick = -1;
+    }
+  }
 }
 function settleHost() {
   if (!draft.locked || host || !peer || disconnected) return;
@@ -153,8 +240,12 @@ function tryAccept(message) {
     if (pickWait && message.picks) bootGuest(message.picks,message.difficulty);
     return;
   }
-  const arrivedAt = performance.now();
-  if (guest.accept(message.value, arrivedAt) === false) return;
+  const arrivedAt = message.arrivedAt ?? performance.now();
+  if (guest.accept(message.value, arrivedAt, message.publishEvery) === false) return;
+  metrics.receiveRawBytes.add(message.wireInfo?.rawBytes);
+  metrics.receiveWireBytes.add(message.wireInfo?.wireBytes);
+  metrics.receiveEntities.add(message.value.entities.length);
+  metrics.receiveEffects.add(message.value.effects?.length);
   remoteTick = message.tick;
   lastRx = arrivedAt;
   received++;
@@ -230,7 +321,7 @@ window.__starfallCoopBridge = {
       host.step(fixed);
       tick++;
       accumulator -= fixed;
-      if (tick % 3 === 0) publish();
+      if (tick % SNAPSHOT_EVERY_TICKS === 0) publish();
     }
     if (host.world.winner) publish();
     return Math.min(1, accumulator / fixed);
@@ -335,6 +426,7 @@ function resetHostDraft() {
   frame?.remove(); frame = null;
   difficultyListener = connectionListener = null;
   pending = peer = requested = picks = null;
+  peerSnapshotCodec=false;
   route = null; disconnected = false; clearRecovery();
   match = newRoomKey(); draft = createDraft(heroIds, mode);
   hostAutoBuy = guestAutoBuy = false;
@@ -406,7 +498,40 @@ function wireRoom(current, side, run) {
   const fresh = () => room === current && generation === run;
   const rightRoom = msg => msg?.v === GAME_VERSION && msg.mode === mode;
   const valid = (msg, from) => fresh() && rightRoom(msg) && from === peer && msg.match === match && !disconnected;
-  let waitingForReady = false;
+  // Bound the SDK's incoming offer before it begins assembling a payload.
+  // Legacy hosts can still send their original JSON, with a separate ceiling.
+  const codecHeader=(h,from,terminal=false)=>peerSnapshotCodec&&fresh()&&rightRoom(h)&&from===peer&&h.match===match&&
+    (!disconnected||terminal&&canResume())&&h.codec===SNAPSHOT_CODEC&&Number.isSafeInteger(h.tick)&&h.tick>=0;
+  snapshots.onReceive?.(({peerId:from,metadata,byteLength})=>side==='guest'&&fresh()&&from===peer&&!disconnected&&
+    (metadata===undefined ? !peerSnapshotCodec&&byteLength<=SNAPSHOT_DECODE_LIMIT :
+      codecHeader(metadata,from)&&metadata.final!==true&&snapshotActionBytes(byteLength,metadata)<SNAPSHOT_WIRE_LIMIT));
+  control.onReceive?.(({peerId:from,metadata,byteLength})=>metadata?.final===true ?
+    side==='guest'&&codecHeader(metadata,from,true)&&snapshotActionBytes(byteLength,metadata)<SNAPSHOT_WIRE_LIMIT :
+    fresh()&&byteLength<=SNAPSHOT_DECODE_LIMIT);
+  let waitingForReady = false, decodeTail=Promise.resolve(), decodePending=0;
+  function receiveBinary(data,meta,from,arrivedAt) {
+    const final=meta?.final===true;
+    if (!codecHeader(meta,from,final) || snapshotActionBytes(data.byteLength,meta)>=SNAPSHOT_WIRE_LIMIT ||
+        (!final && (meta.tick<=remoteTick || decodePending>=12))) return;
+    const epoch=wireEpoch;
+    const originalSeat=()=>fresh()&&from===peer&&rightRoom(meta)&&meta.match===match;
+    const current=()=>originalSeat()&&wireEpoch===epoch&&!disconnected;
+    if(final) {
+      // A terminal control keyframe is independent of pending data. The
+      // original peer may close its RTC channel while gzip is still decoding.
+      return decodeSnapshotWire(data,meta,makeSnapshotCodecState(),originalSeat).then(message=>{
+        if(!originalSeat())return;
+        if(message?.value?.winner)tryAccept({...message,arrivedAt});
+        losePeer(true);
+      });
+    }
+    decodePending++;
+    return decodeTail=decodeTail.then(async()=>{
+      if(!current()||meta.tick<=remoteTick)return;
+      const message=await decodeSnapshotWire(data,meta,snapshotRx,current);
+      if(message&&current())tryAccept({...message,arrivedAt});
+    }).catch(()=>{}).finally(()=>decodePending--);
+  }
   current.onPeerJoin(({ peerId }) => {
     if (!fresh()) return;
     if (side === 'host' && !disconnected && peerId !== peer)
@@ -422,9 +547,13 @@ function wireRoom(current, side, run) {
       return;
     }
     if (disconnected) return;
-    if (side === 'guest') void safeSend(control, {kind:'hello', nonce:helloNonce}, peerId);
+    if (side === 'guest') void safeSend(control, {kind:'hello', nonce:helloNonce,
+      ...(localSnapshotCodec?{snapshotCodec:SNAPSHOT_CODEC}:{})}, peerId);
   }, { replay:true });
-  control.onMessage((msg, { peerId: from }) => {
+  control.onMessage((msg, { peerId: from, metadata }) => {
+    if (side==='guest'&&metadata?.final===true&&isSnapshotBinary(msg)) {
+      return receiveBinary(msg,metadata,from,performance.now());
+    }
     if (!fresh() || msg?.v !== GAME_VERSION) return;
     const sameSeat = from === peer && rightRoom(msg) && msg.match === match;
     if (sameSeat && msg.kind === 'leave') {
@@ -465,8 +594,10 @@ function wireRoom(current, side, run) {
       if (stage === 'connecting' && roomKeyOk(msg.nonce)) {
         if (conflictedHosts.size) void safeSend(control, {kind:'room-conflict', nonce:msg.nonce}, from);
         else if (!pending || pending.from === from || pending.expires < performance.now()) {
-          pending = {from, nonce:msg.nonce, expires:performance.now()+10000};
-          void safeSend(control, {kind:'welcome', nonce:msg.nonce, difficulty:roomDifficulty(), readyAck:true}, from);
+          const codec=localSnapshotCodec&&msg.snapshotCodec===SNAPSHOT_CODEC;
+          pending = {from, nonce:msg.nonce, expires:performance.now()+10000, codec};
+          void safeSend(control, {kind:'welcome', nonce:msg.nonce, difficulty:roomDifficulty(), readyAck:true,
+            ...(codec?{snapshotCodec:SNAPSHOT_CODEC}:{})}, from);
         }
       }
       return;
@@ -484,7 +615,8 @@ function wireRoom(current, side, run) {
       if (gameDifficultyOk(msg.difficulty)) guestDifficulty = msg.difficulty;
       // Earlier passcode hosts do not advertise this additive confirmation.
       waitingForReady = msg.readyAck === true;
-      void safeSend(control, {kind:'ack', nonce:helloNonce});
+      peerSnapshotCodec=localSnapshotCodec&&msg.snapshotCodec===SNAPSHOT_CODEC;
+      void safeSend(control, {kind:'ack', nonce:helloNonce,...(peerSnapshotCodec?{snapshotCodec:SNAPSHOT_CODEC}:{})});
       if (!waitingForReady) enterDraft();
       return;
     }
@@ -492,6 +624,7 @@ function wireRoom(current, side, run) {
         !conflictedHosts.size && rightRoom(msg) && msg.match === match && pending?.from === from &&
         msg.nonce === pending.nonce && pending.expires >= performance.now()) {
       peer = from;
+      peerSnapshotCodec=pending.codec&&msg.snapshotCodec===SNAPSHOT_CODEC;
       pending = null;
       enterDraft();
       void safeSend(control, {kind:'ready', nonce:msg.nonce});
@@ -525,8 +658,11 @@ function wireRoom(current, side, run) {
     if (ok === true || ok?.ok) record('input-accepted', {seq:msg.packet.seq, type:msg.packet.command?.type, tick});
     else rejected++;
   });
-  snapshots.onMessage((msg, { peerId:from }) => {
-    if (side === 'guest' && valid(msg, from)) tryAccept(msg);
+  snapshots.onMessage((msg, { peerId:from, metadata }) => {
+    if (side !== 'guest') return;
+    const arrivedAt=performance.now();
+    if (isSnapshotBinary(msg)) return !metadata?.final ? receiveBinary(msg,metadata,from,arrivedAt) : undefined;
+    if (!peerSnapshotCodec&&valid(msg,from)) tryAccept({...msg,arrivedAt});
   });
   current.onPeerLeave(({ peerId }) => {
     if (!fresh()) return;
@@ -550,7 +686,19 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   let leaving;
   if (farewell && existing && peer) {
     const value = host?.world.winner ? host.snapshot('guest') : null;
-    leaving = safeSend(control, {kind:'leave', ...(value ? {final:{tick:value.tick,value}} : {})}, peer);
+    if(!value) leaving=safeSend(control,{kind:'leave'},peer);
+    else {
+      const channel=control,target=peer,capable=peerSnapshotCodec;
+      const packet={v:GAME_VERSION,match,mode,tick:value.tick,value,final:true};
+      const leave={v:GAME_VERSION,match,mode,kind:'leave'};
+      leaving=(async()=>{
+        try {
+          const wire=await prepareSnapshotWire(packet,capable);
+          if(wire.packet) await sendSnapshotWire(channel,wire,target);
+          else await channel.send(leave,{target});
+        }catch{ /* the normal room teardown still proceeds */ }
+      })();
+    }
   }
   generation++; resetTransport(); clearRecovery();
   clearInterval(poll);
@@ -559,9 +707,10 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   frame?.remove(); frame = null; difficultyListener = connectionListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
   mode = helloNonce = pending = null;
+  peerSnapshotCodec=false;
   conflictedHosts.clear();
-  resultLog = []; metrics.bytesMax = 0;
-  started = disconnected = inFlight = false;
+  resultLog = []; metrics = newPublishMetrics();
+  started = disconnected = false;
   hostAutoBuy = guestAutoBuy = false;
   tick = seq = sent = received = submitted = rejected = accumulator = 0; lastSentTick = remoteTick = -1;
   lastRx = lastStickAt = -Infinity; inputVec = null;
@@ -587,7 +736,7 @@ window.coopGame = Object.freeze({ view: () => structuredClone({
   guestTick:guest ? remoteTick : null, renderedTick:guest?.renderedTick ?? null, playback:guest?.telemetry() ?? null,
   received, sent, submitted, rejected,
   hostId:host?.hostId ?? null, guestId:host?.guestId ?? null, lastApplied:host?.lastApplied ?? null,
-  events:resultLog, bytesMax:metrics.bytesMax, disconnected,
+  events:resultLog, bytesMax:metrics.rawBytes.summary().max ?? 0, publishing:publishMetrics(), disconnected,
 }) });
 async function manual() {
   const side = lobbySide;

@@ -5,11 +5,18 @@ import {readFileSync} from 'node:fs';
 import {strict as assert} from 'node:assert';
 const dir=resolve(process.argv[2]||fileURLToPath(new URL('../',import.meta.url)));
 const entry=readFileSync(dir+'/dist/coop-game-net.js','utf8');
-const namespaces=Object.fromEntries(await Promise.all(['./sim.js','./coop-game-lobby.js','./coop-game-world.js'].map(async p=>[p,await import(pathToFileURL(dir+'/dist/'+p.slice(2)))])));
+const namespaces=Object.fromEntries(await Promise.all(['./sim.js','./coop-game-lobby.js','./coop-game-world.js',...(/coop-game-codec/.test(entry)?['./coop-game-codec.js']:[])].map(async p=>[p,await import(pathToFileURL(dir+'/dist/'+p.slice(2)))])));
 function setup(){
   let id=0,now=1,timerNo=0;
   const users=new Map(),timers=new Map(), failedPick=new Set(),failedStart=new Set(),failedResumeAck=new Set(),pausedSnapshots=new Set(),links=new Set(),leaveGates=new Map();
-  const bus={calls:[], traffic:[]};
+  const bus={calls:[], traffic:[]},clients=[],deliveries=new Set();
+  function deliver(receiver,action,data,from,metadata){
+    const response=receiver.handlers[action]?.(structuredClone(data),{peerId:from,metadata:structuredClone(metadata)});
+    if(response?.then){
+      deliveries.add(response);
+      void Promise.resolve(response).finally(()=>deliveries.delete(response)).catch(()=>{});
+    }
+  }
   const linkKey=(a,b)=>[a,b].sort().join(':');
   const lookup=id=>[...users.values()].flat().find(peer=>peer.id===id);
   function setLink(a,b,up,asymmetric=false) {
@@ -33,7 +40,7 @@ function setup(){
     }});
     return {
       makeAction(action){return {
-        async send(data,{target}) {
+        async send(data,{target,metadata}) {
           if(!alive||links.has(linkKey(mine.id,target)))throw Error('closed room transport');
           if(action==='game-ctrl'&&data.kind==='pick'&&failedPick.delete(mine.name))throw Error('simulated local channel write failure');
           if(action==='game-ctrl'&&data.kind==='start'&&failedStart.delete(mine.name))throw Error('simulated START channel write failure');
@@ -42,7 +49,7 @@ function setup(){
           if(action==='game-snap'&&pausedSnapshots.has(target))return;
           const recv=list(key).find(x=>x.id===target&&x.member);
           if(!recv)throw Error('peer departed');
-          queue(()=>{if(recv.member)recv.handlers[action]?.(structuredClone(data),{peerId:mine.id});});
+          queue(()=>{if(recv.member)deliver(recv,action,data,mine.id,metadata);});
         },
         onMessage(f){mine.handlers[action]=f;}
       };},
@@ -56,7 +63,18 @@ function setup(){
       }
     };
   }
-  const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
+  const settle=async()=>{
+    const idle=()=>!deliveries.size&&!clients.some(c=>{
+      const state=c.state();
+      return (state.publishing?.inFlightTick??-1)>=0 || state.stage==='closing'&&!leaveGates.has(c.name);
+    });
+    // Let queued peer/control callbacks run before checking the real async
+    // codec boundary; a fixed number of microtasks cannot drain gzip streams.
+    for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+    const deadline=Date.now()+2000;
+    while(!idle()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,1));
+    assert.ok(idle(),'fixture codec and transport work must settle');
+  };
   async function tick(ms) {
     now+=ms;
     for(const [i,t] of [...timers])if(t.at<=now){
@@ -75,7 +93,7 @@ function setup(){
       body:{append(x){frames.push(x);}}
     };
     const location={hash:'',pathname:'/coop-game.html',search:''};
-    const ctx=createContext({window,document,location,URLSearchParams,history:{replaceState(){}},navigator:{},crypto,TextEncoder,performance:{now:()=>now},structuredClone,
+    const ctx=createContext({window,document,location,URLSearchParams,history:{replaceState(){}},navigator:{},crypto,TextEncoder,CompressionStream,DecompressionStream,performance:{now:()=>now},structuredClone,
       setTimeout:(f,d)=>set(f,d,0),setInterval:(f,d)=>set(f,d,d),clearTimeout:clear,clearInterval:clear});
     const modules={};
     const make=(key,obj)=>modules[key]??(modules[key]=new SyntheticModule(Object.keys(obj),function(){for(const [a,v] of Object.entries(obj))this.setExport(a,v);},{context:ctx}));
@@ -86,7 +104,7 @@ function setup(){
       return s;
     }});
     await module.link(k=>make(k,namespaces[k]));await module.evaluate();
-    return {
+    const instance={
       id:n, name:window.__COOP_NETWORK_TEST?.signalUrl||'ws://127.0.0.1:'+(8000+n)+'/',
       elem,frames,events,bridge:window.__starfallCoopBridge,state:()=>window.coopGame.view(),
       select(side,code='join1234',mode='coop'){elem(side==='host'?'host':'join').onclick();elem('key').value=code;elem('mode-pk').checked=mode==='pk';},
@@ -101,6 +119,7 @@ function setup(){
       },
       leave(){this.bridge.leave();},pick(heroId, extra={}){return this.bridge.start({heroId,...extra});}
     };
+    clients.push(instance);return instance;
   }
   function snap(c){return {stage:c.state().stage,role:c.state().role,mode:c.state().mode,picks:c.state().picks,tick:c.state().hostTick,remote:c.state().guestTick,disconnected:c.state().disconnected,frameCount:c.frames.length,notice:c.elem('notice').hidden?'':c.elem('notice').textContent,status:c.elem('status').textContent};}
   async function pair(mode='coop'){const host=await client(1),guest=await client(2);await host.create('host','join1234',mode);await guest.create('guest','join1234');assert.equal(host.state().stage,'draft');assert.equal(guest.state().stage,'draft');return {host,guest};}
@@ -192,7 +211,13 @@ await run('legitimate PK core elimination reaches both seats once for each winne
     const core=hw.entities.find(e=>e.type==='core'&&e.team!==winTeam);
     const step=hw.step.bind(hw);
     hw.step=dt=>{step(dt);if(!hw.winner)hw._kill(core,actor);};
-    host.bridge.advance(.13);await h.settle();guest.bridge.advance(.025);
+    if(winTeam==='red')h.pausedSnapshots.add('peer-4');
+    host.bridge.advance(.13);await h.settle();
+    if(winTeam==='red'){
+      assert.equal(gw.winner,null,'ordinary snapshots are blocked; only the terminal leave can carry the outcome');
+      host.leave();await h.settle();
+    }
+    guest.bridge.advance(.025);
     rows.push({winner:winTeam,hostWinner:hw.winner,guestWinner:gw.winner,hostWon:hw.winner===hw.player.team,
       guestWon:gw.winner===gw.player.team,hostEnd:hw.endTime,guestEnd:gw.endTime,
       events:gw.events.filter(e=>e.type==='gameOver').map(e=>e.winner),guestTeam:gw.player.team});

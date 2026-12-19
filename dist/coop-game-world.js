@@ -21,6 +21,174 @@ const short = (v, names) => {
   for (const k of names) if (v[k] !== undefined) out[k] = v[k];
   return out;
 };
+
+// Presentation-only combat journal. Times are simulation seconds; only a
+// real World resolution can set release/cancel or emit a damage confirmation.
+const attackHistoryTime=.85;
+// Keep each original contact-to-end curve before a queued catch-up action.
+const attackTail=e=>.42*(1-(e.type==='hero' ?
+  (e.heroId==='marksman'?.4+(.35-.30)*.6/.7+1e-8:e.heroId==='mage'?.4+(.38-.30)*.6/.7:.55) :
+  e.variant==='star_colossus'?.366:e.variant==='melee'||e.variant==='super'?.38:.5));
+const actorVisible=(e,team)=>!!e && anchor(e,team);
+const visionBits=e=>Number(actorVisible(e,'blue'))+2*Number(actorVisible(e,'red'));
+const attackShape=(e,team)=>!!e && !e.hidden &&
+  (e.team===team || e.visibleTo?.[team]!==false && !(e.invisibleTimer>0));
+const attacksAllowed=new Set(['hero','minion','monster']);
+function makeHostAttackJournal(world) {
+  const bySeq=new Map();
+  let seq=0;
+  const trim=()=>{
+    for(const [key,row] of bySeq) {
+      // A ranged hit may be later than the windup/release replay window.
+      const keep=row.ranged&&row.kind===1&&!row.hit ? 2 : attackHistoryTime;
+      if(world.time-Math.max(row.start,row.resolved,row.hit)>keep) bySeq.delete(key);
+    }
+  };
+  world._recordCoopBasic=(phase,source,target,value)=>{
+    if(phase==='start') {
+      trim();
+      bySeq.set(++seq,{actor:source.id,target:target.id,start:world.time,due:value,kind:0,resolved:0,
+        facing:source.facing,hit:0,sourceVision:visionBits(source),targetVision:visionBits(target),ranged:source.range>3});
+      return seq;
+    }
+    const row=bySeq.get(value);
+    if(!row || row.actor!==source.id) return;
+    row.targetVision &= visionBits(target);
+    if(phase==='hit') {
+      if(row.kind===1) row.hit=world.time;
+    } else {
+      row.kind=phase==='release'?1:2;
+      row.resolved=world.time;
+      row.facing=source.facing;
+    }
+  };
+  return (team,visible)=>{
+    trim();
+    const bit=team==='blue'?1:2, result=[];
+    for(const [key,row] of bySeq) {
+      // Visibility is monotonic per action. Re-entry can show a fresh
+      // attack, not an old target or older facing that was hidden in between.
+      if(!visible.has(row.actor)) row.sourceVision &= ~bit;
+      if(!visible.has(row.target)) row.targetVision &= ~bit;
+      if(!(row.sourceVision&bit)) continue;
+      const target=row.targetVision&bit ? row.target : 0;
+      const facing=target ? row.facing : world.getEntity(row.actor)?.facing ?? 0;
+      result.push([row.actor,key,coordinate(row.start),coordinate(row.due),row.kind,coordinate(row.resolved),
+        coordinate(facing),target,target ? coordinate(row.hit) : 0]);
+    }
+    return result;
+  };
+}
+const legalAtkId=id=>Number.isSafeInteger(id)&&id>0;
+function validAttackRow(row,time) {
+  if(!Array.isArray(row)||row.length!==9||
+     !legalAtkId(row[0])||!legalAtkId(row[1])||
+     ![row[2],row[3],row[5],row[6],row[8]].every(Number.isFinite)||
+     ![0,1,2].includes(row[4])||!(row[7]===0||legalAtkId(row[7]))) return false;
+  const [,,start,due,kind,resolved,facing,,hit]=row;
+  return start>=0&&start<=time+.002&&due>start&&due<=start+.8&&Math.abs(facing)<=3.142&&
+    (kind!==0 ? resolved>=start&&resolved<=time+.002 : resolved===0)&&
+    (hit===0||kind===1&&row[7]!==0&&hit>=resolved&&hit<=time+.002);
+}
+function makeGuestAttackPlayback(team) {
+  // A short authority gap can deliver a completed windup late. Schedule a
+  // full windup from its first presentation opportunity, never fake a release.
+  const states=new Map(), hiddenAt=new Map(), cues=[];
+  let active=false, cutoff=null;
+  function reset() {
+    states.clear(); hiddenAt.clear(); cues.length=0; cutoff=null;
+  }
+  function accept(snapshot,byId) {
+    if(!Array.isArray(snapshot.attacks)) {reset(); active=false; return;}
+    active=true;
+    cutoff??=snapshot.time;
+    // Drop both progress and spatial cues as soon as authority hides a source.
+    for(const [id] of states) {
+      const e=byId.get(id);
+      if(!attackShape(e,team)||!e.alive) {states.delete(id);hiddenAt.set(id,snapshot.time);}
+    }
+    for(const [id,at] of hiddenAt) if(snapshot.time-at>attackHistoryTime*3) hiddenAt.delete(id);
+    for(const e of byId.values()) if(attacksAllowed.has(e.type)&&(!attackShape(e,team)||!e.alive)) hiddenAt.set(e.id,snapshot.time);
+    for(const row of snapshot.attacks) {
+      if(!validAttackRow(row,snapshot.time)) continue;
+      const [id,seq,start,due,kind,resolved,facing,rawTarget,hit]=row;
+      const e=byId.get(id);
+      if(!attackShape(e,team)||!e.alive||!attacksAllowed.has(e.type)||
+         start<Math.max(cutoff,hiddenAt.get(id)??0)-.002) continue;
+      let state=states.get(id);
+      if(!state) {state={items:new Map(),oldSeq:0};states.set(id,state);}
+      const target=rawTarget!==id&&attackShape(byId.get(rawTarget),team)&&byId.get(rawTarget).team!==e.team?rawTarget:0;
+      const existing=state.items.get(seq);
+      if(!existing) {
+        if(seq<=state.oldSeq||snapshot.time-start>attackHistoryTime) continue;
+        state.items.set(seq,{seq,start,due,kind,resolved,facing,target,hit:target?hit:0,
+          playAt:null,finished:false,releaseSent:false,hitSent:false});
+      } else if(existing.start===start && existing.due===due &&
+                (existing.kind===0||existing.kind===kind&&existing.resolved===resolved)) {
+        Object.assign(existing,{kind,resolved,facing,target,hit:target?hit:0});
+      }
+    }
+    // Strip any queued impact if its lawful target is no longer public.
+    for(let i=cues.length-1;i>=0;--i) {
+      const cue=cues[i];
+      if(!attackShape(byId.get(cue.sourceId),team)||
+          cue.phase==='hit'&&!attackShape(byId.get(cue.targetId),team)) cues.splice(i,1);
+    }
+  }
+  function rebase(seconds) {
+    // The receiver may re-anchor its sampler without reconnecting. Preserve
+    // recent actions and compensate for the cursor's jump exactly once.
+    for(const state of states.values()) for(const item of state.items.values()) {
+      if(item.playAt!==null) item.playAt+=seconds;
+    }
+  }
+  function project(e,time,authority, canStart) {
+    if(!active||!attacksAllowed.has(e.type)) return e;
+    const state=states.get(e.id);
+    let pose=null;
+    if(state && attackShape(e,team)&&e.alive) {
+      const queue=[...state.items.values()].sort((a,b)=>a.seq-b.seq);
+      for(const item of queue) {
+        if(item.finished && authority-item.start>attackHistoryTime*3) {
+          state.oldSeq=Math.max(state.oldSeq,item.seq);
+          state.items.delete(item.seq);
+          continue;
+        }
+        if(item.playAt===null) {
+          if(!canStart||pose||time<item.start||item.finished) continue;
+          // Do not restart a pending action from before reconnect/visibility.
+          item.playAt=time;
+          cues.push({sourceId:e.id,seq:item.seq,phase:'start'});
+        }
+        const offset=item.playAt-item.start;
+        const resolvedAt=item.kind ? item.resolved+offset : Infinity;
+        if(time>=resolvedAt && item.kind===1&&!item.releaseSent) {
+          item.releaseSent=true;
+          cues.push({sourceId:e.id,seq:item.seq,phase:'release'});
+        }
+        if(item.releaseSent && item.target && item.hit>0 && time>=item.hit+offset&&!item.hitSent) {
+          item.hitSent=true;
+          cues.push({sourceId:e.id,targetId:item.target,seq:item.seq,phase:'hit'});
+        }
+        if(item.finished) continue;
+        if(item.kind===2&&time>=resolvedAt ||
+           item.kind===0&&authority-item.due>attackHistoryTime ||
+           item.kind===1&&time-resolvedAt>=attackTail(e)) {
+          item.finished=true;
+          continue;
+        }
+        if(pose) continue;
+        pose={seq:item.seq,follow:item.kind===1&&time>=resolvedAt,
+          progress:time>=resolvedAt ? time-resolvedAt :
+            Math.min(.99998,Math.max(0,(time-item.playAt)/Math.max(.03,
+              (item.kind===1?item.resolved:item.due)-item.start))), facing:item.facing};
+      }
+    }
+    return {...e,_coopBasicAttack:pose,...(pose?{facing:pose.facing}:{})};
+  }
+  return {reset,accept,rebase,project,drain:()=>cues.splice(0)};
+}
+
 function sanitize(cmd) {
   if (!cmd || typeof cmd !== 'object') return null;
   const {type, x, y, slot, itemId, targetId, enabled} = cmd;
@@ -37,13 +205,14 @@ function sanitize(cmd) {
   return null;
 }
 const eventFields = 'id type text team time key itemId reason auto unitId amount x y isPlayer killerId victimId assists streak firstBlood winner objective lane tier heroId viewSeatId'.split(' ');
-const fxFields = 'id kind x y fromX fromY toX toY endX endY team life maxLife radius color sourceId targetId heroId createdAt crit critical dtype damageType followId text amount slot type angle deg rotation alpha width height spellKey vfx unitId facing startX startY speed dashSpeed critWindow delay telegraph zone wave tickIdx bladeIdx vanish'.split(' ');
+const fxFields = 'id kind x y fromX fromY toX toY endX endY team life maxLife radius color sourceId targetId atkSeq heroId createdAt crit critical dtype damageType followId text amount slot type angle deg rotation alpha width height spellKey vfx unitId facing startX startY speed dashSpeed critWindow delay telegraph zone wave tickIdx bladeIdx vanish'.split(' ');
 export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficulty=DEFAULT_GAME_DIFFICULTY,hostAutoBuy=false,guestAutoBuy=false}={}) {
   if (!modeOk(mode)) throw RangeError('未知房间模式');
   if (!labelSet.has(hostHero)||!labelSet.has(guestHero)) throw RangeError('未知英雄');
   if (picksConflict(mode,hostHero,guestHero)) throw RangeError('同队需要两位不同的英雄');
   if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
   const world = new World({seed,heroId:hostHero,difficulty,autoBuy:true});
+  const snapshotAttacks = makeHostAttackJournal(world);
   // Both teams' AI in a two-player match share the room's tier, including
   // team strategy and each bot's decisions. Single-player handicaps stay in World.
   world._botDifficulty = () => difficulty;
@@ -134,17 +303,19 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficult
         companion._dash || companion._leap || companion._attackOrder || companion._basicWindup)),
       ...(waypoint ? [coordinate(waypoint.x), coordinate(waypoint.y)] : []),
     ] : undefined;
-    return JSON.parse(JSON.stringify({motion,tick,time:world.time,winner:world.winner,endTime:world.endTime,
+    const attacks=snapshotAttacks(team,visible);
+    return structuredClone({...(motion===undefined?{}:{motion}),attacks,tick,time:world.time,winner:world.winner,endTime:world.endTime,
       score:world.score,wave:world.wave,nextWave:world.nextWave,nextWaveIn:world.nextWaveIn,viewId:viewer.id,viewTeam:team,mode,difficulty,
       entities,events:world.events.filter(e=>e.viewSeatId==null||e.viewSeatId===viewer.id).slice(-32).map(e=>{
         const v=short(e,eventFields);
         if (e.team!==team && (!e.unitId||!visible.has(e.unitId))) {delete v.x;delete v.y;}
         return v;
       }),
-      effects:world.effects.filter(e=>(e.team===team||e.sourceId&&visible.has(e.sourceId)||e.unitId&&visible.has(e.unitId))&&(!e.followId||visible.has(e.followId)))
+      effects:world.effects.filter(e=>(e.team===team||e.sourceId&&visible.has(e.sourceId)||e.unitId&&visible.has(e.unitId))&&(!e.followId||visible.has(e.followId))&&
+        (e.atkSeq===undefined||visible.has(e.sourceId)&&visible.has(e.targetId)))
         .slice(-100).map(e=>short(e,fxFields)),
       camps:world.camps?.map(e=>short(e,['id','variant','side','x','y','radius','alive','respawnIn']))||[],
-      _blessing:world._blessing}));
+      _blessing:world._blessing});
   }
   return {world,enqueue,step,snapshot,mode,hostId:owner.id,guestId:companion.id,get tick(){return tick;},
     get lastApplied(){return {host:state.host.applied,guest:state.guest.applied};},
@@ -155,7 +326,7 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficult
     }};
 }
 const ticksPerMs = .03;
-const minDelay = 4.5, maxDelay = 8, maxExtrap = 2;
+const maxDelay = 8, maxExtrap = 2;
 const history = limit => {
   const values = new Float64Array(limit);
   let count = 0, next = 0;
@@ -188,10 +359,11 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
   if (!modeOk(mode)) throw RangeError('未知房间模式');
   if (!gameDifficultyOk(difficulty)) throw RangeError('未知人机难度');
   const team=teamForSeat(mode,'guest');
+  const attacks=makeGuestAttackPlayback(team);
   const world={entities:[],events:[],effects:[],hitShakes:[],camps:[],alerts:[],paused:false,input:zero,
-    options:{difficulty},_pending:[],_zones:[],getEntity(id){return this.entities.find(e=>e.id===id);}};
+    options:{difficulty},_pending:[],_zones:[],drainCoopAttackCues:attacks.drain,getEntity(id){return this.entities.find(e=>e.id===id);}};
   let samples=[], render=-1, viewId, lastTick=-1, now=0, lastArrival=null, lastDraw=null, lastDrawTick=null;
-  let clock=null, delay=minDelay, jitter=0;
+  let publishEvery=3, minDelay=4.5, clock=null, delay=minDelay, jitter=0;
   const arrivals=history(128), jitterHistory=history(128), frames=history(240), corrections=history(128);
   const counts={snapshots:0, missingPublishTicks:0, playbackFrames:0, underrunFrames:0, cappedFrames:0,
     bufferOverruns:0, resets:0, longDrawGaps:0, predictedFrames:0, hardCorrections:0, unchangedDraws:0};
@@ -201,8 +373,14 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
 
   // Used on a connection epoch change. Keep event de-duplication and the
   // last accepted host tick, but never carry buffered poses or held inputs.
-  function resetPlayback() {
+  function resetPlayback(attackClockShift=null) {
     samples=[]; clock=null; delay=minDelay; jitter=0;
+    if(Number.isFinite(attackClockShift)) attacks.rebase(attackClockShift);
+    else {
+      attacks.reset();
+      world.entities=world.entities.map(e=>e._coopBasicAttack?{...e,_coopBasicAttack:null}:e);
+      world.player=world.entities.find(e=>e.id===viewId);
+    }
     lastArrival=null; lastDraw=null; lastDrawTick=null;
     motion=undefined; actor=undefined; clearIntent(); counts.resets++;
   }
@@ -306,17 +484,25 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
       if (!sameMotion(x,y) || !sameMotion(y,last) || newest.value.winner) return last;
       const angle=Math.atan2(Math.sin(y.facing-x.facing),Math.cos(y.facing-x.facing));
       let r=ratio;
-      // Never extrapolate our own fallback, buildings, fog/death/teleports,
-      // or uncorroborated/fast displacement (dash/knockback).
-      if (r>1 && (last.id===viewId || !['hero','minion'].includes(last.type) || !last.alive || !x.moving ||
+      // A combat-locked local hero still gets at most two ticks of
+      // presentation-only extrapolation when two authoritative snapshots
+      // agree on ordinary travel. Hard motion and a local stop must snap to
+      // authority, and local extrapolation checks collision against bodies.
+      const own=last.id===viewId;
+      if (r>1 && (!['hero','minion'].includes(last.type) || !last.alive || !x.moving ||
           !y.moving || x._motionUnsafe || y._motionUnsafe || y.stunTimer>0 || y.airborneTimer>0 || y.recallTimer>0 ||
-          y._castingUntil>newest.value.time || span>6 || delta(x,y) > 12*span/30 || Math.abs(angle)>.8)) r=1;
+          y._castingUntil>newest.value.time || span>6 || delta(x,y) > 12*span/30 || Math.abs(angle)>.8 ||
+          (own && (!motion || order?.type==='stop' || order && ['cast','flash','recall'].includes(order.type) && order.seq>motion[1] ||
+            stickSeq>motion[0] && Math.hypot(stick.x,stick.y)<=.05)))) r=1;
       const to={x:mix(x.x,y.x,r),y:mix(x.y,y.y,r)};
-      if (r>1 && !coopDisplayPathClear(last,y,to,buildings)) return y;
+      if (r>1 && !coopDisplayPathClear(last,y,to,buildings,own?visibleBodies:undefined)) return y;
       return {...last,...to,facing:Number.isFinite(angle)?x.facing+Math.min(r,1)*angle:last.facing};
     });
     const player=world.entities.findIndex(e=>e.id===viewId);
-    world.entities[player]=world.player=predict(world.entities[player],dt,newest);
+    world.entities[player]=predict(world.entities[player],dt,newest);
+    world.presentationTime=render/30;
+    world.entities=world.entities.map(e=>attacks.project(e,world.presentationTime,newest.value.time,dt>0));
+    world.player=world.entities[player];
   }
   function advance(dt=0, ms) {
     const seconds=Number.isFinite(dt)?cap(dt,0,.2):0;
@@ -339,7 +525,7 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     clock.at=now;
     paint(Math.min(seconds,.05));
   }
-  function accept(s, ms) {
+  function accept(s, ms, advertisedCadence) {
     if (!s || !Number.isSafeInteger(s.tick) || s.tick<0 || !Number.isFinite(s.time) ||
         (s.difficulty === undefined ? difficulty !== DEFAULT_GAME_DIFFICULTY : s.difficulty !== difficulty) ||
         !Number.isSafeInteger(s.viewId) || (viewId!==undefined&&viewId!==s.viewId) ||
@@ -347,20 +533,33 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
         !Array.isArray(s.entities) || !s.entities.some(e=>e?.id===s.viewId&&e.team===team&&
           (!guestHero||e.heroId===guestHero)&&e.type==='hero'&&e.isPlayer&&!e.hidden) || s.tick<=lastTick) return false;
     at(ms);
+    // Older envelopes omit this additive hint; retain their 10 Hz baseline.
+    if (advertisedCadence===2 || advertisedCadence===3) {
+      publishEvery=advertisedCadence;
+      minDelay=publishEvery===2 ? 4 : 4.5;
+      if (!clock) delay=minDelay;
+    }
     const jump=lastTick<0?0:s.tick-lastTick;
-    const gap=lastArrival===null?0:now-lastArrival;
+    // Decode can finish after one or more draws. Keep its callback stamp
+    // separate from the monotonic presentation clock advanced by RAF.
+    const arrival=Number.isFinite(ms)?Math.max(lastArrival??0,ms):now;
+    const gap=lastArrival===null?0:arrival-lastArrival;
     if (lastArrival!==null && gap>0) {
       arrivals.push(gap);
       const variance=Math.abs(gap-jump/ticksPerMs);
       jitterHistory.push(variance);
       jitter+=.2*(variance-jitter);
-      counts.missingPublishTicks+=Math.max(0,Math.round(jump/3)-1);
-      const wanted=cap(minDelay+1.1*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/3-1)),minDelay,maxDelay);
-      delay+=Math.max(-.06,Math.min(.9,wanted-delay));
+      counts.missingPublishTicks+=Math.max(0,Math.round(jump/publishEvery)-1);
+      const wanted=cap(minDelay+1.4*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/publishEvery-1)),minDelay,maxDelay);
+      delay+=Math.max(-.035,Math.min(.9,wanted-delay));
     }
-    if (samples.length && (jump>12 || gap>850)) resetPlayback();
-    viewId=s.viewId; lastTick=s.tick; lastArrival=now; counts.snapshots++;
+    if (samples.length && (jump>12 || gap>850)) {
+      // Latest-only can create a short real tick jump without a reconnect.
+      resetPlayback(gap<=850 ? Math.max(0,s.tick-render)/30 : null);
+    }
+    viewId=s.viewId; lastTick=s.tick; lastArrival=arrival; counts.snapshots++;
     const byId=new Map(s.entities.map(e=>[e.id,e]));
+    attacks.accept(s,byId);
     const nextActor=byId.get(viewId);
     if ((actor && !sameMotion(actor,nextActor)) || s.winner) clearIntent();
     if (s.motion?.[3]===1) pose=undefined;
@@ -372,16 +571,16 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     buildings=s.entities.filter(e=>e.type==='tower'||e.type==='core');
     visibleBodies=s.entities.filter(e=>!e.hidden&&e.alive&&e.type!=='tower'&&e.type!=='core');
     if (!clock) {
-      clock={at:now,offset:s.tick-now*ticksPerMs};
-      render=s.tick;
+      clock={at:now,offset:s.tick-arrival*ticksPerMs};
+      render=Math.max(render,s.tick);
     } else {
       // Local monotonic arrival clock only. A late packet never shifts the
       // cursor back; phase follows normal cadence slowly, with bounded slew.
-      const offset=s.tick-now*ticksPerMs;
+      const offset=s.tick-arrival*ticksPerMs;
       const drift=offset-clock.offset;
       clock.offset+=drift>0 ? Math.min(.25,drift*.15) : Math.max(-.08,drift*.035);
     }
-    samples.push({value:s,at:now,byId});
+    samples.push({value:s,at:arrival,byId});
     if (samples.length>12) {
       if (render<samples[1].value.tick) counts.bufferOverruns++;
       samples.shift();
@@ -392,7 +591,7 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     return true;
   }
   function telemetry() {
-    return {...counts,arrivalMs:arrivals.summary(),arrivalJitterMs:jitterHistory.summary(),drawGapMs:frames.summary(),
+    return {...counts,publishEvery,arrivalMs:arrivals.summary(),arrivalJitterMs:jitterHistory.summary(),drawGapMs:frames.summary(),
       correctionWorldUnits:corrections.summary(), targetBufferMs:+(delay/ticksPerMs).toFixed(1),
       bufferedMs:lastTick<0?null:+((lastTick-render)/ticksPerMs).toFixed(1),
       extrapolationTicks:+Math.max(0,render-lastTick).toFixed(3),
