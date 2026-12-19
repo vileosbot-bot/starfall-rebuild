@@ -23,6 +23,20 @@ name: Deploy to Cloudflare Pages
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      bypass_live_gate:
+        description: 'Emergency rollback only: skip the new browser gate, NOT the existing pack and live SHA checks'
+        required: false
+        type: boolean
+        default: false
+      rollback_target:
+        description: 'Rollback only: full commit of a version registered in the trusted main workflow'
+        required: false
+        type: string
+      rollback_reason:
+        description: 'Rollback only: required reason, one line, no credentials or other sensitive data'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -35,17 +49,89 @@ concurrency:
 jobs:
   deploy:
     name: deploy
-    # workflow_run 事件只在上游结论成功时部署；手动触发不限。
-    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    # Preserve green push/manual upstream tests on this repo's main; never promote a PR run.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.conclusion == 'success' &&
+           github.event.workflow_run.head_repository.full_name == github.repository &&
+           github.event.workflow_run.head_branch == 'main' &&
+           (github.event.workflow_run.event == 'push' ||
+            github.event.workflow_run.event == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
+      - name: Record and authorize explicit rollback request before checkout
+        id: rollback_request
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true }}
+        shell: bash
+        env:
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
+          ROLLBACK_REASON: ${{ inputs.rollback_reason }}
+        run: |
+          out="$RUNNER_TEMP/starfall-live-verify"
+          mkdir -p "$out"
+          node --input-type=module - "$out/rollback-audit.json" <<'JS'
+          import { appendFileSync, writeFileSync } from 'node:fs';
+
+          // Read only this registry in the trusted main workflow, never a file from the target ref.
+          // Register a source version + the full normalized F-with-1A package digest, NOT a made-up
+          // historical build ID. Each authorized rebuild generates a fresh canonical UTC build ID.
+          const repository = 'vileosbot-bot/starfall-rebuild';
+          const trustedF = {
+            commit: 'da2317e21f516cb46c7a66b59ec412a238e3839e',
+            normalizedSha256: 'e708a31a4ce38e65e4ff8d904b7f9e66a6d6a504a58ab03dfe0ed2f8849115cf',
+          };
+          const env = process.env, target = env.ROLLBACK_TARGET || '', reason = (env.ROLLBACK_REASON || '').trim();
+          const row = {
+            schemaVersion: 1, requestedAt: new Date().toISOString(),
+            actor: env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR || null,
+            originalActor: env.GITHUB_ACTOR || null, runId: env.GITHUB_RUN_ID || null,
+            runAttempt: env.GITHUB_RUN_ATTEMPT || null, workflowCommit: env.GITHUB_WORKFLOW_SHA || null,
+            targetVersion: target.slice(0, 256) || null, reason: reason.slice(0, 500) || null,
+            decision: 'rejected', failureCode: null, buildId: null,
+          };
+          if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REPOSITORY !== repository ||
+              env.GITHUB_REF !== 'refs/heads/main' ||
+              env.GITHUB_WORKFLOW_REF !== repository + '/.github/workflows/deploy.yml@refs/heads/main' ||
+              !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA || '') || env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA) {
+            row.failureCode = 'ROLLBACK_UNTRUSTED_WORKFLOW';
+          } else if (!row.actor) {
+            row.failureCode = 'ROLLBACK_ACTOR_UNAVAILABLE';
+          } else if (target !== trustedF.commit) {
+            row.failureCode = 'ROLLBACK_TARGET_NOT_REGISTERED';
+          } else if (!reason || reason.length > 500 || /[\x00-\x1f\x7f]/.test(reason)) {
+            row.failureCode = 'ROLLBACK_REASON_REQUIRED';
+          } else {
+            row.decision = 'authorized-source';
+            row.registeredVersion = trustedF;
+          }
+          writeFileSync(process.argv[2], JSON.stringify(row, null, 2) + '\n');
+          if (row.failureCode) {
+            console.error('::error::' + row.failureCode);
+            process.exitCode = 1;
+          } else {
+            appendFileSync(env.GITHUB_OUTPUT, 'commit=' + trustedF.commit + '\n');
+            console.log('::warning::Registered F rollback requested; packaged artifact identity is still required before any upload.');
+          }
+          JS
+
       - name: Checkout tested commit
         uses: actions/checkout@v4
         with:
           # workflow_run 默认检出默认分支，必须指向上游跑过的那次提交；
           # 手动触发时该字段为空，退回当前提交。
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Checkout exact registered F in an isolated path
+        id: rollback_source
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true && steps.rollback_request.outcome == 'success' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ steps.rollback_request.outputs.commit }}
+          path: .rollback-source
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -56,14 +142,35 @@ jobs:
         run: npm install --no-save esbuild@0.28.2
 
       - name: Pack Pages output and validate the dual-mode link and both room entries
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
         run: node scripts/build-pages.mjs . pages-dist
+
+      - name: Pack registered F using trusted 1A packer (no target-side package install)
+        id: rollback_pack
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true && steps.rollback_request.outcome == 'success' }}
+        shell: bash
+        env:
+          ROLLBACK_COMMIT: ${{ steps.rollback_request.outputs.commit }}
+        run: |
+          test "$(git -C .rollback-source rev-parse HEAD)" = "$ROLLBACK_COMMIT"
+          test -z "$(git -C .rollback-source status --porcelain --untracked-files=all)"
+          test ! -e pages-dist
+          # Keep the registered F pack orchestration and coop roster, not
+          # main's potentially newer assets. Overlay only the trusted 1A packer.
+          cp scripts/build-single.mjs .rollback-source/scripts/build-single.mjs
+          ln -s "$GITHUB_WORKSPACE/node_modules" .rollback-source/node_modules
+          node .rollback-source/scripts/build-pages.mjs .rollback-source pages-dist
 
       - name: Verify packed files
         shell: bash
+        env:
+          PACK_DIST: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true && '.rollback-source/dist' || 'dist' }}
         run: |
           test -s pages-dist/index.html
-          node --input-type=module <<'JS' | while IFS= read -r file; do cmp "dist/$file" "pages-dist/$file"; done
-          import { coopFiles } from './scripts/build-pages.mjs';
+          node --input-type=module <<'JS' | while IFS= read -r file; do cmp "$PACK_DIST/$file" "pages-dist/$file"; done
+          const packer = process.env.PACK_DIST === '.rollback-source/dist'
+            ? './.rollback-source/scripts/build-pages.mjs' : './scripts/build-pages.mjs';
+          const { coopFiles } = await import(packer);
           console.log(coopFiles.join('\n'));
           JS
           echo "size: $(stat -c%s pages-dist/index.html) bytes"
@@ -74,7 +181,102 @@ jobs:
           fi
           grep -q '\$\$' pages-dist/index.html || { echo "::error::$$ helper missing from bundle"; exit 1; }
 
+      - name: Read expected build ID from the local Pages artifact (1A required)
+        id: live_identity
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const { buildId } = JSON.parse(readFileSync('pages-dist/version.json', 'utf8'));
+          if (typeof buildId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,159}$/.test(buildId)) {
+            throw new Error('Missing or invalid local version.json.buildId');
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `build_id=${buildId}\n`);
+          JS
+
+      - name: Install Chromium for the post-deploy browser gate
+        id: live_browser
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
+        run: |
+          npm install --no-save --package-lock=false esbuild@0.28.2 playwright-core@1.62.1
+          npx --no-install playwright-core install chromium --with-deps
+          sudo apt-get install -y fonts-noto-cjk
+
+      - name: Bind the authorized F commit, fresh build ID and exact artifacts before upload
+        id: rollback_binding
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true && steps.rollback_request.outcome == 'success' }}
+        shell: bash
+        env:
+          ROLLBACK_COMMIT: ${{ steps.rollback_request.outputs.commit }}
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/starfall-live-verify/rollback-audit.json" <<'JS'
+          import { appendFileSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          import { execFileSync, spawnSync } from 'node:child_process';
+          import { createHash } from 'node:crypto';
+
+          const file = process.argv[2], row = JSON.parse(readFileSync(file, 'utf8'));
+          const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+          const source = '.rollback-source', dist = 'pages-dist';
+          const commit = process.env.ROLLBACK_COMMIT;
+          const refuse = code => { throw Object.assign(new Error(code), { code }); };
+          try {
+            if (row.decision !== 'authorized-source' || row.targetVersion !== commit ||
+                row.registeredVersion?.commit !== commit || !/^[a-f0-9]{40}$/.test(commit || '') ||
+                execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== commit) {
+              refuse('ROLLBACK_SOURCE_MISMATCH');
+            }
+            const packer = 'scripts/build-pages.mjs';
+            if (!readFileSync(source + '/' + packer).equals(
+              execFileSync('git', ['-C', source, 'show', commit + ':' + packer]))) {
+              refuse('ROLLBACK_PACKER_BYTES_CHANGED');
+            }
+            const { coopFiles } = await import('./.rollback-source/' + packer);
+            const filenames = ['index.html', 'version.json', ...coopFiles].sort();
+            if (JSON.stringify(readdirSync(dist).sort()) !== JSON.stringify(filenames) ||
+                !filenames.every(name => lstatSync(dist + '/' + name).isFile())) {
+              refuse('ROLLBACK_UNREGISTERED_ARTIFACTS');
+            }
+            const version = JSON.parse(readFileSync(dist + '/version.json', 'utf8'));
+            if (version.normalizedSha256 !== row.registeredVersion.normalizedSha256 ||
+                !/^[a-f0-9]{64}$/.test(version.normalizedSha256 || '') ||
+                typeof version.buildId !== 'string' || !version.buildId.startsWith(commit.slice(0,12) + '-')) {
+              refuse('ROLLBACK_BUILD_NOT_REGISTERED');
+            }
+            // 1A re-derives both digests from the actual HTML; the sidecar is not trusted by itself.
+            const gate = spawnSync(process.execPath, ['scripts/verify-bundle.mjs', dist + '/index.html',
+              '--expected-commit', commit], { encoding: 'utf8' });
+            if (gate.status !== 0) refuse('ROLLBACK_ARTIFACT_IDENTITY_FAILED');
+            const verdict = JSON.parse(gate.stdout);
+            if (!verdict.ok || verdict.checks.buildId !== version.buildId) refuse('ROLLBACK_ARTIFACT_IDENTITY_FAILED');
+            const filesSha256 = Object.fromEntries(filenames.map(name =>
+              [name, digest(readFileSync(dist + '/' + name))]));
+            if (filesSha256['index.html'] !== version.sha256 || coopFiles.some(name =>
+              filesSha256[name] !== digest(execFileSync('git', ['-C', source, 'show', commit + ':dist/' + name])))) {
+              refuse('ROLLBACK_ARTIFACT_BYTES_CHANGED');
+            }
+            row.decision = 'bound';
+            row.boundAt = new Date().toISOString();
+            row.buildId = version.buildId;
+            row.artifact = { commit, sha256: filesSha256['index.html'], normalizedSha256: version.normalizedSha256,
+              coopFiles, filesSha256 };
+            writeFileSync(file, JSON.stringify(row, null, 2) + '\n');
+            appendFileSync(process.env.GITHUB_OUTPUT, 'authorized=true\nbuild_id=' + version.buildId +
+              '\ncoop_files=' + JSON.stringify(coopFiles) + '\n');
+            console.log('::warning::Registered F artifact bound. Only the new browser gate is bypassed; existing pack and live SHA checks still apply.');
+          } catch (error) {
+            row.decision = 'rejected';
+            row.failureCode = typeof error.code === 'string' && error.code.startsWith('ROLLBACK_')
+              ? error.code : 'ROLLBACK_ARTIFACT_UNAVAILABLE';
+            writeFileSync(file, JSON.stringify(row, null, 2) + '\n');
+            console.error('::error::' + row.failureCode);
+            process.exitCode = 1;
+          }
+          JS
+
       - name: Deploy to Cloudflare Pages
+        id: pages_upload
+        if: ${{ success() && (!(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) || steps.rollback_binding.outputs.authorized == 'true') }}
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -83,16 +285,33 @@ jobs:
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify live site matches build
+        id: live_sha
         shell: bash
+        env:
+          F_ROLLBACK_BOUND: ${{ steps.rollback_binding.outputs.authorized }}
+          F_ROLLBACK_COOP_FILES: ${{ steps.rollback_binding.outputs.coop_files }}
         run: |
-          coop_list="$(node --input-type=module -e "import {coopFiles} from './scripts/build-pages.mjs'; console.log(coopFiles.join('\\n'));")"
+          rollback_files=()
+          if [ "$F_ROLLBACK_BOUND" = true ]; then
+            coop_list="$(node --input-type=module <<'JS'
+          const files = JSON.parse(process.env.F_ROLLBACK_COOP_FILES);
+          if (!Array.isArray(files) || !files.length || files.some(f => typeof f !== 'string' || !/^[a-z0-9][a-z0-9.-]*$/.test(f))) {
+            throw new Error('Missing or invalid bound F coop roster');
+          }
+          console.log(files.join('\n'));
+          JS
+          )"
+            rollback_files=(version.json)
+          else
+            coop_list="$(node --input-type=module -e "import {coopFiles} from './scripts/build-pages.mjs'; console.log(coopFiles.join('\\n'));")"
+          fi
           test -n "$coop_list"
           mapfile -t coop_files <<< "$coop_list"
           live_file="$(mktemp)"
           trap 'rm -f "$live_file"' EXIT
           for i in $(seq 1 24); do
             verified=true
-            for file in index.html "${coop_files[@]}"; do
+            for file in index.html "${coop_files[@]}" "${rollback_files[@]}"; do
               route=$file
               if [ "$file" = index.html ]; then route=; fi
               want="$(sha256sum "pages-dist/$file" | cut -d' ' -f1)"
@@ -110,7 +329,9 @@ jobs:
               if [ "$file" = index.html ]; then
                 if ! node --input-type=module - "$live_file" <<'JS'
           import { readFileSync } from 'node:fs';
-          import { verifyHomeEntry } from './scripts/build-pages.mjs';
+          const packer = process.env.F_ROLLBACK_BOUND === 'true'
+            ? './.rollback-source/scripts/build-pages.mjs' : './scripts/build-pages.mjs';
+          const { verifyHomeEntry } = await import(packer);
           verifyHomeEntry(readFileSync(process.argv[2], 'utf8'));
           JS
                 then
@@ -127,3 +348,80 @@ jobs:
           done
           echo "::error::live site did not match the built index and coop artifacts"
           exit 1
+
+      - name: Verify deployed fingerprint and user-visible browser paths
+        id: live_gate
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
+        shell: bash
+        env:
+          EXPECTED_BUILD_ID: ${{ steps.live_identity.outputs.build_id }}
+        run: node scripts/verify-live.mjs --expect "$EXPECTED_BUILD_ID" --out "$RUNNER_TEMP/starfall-live-verify"
+
+      - name: Record why browser verification did not start or finish
+        if: ${{ always() }}
+        shell: bash
+        env:
+          ROLLBACK_BYPASS: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true }}
+          EXPECTED_BUILD_ID: ${{ steps.live_identity.outputs.build_id || steps.rollback_binding.outputs.build_id }}
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
+          ROLLBACK_REASON: ${{ inputs.rollback_reason }}
+          ROLLBACK_SOURCE_OUTCOME: ${{ steps.rollback_source.outcome }}
+          ROLLBACK_PACK_OUTCOME: ${{ steps.rollback_pack.outcome }}
+          ROLLBACK_BINDING_OUTCOME: ${{ steps.rollback_binding.outcome }}
+          LOCAL_ID_OUTCOME: ${{ steps.live_identity.outcome }}
+          BROWSER_SETUP_OUTCOME: ${{ steps.live_browser.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.pages_upload.outcome }}
+          LIVE_SHA_OUTCOME: ${{ steps.live_sha.outcome }}
+          GATE_OUTCOME: ${{ steps.live_gate.outcome }}
+        run: |
+          out="$RUNNER_TEMP/starfall-live-verify"
+          mkdir -p "$out"
+          if [ ! -s "$out/live-verify-report.json" ]; then
+            node --input-type=module - "$out/live-verify-report.json" "$out/rollback-audit.json" <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const env = process.env;
+          const explicitRollback = env.ROLLBACK_BYPASS === 'true';
+          let rollback;
+          if (explicitRollback) {
+            try { rollback = JSON.parse(readFileSync(process.argv[3], 'utf8')); }
+            catch {
+              rollback = {
+                schemaVersion: 1, requestedAt: new Date().toISOString(),
+                actor: env.GITHUB_TRIGGERING_ACTOR || env.GITHUB_ACTOR || null,
+                originalActor: env.GITHUB_ACTOR || null, runId: env.GITHUB_RUN_ID || null,
+                runAttempt: env.GITHUB_RUN_ATTEMPT || null, workflowCommit: env.GITHUB_WORKFLOW_SHA || null,
+                targetVersion: (env.ROLLBACK_TARGET || '').slice(0, 256) || null,
+                reason: (env.ROLLBACK_REASON || '').trim().slice(0, 500) || null,
+                decision: 'not-verified', failureCode: 'ROLLBACK_AUDIT_UNAVAILABLE', buildId: null,
+              };
+            }
+            rollback.outcomes = { checkout: env.ROLLBACK_SOURCE_OUTCOME, pack: env.ROLLBACK_PACK_OUTCOME,
+              binding: env.ROLLBACK_BINDING_OUTCOME, pagesUpload: env.UPLOAD_OUTCOME, liveSha: env.LIVE_SHA_OUTCOME };
+            if (rollback.decision === 'authorized-source') {
+              rollback.decision = 'not-verified';
+              rollback.failureCode = 'ROLLBACK_ARTIFACT_NOT_BOUND';
+            }
+            writeFileSync(process.argv[3], JSON.stringify(rollback, null, 2) + '\n');
+          }
+          const status = rollback?.decision === 'bound' && rollback.buildId === env.EXPECTED_BUILD_ID &&
+            env.ROLLBACK_BINDING_OUTCOME === 'success' && env.UPLOAD_OUTCOME === 'success' &&
+            env.LIVE_SHA_OUTCOME === 'success' ? 'bypassed' : 'not-verified';
+          writeFileSync(process.argv[2], JSON.stringify({
+            schemaVersion: 1, status, explicitRollback, expectedBuildId: env.EXPECTED_BUILD_ID || null, checks: [],
+            ...(rollback ? { rollback } : {}),
+            outcomes: { localId: env.LOCAL_ID_OUTCOME, browserSetup: env.BROWSER_SETUP_OUTCOME,
+              pagesUpload: env.UPLOAD_OUTCOME, liveSha: env.LIVE_SHA_OUTCOME, browserGate: env.GATE_OUTCOME },
+          }, null, 2) + '\n');
+          JS
+          fi
+
+      - name: Upload live verification report and available screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: starfall-live-verify
+          path: |
+            ${{ runner.temp }}/starfall-live-verify/live-verify-report.json
+            ${{ runner.temp }}/starfall-live-verify/rollback-audit.json
+            ${{ runner.temp }}/starfall-live-verify/*.png
+          if-no-files-found: error
