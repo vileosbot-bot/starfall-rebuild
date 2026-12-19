@@ -94,6 +94,36 @@ export function clothRig(points, stiffness, drag, gravity, angle, wind, spheres 
   return { points, stiffness, drag, gravity, angle, wind, spheres, cone: Math.cos(angle*Math.PI/180) };
 }
 
+// Copy only Verlet history into a second, actor-local solve buffer.
+// Contacts, posed spheres, dir, output matrices and the skinning palette
+// are fully rebuilt before use. None of these may alias the live pose.
+function copyPoint(from, to = [0,0,0]) {
+  to[0]=from[0]; to[1]=from[1]; to[2]=from[2];
+  return to;
+}
+
+function copyChain(from, to = []) {
+  to.length = from.length;
+  for (let i=0; i<from.length; i++) to[i] = copyPoint(from[i], to[i]);
+  return to;
+}
+
+export function copyClothHistory(live, scratch = {}) {
+  for (let i=0; live[i]; i++) {
+    const src = live[i], dst = scratch[i] ??= {};
+    dst.rest = copyChain(src.rest, dst.rest);
+    dst.p = copyChain(src.p, dst.p);
+    dst.prev = copyChain(src.prev, dst.prev);
+    dst.up = src.up && copyPoint(src.up, dst.up);
+    dst.h = src.h;
+    dst.move = src.move;
+    dst.travelX = src.travelX;
+    dst.travelZ = src.travelZ;
+    dst.swayPhase = src.swayPhase;
+  }
+  return scratch;
+}
+
 // Inputs and retained positions are in world space, including posed collider
 // centers. Output matrices map bind-space vertices directly to that space.
 export function solveCloth(state, rig, frame, dt, time, phase, move, windScale, spheres, chainIndex = 0) {

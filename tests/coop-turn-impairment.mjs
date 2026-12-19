@@ -9,6 +9,7 @@ const UPPER=2*1024*1024;
 export async function startTurnImpairment({upstreamPort,seed=42}={}){
   if(!Number.isInteger(upstreamPort)||upstreamPort<1024||upstreamPort>65535) throw Error('need localhost TURN upstream port');
   let shape={oneWayMs:0,jitterMs:0,drop:0}, raw=[], errors=[], opened=0;
+  let blackhole=false;
   const pairs=new Set();
   let rng=seed>>>0;
   const next=()=>{rng=(Math.imul(rng,1664525)+1013904223)>>>0;return rng/2**32;};
@@ -44,6 +45,12 @@ export async function startTurnImpairment({upstreamPort,seed=42}={}){
         b=b.subarray(frameBytes);
         const at=performance.now(), row={id,direction,at,kind:channel?'channel':'stun',bytes:frameBytes,payloadBytes:n};
         emit(row);
+        // The timed hard-outage experiment gates every relayed peer datagram,
+        // even during new allocation/ICE. STUN Send/Data indications can
+        // carry peer payload before ChannelBind; never let these bypass the cut.
+        if(blackhole&&(channel||head===0x0016||head===0x0017)) {
+          row.blackhole=true;row.dropped=true;continue;
+        }
         const enabled=channel&&(shape.oneWayMs||shape.jitterMs||shape.drop);
         if(!enabled&&scheduled===0){try{dst.write(frame);row.forwardAt=performance.now();}catch(e){row.error=String(e);}continue;}
         const chance=(enabled?next():1), delay=enabled?Math.max(0,shape.oneWayMs+shape.jitterMs*(next()*2-1)):0;
@@ -56,6 +63,7 @@ export async function startTurnImpairment({upstreamPort,seed=42}={}){
         const timer=setTimeout(()=>{
           timers.delete(timer);scheduled-=frame.length;
           if(dst.destroyed||!dst.writable){row.closed=true;return;}
+          if(blackhole&&(channel||head===0x0016||head===0x0017)){row.blackhole=true;row.dropped=true;return;}
           try{dst.write(frame);row.forwardAt=performance.now();}catch(e){row.error=String(e);}
         },Math.max(0,due-performance.now()));
         timers.add(timer);
@@ -72,6 +80,7 @@ export async function startTurnImpairment({upstreamPort,seed=42}={}){
           throw Error('invalid local impairment');
       shape=next;
     },
+    setBlackhole(on){blackhole=!!on;},
     clear(){raw=[];},
     view(){return {shape:{...shape},opened,errors:[...errors],raw:[...raw]};},
     close(){for(const s of pairs)s.destroy();return new Promise(r=>server.close(r));}

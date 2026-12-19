@@ -9,6 +9,7 @@ const namespaces=Object.fromEntries(await Promise.all(['./sim.js','./coop-game-l
 function setup(){
   let id=0,now=1,timerNo=0;
   const users=new Map(),timers=new Map(), failedPick=new Set(),failedStart=new Set(),failedResumeAck=new Set(),pausedSnapshots=new Set(),links=new Set(),leaveGates=new Map();
+  const silentDrops=new Map(), delayedAckWrites=new Map(), selfByName=new Map(), rotateReplacement=new Set(), resumePackets=new Map();
   const bus={calls:[], traffic:[]},clients=[],deliveries=new Set();
   function deliver(receiver,action,data,from,metadata){
     const response=receiver.handlers[action]?.(structuredClone(data),{peerId:from,metadata:structuredClone(metadata)});
@@ -18,7 +19,7 @@ function setup(){
     }
   }
   const linkKey=(a,b)=>[a,b].sort().join(':');
-  const lookup=id=>[...users.values()].flat().find(peer=>peer.id===id);
+  const lookup=id=>[...users.values()].flat().findLast(peer=>peer.id===id&&peer.member);
   function setLink(a,b,up,asymmetric=false) {
     const x=lookup(a),y=lookup(b),key=linkKey(a,b);
     assert.ok(x?.member&&y?.member,'only existing SDK room members can restore their transport');
@@ -32,10 +33,13 @@ function setup(){
   function fakeJoin(cfg,key) {
     const others=list(key).slice(), members=users.get(key)||[];
     let alive=true;
-    const mine={id:'peer-'+(++id),member:true,handlers:{},joined:[],left:[],name:cfg.relayConfig.urls[0]};
+    const name=cfg.relayConfig.urls[0], peerId=(!rotateReplacement.delete(name)&&selfByName.get(name))||'peer-'+(++id);
+    const mine={id:peerId,member:true,handlers:{},joined:[],joinedIds:new Set(),left:[],errors:[],name};
+    selfByName.set(name,peerId);
     members.push(mine);users.set(key,members);bus.calls.push(mine.name);
     queue(()=>{for(const w of others) {
       if(!alive||!w.member)continue;
+      mine.joinedIds.add(w.id);w.joinedIds.add(mine.id);
       mine.joined.forEach(f=>f({peerId:w.id}));w.joined.forEach(f=>f({peerId:mine.id}));
     }});
     return {
@@ -45,7 +49,14 @@ function setup(){
           if(action==='game-ctrl'&&data.kind==='pick'&&failedPick.delete(mine.name))throw Error('simulated local channel write failure');
           if(action==='game-ctrl'&&data.kind==='start'&&failedStart.delete(mine.name))throw Error('simulated START channel write failure');
           if(action==='game-ctrl'&&data.kind==='resume-ack'&&failedResumeAck.delete(mine.name))throw Error('simulated ACK write failure');
-          bus.traffic.push({from:mine.id,to:target,k:data.kind||action});
+          const lossKey=mine.id+':'+data.kind,remaining=silentDrops.get(lossKey)||0;
+          if(data.kind==='resume')resumePackets.set(mine.id,structuredClone(data));
+          bus.traffic.push({from:mine.id,to:target,k:data.kind||action,at:now,dropped:remaining>0});
+          if (remaining) { silentDrops.set(lossKey,remaining-1); return; }
+          if (data.kind==='resume-ack'&&delayedAckWrites.has(mine.id)) {
+            const pending=delayedAckWrites.get(mine.id);delayedAckWrites.delete(mine.id);
+            return pending; // resolves only after this transport has been cut again
+          }
           if(action==='game-snap'&&pausedSnapshots.has(target))return;
           const recv=list(key).find(x=>x.id===target&&x.member);
           if(!recv)throw Error('peer departed');
@@ -53,13 +64,14 @@ function setup(){
         },
         onMessage(f){mine.handlers[action]=f;}
       };},
-      onPeerJoin(f){mine.joined.push(f);},onPeerLeave(f){mine.left.push(f);},onError(){},getPeers(){return {};},
+      onPeerJoin(f,opts){mine.joined.push(f);if(opts?.replay)for(const peerId of mine.joinedIds)queue(()=>f({peerId}));},onPeerLeave(f){mine.left.push(f);},onError(f){mine.errors.push(f);},getPeers(){return {};},
+      async getSelf(){return {peerId:mine.id};},
       async leave(){
         if(!alive)return;
         const gate=leaveGates.get(mine.name);
         if(gate)await gate;
         alive=false;mine.member=false;
-        for(const w of list(key))if(w.member)queue(()=>w.left.forEach(f=>f({peerId:mine.id})));
+        for(const w of list(key))if(w.member)queue(()=>{w.joinedIds.delete(mine.id);w.left.forEach(f=>f({peerId:mine.id}));});
       }
     };
   }
@@ -123,7 +135,12 @@ function setup(){
   }
   function snap(c){return {stage:c.state().stage,role:c.state().role,mode:c.state().mode,picks:c.state().picks,tick:c.state().hostTick,remote:c.state().guestTick,disconnected:c.state().disconnected,frameCount:c.frames.length,notice:c.elem('notice').hidden?'':c.elem('notice').textContent,status:c.elem('status').textContent};}
   async function pair(mode='coop'){const host=await client(1),guest=await client(2);await host.create('host','join1234',mode);await guest.create('guest','join1234');assert.equal(host.state().stage,'draft');assert.equal(guest.state().stage,'draft');return {host,guest};}
-  return {bus,client,pair,settle,tick,failedPick,failedStart,failedResumeAck,pausedSnapshots,setLink,leaveGates,snap};
+  const failSdp=(mine,peerId)=>lookup(mine).errors.forEach(f=>f({code:'peer-connect-failed',peerId}));
+  const restorePhysicalLink=(a,b)=>links.delete(linkKey(a,b));
+  return {bus,client,pair,settle,tick,silentDrops,delayedAckWrites,failedPick,failedStart,failedResumeAck,pausedSnapshots,
+    setLink,leaveGates,snap,failSdp,restorePhysicalLink,rotateReplacement,resumePackets,
+    injectControl:(to,from,packet)=>deliver(lookup(to),'game-ctrl',packet,from),
+  };
 }
 const results=[];
 async function run(name, exercise) {
@@ -252,11 +269,161 @@ await run('expired transport interruption does not turn into a win or reattach t
   const {host,guest}=await h.pair();
   const [hw,gw]=await Promise.all([host.pick('tank'),guest.pick('marksman')]);
   h.setLink('peer-1','peer-2',false);await h.settle();
-  await h.tick(12001);
+  assert.match(h.snap(guest).notice,/正在等待原玩家恢复.*30 秒/);
+  await h.tick(29000);
+  assert.match(h.snap(guest).notice,/正在等待原玩家恢复.*1 秒/);
+  assert.equal(guest.state().connection,'reconnecting');
+  await h.tick(1000);
   const timed=[h.snap(host),h.snap(guest)];
+  assert.ok(timed.every(x=>x.stage==='interrupted'&&x.notice.includes('不计胜负')));
+  await h.tick(5000); // the underlying transport only returns after 35 seconds
   h.setLink('peer-1','peer-2',true);await h.settle();
   assert.ok(!hw.winner&&!gw.winner,'connectivity cannot award a victory');
   return {pass:timed.every(x=>x.stage==='interrupted'&&x.disconnected)&&h.snap(guest).disconnected&&h.snap(host).disconnected,timed};
+});
+await run('the original seat survives 20s, lost RESUMEs and lost ACKs until 29s, without extending the deadline',async h=>{
+  const {host,guest}=await h.pair('pk');
+  const [hw,gw]=await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  const id=host.state().guestId,frames=[host.frames[0],guest.frames[0]],messages=[];
+  guest.bridge.observeConnection(s=>messages.push({...s}));
+  h.setLink('peer-1','peer-2',false,true);await h.settle();
+  assert.match(messages.at(-1).text,/正在等待原玩家恢复.*30 秒/);
+  await h.tick(20000);
+  assert.equal(guest.state().connection,'reconnecting');
+  assert.match(messages.at(-1).text,/正在等待原玩家恢复.*10 秒/);
+  h.silentDrops.set('peer-2:resume',5);
+  h.silentDrops.set('peer-1:resume-ack',4);
+  h.setLink('peer-1','peer-2',true,true);await h.settle();
+  for(let n=1;n<=9;n++) {
+    assert.equal(guest.state().connection,'reconnecting','lost write must not count as a confirmed return');
+    await h.tick(1000);
+  }
+  host.bridge.advance(.15);await h.settle();
+  assert.equal(guest.state().connection,'ready');
+  assert.equal(host.state().guestId,id);
+  assert.equal(gw.player.id,id);
+  assert.equal(host.frames[0],frames[0]);assert.equal(guest.frames[0],frames[1]);
+  const controls=h.bus.traffic.filter(x=>x.k==='resume'||x.k==='resume-ack');
+  assert.deepEqual(controls.filter(x=>x.k==='resume').map(x=>x.dropped),[true,true,true,true,true,false,false,false,false,false]);
+  assert.deepEqual(controls.filter(x=>x.k==='resume-ack').map(x=>x.dropped),[true,true,true,true,false]);
+  assert.equal(guest.state().events.filter(x=>x.type==='reconnected').length,1);
+  const cmd=guest.bridge.command({type:'move',x:30,y:-30});assert.ok(cmd.ok);
+  await h.settle();host.bridge.advance(.15);await h.settle();
+  assert.equal(h.bus.traffic.filter(x=>x.from==='peer-2'&&x.k==='game-input').length,1);
+  assert.equal(host.state().lastApplied.guest?.actorId,id);
+  await h.tick(5000);host.bridge.advance(.15);await h.settle();
+  assert.equal(h.bus.traffic.filter(x=>x.k==='resume'||x.k==='resume-ack').length,controls.length);
+  assert.ok(!hw.winner&&!gw.winner);
+  return {pass:true,seat:id,countdowns:messages.filter(x=>x.state==='reconnecting').map(x=>x.text),controls};
+});
+for (const asymmetric of [true,false]) await run('a late ACK on an old channel cannot revive a second cut ('+(asymmetric?'one-sided':'two-sided')+')',async h=>{
+  const {host,guest}=await h.pair('pk');
+  await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  h.setLink('peer-1','peer-2',false,asymmetric);await h.settle();
+  await h.tick(20000);
+  let completeWrite;
+  h.delayedAckWrites.set('peer-1',new Promise(resolve=>{completeWrite=resolve;}));
+  h.setLink('peer-1','peer-2',true,true);await h.settle();
+  assert.ok(!h.delayedAckWrites.has('peer-1'),'first channel has a pending ACK write');
+  h.setLink('peer-1','peer-2',false);await h.settle();
+  const frozen=host.state().hostTick;
+  completeWrite();await h.settle();host.bridge.advance(.15);await h.settle();
+  assert.ok(host.state().disconnected&&guest.state().disconnected,'old ACK must never release the frozen seat');
+  assert.equal(host.state().hostTick,frozen);
+  await h.tick(10000);
+  assert.equal(guest.state().stage,'interrupted','second cut does not renew a held seat');
+  if (!asymmetric) assert.equal(host.state().stage,'interrupted');
+  return {pass:true,host:h.snap(host),guest:h.snap(guest)};
+});
+for (const changedIdentity of [false,true]) await run('failed ICE retries discovery without changing the seat ('+
+  (changedIdentity?'identity mismatch':'same identity')+')',async h=>{
+  const {host,guest}=await h.pair('pk');
+  const [hw,gw]=await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  const frame=guest.frames[0],seat=host.state().guestId;
+  h.setLink('peer-1','peer-2',false);await h.settle();
+  await h.tick(20000);
+  h.failSdp('peer-2','never-the-reserved-peer');await h.settle();
+  assert.equal(h.bus.calls.filter(n=>n===guest.name).length,1,'wrong peer cannot provoke redial');
+  // Release just the physical link, not the artificial onPeerJoin notification;
+  // a new SDK join is required to produce the next discovery and connection.
+  h.restorePhysicalLink('peer-1','peer-2');
+  if(changedIdentity)h.rotateReplacement.add(guest.name);
+  h.failSdp('peer-2','peer-1');h.failSdp('peer-2','peer-1');await h.settle();
+  assert.equal(h.bus.calls.filter(n=>n===guest.name).length,2,'duplicates cannot reopen more than once');
+  host.bridge.advance(.15);await h.settle();
+  if(changedIdentity){
+    assert.ok(host.state().disconnected&&guest.state().disconnected);
+    assert.equal(h.bus.traffic.filter(x=>x.from==='peer-3'&&x.k==='resume').length,0);
+    assert.equal(guest.state().events.filter(x=>x.type==='transport-redial').length,0);
+    await h.tick(10000);
+    assert.equal(guest.state().stage,'interrupted','the original deadline was not renewed');
+    assert.ok(!hw.winner&&!gw.winner);
+  }else{
+    assert.equal(guest.state().connection,'ready');
+    assert.equal(guest.state().events.filter(x=>x.type==='transport-redial').length,1);
+    assert.equal(gw.player.id,seat);assert.equal(host.state().guestId,seat);assert.equal(guest.frames[0],frame);
+  }
+  return {pass:true,reconnects:guest.state().events.filter(x=>x.type==='reconnected').length,guest:h.snap(guest)};
+});
+await run('simultaneous SDK redials keep the same original seats and recover settlement once',async h=>{
+  const {host,guest}=await h.pair('pk');
+  const [hw,gw]=await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  const frames=[host.frames[0],guest.frames[0]],seat=host.state().guestId;
+  h.setLink('peer-1','peer-2',false);await h.settle();
+  await h.tick(20000);
+  h.restorePhysicalLink('peer-1','peer-2');
+  h.failSdp('peer-1','peer-2');h.failSdp('peer-2','peer-1');await h.settle();
+  assert.equal(h.bus.calls.filter(n=>n===guest.name).length,2);
+  assert.equal(h.bus.calls.filter(n=>n===host.name).length,2);
+  host.bridge.advance(.15);await h.settle();
+  for(const [i,c] of [host,guest].entries()){
+    assert.equal(c.frames[0],frames[i]);assert.equal(c.state().connection,'ready');
+    assert.equal(c.state().events.filter(x=>x.type==='reconnected').length,1);
+  }
+  assert.equal(gw.player.id,seat);
+  const step=hw.step.bind(hw);
+  hw.step=dt=>{step(dt);if(!hw.winner)hw._kill(hw.entities.find(x=>x.type==='core'&&x.team==='blue'),hw.getEntity(seat));};
+  host.bridge.advance(.15);await h.settle();
+  assert.equal(hw.winner,'red');assert.equal(gw.winner,'red');
+  assert.deepEqual(gw.events.filter(x=>x.type==='gameOver').map(x=>x.winner),['red']);
+  return {pass:true,seat,winner:gw.winner,guest:h.snap(guest)};
+});
+for(const explicitExit of [false,true])await run('pending SDK teardown cannot resurrect a closed recovery ('+
+  (explicitExit?'explicit exit':'expired')+')',async h=>{
+  const {host,guest}=await h.pair('pk');
+  await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  h.setLink('peer-1','peer-2',false);await h.settle();
+  await h.tick(20000);
+  let complete;
+  h.leaveGates.set(guest.name,new Promise(resolve=>{complete=resolve;}));
+  h.failSdp('peer-2','peer-1');await h.settle();
+  if(explicitExit){guest.leave();await h.settle();assert.equal(guest.state().stage,'lobby');}
+  else {await h.tick(10000);assert.equal(guest.state().stage,'interrupted');}
+  h.restorePhysicalLink('peer-1','peer-2');
+  complete();await h.settle();
+  const final=h.snap(guest);
+  assert.equal(final.stage,explicitExit?'lobby':'interrupted');
+  assert.equal(h.bus.calls.filter(n=>n===guest.name).length,1,'stale leave completion must not recreate a room');
+  return {pass:true,final};
+});
+await run('same-room rediscovery still ignores replay from the wrong peer or match',async h=>{
+  const {host,guest}=await h.pair('pk');
+  await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  h.setLink('peer-1','peer-2',false);await h.settle();
+  await h.tick(20000);
+  for (const key of ['peer-1:resume','peer-2:resume'])h.silentDrops.set(key,1);
+  h.restorePhysicalLink('peer-1','peer-2');
+  h.failSdp('peer-2','peer-1');await h.settle();
+  const replay=h.resumePackets.get('peer-1');
+  assert.ok(replay?.nonce&&replay?.match&&guest.state().disconnected&&host.state().disconnected);
+  h.injectControl('peer-2','another-peer',replay);
+  h.injectControl('peer-2','peer-1',{...replay,match:replay.match.slice(1)});
+  await h.settle();
+  assert.ok(guest.state().disconnected&&host.state().disconnected,'only the reserved room, match and peer can resume');
+  assert.equal(h.bus.traffic.filter(x=>x.k==='resume-ack').length,0);
+  await h.tick(1000);host.bridge.advance(.15);await h.settle();
+  assert.equal(guest.state().connection,'ready');
+  return {pass:true,guest:h.snap(guest)};
 });
 await run('a missed START control packet still starts the guest from the authoritative boot snapshot',async h=>{
   const {host,guest}=await h.pair('pk');
