@@ -61,23 +61,35 @@ const scriptBlock = '  <script type="module">\n' + bundle + '\n</script>';
 
 // Replacement functions on purpose: the bundle contains "$$" (querySelectorAll
 // helper) and a plain-string replacement would collapse it to "$".
-const output = html.replace(linkTags, () => styleBlock)
+const packed = html.replace(linkTags, () => styleBlock)
   .replace(assetTag, () => `  <script>${assets}</script>`)
   .replace(towerAssetTag, () => `  <script>${towerAssets}</script>`)
   .replace(towerRenderTag, () => '')
   .replace(extraAssetTag, () => `  <script>${extraAssets}</script>`)
   .replace(scriptTag, () => scriptBlock);
-if (!output.includes(bundle) || !bundle.includes('$$')) {
+if (!packed.includes(bundle) || !bundle.includes('$$')) {
   throw new Error('Inline bundle or $$ selector helper changed during packaging');
 }
-if (output.includes('href="./') || output.includes('src="./') || /\b(?:from|import)\s*['"]\.\//.test(output)) {
+if (packed.includes('href="./') || packed.includes('src="./') || /\b(?:from|import)\s*['"]\.\//.test(packed)) {
   throw new Error('Packed output still references local ./ assets');
 }
+// Hash every byte of the final UTF-8 document with ONLY the two ID values empty.
+// Hashing the stamped bytes into their own ID would require a circular fixed point.
+// version.json also records the ordinary SHA-256 of the exact bytes sent to Pages.
+const charset = '  <meta charset="UTF-8">';
+if (packed.split(charset).length !== 2) throw new Error('Expected exactly one charset insertion point');
+const stamp = id => packed.replace(charset, () => charset + '\n' +
+  `  <meta name="starfall-build-id" content="${id}">\n` +
+  `  <script>Object.defineProperty(window,"__STARFALL_BUILD__",{value:"${id}",writable:false,configurable:false});</script>`);
+const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+const git = execFileSync('git', ['rev-parse','--short=12','HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+if (!/^[0-9a-f]{12,64}$/.test(git)) throw new Error('Cannot identify checked-out commit');
+const utc = new Date().toISOString();
+const normalizedSha256 = digest(stamp(''));
+const buildId = `${git}-${utc}-${normalizedSha256.slice(0, 8)}`;
+const output = stamp(buildId);
+const version = { buildId, sha256: digest(output), normalizedSha256 };
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, output);
-const sha = crypto.createHash('sha256').update(output).digest('hex');
-console.log(
-  'wrote', out, Buffer.byteLength(output), 'bytes',
-  'sha256=' + sha,
-  'dollarDollar=' + (output.match(/\$\$/g) || []).length,
-);
+fs.writeFileSync(path.join(path.dirname(out), 'version.json'), JSON.stringify(version, null, 2) + '\n');
+console.log(JSON.stringify({ out, bytes: Buffer.byteLength(output), ...version }));

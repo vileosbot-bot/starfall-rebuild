@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "loading-progress",
+      "source": "dist/hud.js: renderLoading observer, animated meter; dist/index.html: progress element",
+      "elements": [
+        {
+          "tag": "progress",
+          "attrs": {
+            "id": "loading-progress"
+          }
+        }
+      ],
+      "module": [
+        "function renderLoading(){",
+        {
+          "code": "new MutationObserver(renderLoading).observe(loading,{attributes:!0,attributeFilter:[\"hidden\"]})",
+          "before": [
+            ","
+          ]
+        },
+        "paintProgress(Math.floor(value))",
+        "progress=find(\"#loading-progress\")"
+      ]
+    },
+    {
+      "id": "hud-equipment",
+      "source": "dist/app.js: HUD install, six inventory slots and click binding; dist/hud.js: installMatchHud",
+      "elements": [
+        {
+          "tag": "div",
+          "attrs": {
+            "id": "hud"
+          }
+        },
+        {
+          "tag": "div",
+          "attrs": {
+            "id": "inventory"
+          }
+        }
+      ],
+      "module": [
+        "function installMatchHud(",
+        {
+          "code": "installMatchHud(document,()=>window.__starfall,portraitURL)",
+          "before": [
+            ";"
+          ]
+        },
+        "$(\"#inventory\").innerHTML=Array.from({length:6}",
+        "$$(\"#inventory button\").forEach(btn=>btn.addEventListener(\"click\",openShop))"
+      ]
+    },
+    {
+      "id": "coop-frame-sync",
+      "source": "dist/app.js: opt-in embedded bridge, host send observer and fixed step, guest input/advance/snapshot; dist/coop-host-pacing.js: makeHostPacing. External room transport is NOT part of index.html.",
+      "module": [
+        "new URLSearchParams(location.search).get(\"coop\")!==\"1\"",
+        "return window.parent.__starfallCoopBridge||null",
+        "function makeHostPacing(){",
+        {
+          "code": "coopBridge.observeSnapshotSend?.(",
+          "before": [
+            ","
+          ]
+        },
+        {
+          "code": "hostPacing.pulse(performance.now(),seconds=>coopBridge.advance(seconds,",
+          "before": [
+            ","
+          ]
+        },
+        {
+          "code": "online.setInput({x:v.x,y:v.y})",
+          "before": [
+            ";"
+          ]
+        },
+        {
+          "code": "onlineAlpha=online.advance(dt,()=>renderer.snapshot?.(world))",
+          "before": [
+            ","
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dual-entry",
+      "source": "dist/index.html: actual home link and top-level HTTP(S) reveal, not the room page itself",
+      "elements": [
+        {
+          "tag": "a",
+          "attrs": {
+            "id": "dual-mode",
+            "href": "/coop-game.html"
+          },
+          "text": "双人模式"
+        }
+      ],
+      "classic": [
+        "window.self === window.top",
+        {
+          "code": "const dualMode = document.getElementById('dual-mode');",
+          "before": [
+            "{"
+          ]
+        },
+        {
+          "code": "dualMode.hidden = false;",
+          "before": [
+            ";"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dollar-dollar",
+      "source": "dist/app.js: selector-all helper definition and inventory button usage",
+      "module": [
+        {
+          "code": "$$=s=>[...document.querySelectorAll(s)]",
+          "before": [
+            ","
+          ]
+        },
+        "$$(\"#inventory button\").forEach("
+      ]
+    }
+  ]
+}

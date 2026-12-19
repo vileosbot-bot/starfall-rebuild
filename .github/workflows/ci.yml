@@ -2,6 +2,8 @@ name: Full test suite
 
 'on':
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
@@ -30,6 +32,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  pack-gate:
+    name: pack-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # Omit historical artifacts, test corpora and browser binaries from this gate.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            dist
+            scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the same packer as Pages (no project deps)
+        run: npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund esbuild@0.28.2
+      - name: Build and verify the final artifact (20s budget, excluding runner setup)
+        run: |
+          expected_commit=$(git rev-parse --verify HEAD)
+          timeout 20s sh -ec 'node scripts/build-single.mjs && node scripts/verify-bundle.mjs pages-dist/index.html --expected-commit "$1"' pack-gate "$expected_commit"
+
   check:
     name: check
     runs-on: ubuntu-latest
