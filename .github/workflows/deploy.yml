@@ -195,14 +195,6 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `build_id=${buildId}\n`);
           JS
 
-      - name: Install Chromium for the post-deploy browser gate
-        id: live_browser
-        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
-        run: |
-          npm install --no-save --package-lock=false esbuild@0.28.2 playwright-core@1.62.1
-          npx --no-install playwright-core install chromium --with-deps
-          sudo apt-get install -y fonts-noto-cjk
-
       - name: Bind the authorized F commit, fresh build ID and exact artifacts before upload
         id: rollback_binding
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true && steps.rollback_request.outcome == 'success' }}
@@ -348,6 +340,14 @@ jobs:
           done
           echo "::error::live site did not match the built index and coop artifacts"
           exit 1
+
+      - name: Install Chromium for the post-deploy browser gate
+        id: live_browser
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.bypass_live_gate == true) }}
+        run: |
+          npm install --no-save --package-lock=false esbuild@0.28.2 playwright-core@1.62.1
+          npx --no-install playwright-core install chromium --with-deps
+          sudo apt-get install -y fonts-noto-cjk
 
       - name: Verify deployed fingerprint and user-visible browser paths
         id: live_gate
