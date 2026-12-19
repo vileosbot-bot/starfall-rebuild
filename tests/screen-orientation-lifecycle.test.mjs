@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { enterGameDisplay } from '../dist/display.js';
+import { makeRoomDisplay } from '../dist/coop-game-display.js';
 import { launch, serveDist } from './browser-harness.mjs';
 
 test('a fullscreen grant does not lock the orientation for an expired entry', async () => {
@@ -17,6 +18,55 @@ test('a fullscreen grant does not lock the orientation for an expired entry', as
   grant();
   assert.equal(await request,false);
   assert.deepEqual(calls,['fullscreen']);
+});
+
+function testRoomDisplay() {
+  const doc = new EventTarget(), view = new EventTarget(), changes = new EventTarget();
+  const calls = [], pending = [];
+  doc.defaultView = view; doc.fullscreenEnabled = true; doc.hidden = false; doc.fullscreenElement = null;
+  view.navigator = { userActivation: { isActive:false } };
+  view.screen = { orientation:changes };
+  view.localStorage = { getItem:()=>null };
+  view.matchMedia = () => ({matches:true});
+  changes.lock = async value => { calls.push(['lock',value]); };
+  const setFull = el => { doc.fullscreenElement=el; doc.dispatchEvent(new Event('fullscreenchange')); };
+  const root = {ownerDocument:doc,requestFullscreen:options=>{
+    calls.push(['request',options.navigationUI]);
+    return new Promise(resolve=>pending.push(()=>{setFull(root);resolve();}));
+  }};
+  doc.exitFullscreen = async () => { calls.push(['exit']);setFull(null); };
+  const display=makeRoomDisplay(root);
+  return {display,view,doc,calls,pending,setFull,flush:()=>new Promise(resolve=>setImmediate(resolve))};
+}
+
+test('room restore uses an active gesture only, and an explicit or ambiguous exit does not bounce', async () => {
+  const h=testRoomDisplay(), asActive=value=>{h.view.navigator.userActivation.isActive=value;};
+  h.display.phase('draft');
+  h.view.dispatchEvent(new Event('orientationchange'));
+  assert.equal(h.calls.length,0,'no automatic invalid request or browser prompt');
+  asActive(true); h.display.phase('battle'); h.pending.shift()(); await h.flush();
+  assert.deepEqual(h.calls,[['request','hide'],['lock','landscape']]);
+  h.setFull(null); h.view.dispatchEvent(new Event('orientationchange')); h.display.phase('draft');
+  assert.equal(h.calls.length,2,'ambiguously expired browser fullscreen never bounces straight back in');
+  h.display.gesture('portrait'); h.pending.shift()(); await h.flush();
+  assert.deepEqual(h.calls.at(-1),['lock','portrait']);
+  h.display.toggle();
+  h.doc.dispatchEvent(new Event('visibilitychange')); h.display.phase('battle');
+  assert.equal(h.display.state().optedOut,true);
+  assert.equal(h.calls.at(-1)[0],'exit');
+  assert.equal(h.pending.length,0,'explicit desktop/mobile opt-out survives stage and resume');
+  h.display.toggle(); h.pending.shift()(); await h.flush();
+  assert.equal(h.display.state().active,true);
+  h.display.dispose();
+});
+
+test('leaving the mobile room before a native fullscreen grant releases the late fullscreen', async () => {
+  const h=testRoomDisplay();
+  h.display.gesture();
+  h.display.dispose();
+  h.pending.shift()(); await h.flush();
+  assert.deepEqual(h.calls,[['request','hide'],['exit']]);
+  assert.equal(h.doc.fullscreenElement,null,'a delayed native grant cannot strand solo home in room fullscreen');
 });
 
 function installDisplayProbe() {

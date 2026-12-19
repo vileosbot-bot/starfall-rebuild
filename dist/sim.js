@@ -2687,6 +2687,49 @@ export function coopDisplayPathClear(actor, from, to, buildings, visibleBodies =
     distance(e, to) <= distance(e, from));
 }
 
+// Guest presentation only. A real authoritative shove or skill can leave
+// the last visible pose slightly inside the conservative navigation margin.
+// A normal clear-line query can't start there. Recover only outward from
+// that existing overlap, without relaxing normal walking/forecast checks.
+export function coopDisplayEscapeOverlap(actor, from, toward, budget, buildings) {
+  if (!(actor.radius>0) || !(budget>0)) return null;
+  const r=navRadius(actor.radius), travel=Math.min(budget,distance(from,toward));
+  if(travel<.001) return null;
+  // Prove clearance for each barrier, not just the minimum. Clearing an
+  // overlap with obstacle A must not create a lesser overlap with B.
+  const nearbyWalls=wallBounds.filter(({left,right,top,bottom})=>
+    Math.hypot(Math.max(left-from.x,0,from.x-right),Math.max(top-from.y,0,from.y-bottom))<=r+travel);
+  const nearbyBuildings=buildings.filter(b=>b.alive&&distance(from,b)<=r+b.radius+travel);
+  const gaps=p=>{
+    const values=[MAP.bound-Math.max(Math.abs(p.x),Math.abs(p.y))-r];
+    for(const {wall} of nearbyWalls) {
+      let edge=Infinity;
+      for(let i=0;i<wall.length;i++)edge=Math.min(edge,segmentDistance(p,wall[i],wall[(i+1)%wall.length]));
+      values.push((contains(p,wall)?-edge:edge)-r);
+    }
+    for(const b of nearbyBuildings) values.push(distance(p,b)-b.radius-r);
+    return values;
+  };
+  const origin=gaps(from), originGap=Math.min(...origin);
+  if(originGap>=0) return null; // never invent a route across a legal corner
+  const aim=Math.atan2(toward.y-from.y,toward.x-from.x), checks=Math.ceil(travel/.05);
+  let best=null,bestGap=originGap+.0001;
+  for (const offset of [0,Math.PI/4,-Math.PI/4,Math.PI/2,-Math.PI/2,Math.PI*3/4,-Math.PI*3/4,Math.PI]) {
+    const dx=Math.cos(aim+offset)*travel,dy=Math.sin(aim+offset)*travel;
+    let previous=origin;
+    for(let i=1;i<=checks;i++) {
+      const point={x:from.x+dx*i/checks,y:from.y+dy*i/checks}, next=gaps(point);
+      if(next.some((value,j)=>value<Math.min(0,previous[j])-.00001)) break;
+      previous=next;
+      const closest=Math.min(...next);
+      if(closest>bestGap) {best=point;bestGap=closest;}
+      if(closest>=0) break; // once free, return to the ordinary checked path
+    }
+    if(offset===0&&best) return best; // take the visible authority direction if it exits safely
+  }
+  return best;
+}
+
 // A small deterministic A* grid is shared across matches; no DOM or graphics API.
 let navigation = null;
 function getNavigation() {

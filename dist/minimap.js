@@ -7,6 +7,17 @@ import { MAP } from './sim.js';
 const TAU = Math.PI * 2, BOUND = Number(MAP.bound || 57.5);
 const B = BOUND + 3; // Half-width of the minimap projection, including its margin.
 const COLORS = { blue: '#3f9bff', red: '#f0483e', neutral: '#e2b53e' };
+// These are visual palette keys, never simulation teams. Neutral objectives
+// remain neutral; the current viewer's army always uses the friendly palette.
+export function relativeTeam(team, viewerTeam = 'blue') {
+  if (team !== 'blue' && team !== 'red') return 'neutral';
+  return team === viewerTeam ? 'blue' : 'red';
+}
+// Convert only directional labels. World paths, AI and objective IDs stay put.
+export function viewedLane(lane, viewerTeam = 'blue') {
+  return viewerTeam !== 'red' ? lane : lane === 'top' ? 'bot' : lane === 'bot' ? 'top' : lane;
+}
+
 const HERO_RIMS = { blue: '#c4e8ff', red: '#ffaaa3' };
 const campSchedules = new Map(MAP.camps.map(c => [c.id, c]));
 const CAMP_COUNTDOWN_WINDOW = 10;
@@ -217,8 +228,8 @@ export function drawMinimapMarkers(c, world, markers, size, viewSign = 1) {
   c.restore();
 }
 
-function terrain(size) {
-  if (cache?.size === size) return cache.canvas;
+function terrain(size, viewerTeam) {
+  if (cache?.size === size && cache.team === viewerTeam) return cache.canvas;
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = size;
   const c = canvas.getContext('2d'), k = size / (2 * B), X = v => (v + B) * k;
   const path = (pts, close) => { c.beginPath(); pts.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.x), X(p.y))); if (close) c.closePath(); };
@@ -229,10 +240,10 @@ function terrain(size) {
   c.strokeStyle = '#59b7ee'; c.lineWidth = Math.max(1, 1.2 * k); c.setLineDash([3 * k, 5 * k]); path([{ x: -44, y: -44 }, { x: 44, y: 44 }]); c.stroke(); c.setLineDash([]);
   c.strokeStyle = '#d9c38a'; c.lineWidth = 6.4 * k; for (const lane of Object.values(MAP.lanes)) { path(lane); c.stroke(); } // lanes
   c.strokeStyle = '#c4ad76'; c.lineWidth = Math.max(.6, .5 * k); for (const lane of Object.values(MAP.lanes)) { path(lane); c.stroke(); }
-  for (const team of ['blue', 'red']) { const f = MAP.fountains[team], o = MAP.cores[team]; c.fillStyle = '#b9b3a2'; c.beginPath(); c.arc(X(o.x), X(o.y), 8.5 * k, 0, TAU); c.fill(); c.beginPath(); c.arc(X(f.x), X(f.y), 6.2 * k, 0, TAU); c.fill(); c.strokeStyle = COLORS[team]; c.lineWidth = Math.max(1, .9 * k); c.beginPath(); c.arc(X(f.x), X(f.y), 4.2 * k, 0, TAU); c.stroke(); }
+  for (const team of ['blue', 'red']) { const f = MAP.fountains[team], o = MAP.cores[team]; c.fillStyle = '#b9b3a2'; c.beginPath(); c.arc(X(o.x), X(o.y), 8.5 * k, 0, TAU); c.fill(); c.beginPath(); c.arc(X(f.x), X(f.y), 6.2 * k, 0, TAU); c.fill(); c.strokeStyle = COLORS[relativeTeam(team, viewerTeam)]; c.lineWidth = Math.max(1, .9 * k); c.beginPath(); c.arc(X(f.x), X(f.y), 4.2 * k, 0, TAU); c.stroke(); }
   c.fillStyle = '#2a6f33'; for (const b of MAP.bushes || []) { path(b, true); c.fill(); }
   c.fillStyle = '#4d5560'; c.strokeStyle = '#9aa3ad'; c.lineWidth = Math.max(.8, .55 * k); for (const w of MAP.walls || []) { path(w, true); c.fill(); c.stroke(); } // stone walls
-  cache = { size, canvas }; return canvas;
+  cache = { size, team: viewerTeam, canvas }; return canvas;
 }
 
 function drawTower(c, tower, x, y, d, color) {
@@ -298,7 +309,7 @@ function drawHero(c, hero, player, team, x, y, d, color) {
   c.fillStyle = 'rgba(6, 10, 22, 0.92)'; c.fill();
   c.beginPath(); c.arc(x, y, r, 0, TAU);
   c.fillStyle = color; c.fill();
-  c.strokeStyle = me ? '#ffffff' : (HERO_RIMS[hero.team] || color);
+  c.strokeStyle = me ? '#ffffff' : (HERO_RIMS[relativeTeam(hero.team, team)] || color);
   c.lineWidth = Math.max(1.2, (ally ? 1.7 : 1.4) * d); c.stroke();
   if (me) {
     c.beginPath(); c.arc(x, y, r + 3 * d, 0, TAU);
@@ -313,7 +324,7 @@ export function drawMinimap(canvas, world, renderer, markers) {
   const X = v => mapPixel(v, size, sign);
   // Rotate the cached terrain only. Markers and labels use rotated points but stay upright.
   const origin = sign < 0 ? size : 0;
-  c.setTransform(sign, 0, 0, sign, origin, origin); c.globalAlpha = 1; c.drawImage(terrain(size), 0, 0);
+  c.setTransform(sign, 0, 0, sign, origin, origin); c.globalAlpha = 1; c.drawImage(terrain(size, team), 0, 0);
   if (sign < 0) c.setTransform(1, 0, 0, 1, 0, 0);
   // Live silhouettes and waiting rings. Only imminent ordinary spawns need a label.
   c.textAlign = 'center'; c.textBaseline = 'middle';
@@ -369,9 +380,9 @@ export function drawMinimap(canvas, world, renderer, markers) {
     return visibleToTeam(e, team);
   }).sort((a, b) => layer(a) - layer(b));
   for (const e of list) {
-    const x = X(e.x), y = X(e.y), col = COLORS[e.team] || COLORS.neutral;
+    const x = X(e.x), y = X(e.y), paletteTeam = relativeTeam(e.team, team), col = COLORS[paletteTeam];
     if (e.type === 'minion') {
-      const m = minionMarker(e.team, size), left = x - m.side / 2, top = y - m.side / 2;
+      const m = minionMarker(paletteTeam, size), left = x - m.side / 2, top = y - m.side / 2;
       c.fillStyle = m.color; c.fillRect(left, top, m.side, m.side);
       c.strokeStyle = 'rgba(6, 10, 22, 0.95)'; c.lineWidth = Math.max(.8, .8 * d);
       c.strokeRect(left, top, m.side, m.side);

@@ -490,6 +490,7 @@
 .start-options.has-dual-mode{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
 .start-options.has-dual-mode .start-button{padding-inline:12px}
 .start-options #dual-mode{text-decoration:none;touch-action:manipulation}
+#mobile-duo-shell{position:fixed;z-index:999;inset:0;width:100%;height:100%;border:0;background:#060a16}
 .start-options #dual-mode:hover{filter:brightness(1.18)}
 @media (orientation:portrait) and (max-height:530px){
   .home:has(.has-dual-mode){padding:10px 12px 46px}
@@ -1929,6 +1930,30 @@
   .save-slot{grid-template-columns:auto minmax(0,1fr)}
   .save-slot-actions{grid-column:1/-1}
 }
+
+/* Red-seat world still uses canonical teams for labels and data. Only the
+ * tactical palette follows the viewer; canonical team names stay visible. */
+body[data-coop-side=red] .scorebar::before{background:linear-gradient(270deg,rgba(20,81,152,.64),rgba(17,49,87,.52) 44%,rgba(91,32,36,.52) 56%,rgba(151,40,41,.64))}
+body[data-coop-side=red] .sb-team.blue{color:#ff7a70}
+body[data-coop-side=red] .sb-team.red{color:#6db7ff}
+body[data-coop-side=red] .loading-lineup>div:first-child{--team:#ff8980;--edge:#ad5359;--tint:#60283b}
+body[data-coop-side=red] .loading-lineup>div:last-child{--team:#75b8ff;--edge:#4576b0;--tint:#213d65}
+body[data-coop-side=red] .modal .team-heading.blue{color:#FF6B6B}
+body[data-coop-side=red] .modal .team-heading.red{color:#76B8FF}
+body[data-coop-side=red] #modal .score-table[data-team="blue"]{--side:#ff949e}
+body[data-coop-side=red] #modal .score-table[data-team="red"]{--side:#7bd9ff}
+body[data-coop-side=red] #modal :is(.team-heading.blue + .score-table,.result-table .blue) .score-avatar{
+  --portrait-team:#ffa39a;--portrait-depth:#6b2d42;--portrait-edge:dashed
+}
+body[data-coop-side=red] #modal :is(.team-heading.red + .score-table,.result-table .red) .score-avatar{
+  --portrait-team:#79c5ff;--portrait-depth:#1a3e68;--portrait-edge:solid
+}
+body[data-coop-side=red] :is(.sb-compare-meta b.is-blue,.sb-compare-label.lead-blue){color:#ff8a8e}
+body[data-coop-side=red] :is(.sb-compare-meta b.is-red,.sb-compare-label.lead-red){color:#7cc8ff}
+body[data-coop-side=red] .r146-dual-blue{background:linear-gradient(90deg,#d83a48,#ff8086);box-shadow:0 0 8px rgba(255,112,120,.32)}
+body[data-coop-side=red] .r146-dual-red{background:linear-gradient(90deg,#76cbff,#307be8);box-shadow:0 0 8px rgba(102,196,255,.35)}
+body[data-coop-side=red] .score-table[data-team="blue"] tr:not(.is-you) .sb-gold-bar:not(.is-leader) i{background:linear-gradient(90deg,#d84856,#ff9398)}
+body[data-coop-side=red] .score-table[data-team="red"] tr:not(.is-you) .sb-gold-bar:not(.is-leader) i{background:linear-gradient(90deg,#3b8bf0,#7cceff)}
 
 /* r305 · Team colour stays at the row edge. Use the same metric colours in both views. */
 #overlay:has(#modal:is(.scoreboard-modal,.result-modal)){

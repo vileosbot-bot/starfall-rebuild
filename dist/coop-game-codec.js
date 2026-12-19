@@ -21,14 +21,17 @@ const staticCode=new Map(staticStrings.map((s,i)=>[s,i]));
 const stringField=k=>k!=='tier'&&k!=='radius'&&k!=='isPlayer'&&k!=='isHuman';
 const zeroFields=('mp maxMp xp xpToNext gold goldEarned kills deaths assists cs flashCooldown healCooldown recallCooldown recallTimer respawnTimer ad ap armor mr speed attackSpeed range attackFlash attackTimer lastHitTime invulnerableTimer invisibleTimer stunTimer slowTimer airborneTimer shield crit critDamage lifesteal tenacity penetration magicPen cooldownReduction hpRegen mpRegen _teleportedAt _castAt _spinUntil _castingUntil _shieldSlowUntil _passiveUntil _passiveHits _passiveStacks _empoweredUntil _critUntil').split(' ');
 const timeFields='attackFlash attackTimer invulnerableTimer invisibleTimer stunTimer slowTimer airborneTimer recallTimer respawnTimer flashCooldown healCooldown recallCooldown'.split(' ');
+const staticSet=new Set(staticFields), timeSet=new Set(timeFields);
+const zeroIndexes=new Map(zeroFields.map((key,i)=>[key,i]));
+const profileValue=value=>value===undefined?null:(staticCode.get(value)??value);
 const quantize=(x,n)=>Number.isFinite(x)?Math.round(x*n)/n:x;
 const sameArray=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>x===b[i]);
 const sameRecord=(a,b)=>a&&b&&Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>a[k]===b[k]||sameArray(a[k],b[k]));
 
 export const hasSnapshotCodec=()=>typeof CompressionStream==='function'&&typeof DecompressionStream==='function';
 export function makeSnapshotCodecState() {
-  return {tick:-1,events:new Map(),serial:0,
-    reset(){this.tick=-1;this.events.clear();this.serial++;}};
+  return {tick:-1,events:new Map(),profiles:new Map(),serial:0,
+    reset(){this.tick=-1;this.events.clear();this.profiles.clear();this.serial++;}};
 }
 export const isSnapshotBinary=packet=>ArrayBuffer.isView(packet)||Object.prototype.toString.call(packet)==='[object ArrayBuffer]';
 const binaryView=packet=>ArrayBuffer.isView(packet)?new Uint8Array(packet.buffer,packet.byteOffset,packet.byteLength):new Uint8Array(packet);
@@ -53,30 +56,33 @@ async function transcode(input, service, limit) {
   return bytes;
 }
 
-function compact(value) {
+function compact(value,oldProfiles) {
   const {entities,events,...rest}=value;
-  const table=[],known=new Map();
+  const table=[],known=new Map(),profiles=new Map();
   const rows=entities.map(e=>{
-    const dynamic={...e};
-    const profile=staticFields.map(k=>{
-      const old=dynamic[k];delete dynamic[k];
-      return old===undefined?null:(staticCode.get(old)??old);
-    });
-    const profileKey=JSON.stringify(profile);
-    let slot=known.get(profileKey);
-    if(slot===undefined){slot=table.length;known.set(profileKey,slot);table.push(profile);}
-    const masks=[0,0];
-    for(let i=0;i<zeroFields.length;i++){
-      const key=zeroFields[i];
-      if(dynamic[key]===0) {masks[i>>>5]|=1<<(i&31);delete dynamic[key];}
+    let entry=oldProfiles.get(e.id);
+    // Profile strings need not be serialized once per actor on every tick.
+    // Verify every value against this full frame (including hidden/team
+    // changes); the cache is an encoder detail and never a wire dependency.
+    if(!entry || staticFields.some((k,i)=>profileValue(e[k])!==entry.profile[i])){
+      const profile=staticFields.map(k=>profileValue(e[k]));
+      entry={profile,key:JSON.stringify(profile)};
     }
-    if(dynamic.facing!==undefined)dynamic.facing=quantize(dynamic.facing,10000);
-    for(const k of timeFields)if(dynamic[k]!==undefined)dynamic[k]=quantize(dynamic[k],1000);
+    profiles.set(e.id,entry);
+    let slot=known.get(entry.key);
+    if(slot===undefined){slot=table.length;known.set(entry.key,slot);table.push(entry.profile);}
+    const dynamic=Object.create(null),masks=[0,0];
+    for(const key of Object.keys(e)){
+      if(staticSet.has(key))continue;
+      const value=e[key],index=value===0?zeroIndexes.get(key):undefined;
+      if(index!==undefined){masks[index>>>5]|=1<<(index&31);continue;}
+      dynamic[key]=key==='facing'?quantize(value,10000):timeSet.has(key)?quantize(value,1000):value;
+    }
     return masks[0]||masks[1]?[slot,dynamic,masks[0]>>>0,masks[1]>>>0]:[slot,dynamic];
   });
   const eventMap=new Map();
   for(const event of events)eventMap.set(event.id,event);
-  return {packed:{...rest,p:table,e:rows,u:[...eventMap.values()]},eventMap};
+  return {packed:{...rest,p:table,e:rows,u:[...eventMap.values()]},eventMap,profiles};
 }
 
 function expand(packed,state,tick) {
@@ -123,9 +129,10 @@ function expand(packed,state,tick) {
   return {value:{...rest,entities,events},eventMap};
 }
 
-function restoreState(state,serial,tick,eventMap){
+function restoreState(state,serial,tick,eventMap,profiles){
   if(state.serial!==serial||tick<=state.tick)return false;
   state.tick=tick;state.events=eventMap;
+  if(profiles)state.profiles=profiles;
   return true;
 }
 
@@ -133,7 +140,7 @@ export async function prepareSnapshotWire(packet, capability, state=makeSnapshot
   const serial=state.serial, tick=packet.tick;
   const {v,match,mode,final}=packet;
   if(capability===true && hasSnapshotCodec()){
-    const {packed,eventMap}=compact(packet.value);
+    const {packed,eventMap,profiles}=compact(packet.value,state.profiles);
     const raw=jsonBytes({value:packed,picks:packet.picks,difficulty:packet.difficulty,publishEvery:packet.publishEvery});
     const meta={v,match,mode,tick,codec:SNAPSHOT_CODEC,...(final?{final:true}:{})};
     const overhead=snapshotActionBytes(0,meta);
@@ -142,7 +149,7 @@ export async function prepareSnapshotWire(packet, capability, state=makeSnapshot
     const wireBytes=bytes?bytes.byteLength+overhead:null;
     if(wireBytes===null||wireBytes>=SNAPSHOT_WIRE_LIMIT)return {packet:null,codec:'gzip',rawBytes:raw.byteLength,wireBytes,reason:'wire-limit'};
     return {packet:bytes,meta,codec:'gzip',rawBytes:raw.byteLength,wireBytes,keyframe:true,
-      commit:()=>restoreState(state,serial,tick,eventMap)};
+      commit:()=>restoreState(state,serial,tick,eventMap,profiles)};
   }
   // An old receiver can read the original shape, but cannot decode a
   // compact substitute. Do not silently send a partial world or start the

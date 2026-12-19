@@ -2,6 +2,7 @@ import { HEROES } from './sim.js';
 import { GAME_VERSION, GAME_SEATS, codeRoom, normalizeRoomCode, roomKeyOk,
   newRoomKey, createDraft, picksConflict, modeOk, DEFAULT_GAME_DIFFICULTY, gameDifficultyOk } from './coop-game-lobby.js';
 import { makeHostGame, makeGuestGame } from './coop-game-world.js';
+import { makeRoomDisplay } from './coop-game-display.js';
 import { SNAPSHOT_CODEC, SNAPSHOT_WIRE_LIMIT, SNAPSHOT_DECODE_LIMIT, decodeSnapshotWire, hasSnapshotCodec, isSnapshotBinary,
   makeSnapshotCodecState, snapshotActionBytes, prepareSnapshotWire, sendSnapshotWire } from './coop-game-codec.js';
 
@@ -10,6 +11,33 @@ const SDK = {
   local: 'https://esm.sh/@trystero-p2p/ws-relay@0.27.0/es2022/ws-relay.bundle.mjs',
 };
 const $ = id => document.getElementById(id);
+const embeddedRoom = (() => {
+  try { return window.frameElement && window.parent.__starfallMobileRoom; } catch { return null; }
+})();
+const roomDisplay = embeddedRoom?.display(window.frameElement) ||
+  (document.documentElement ? makeRoomDisplay(document.documentElement) : null);
+let displayListener;
+if (roomDisplay) {
+  $('room-display').onclick = event => { if (event.isTrusted) roomDisplay.toggle(); };
+  roomDisplay.observe(({active,enabled,optedOut,phase,rotate}) => {
+    const bar = $('room-display-bar'), button = $('room-display'), note = $('room-display-note');
+    button.hidden = !enabled;
+    button.textContent = active ? '退出全屏' : '进入全屏';
+    button.setAttribute('aria-pressed', String(active));
+    note.textContent = rotate ? '请手动转为' + (rotate === 'portrait' ? '竖屏' : '横屏') :
+      !enabled ? '当前浏览器不支持全屏，可继续游玩。' :
+      !active && !optedOut ? '轻点恢复全屏' : '';
+    note.hidden = !note.textContent;
+    document.body.dataset.roomDisplayPhase = phase;
+    bar.hidden = active && phase === 'battle' && !rotate;
+    displayListener?.();
+  });
+  if (embeddedRoom) $('back-single').onclick = event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    embeddedRoom.close(window.frameElement);
+  };
+}
 const heroIds = HEROES.map(h => h.id), fixed = 1 / 30;
 const SNAPSHOT_EVERY_TICKS = 3; // 15 Hz needs a measured wire-size and weak-link gate.
 const SNAPSHOT_GRACE_MS = 1500, RECONNECT_GRACE_MS = 12000, RESUME_RETRY_MS = 900;
@@ -121,6 +149,7 @@ async function installFrame() {
   frame.src = './index.html?coop=1';
   $('lobby').hidden = true;
   document.body.append(frame);
+  roomDisplay?.phase('draft');
 }
 function publish() {
   if (!host || !peer || !started || disconnected || lastSentTick === tick ||
@@ -276,6 +305,12 @@ window.__starfallCoopBridge = {
   get mode() { return mode; },
   get team() { return mode === 'pk' && role === 'guest' ? 'red' : 'blue'; },
   get inputSuspended() { return connection.state !== 'ready'; },
+  displayGesture(value) { roomDisplay?.gesture(value); },
+  displayOrientation(value) { roomDisplay?.orientation(value); },
+  displayPhase(phase) { roomDisplay?.phase(phase); },
+  displayToggle() { roomDisplay?.toggle(); },
+  displayState() { return roomDisplay?.state(); },
+  observeDisplay(listener) { displayListener = listener; listener(); },
   observeConnection(listener) {
     connectionListener = listener;
     notice(''); listener(connection);
@@ -433,7 +468,7 @@ function resetHostDraft() {
   draft.setDifficulty('host', keepDifficulty);
   stage = 'connecting';
   connectionStatus('ready');
-  $('lobby').hidden = false; updateLobby();
+  $('lobby').hidden = false; roomDisplay?.phase('lobby'); updateLobby();
   status(peerLabel() + '已离开，仍可用原口令重新加入；双方重新选英雄。');
 }
 function losePeer(explicit) {
@@ -704,7 +739,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   clearInterval(poll);
   clearTimeout(connectTimeout);
   if (pickWait) rejectPick('disconnected');
-  frame?.remove(); frame = null; difficultyListener = connectionListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
+  frame?.remove(); frame = null; difficultyListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
   mode = helloNonce = pending = null;
   peerSnapshotCodec=false;
@@ -715,7 +750,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   tick = seq = sent = received = submitted = rejected = accumulator = 0; lastSentTick = remoteTick = -1;
   lastRx = lastStickAt = -Infinity; inputVec = null;
   lobbySide = retrySide; submitting = false;
-  $('lobby').hidden = false; updateLobby();
+  $('lobby').hidden = false; roomDisplay?.phase('lobby'); updateLobby();
   connectionStatus('ready'); notice(''); stage = 'closing'; status(message);
   try {
     // A fast retry must not race teardown for the same Trystero room key.
@@ -766,9 +801,11 @@ async function manual() {
     }
   }
 }
-$('room-form').onsubmit = event => { event.preventDefault(); void manual(); };
-$('host').onclick = () => chooseSide('host');
-$('join').onclick = () => chooseSide('guest');
+$('room-form').onsubmit = event => {
+  event.preventDefault(); if (event.isTrusted) roomDisplay?.gesture(); void manual();
+};
+$('host').onclick = event => { if (event?.isTrusted) roomDisplay?.gesture(); chooseSide('host'); };
+$('join').onclick = event => { if (event?.isTrusted) roomDisplay?.gesture(); chooseSide('guest'); };
 $('leave-room').onclick = () => { void close(undefined, {farewell:true}); };
 if ($('copy-code')) $('copy-code').onclick = async () => {
   try { await navigator.clipboard.writeText(normalizeRoomCode($('key').value)); }

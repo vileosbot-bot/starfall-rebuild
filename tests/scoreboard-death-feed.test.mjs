@@ -59,10 +59,10 @@ test('GAP-290 死亡界面接入提示、助攻与进度环', () => {
 
 test('GAP-291 塔以摧毁方判断敌我，按塔名、路与级别、文本依次回退', () => {
   const tower = fields => feedObjectiveModel({ type:'tower', team:'red', ...fields }, 'red');
-  assert.deepEqual(tower({ lane:'top', tier:1 }), { kind:'tower', side:'我方摧毁', name:'上路一塔', icon:'tower', deadIcon:true });
+  assert.deepEqual(tower({ lane:'top', tier:1 }), { kind:'tower', side:'我方摧毁', name:'下路一塔', icon:'tower', deadIcon:true });
   assert.equal(tower({ team:'blue' }).side, '敌方摧毁');
   assert.equal(tower({ lane:'mid', tier:2 }).name, '中路二塔');
-  assert.equal(tower({ lane:'bot', tier:3 }).name, '下路高地塔');
+  assert.equal(tower({ lane:'bot', tier:3 }).name, '上路高地塔');
   assert.equal(tower({ towerName:'指定塔', lane:'mid', tier:1 }).name, '指定塔');
   assert.equal(tower({ text:'敌方摧毁上路二塔' }).name, '上路二塔');
   assert.equal(tower({ text:'我方摧毁' }).name, '防御塔');

@@ -7,8 +7,8 @@ import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
 import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, hex, shade, rng, preparePrograms, program, mesh, canvasTexture, noiseTexture, stoneTextureJob, dataTexture, SUN_DIR, computeShadowVP, createDummyShadowTex, createShadowTarget, disposeShadowTarget, createPostTarget, disposePostTarget, MESH_VS, MESH_FS, SHADOW_VS, SHADOW_FS, OUTLINE_VS, OUTLINE_FS, OUTLINE_DEFAULTS, GROUND_VS, GROUND_FS, CLOUD_FS, FX_VS, FX_FS, POST_VS, BLOOM_EXTRACT_FS, BLOOM_BLUR_FS, BLOOM_COMPOSITE_FS } from './glkit.js';
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
-import { drawMinimap } from './minimap.js';
-import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY } from './vfx.js';
+import { drawMinimap, relativeTeam } from './minimap.js';
+import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY, viewerEffectColor } from './vfx.js';
 
 export const CAMERA_PITCH = 46 * Math.PI / 180;
 export const CAMERA_FOV = 32 * Math.PI / 180;
@@ -2462,10 +2462,10 @@ export function buildJunglePathDecals({ decal, compact = false }) {
 }
 
 /** Pure procedural builder for r147 base building decorative details (fountain columns, core obelisks, banners, gate pilasters & plaza inlays). */
-export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
+export function buildBaseDecorDetails({ addChunk, decal, compact = false, viewerTeam = 'blue' }) {
   for (const team of ['blue', 'red']) {
     const s = team === 'blue' ? 1 : -1;
-    const tc = TEAM[team], gold = '#e4ba52', stoneTrim = '#ded8c6';
+    const paletteTeam = relativeTeam(team, viewerTeam), tc = TEAM[paletteTeam], gold = '#e4ba52', stoneTrim = '#ded8c6';
     const corePos = MAP.cores[team], fntPos = MAP.fountains[team];
     const baseChunk = addChunk(corePos.x, corePos.y, 16);
     const fntChunk = addChunk(fntPos.x, fntPos.y, 10);
@@ -2480,7 +2480,7 @@ export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
         ];
     for (const p of fntCols) {
       const yaw = Math.atan2(fntPos.x - p.x, fntPos.y - p.z);
-      addSanctuaryPillar(fntChunk, p.x, p.z, yaw, team, { height: p.h, banner: !compact || p.wide, lantern: true, wide: p.wide });
+      addSanctuaryPillar(fntChunk, p.x, p.z, yaw, paletteTeam, { height: p.h, banner: !compact || p.wide, lantern: true, wide: p.wide });
     }
     // Low carved stone courtyard wall plinths along perimeter sides (clear of fountain dais & top/bot lanes)
     if (!compact) {
@@ -2498,7 +2498,7 @@ export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
       : [[-47.0 * s, 41.3 * s], [-41.3 * s, 47.0 * s], [-52.7 * s, 47.4 * s], [-47.4 * s, 52.7 * s]];
     for (const [ox, oz] of coreObelisks) {
       const yaw = Math.atan2(corePos.x - ox, corePos.y - oz);
-      addSanctuaryPillar(baseChunk, ox, oz, yaw, team, { height: 2.35, banner: true, lantern: true, wide: false });
+      addSanctuaryPillar(baseChunk, ox, oz, yaw, paletteTeam, { height: 2.35, banner: true, lantern: true, wide: false });
     }
 
     // 3. Base lane-gate guardian lantern pilasters framing Top / Mid / Bot base thresholds
@@ -2510,7 +2510,7 @@ export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
       for (const [gx, gz] of gatePosts) {
         const gc = addChunk(gx, gz, 2.5);
         const yaw = Math.atan2(corePos.x - gx, corePos.y - gz);
-        addSanctuaryPillar(gc, gx, gz, yaw, team, { height: 1.78, banner: false, lantern: true, wide: false });
+        addSanctuaryPillar(gc, gx, gz, yaw, paletteTeam, { height: 1.78, banner: false, lantern: true, wide: false });
       }
     }
 
@@ -2552,7 +2552,7 @@ export function buildBaseDecorDetails({ addChunk, decal, compact = false }) {
 }
 
 /** Build all r147 procedural map details, automatically respecting the remaining triangle budget (<= 90000 total). */
-export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, compact = false } = {}) {
+export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, compact = false, viewerTeam = 'blue' } = {}) {
   const buildPass = (useCompact) => {
     const CH = 24;
     const riverMap = new Map(), riverGrassMap = new Map(), baseMap = new Map(), grassMap = new Map();
@@ -2572,7 +2572,7 @@ export function buildMapDetailGeometry({ bound = MAP.bound, budget = Infinity, c
     buildRiverBridgeAndShoreDetails({ addChunk: addRiver, addGrassChunk: addRiverGrass, decal: riverDecal, bound, compact: useCompact });
     buildGrassLayerDetails({ addGrassChunk: addGrass, compact: useCompact });
     buildJunglePathDecals({ decal: jungleDecal, compact: useCompact });
-    buildBaseDecorDetails({ addChunk: addBase, decal: baseDecal, compact: useCompact });
+    buildBaseDecorDetails({ addChunk: addBase, decal: baseDecal, compact: useCompact, viewerTeam });
 
     const sumMap = m => [...m.values()].reduce((n, c) => n + c.geo.count / 3, 0);
     const riverMeshTris = sumMap(riverMap);
@@ -3684,7 +3684,7 @@ export class Renderer3D extends GLBase {
     return batch;
   }
 
-  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples } = {}) {
+  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples, viewerTeam = 'blue' } = {}) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
     super(canvas, battleContextAttributes);
     const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
@@ -3693,6 +3693,7 @@ export class Renderer3D extends GLBase {
     });
     this._msaaTarget = null;
     this._antialias = false;
+    this.paletteViewer = viewerTeam;
     this.overlay = overlay; this.octx = overlay?.getContext('2d') || null; this.is3D = true;
     this.width = 1; this.height = 1; this.dpr = 1; this.overlayDpr = 1; this.scale = 40; this.bound = Number(MAP.bound || 57.5);
     this.camera = { x: -47, y: 47 }; this.viewSign = 1; this.manualTime = 0; this.hasCamera = false; this.clock = 0; this.time = 0;
@@ -3782,7 +3783,7 @@ export class Renderer3D extends GLBase {
   _buildMapDetails() {
     this.baseTriangles = this.triangles || 0;
     const budget = Math.max(0, MAP_TRIANGLE_BUDGET - this.baseTriangles);
-    const built = buildMapDetailGeometry({ bound: this.bound, budget });
+    const built = buildMapDetailGeometry({ bound: this.bound, budget, viewerTeam: this.paletteViewer });
     const bake = map => [...map.values()].filter(c => c.geo.count).map(c => ({ mesh: mesh(this.gl, c.geo), x0: c.x0, x1: c.x1, z0: c.z0, z1: c.z1 }));
     this.detailRiverChunks = bake(built.riverMap);
     this.detailRiverGrassChunks = bake(built.riverGrassMap);
@@ -4378,7 +4379,7 @@ export class Renderer3D extends GLBase {
       grow(c, x, z, 1);
     }
     // spawn daises and camp markings
-    for (const team of ['blue', 'red']) { const f = MAP.fountains[team], c = chunk(chunks, f.x, f.y); addSpawnDais(c.geo, decal, f.x, f.y, DAIS_R, DAIS_H, team); grow(c, f.x, f.y, DAIS_R + 1); }
+    for (const team of ['blue', 'red']) { const f = MAP.fountains[team], c = chunk(chunks, f.x, f.y); addSpawnDais(c.geo, decal, f.x, f.y, DAIS_R, DAIS_H, relativeTeam(team, this.paletteViewer)); grow(c, f.x, f.y, DAIS_R + 1); }
     for (const c of camps) {
       const cmStart = decal.n;
       addCampMark(decal,c.x,c.y,c.radius);
@@ -4797,6 +4798,7 @@ export class Renderer3D extends GLBase {
     const t0 = performance.now(), { aim = null, showRanges = false, quality = 'high', dt = 1 / 60, alpha = 1 } = options, gl = this.gl, p = world.player, team = p?.team || 'blue';
     const interp = clamp(Number.isFinite(alpha) ? alpha : 1, 0, 1);
     this.playerId = p?.id;
+    this.paletteViewer = team;
     this.clock += dt; this.time = world.time || 0; const T = this.clock;
     if (this.fxWorld !== world) { this.fxWorld = world; this._vfxDecorationState = null; this._vfxMutedSparks = null; this.state.clear(); this.prevPos.clear(); this._projPrev?.clear(); this.attachPoints.clear(); this.vfx.reset(world); this.envFx.reset(); this._rewardFloats = []; this._rimFlash = { blue: 0, red: 0 }; this._rimEventId = (world.events || []).reduce((m, ev) => Math.max(m, ev.id || 0), 0); }
     this._blessing = world._blessing || null;
@@ -4967,7 +4969,7 @@ export class Renderer3D extends GLBase {
         const role = e.type === 'minion' ? 'minion' : e === p ? 'player' : e.team === team ? 'ally' : 'enemy';
         const plan = groundRingPlan({ role, yaw: st.yaw, time: T });
         const ringR = (role === 'minion' ? e.radius * plan.ringR : plan.ringR) * plan.pulse;
-        const ringCol = plan.color || (e.team === 'blue' ? [.20, .52, 1, 1] : [1, .16, .13, 1]);
+        const ringCol = plan.color || (relativeTeam(e.team, team) === 'blue' ? [.20, .52, 1, 1] : [1, .16, .13, 1]);
         const gy = groundY(vx, vy) + .045;
         this._flat(fg, vx, vy, ringR * plan.halo.rScale, BLOB, [ringCol[0], ringCol[1], ringCol[2], plan.halo.alpha]);
         if (plan.fill) this._flat(fg, vx, vy, plan.fill.r * plan.fill.scale, BLOB, plan.fill.color);
@@ -5092,7 +5094,7 @@ export class Renderer3D extends GLBase {
         const fntPos = MAP.fountains[t];
         if (!near(Math.min(corePos.x, fntPos.x) - 10, Math.max(corePos.x, fntPos.x) + 10,
                   Math.min(corePos.y, fntPos.y) - 10, Math.max(corePos.y, fntPos.y) + 10)) continue;
-        const plan = evaluateBaseAuraPlan(T, t, corePos, fntPos, profile.baseGlow, coreEnt ? !!coreEnt.alive : true);
+        const plan = evaluateBaseAuraPlan(T, relativeTeam(t, world.player?.team), corePos, fntPos, profile.baseGlow, coreEnt ? !!coreEnt.alive : true);
         for (const q of plan.ground) {
           this._flat(fg, q.x, q.z, q.r, spriteMap[q.sprite] ?? BLOB, q.color, 0, q.y);
         }
@@ -5348,13 +5350,13 @@ export class Renderer3D extends GLBase {
     }
   }
   _unit(e, st, p, T, fa, dt = 0, quality = 'high', xray = null, shadowOnly = false, towerVariant = null) {
-    const isHero = e.type === 'hero';
+    const isHero = e.type === 'hero', paletteTeam = relativeTeam(e.team || 'blue', p?.team || this.paletteViewer);
     const heroFlash = !shadowOnly && isHero && e.alive ? computeHitFlash(this.time - st.lastFlashStart) : 0;
-    const hit = !shadowOnly && !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[e.team] || TEAM.neutral;
+    const hit = !shadowOnly && !isHero && this.time - (e.lastHitTime ?? -9) < .09 && e.alive ? HIT_ADD : null, tm = TEAM[paletteTeam];
     if (e.type === 'tower' || e.type === 'core') {
       if (xray) return 0;
-      const key = e.type + e.team + (e.tier || 0); let m = towerVariant || this.towerModels.get(key);
-      if (!m) { const src = e.type === 'tower' ? tower(e.team, e.tier || 1) : core(e.team); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
+      const key = e.type + paletteTeam + (e.tier || 0); let m = towerVariant || this.towerModels.get(key);
+      if (!m) { const src = e.type === 'tower' ? tower(paletteTeam, e.tier || 1) : core(paletteTeam); m = { base: mesh(this.gl, src.base), gem: mesh(this.gl, src.gem), ruin: mesh(this.gl, src.ruin), gemY: src.gemY }; this.towerModels.set(key, m); }
       const root = M.translate(e.x, 0, e.y, this.rootMatrix);
       if (!e.alive) { this._draw(m.ruin, root); return 1; }
       this._draw(m.base, m.scale ? M.trs(e.x, 0, e.y, 0, m.scale) : root, null, hit);
@@ -5382,16 +5384,16 @@ export class Renderer3D extends GLBase {
     if (xray && ((isHero && !frame) || e.variant === 'super')) st = structuredClone(st);
     if (xray) dt = xray.dt ?? dt;
     let model, scale = 1;
-    if (isHero) { model = this._hero(e.heroId, e.team || 'blue'); scale = model.worldScale || HERO_SCALE; }
+    if (isHero) { model = this._hero(e.heroId, paletteTeam); scale = model.worldScale || HERO_SCALE; }
     else {
       const isMeleeMinion = e.type === 'minion' && (e.variant || 'melee') === 'melee';
       const isRangedMinion = e.type === 'minion' && e.variant === 'ranged';
-      if (isMeleeMinion) model = this._meleeMinionAsset(e.team);
-      else if (isRangedMinion) model = this._rangedMinionAsset(e.team);
+      if (isMeleeMinion) model = this._meleeMinionAsset(paletteTeam);
+      else if (isRangedMinion) model = this._rangedMinionAsset(paletteTeam);
       if (model) scale = isRangedMinion ? RANGED_MINION_ASSET_SCALE : MELEE_MINION_ASSET_SCALE;
       else {
         scale = fieldUnitScale(e.type, e.variant);
-        model = this._model(`${e.type}:${e.variant}:${e.team}`, () => buildFieldUnit(e.type, e.variant, e.team));
+        model = this._model(`${e.type}:${e.variant}:${paletteTeam}`, () => buildFieldUnit(e.type, e.variant, paletteTeam));
       }
     }
     const vp = isHero ? this.vfx.visualPos(e) : null;
@@ -5416,8 +5418,8 @@ export class Renderer3D extends GLBase {
     if (!isRig16 && e.stunTimer > 0 && e.alive) M.mul(root, M.rotZ(Math.sin(T * 14) * .06, part), root);
     M.mul(root, M.scale(scale, scale, scale, part), root);
     const tint = vp?.vanished ? VANISH_TINT : stealth ? STEALTH : e.alive ? null : [.62, .62, .66, 1];
-    const teamHex = TEAM_MAIN[e.team] || TEAM_MAIN.blue;
-    const teamMix = model.teamBaked && model.team === (e.team || 'blue') ? 0 : 1;
+    const teamHex = TEAM_MAIN[paletteTeam] || TEAM_MAIN.blue;
+    const teamMix = model.teamBaked && model.team === paletteTeam ? 0 : 1;
     const activeSkill = !e.alive ? null : (
       fighterSpinning ? 'ult'
       : vp?.active && vp.kind === 'dash' && (e.heroId === 'tank' || e.heroId === 'assassin') ? 's1'
@@ -5476,7 +5478,7 @@ export class Renderer3D extends GLBase {
   _shieldBody(fa, e, x, gy, z) {
     const live = Number.isFinite(e.shield) && e.shield > 0;
     const broken = live ? null : this.state?.get(e.id)?.shieldBodyBreak;
-    const plan = shieldBodyPlan({ kind: e.type, team: e.team, radius: e.radius,
+    const plan = shieldBodyPlan({ kind: e.type, team: relativeTeam(e.team, this.paletteViewer), radius: e.radius,
       shield: live ? e.shield : (broken?.shield ?? 0), maxHp: e.maxHp, breakT: broken?.t ?? 0 });
     if (!plan) return;
     const c = hex(plan.color), col = [c[0], c[1], c[2], plan.alpha];
@@ -5991,7 +5993,7 @@ export class Renderer3D extends GLBase {
     //    NO western magic circle is ever drawn for any hero cast!
     const allEntities = world.entities || [];
     let entitiesById = null;
-    const modelHeight = e => this.models?.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3;
+    const modelHeight = e => this.models?.get(`${e.type}:${e.variant}:${relativeTeam(e.team, playerTeam)}`)?.height || 2.3;
     for (const fx of world.effects || []) {
       const k = clamp(fx.life / (fx.maxLife || .45), 0, 1), y = groundY(fx.x, fx.y);
       if (fx.kind === 'cast') {
@@ -6044,7 +6046,7 @@ export class Renderer3D extends GLBase {
         });
         // GAP-559: visibility gate (ally team || owner visible || pointVisible)
         if (!isProjectileVisible(fx, world, playerTeam, pose, source)) continue;
-        const c = col(fx.color, 1);
+        const projectileColor = viewerEffectColor(fx, playerTeam), c = col(projectileColor, 1);
         // GAP-560: queue 3D projectile mesh body (drawn in opaque mesh pass)
         this._projDraws.push({
           meshType: pose.def.mesh,
@@ -6066,7 +6068,7 @@ export class Renderer3D extends GLBase {
         const r = (fx.radius || .22) * 2.2 * pose.def.glowScale * pose.scaleIn;
         this._bill(fa, pose.x, pose.y, pose.z, r * 1.25, BLOB, [c[0], c[1], c[2], .42]);
         this._bill(fa, pose.x, pose.y, pose.z, r * .6, SPARK, [1, 1, 1, .85]);
-        const ribbon = resolveProjectileRibbon(pose.def, fx.color);
+        const ribbon = resolveProjectileRibbon(pose.def, projectileColor);
         if (ribbon) {
           const back = projectilePoint(pose, Math.max(0, projectileTrailHeadT(pose) - .18));
           const inner = ribbon.inner && { width: ribbon.inner.width * pose.scaleIn, color: col(ribbon.inner.color, .65) };
@@ -6081,7 +6083,7 @@ export class Renderer3D extends GLBase {
         if (fx.vfx === 'assassin_ult_strike' || fx.vfx === 'fighter_s1_slash' || fx.vfx === 'fighter_ult_tick') continue;
         const f = fx.facing ?? 0, sweep = (1 - k) * 1.4 - .7, r = fx.radius || 2;
         this._arc(fa, fx.x, fx.y, y + 1.05, r * .45, r * 1.05, f + sweep - .9, f + sweep + .5, col(fx.color || '#ffe9c0', k * .9));
-      } else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(fx.color, k * .8));
+      } else if (fx.kind === 'death') this._flat(fg, fx.x, fx.y, (fx.radius || 1.5) * (1.3 - k * .8), RING, col(viewerEffectColor(fx, playerTeam), k * .8));
     }
   }
   // ---- 2D overlay: health bars, names, floating numbers ------------------------
@@ -6204,7 +6206,7 @@ export class Renderer3D extends GLBase {
       const opacity = Number.isFinite(st.fade) ? st.fade : 1;
       if (opacity <= .02) continue;
       const heroTop = e.type === 'hero' ? (HERO_SPECS[e.heroId] ? computeHeroWorldScale(HERO_SPECS[e.heroId], e.heroId).worldHeight : HERO_HEIGHT) + .35 : 0;
-      const top = e.type === 'hero' ? heroTop : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${e.team}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
+      const top = e.type === 'hero' ? heroTop : e.type === 'tower' ? 6.9 : e.type === 'core' ? 7.6 : (this.models.get(`${e.type}:${e.variant}:${relativeTeam(e.team, team)}`)?.height || 2.3) * fieldUnitScale(e.type,e.variant) + .3;
       const s = this.project(st.x, st.gy + top, st.y); if (s.w <= 0 || s.x < -80 || s.x > this.width + 80 || s.y < -40 || s.y > this.height + 60) continue;
       const b = sampleHealth(e, st);
       rows.push({ e, b, structure, epic: isEpic(e), sx: Math.round(s.x), sy: Math.round(s.y), baseY: Math.round(s.y), alpha: Math.min(1, opacity / .4) });

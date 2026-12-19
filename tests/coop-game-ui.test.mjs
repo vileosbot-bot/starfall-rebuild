@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { join } from 'node:path';
 import { launch, serveDist } from './browser-harness.mjs';
 
 test('official co-op iframe forwards the hero choice, stick, skill and shop without calling World methods itself', async t => {
@@ -140,6 +141,162 @@ export function joinRoom(config, roomId) {
   };
 }`;
 
+test('mobile formal lobby keeps native fullscreen through draft and battle; denied entry is recoverable', async t => {
+  const { browser, skip } = await launch();
+  if (!browser) return t.skip(skip);
+  const server = await serveDist(), shots = process.env.STARFALL_ROOM_DISPLAY_SHOTS;
+  const errors = [], evidence = [];
+  try {
+    const context = await browser.newContext({
+      viewport:{width:844,height:390},deviceScaleFactor:1,hasTouch:true,isMobile:true,
+      userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',
+    });
+    await context.route('https://esm.sh/trystero@0.27.0/es2022/trystero.bundle.mjs', route=>route.fulfill({
+      headers:{'Access-Control-Allow-Origin':'*'},contentType:'text/javascript',body:pairSdk,
+    }));
+    await context.route(/\/index\.html\?coop=1$/, route=>route.fulfill({
+      status:302,headers:{location:route.request().url()+'&renderer=2d'},body:'',
+    }));
+    await context.addInitScript(() => {
+      window.roomDisplayCalls = [];
+      const native = Element.prototype.requestFullscreen;
+      Element.prototype.requestFullscreen = function(...args) {
+        roomDisplayCalls.push({kind:'request', active:navigator.userActivation?.isActive, target:this.tagName, ui:args[0]?.navigationUI});
+        if (window.denyFirstRoomFullscreen) {
+          window.denyFirstRoomFullscreen = false;
+          return Promise.reject(new DOMException('fixture denies first request','NotAllowedError'));
+        }
+        return native.apply(this,args);
+      };
+      Object.defineProperty(screen.orientation,'lock',{configurable:true,value:async value=>{
+        roomDisplayCalls.push({kind:'lock',value,full:Boolean(document.fullscreenElement)});
+      }});
+    });
+    const host = await context.newPage(), guest = await context.newPage();
+    for (const page of [host,guest]) page.on('pageerror',error=>errors.push(error.message));
+    await host.goto(server.url);
+    await host.getByRole('link',{name:'双人模式',exact:true}).tap();
+    const lobby = host.frameLocator('#mobile-duo-shell');
+    // This is a native Chromium Fullscreen request; only orientation lock is
+    // instrumented because the cloud browser has no Android OS/rotation UI.
+    const nativeFull = page => page.waitForFunction(()=>document.fullscreenElement===document.documentElement);
+    const witness = async (page, stage) => {
+      await nativeFull(page);
+      const metrics = await page.evaluate(() => ({
+        nativeElement: document.fullscreenElement?.tagName,
+        viewport: [innerWidth,innerHeight],
+        ownerBounds: [document.fullscreenElement?.clientWidth, document.fullscreenElement?.clientHeight],
+        calls: roomDisplayCalls.slice(),
+      }));
+      assert.deepEqual(metrics.viewport,metrics.ownerBounds,'fullscreen owner fills mobile content viewport');
+      assert.ok(metrics.calls.some(c=>c.kind==='request'&&c.active&&c.ui==='hide'),'native request kept its gesture');
+      assert.ok(metrics.calls.some(c=>c.kind==='lock'&&c.full),'rotation lock is tried only after native fullscreen');
+      evidence.push({stage,...metrics});
+      if(shots)await page.screenshot({path:join(shots,stage+'.png')});
+    };
+    await lobby.locator('#host').waitFor();
+    await host.evaluate(()=>document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})));
+    assert.equal(await host.evaluate(()=>window.__starfall.screen),'home','the parked solo game ignores parent shortcuts');
+    await host.waitForFunction(()=>window.__starfall.audio.ctx?.state==='suspended',
+      null,{timeout:6000});
+    await witness(host,'room-host-1-lobby');
+    await lobby.locator('#host').tap();
+    await lobby.locator('#mode-pk').check();
+    await lobby.locator('#key').fill('5151');
+    await lobby.locator('#room-submit').tap();
+    await lobby.locator('#status').filter({hasText:'房间已创建'}).waitFor();
+
+    await guest.goto(server.url+'coop-game.html');
+    await guest.evaluate(()=>{window.denyFirstRoomFullscreen=true;});
+    await guest.locator('#join').tap();
+    await guest.locator('#room-display-note').filter({hasText:'恢复全屏'}).waitFor();
+    assert.equal(await guest.evaluate(()=>document.fullscreenElement),null);
+    assert.ok(await guest.locator('#key').isVisible(),'fullscreen denial cannot prevent joining');
+    if(shots)await guest.screenshot({path:join(shots,'room-guest-denied-recovery.png')});
+    await guest.locator('#room-display').tap();
+    await witness(guest,'room-guest-1-lobby');
+    await guest.locator('#key').fill('5151');
+    await guest.locator('#room-submit').tap();
+    const home = lobby.frameLocator('#game'), away = guest.frameLocator('#game');
+    await home.locator('#selection').waitFor();
+    await witness(host,'room-host-2-draft');
+    await away.locator('#selection').waitFor();
+    await witness(guest,'room-guest-2-draft');
+    await away.locator('#selection [data-action="settings"]').tap();
+    await away.getByRole('combobox',{name:'屏幕方向'}).selectOption('portrait');
+    await away.locator('#settings-done').tap();
+    await guest.waitForFunction(()=>roomDisplayCalls.some(c=>c.kind==='lock'&&c.value==='portrait'&&c.full));
+    await host.bringToFront();
+    // Chrome may release fullscreen on tab switches on some platforms. The
+    // real start gesture must restore it before room work, not after awaits.
+    await home.locator('#enter-match').tap();
+    await guest.bringToFront();
+    await away.locator('#enter-match').tap();
+    await home.locator('#battle').waitFor();
+    await witness(host,'room-host-3-battle');
+    await away.locator('#battle').waitFor();
+    await witness(guest,'room-guest-3-battle');
+    await away.locator('#match-loading').waitFor({state:'hidden'});
+    await away.locator('#fullscreen-button').tap();
+    await guest.waitForFunction(()=>!document.fullscreenElement);
+    const attempts = await guest.evaluate(()=>roomDisplayCalls.filter(c=>c.kind==='request').length);
+    await guest.evaluate(()=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:true});
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('orientationchange'));
+    });
+    assert.equal(await guest.evaluate(()=>document.fullscreenElement),null,'explicit exit survives resume');
+    assert.equal(await guest.evaluate(()=>roomDisplayCalls.filter(c=>c.kind==='request').length),attempts);
+    await guest.locator('#room-display').tap();
+    await nativeFull(guest);
+    // Returning from the mounted room releases its fullscreen and restores
+    // the original home audio rather than leaving a hidden running mixer.
+    const inner = host.frames().find(frame=>frame.url().includes('/coop-game.html'));
+    await inner.evaluate(async()=>{ window.__starfallCoopBridge.leave(); });
+    await lobby.locator('#back-single').waitFor();
+    await lobby.locator('#back-single').tap();
+    await host.waitForFunction(()=>!window.__starfallMobileRoom&&!document.fullscreenElement&&
+      window.__starfall.audio.ctx?.state==='running',null,{timeout:6000});
+    assert.equal(await host.locator('#start').isVisible(),true);
+    assert.deepEqual(errors,[]);
+    console.log('MOBILE_ROOM_NATIVE_FULLSCREEN '+JSON.stringify(evidence));
+    await context.close();
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('mobile duo opened from a fullscreen solo home stays inside its native top layer', async t => {
+  const { browser, skip } = await launch();
+  if (!browser) return t.skip(skip);
+  const server = await serveDist();
+  try {
+    const page = await browser.newPage({
+      viewport:{width:844,height:390},hasTouch:true,isMobile:true,
+      userAgent:'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36',
+    });
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.goto(server.url+'?renderer=2d');
+    await page.locator('#start').tap();
+    await page.waitForFunction(()=>document.fullscreenElement?.id==='app');
+    await page.locator('#back-home').tap();
+    await page.locator('#dual-mode').tap();
+    const lobby=page.frameLocator('#mobile-duo-shell');
+    await lobby.locator('#host').waitFor();
+    assert.deepEqual(await page.evaluate(()=>{
+      const owner=document.fullscreenElement,frame=document.querySelector('#mobile-duo-shell');
+      return [owner?.id,owner?.contains(frame),owner?.hidden,document.querySelector('#home')?.inert];
+    }),['app',true,false,true]);
+    await lobby.locator('#back-single').tap();
+    assert.deepEqual(await page.evaluate(()=>[
+      document.fullscreenElement?.id,document.querySelector('#home')?.inert,
+      Boolean(document.querySelector('#mobile-duo-shell')),
+    ]),['app',false,false]);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); await server.close(); }
+});
+
 test('host-only mode and AI difficulty reach both seats; joining needs only the code', async t => {
   const { browser, skip } = await launch();
   if (!browser) return t.skip(skip);
@@ -170,8 +327,8 @@ test('host-only mode and AI difficulty reach both seats; joining needs only the 
       await guest.locator('#room-submit').click();
       const home=host.frameLocator('#game'), away=guest.frameLocator('#game');
       await Promise.all([home.locator('#selection').waitFor(),away.locator('#selection').waitFor()]);
-      assert.equal(await home.locator('#coop-room-badge').textContent(), (mode==='pk'?'PK':'同队')+' · 房主');
-      assert.equal(await away.locator('#coop-room-badge').textContent(), (mode==='pk'?'PK':'同队')+' · 客人');
+      assert.equal(await home.locator('#coop-room-badge').textContent(), (mode==='pk'?'PK':'同队')+' · 房主 · 蓝方（我方）');
+      assert.equal(await away.locator('#coop-room-badge').textContent(), (mode==='pk'?'PK · 客人 · 红方（我方）':'同队 · 客人 · 蓝方（我方）'));
       assert.equal(await away.locator('#difficulty').isVisible(),false);
       assert.equal(await away.locator('#coop-difficulty').textContent(),'普通');
       // A guest-side call to the shared bridge must fail as well as the hidden UI.
@@ -261,7 +418,7 @@ test('two hosts sharing a code cannot pair a guest ambiguously; cancel and retry
     await Promise.all([host,guest].map(p=>p.frameLocator('#game').locator('#selection').waitFor()));
     assert.equal(await guest.locator('#game').count(),1);
     assert.equal(await guest.evaluate(()=>window.testPairOpenCount),2);
-    assert.equal(await guest.frameLocator('#game').locator('#coop-room-badge').textContent(),'同队 · 客人');
+    assert.equal(await guest.frameLocator('#game').locator('#coop-room-badge').textContent(),'同队 · 客人 · 蓝方（我方）');
     assert.equal(await guest.frameLocator('#game').locator('#coop-difficulty').textContent(),'普通');
   } finally { await browser.close(); await server.close(); }
 });
