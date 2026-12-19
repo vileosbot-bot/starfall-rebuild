@@ -382,6 +382,14 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
   const counts={snapshots:0, missingPublishTicks:0, playbackFrames:0, underrunFrames:0, cappedFrames:0,
     bufferOverruns:0, resets:0, longDrawGaps:0, predictedFrames:0, hardCorrections:0, unchangedDraws:0,
     remoteTeleports:0, remoteRespawns:0, remoteReacquired:0, remoteTerrainHolds:0, remoteTerrainDetours:0};
+  // Window of receiver-local arrival stamps vs authoritative simulation ticks.
+  // A host under renderer pressure may advance well below 30 simulation ticks
+  // per wall second. Never run animation ahead simply because its tick quantum
+  // is always 1/30s. The network doesn't share a wall clock with this peer.
+  const timingSamples=[], horizons=[], quantileScratch=[];
+  const ascending=(a,b)=>a-b, maxLookbehindMs=1000*16/30;
+  let mediaRate=1, neededTicks=0;
+  const clockTick = ms => clock.tick + (ms-clock.anchorAt)*ticksPerMs*mediaRate;
   let motion, actor, buildings=[], visibleBodies=[], pose, stick=zero, stickSeq=0, order, predictionStart=0, stickPendingAt=0;
   const clearIntent=()=>{ pose=undefined; stick=zero; stickSeq=0; order=undefined; };
   const at = ms => Number.isFinite(ms) ? (now=Math.max(now,ms)) : now;
@@ -389,7 +397,10 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
   // Used on a connection epoch change. Keep event de-duplication and the
   // last accepted host tick, but never carry buffered poses or held inputs.
   function resetPlayback(attackClockShift=null, keepRemote=false) {
-    samples=[]; clock=null; delay=minDelay; jitter=0;
+    samples=[]; clock=null; jitter=0;
+    timingSamples.length=0; horizons.length=0; neededTicks=0;
+    if (!keepRemote) mediaRate=1;
+    delay=Math.min(minDelay,maxLookbehindMs*ticksPerMs*mediaRate);
     if(Number.isFinite(attackClockShift)) attacks.rebase(attackClockShift);
     else {
       attacks.reset();
@@ -660,11 +671,40 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     if (Number.isFinite(ms)) at(ms); else now+=seconds*1000;
     if (!samples.length) return;
     const first=samples[0].value.tick, newest=samples.at(-1).value.tick;
-    const elapsed=cap(now-clock.at,0,200);
-    const planned=now*ticksPerMs+clock.offset-delay;
-    const drift=planned-render;
-    let next=render+elapsed*ticksPerMs*cap(1+drift*.16,.65,1.16);
-    if (!clock.primed && planned>first) { next=Math.min(next,planned); clock.primed=true; }
+    const wallElapsed=cap(now-clock.at,0,1000), elapsed=Math.min(wallElapsed,200);
+    const planned=clockTick(now)-delay;
+    const nominal=elapsed*ticksPerMs*mediaRate;
+    // Compare at the same instant: comparing against the previous draw time
+    // advances an extra fraction of a frame under coarse/variable RAF.
+    const drift=planned-(render+nominal);
+    let next=render+nominal*cap(1+drift*.16,.5,1.16);
+    if (!clock.primed && planned>first) {
+      // An unpresented startup batch is not a move that the player saw.
+      next=newest-render>delay+6 ? Math.min(newest,planned) : Math.min(next,planned);
+      clock.primed=true;
+    }
+    // A busy tab can receive many snapshots during a long draw. Blindly
+    // losing the part above 200ms forever makes a slow host look smooth
+    // while the peer is actually showing old attacks seconds later. Locate
+    // a lower cursor bound using the *arrival* timeline: packets predating
+    // the target headroom plus half a publish interval are stale. This
+    // bound can only advance toward already received authority; silence
+    // continues down the normal (counted) extrapolate/hold path.
+    if (clock.primed && samples.length>1) {
+      const rate=ticksPerMs*mediaRate, freshnessMs=Math.min(750,(delay+publishEvery*.5)/rate);
+      const cut=now-freshnessMs;
+      if (samples[0].at<=cut) {
+        let floor=first;
+        for (let i=1;i<samples.length;i++) {
+          const a=samples[i-1],b=samples[i],ta=a.value.tick,tb=b.value.tick;
+          if (b.at<=cut) { floor=tb; continue; }
+          floor=ta+(tb-ta)*cap((cut-a.at)/Math.max(.1,b.at-a.at),0,1); break;
+        }
+        // Spend the elapsed wall budget (not the animation pose delta) to
+        // catch up, without a hard seek during an active battle.
+        if(floor>next) next=Math.min(floor,render+wallElapsed*rate*1.5);
+      }
+    }
     // A short media hiatus can extrapolate two ticks, then holds until new
     // authority. At startup accumulate the desired headroom before advancing.
     if (elapsed>0 && (render>first || planned>first)) {
@@ -688,26 +728,74 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     if (advertisedCadence===2 || advertisedCadence===3) {
       publishEvery=advertisedCadence;
       minDelay=publishEvery===2 ? 4 : 4.5;
-      if (!clock) delay=minDelay;
+      if (!clock) delay=Math.min(minDelay,maxLookbehindMs*ticksPerMs*mediaRate);
     }
     const jump=lastTick<0?0:s.tick-lastTick;
     // Decode can finish after one or more draws. Keep its callback stamp
     // separate from the monotonic presentation clock advanced by RAF.
     const arrival=Number.isFinite(ms)?Math.max(lastArrival??0,ms):now;
     const gap=lastArrival===null?0:arrival-lastArrival;
+    timingSamples.push({tick:s.tick,at:arrival});
+    while(timingSamples.length>2 && (timingSamples.length>48 || arrival-timingSamples[1].at>2000))timingSamples.shift();
+    const origin=timingSamples[0], windowMs=arrival-origin.at;
+    if (windowMs>=520 && timingSamples.length>=4) {
+      const width=Math.max(1,Math.floor(timingSamples.length/3));
+      let dt=0,ticks=0;
+      for(let i=0;i<width;i++) {
+        const a=timingSamples[i],b=timingSamples[timingSamples.length-width+i];
+        dt+=b.at-a.at;ticks+=b.tick-a.tick;
+      }
+      const measured=ticks/(dt*ticksPerMs);
+      const target=measured>.92 ? 1 : cap(measured,.23,1);
+      mediaRate+=cap((target-mediaRate)*.34,-.17,.1);
+      // When the longer window already confirms a slow producer, respond
+      // sooner to an additional collapse. A single late packet on an
+      // otherwise 30 Hz host is not evidence that its simulation slowed.
+      if(mediaRate<.8 && gap>350 && jump>0) {
+        const recent=jump/(gap*ticksPerMs);
+        if(recent<mediaRate*.65)mediaRate=Math.max(.23,recent+(mediaRate-recent)*.35);
+      }
+    }
+    // Estimate authority's presentation phase in receiver-local time.
+    // Project the short window to *this arrival* using the measured slope;
+    // a forgotten 30Hz phase must not stay several seconds ahead of a 13Hz host.
+    quantileScratch.length=timingSamples.length;
+    for (let i=0;i<timingSamples.length;i++) {
+      const o=timingSamples[i]; quantileScratch[i]=o.tick+(arrival-o.at)*ticksPerMs*mediaRate;
+    }
+    quantileScratch.sort(ascending);
+    const phase=quantileScratch[Math.floor(.8*(quantileScratch.length-1))];
     if (lastArrival!==null && gap>0) {
       arrivals.push(gap);
       const variance=Math.abs(gap-jump/ticksPerMs);
       jitterHistory.push(variance);
       jitter+=.2*(variance-jitter);
       counts.missingPublishTicks+=Math.max(0,Math.round(jump/publishEvery)-1);
-      // Widen only after sustained arrival jitter; ordinary links retain the
-      // previous target. Extra look-behind trades remote latency for fewer
-      // buffer underruns without expanding prediction or the two-tick cap.
       const extra=cap((jitter-70)*.07,0,2.5);
-      const wanted=cap(minDelay+1.4*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/publishEvery-1)),minDelay,maxDelay+extra);
-      delay+=Math.max(-.035,Math.min(.9,wanted-delay));
+      const ordinary=cap(minDelay+1.4*jitter*ticksPerMs + Math.max(0,Math.min(2,jump/publishEvery-1)),minDelay,maxDelay+extra);
+      if (clock && gap<=850) {
+        // At arrival, how far past the previous sample would nominal playout
+        // have advanced? This includes sparse publication and delivery jitter.
+        // Select the upper tail, not the largest single stall. The cap is a
+        // deliberate latency budget; short outages still extrapolate/hold.
+        horizons.push(cap(phase-lastTick,0,18)); if(horizons.length>24)horizons.shift();
+        if (horizons.length>=5) {
+          quantileScratch.length=horizons.length;
+          for(let i=0;i<horizons.length;i++)quantileScratch[i]=horizons[i];
+          neededTicks=quantileScratch.sort(ascending)[Math.ceil(.95*horizons.length)-1]+.5;
+        }
+      }
+      // Convert the latency budget to *current* authority ticks. When the host
+      // slows, yesterday's 12 ticks can suddenly cost a full second. Clamp
+      // the target here; never jump the rendered pose to chase the budget.
+      const budget=maxLookbehindMs*ticksPerMs*mediaRate, floor=Math.min(minDelay,budget);
+      const wanted=cap(Math.max(floor,ordinary*mediaRate,neededTicks),floor,budget);
+      delay=Math.min(budget,delay+cap(wanted-delay,-.08,2.5));
     }
+    // Multiple decoded frames may have exactly the same receive stamp.
+    // The slope still updates on those observations; its wall budget must
+    // apply even where there is no new inter-arrival interval to sample.
+    delay=Math.min(delay,maxLookbehindMs*ticksPerMs*mediaRate);
     if (samples.length && (gap>850 || jump>12 && gap>550)) {
       // A sparse tick sequence alone is not a reason to discard a healthy
       // playback clock. Rebase only after an actual media hiatus.
@@ -735,14 +823,13 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     buildings=s.entities.filter(e=>e.type==='tower'||e.type==='core');
     visibleBodies=s.entities.filter(e=>!e.hidden&&e.alive&&e.type!=='tower'&&e.type!=='core');
     if (!clock) {
-      clock={at:now,offset:s.tick-arrival*ticksPerMs};
+      clock={at:now,anchorAt:arrival,tick:s.tick};
       render=Math.max(render,s.tick);
     } else {
-      // Local monotonic arrival clock only. A late packet never shifts the
-      // cursor back; phase follows normal cadence slowly, with bounded slew.
-      const offset=s.tick-arrival*ticksPerMs;
-      const drift=offset-clock.offset;
-      clock.offset+=drift>0 ? Math.min(.25,drift*.15) : Math.max(-.08,drift*.035);
+      // The estimate may shift; only advance() moves the presentation cursor,
+      // with bounded slew and a monotonic authority/extrapolation cap.
+      clock.tick=phase;
+      clock.anchorAt=arrival;
     }
     samples.push({value:s,at:arrival,byId});
     if (samples.length>12) {
@@ -755,7 +842,7 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     return true;
   }
   function telemetry() {
-    return {...counts,publishEvery,arrivalMs:arrivals.summary(),arrivalJitterMs:jitterHistory.summary(),drawGapMs:frames.summary(),
+    return {...counts,publishEvery,estimatedHostHz:+(30*mediaRate).toFixed(2), neededBufferMs:+(neededTicks/ticksPerMs).toFixed(1), targetWallMs:+(delay/ticksPerMs/mediaRate).toFixed(1),arrivalMs:arrivals.summary(),arrivalJitterMs:jitterHistory.summary(),drawGapMs:frames.summary(),
       correctionWorldUnits:corrections.summary(), remoteStepWorldUnits:{...remoteSteps.summary(),matchMax:+maxRemoteStep.toFixed(3)},
       remoteCorrectionWorldUnits:{...remoteRepairs.summary(),matchMax:+maxRemoteCorrection.toFixed(3)},
       remoteRemainingWorldUnits:{...remoteErrors.summary(),current:+currentRemoteError.toFixed(3),matchMax:+maxRemoteError.toFixed(3)}, targetBufferMs:+(delay/ticksPerMs).toFixed(1),

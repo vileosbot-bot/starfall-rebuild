@@ -268,7 +268,6 @@
 .buff-ico{position:relative;font-style:normal;font-size:12px;font-weight:800;text-shadow:0 1px 2px #000}
 .buff-stacks{position:absolute;right:-3px;bottom:-4px;min-width:13px;height:13px;padding:0 2px;display:grid;place-items:center;border-radius:7px;background:rgba(11,20,40,.9);border:1px solid #e2b64e;color:#ffe9a6;font-size:9px}
 .buff-stacks:empty{display:none}
-.hc-portrait>.hc-passive{position:absolute;left:-5px;top:-5px;width:16px;height:16px;display:grid;place-items:center;border-radius:50%;background:rgba(11,20,40,.88);border:1px solid #e7bd55;color:#ffe9a6;font-size:9px;font-weight:800;z-index:1;cursor:default}
 .hero-card-hud.is-up{animation:hc-level-up .9s ease-out}
 .hero-card-hud.is-up #player-level{animation:hc-level-pop .9s ease-out}
 @keyframes hc-level-up{0%{box-shadow:0 0 0 0 rgba(255,233,166,.85),0 4px 16px rgba(0,0,0,.45)}100%{box-shadow:0 0 0 14px rgba(255,233,166,0),0 4px 16px rgba(0,0,0,.45)}}
@@ -924,7 +923,7 @@
 .toast-item{padding:6px 13px;background:rgba(14,24,44,.54);border-color:rgba(193,165,100,.46);font-size:13px;text-shadow:0 1px 2px rgba(0,0,0,.88);box-shadow:0 3px 14px rgba(0,0,0,.28)}
 .hero-card-hud{background:linear-gradient(rgba(16,26,48,.38),rgba(7,12,24,.46));border-color:rgba(226,182,78,.42);box-shadow:0 4px 12px rgba(0,0,0,.32)}
 .hc-portrait{background:rgba(11,17,39,.48)}
-.hc-portrait>b,.hc-portrait>.hc-passive{background:rgba(11,20,40,.64)}
+.hc-portrait>b{background:rgba(11,20,40,.64)}
 .hc-bar{background:rgba(4,7,13,.44);border-color:rgba(0,0,0,.36)}
 .hc-bar i{opacity:.86}
 .hc-xp{background:rgba(4,7,13,.42)}

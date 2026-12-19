@@ -10,7 +10,7 @@ import { portraitSVG, portraitURL, iconSVG, enableHeroShowcase } from './portrai
 import { GameAudio, skillSoundName, planAnnounceBatch, scheduleAnnounces, ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
 import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
-import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, localTowerName, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, passiveTooltip, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
+import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, localTowerName, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
 
 // Keep the HUD in the bundled entry, including standalone deployments.
@@ -1599,8 +1599,6 @@ function updateHUD(){
     clearTimeout(levelUpTimer);levelUpTimer=setTimeout(()=>card.classList.remove('is-up'),LEVEL_UP_MS);
   }
   hudPrevLevel=p.level;
-  const passiveEl=$('#passive-icon');
-  if(passiveEl.dataset.hero!==p.heroId){const tip=passiveTooltip(getHero(p.heroId));passiveEl.dataset.hero=p.heroId;passiveEl.title=tip;passiveEl.setAttribute('aria-label',tip);}
   const health=healthBarModel(p);
   $('#health-fill').style.width=`${health.hpPct}%`;$('#mana-fill').style.width=`${clamp(p.mp/p.maxMp*100,0,100)}%`;
   const shieldEl=$('#health-shield');shieldEl.style.left=`${health.shieldLeftPct}%`;shieldEl.style.width=`${health.shieldPct}%`;
