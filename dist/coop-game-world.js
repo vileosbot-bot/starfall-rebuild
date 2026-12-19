@@ -326,13 +326,16 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficult
       camps:world.camps?.map(e=>short(e,['id','variant','side','x','y','radius','alive','respawnIn']))||[],
       _blessing:world._blessing});
   }
+  // Preserve the applied command/sequence ledger and simulation state. Only
+  // unconsumed commands and the held stick belong to the lost input epoch.
+  function dropSeatInput(s) {
+    s.joystick=zero; s.stickSeq=s.steppedStickSeq; s.queue.length=0;
+  }
   return {world,enqueue,step,snapshot,mode,hostId:owner.id,guestId:companion.id,get tick(){return tick;},
     get lastApplied(){return {host:state.host.applied,guest:state.guest.applied};},
-    dropGuest(){
-      state.guest.joystick=zero;
-      state.guest.stickSeq=state.guest.steppedStickSeq;
-      state.guest.queue.length=0;
-    }};
+    dropGuest(){dropSeatInput(state.guest);},
+    dropPendingInputs(){dropSeatInput(state.host);dropSeatInput(state.guest);}
+  };
 }
 const ticksPerMs = .03;
 const maxDelay = 8, maxExtrap = 2;
@@ -598,7 +601,9 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
         // ordinary velocity + at most 0.12u correction in addition; a large
         // error converges over multiple frames instead of a fake blink.
         const travelBudget=Math.min(.32,travelSpeed*dt);
-        const repairBudget=Math.min(maxRemoteRepair,remoteRepairRate*dt);
+        // Keep C's velocity, time base, extrapolation and playback budgets.
+        // Only trim the repair slice when the total ordinary step would exceed .420.
+        const repairBudget=Math.min(maxRemoteRepair,remoteRepairRate*dt,.420-travelBudget);
         let next=error>1e-6 && dt>0 ? steer(previous,position,travelBudget+repairBudget) : previous;
         // Validate all ordinary projected motion, even a sub-unit corner
         // stitch. An authoritative roll/dash/leap uses its own motion rules.
@@ -850,5 +855,5 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
       extrapolationTicks:+Math.max(0,render-lastTick).toFixed(3),
       movementAck:motion ? {stick:motion[0],order:motion[1]} : null};
   }
-  return {world,accept,advance,localInput,noteDraw,resetPlayback,telemetry,get renderedTick(){return render;}};
+  return {world,accept,advance,localInput,noteDraw,resetPlayback,discardInputIntent:clearIntent,telemetry,get renderedTick(){return render;}};
 }

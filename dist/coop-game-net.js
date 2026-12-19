@@ -55,10 +55,14 @@ const conflictedHosts = new Set();
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
 let inFlightTick = -1, pendingPublishTick = -1, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
-let connectionListener, connection = { state:'ready', text:'' };
+let inputEpochListener, connectionListener, connection = { state:'ready', text:'' };
 let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity, redialAttempted = false;
 let resultLog = [], rejected = 0, sent = 0, received = 0, submitted = 0, inputVec = null;
 let lastStickAt = -Infinity;
+// A payload prepared for a previous live transport must not become a new
+// command when the same seat resumes. Older clients cannot echo an epoch:
+// after a reset, accept them only past the last pre-resume authority tick.
+let guestInputEpoch = null, legacyInputFloor = -1, acknowledgedResume = null;
 let guestDifficulty = DEFAULT_GAME_DIFFICULTY, difficultyListener;
 let hostAutoBuy = false, guestAutoBuy = false;
 const roomDifficulty = () => (role === 'host' ? draft?.difficulty : guestDifficulty) ?? DEFAULT_GAME_DIFFICULTY;
@@ -124,6 +128,7 @@ function clearRecovery() {
 function resetTransport() {
   wireEpoch++; inFlightTick = pendingPublishTick = -1; inputVec = null; lastStickAt = -Infinity;
   snapshotTx.reset(); snapshotRx.reset();
+  guestInputEpoch = null; legacyInputFloor = host ? tick : -1;
 }
 function record(type, detail = {}) {
   resultLog = [...resultLog.slice(-39), { type, ...detail }];
@@ -176,6 +181,7 @@ async function sendLatestSnapshot() {
   const prepareAt = performance.now();
   try {
     const value = sendingHost.snapshot('guest');
+    value.inputEpoch = epoch;
     const outbound = await prepareSnapshotWire({
       v:GAME_VERSION, match, mode, tick:tickAtSend, value, picks, difficulty:roomDifficulty(),
       publishEvery:SNAPSHOT_EVERY_TICKS,
@@ -275,6 +281,15 @@ function tryAccept(message) {
   metrics.receiveWireBytes.add(message.wireInfo?.wireBytes);
   metrics.receiveEntities.add(message.value.entities.length);
   metrics.receiveEffects.add(message.value.effects?.length);
+  const epoch = message.value.inputEpoch;
+  const nextInputEpoch = Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
+  if (guestInputEpoch !== null && nextInputEpoch !== null && nextInputEpoch !== guestInputEpoch) {
+    // Only the host may have observed a short physical cut. Invalidate old
+    // intent silently, without rebasing C's presentation clock or opening UI.
+    inputVec = null; lastStickAt = -Infinity; guest.discardInputIntent?.();
+    inputEpochListener?.();
+  }
+  guestInputEpoch = nextInputEpoch;
   remoteTick = message.tick;
   lastRx = arrivedAt;
   received++;
@@ -297,7 +312,7 @@ function enqueue(command) {
   }
   submitted++;
   guest.localInput(packet, performance.now());
-  void safeSend(inputs, { packet });
+  void safeSend(inputs, guestInputEpoch === null ? { packet } : { packet, inputEpoch:guestInputEpoch });
   return { ok:true, pending:true };
 }
 window.__starfallCoopBridge = {
@@ -311,6 +326,7 @@ window.__starfallCoopBridge = {
   displayToggle() { roomDisplay?.toggle(); },
   displayState() { return roomDisplay?.state(); },
   observeDisplay(listener) { displayListener = listener; listener(); },
+  observeInputEpoch(listener) { inputEpochListener = listener; },
   observeConnection(listener) {
     connectionListener = listener;
     notice(''); listener(connection);
@@ -371,7 +387,7 @@ window.__starfallCoopBridge = {
     if (inputVec && x === inputVec.x && y === inputVec.y && now-lastStickAt<250) return;
     // Coalesce rapid changes, but never delay a release. Periodically refresh a held
     // direction so a transient stale/queue rejection cannot stick a vector forever.
-    if ((x || y) && now-lastStickAt<33) return;
+    if (role === 'guest' && (x || y) && now-lastStickAt<33) return;
     if (enqueue({ type:'joystick', x, y }).ok) { inputVec = { x, y }; lastStickAt = now; }
   },
   leave: () => { void close(undefined, {retry:disconnected, farewell:true}); },
@@ -460,7 +476,7 @@ function resetHostDraft() {
   const keepDifficulty = roomDifficulty();
   if (pickWait) rejectPick('disconnected');
   frame?.remove(); frame = null;
-  difficultyListener = connectionListener = null;
+  difficultyListener = inputEpochListener = connectionListener = null;
   pending = peer = requested = picks = null;
   peerSnapshotCodec=false;
   route = null; disconnected = false; clearRecovery();
@@ -485,7 +501,7 @@ function losePeer(explicit) {
     return;
   }
   disconnected = true; route = null;
-  resetTransport(); host?.dropGuest?.(); guest?.resetPlayback();
+  resetTransport(); host?.dropPendingInputs?.(); guest?.resetPlayback();
   clearRecovery();
   if (explicit) {
     stage = 'interrupted';
@@ -648,11 +664,19 @@ function wireRoom(current, side, run, joinCurrentRoom) {
       const epoch = wireEpoch;
       void safeSend(control, {kind:'resume-ack', nonce:msg.nonce}, from).then(ok => {
         if (!ok || !fresh() || wireEpoch !== epoch || from !== peer || !canResume()) return;
+        // The ACK itself may have been lost. Always retransmit it, but do
+        // not rotate the live epoch or discard newly accepted input twice.
+        if (acknowledgedResume === msg.nonce) {
+          // A terminal host has no advancing tick to naturally resend.
+          if (side === 'host' && !disconnected && roomWinner()) { lastSentTick=-1; publish(); }
+          return;
+        }
+        acknowledgedResume = msg.nonce;
         if (disconnected) restorePeer();
         else if (side === 'host') {
           // The far end may have lost its route while this side saw no
           // disconnect, even after the terminal tick was already sent.
-          resetTransport(); lastSentTick = -1; publish();
+          resetTransport(); host?.dropGuest?.(); lastSentTick = -1; publish();
         }
       });
       return;
@@ -736,6 +760,8 @@ function wireRoom(current, side, run, joinCurrentRoom) {
   });
   inputs.onMessage((msg, { peerId:from }) => {
     if (!valid(msg, from) || side !== 'host' || !host || !started) return;
+    if (msg.inputEpoch !== undefined ? msg.inputEpoch !== wireEpoch :
+        !(msg.packet?.tick > legacyInputFloor)) { rejected++; return; }
     const ok = host.enqueue('guest', msg.packet);
     if (ok === true || ok?.ok) record('input-accepted', {seq:msg.packet.seq, type:msg.packet.command?.type, tick});
     else rejected++;
@@ -788,12 +814,12 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   clearInterval(poll);
   clearTimeout(connectTimeout);
   if (pickWait) rejectPick('disconnected');
-  frame?.remove(); frame = null; difficultyListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
+  frame?.remove(); frame = null; difficultyListener = inputEpochListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
   mode = helloNonce = pending = null;
   peerSnapshotCodec=false;
   conflictedHosts.clear();
-  resultLog = []; metrics = newPublishMetrics();
+  resultLog = []; metrics = newPublishMetrics(); legacyInputFloor = -1; acknowledgedResume = null;
   started = disconnected = false;
   hostAutoBuy = guestAutoBuy = false;
   tick = seq = sent = received = submitted = rejected = accumulator = 0; lastSentTick = remoteTick = -1;

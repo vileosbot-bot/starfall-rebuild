@@ -218,8 +218,8 @@ export class Renderer {
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, Math.min(window.devicePixelRatio || 1, 2));
   }
 
-  resize(width, height, dpr = 1) {
-    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, 1, 2);
+  resize(width, height, dpr = 1, _nativeDpr, tier) {
+    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, tier?.hostReducedDpr ? .6 : 1, 2);
     this.canvas.width = Math.round(this.width * this.dpr); this.canvas.height = Math.round(this.height * this.dpr);
     this._baseScale = clamp(Math.min(this.width / 36, this.height / 23), 13, 52);
     this.originX = this.width * .5; this.originY = this.height * .51;
@@ -698,7 +698,7 @@ export class Renderer {
       ctx.drawImage(this.rim,-R,-R,R*2,R*2);
     }
     ctx.drawImage(this.terrain,-E,-E,E*2,E*2);
-    this._drawRiverMotion(ctx);
+    if(!options.omitAmbient)this._drawRiverMotion(ctx);
     for(const[team,fountain]of Object.entries(MAP.fountains||{})){
       const f=point(fountain), pal=PALETTE[relativeTeam(team,playerTeam)];ctx.globalAlpha=.24+.07*Math.sin(this.time*2);ellipse(ctx,f.x,f.y,3.5,3.5,null,pal.light,.12);ctx.globalAlpha=1;
     }

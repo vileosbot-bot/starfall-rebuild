@@ -1,6 +1,7 @@
 import { HEROES, ITEMS, MAP, World } from './sim.js';
 import { installMatchHud, bannerTierTiming, killBannerTier, mergeKillBannerDeath, markBannerOut, resetBannerOut, SAVE_SLOTS, readSaveSlot, writeSaveSlot, loadSaveSlot, deleteSaveSlot } from './hud.js';
 import { canFullscreen, DisplayPerformance, enterGameDisplay, normalizeScreenOrientation, resolveDisplayTier } from './display.js';
+import { makeHostPacing } from './coop-host-pacing.js';
 import { makeRoomDisplay } from './coop-game-display.js';
 import { Renderer } from './render.js';
 import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
@@ -8,7 +9,7 @@ import { enableBattleAnimations } from './models3d.js';
 import { drawMinimap, miniToMap, createMinimapPeek, viewedLane } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG, enableHeroShowcase } from './portraits.js';
 import { GameAudio, skillSoundName, planAnnounceBatch, scheduleAnnounces, ANNOUNCE_MAX_PER_BATCH, ANNOUNCE_MAX_WAIT_SEC, ANNOUNCE_VOICE_DELAY_SEC } from './audio.js';
-import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand } from './controls.js';
+import { pickEntityAt, nearestAimTarget, pointerPan, minimapMoveCommand, discardCoopGestures } from './controls.js';
 import { createJoystick, bindPress } from './touch.js';
 import { autoBuyModel, skillManaState, buildSteps, shopCard, shopOffer, quickPurchase, renderCombatRecord, primaryOffenseStat, objectiveText, waveCountdown, deathLines, respawnRingProgress, feedObjectiveModel, scoreboardRowState, refreshScoreboard, localTowerName, killBanner, healthBarModel, stepHealthTrail, objectiveTarget, guideArrowModel, isAimCancelDrag, aimCancelState, TOAST_LEAVE_MS, TOAST_ICONS, pushToast, removeToast, buffModel, buffTooltip, LEVEL_UP_MS, NEW_ITEM_MS, xpTooltip, itemTooltip, levelUpTriggered, newItemSlots, autoBuyNote, statsTooltip, hudState } from './hud.js';
 
@@ -23,6 +24,41 @@ const coopBridge = (() => {
   try { return window.parent.__starfallCoopBridge || null; } catch { return null; }
 })();
 let coopStarting = false;
+// Present only in a formal host's embedded battle, never in guest or solo.
+let hostPacing=null, hostInterval=null, hostWasSuspended=false;
+function syncHostInputEpoch(suspended,force=false){
+  if(!coopBridge)return;
+  suspended=!!suspended;
+  if(force||suspended!==hostWasSuspended){
+    // Keyboard events can still reach the room during a reconnect notice.
+    // Purge held state on BOTH edges, never on an initial ready notification.
+    if(typeof discardCoopGestures==='function')discardCoopGestures();
+    pressed.clear();if(typeof joystick!=='undefined')joystick?.reset();autoAttackHeld=false;
+    if(typeof aimSlot!=='undefined'){aimSlot=null;aimDragging=aimCancel=flashAim=false;syncAimCancel();}
+    hostPacing?.sampleVector(null,true);
+    hostWasSuspended=suspended;
+  }else if(suspended){hostPacing?.sampleVector(null,true);}
+}
+function stopHostTimer(){if(hostInterval!==null)clearInterval(hostInterval);hostInterval=null;hostPacing?.resetClock();}
+function startHostTimer(){
+  if(coopBridge?.role!=='host'||screen!=='battle'||!world||hostInterval!==null)return;
+  hostPacing??=makeHostPacing();
+  const pulse=()=>{
+    if(screen!=='battle'||!world||frozen){hostPacing.resetClock();return;}
+    syncHostInputEpoch(coopBridge.inputSuspended);
+    hostPacing.pulse(performance.now(),seconds=>coopBridge.advance(seconds,()=>{
+      hostPacing.step();
+      const blocked=modalType||document.hidden||world.paused||world.winner||
+        coopBridge.inputSuspended||battleState().inputBlocked||!$('#match-loading').hidden;
+      coopBridge.setInput(hostPacing.sampleVector(blocked?{x:0,y:0}:moveVector(),blocked));
+      if(!blocked&&(pressed.has(' ')||autoAttackHeld)&&world.time-lastAutoBuy>.25){basicAttack();lastAutoBuy=world.time;}
+      renderer?.snapshot?.(world);
+    }));
+  };
+  pulse();hostInterval=setInterval(pulse,12);
+}
+window.addEventListener('pagehide',stopHostTimer);
+window.addEventListener('pageshow',e=>{if(e.persisted)startHostTimer();});
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
@@ -202,6 +238,7 @@ function syncBattleState(){
   const locked=battleLocked();
   if(locked&&!battle.classList.contains('is-locked')){
     pressed.clear();joystick?.reset();autoAttackHeld=false;
+    if(typeof hostPacing!=='undefined')hostPacing?.sampleVector(null,true); // peer loss: no step callback while disconnected
     aimSlot=null;aimDragging=aimCancel=flashAim=false;syncAimCancel();
     // CSS cannot cancel a skill drag that already owns pointer capture.
     for(const {btn,press} of skillPresses){
@@ -620,6 +657,7 @@ async function startMatch(options={}){
     if(!online&&settings.tutorial&&(resumed?resumed.tutorial.visible:options.tutorial!==false))showTutorial();else $('#tutorial').hidden=true;
     if(!resumed)audio.play('start');
     audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
+    if(online?.role==='host')startHostTimer();
   }catch(err){
     if(online){world=null;notify(err?.message||'联机战场未就绪，请重试。','warn');}
     else{console.error(err);notify('战场载入遇到问题，请返回重试。','warn');}
@@ -807,7 +845,7 @@ $('#camera-zoom').addEventListener('click',()=>{
   cycleCameraDistance();
   canvas.focus({preventScroll:true});
 });
-joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';}});
+joystick=createJoystick($('#joystick'),$('#joystick-knob'),{onVector:v=>{joystickVector=v;if(v.x||v.y)lastPointerType='touch';if(typeof hostPacing!=='undefined')hostPacing?.latch(moveVector());}});
 const minimap=$('#minimap');
 // GAP-535: orig-ref mG @1705262 / CSS @1694569. Keep styling local to the
 // existing minimap node (hud.css and index.html are outside this batch).
@@ -2292,7 +2330,9 @@ window.addEventListener('keydown',e=>{
   if(document.getElementById?.('overlay')?.inert===true){if(['tab',' ','arrowup','arrowdown','arrowleft','arrowright','escape','enter'].includes(key))e.preventDefault();return;}
   if(e.target.matches('input,textarea,select'))return;
   if(['tab',' ','arrowup','arrowdown','arrowleft','arrowright'].includes(key))e.preventDefault();
-  if(e.repeat&&key!==' ')return;
+  // Browser autorepeat is not a new press after a room lock clears both seats.
+  // A fresh space down remains repeatable; offline/solo shortcuts are unchanged.
+  if(e.repeat&&(key!==' '||(typeof coopBridge!=='undefined'&&coopBridge&&!pressed.has(' '))))return;
   if(key==='escape'){
     e.preventDefault();if(aimSlot!==null||flashAim){aimSlot=null;flashAim=false;return;}
     if(screen==='battle'&&!world?.winner)openSettings();else if(screen==='selection')changeScreen('home');return;
@@ -2310,7 +2350,7 @@ window.addEventListener('keydown',e=>{
   }
   if(screen!=='battle'||!world||world.winner||world.paused)return;
   if(battleState().inputBlocked&&!['p','tab','c','v'].includes(key))return;
-  if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key))pressed.add(key);
+  if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(key)){pressed.add(key);if(typeof hostPacing!=='undefined')hostPacing?.latch(moveVector());}
   else if(key===' '){basicAttack();pressed.add(' ');}
   else if(['q','e','r'].includes(key))useSkill(['q','e','r'].indexOf(key));
   else if(key==='b')command({type:'recall'});
@@ -2323,15 +2363,17 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{
   pressed.delete(e.key.toLowerCase());
+  if(typeof hostPacing!=='undefined'&&hostPacing&&['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright'].includes(e.key.toLowerCase()))hostPacing.latch(moveVector());
   if(e.key==='Tab'&&heldScoreboard){
     heldScoreboard=false;
     if(!scoreboardPinned&&modalType==='scoreboard')closeModal();
   }
 });
-window.addEventListener('blur',()=>{pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world){if(typeof coopBridge!=='undefined'&&coopBridge)coopBridge.setInput({x:0,y:0});else world.input={x:0,y:0};}});
+window.addEventListener('blur',()=>{if(typeof hostPacing!=='undefined')hostPacing?.sampleVector(null,true);pressed.clear();joystick?.reset();autoAttackHeld=false;if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();if(world){if(typeof coopBridge!=='undefined'&&coopBridge)coopBridge.setInput({x:0,y:0});else world.input={x:0,y:0};}});
 function onVisibilityChange(){
   const hidden=()=>document.hidden||(typeof window!=='undefined'&&!!window.__starfallMobileRoom);
   lastFrame=null;accumulator=0;renderTime=0;
+  if(typeof hostPacing!=='undefined')hostPacing?.sampleVector(null,true);
   pressed.clear();joystick?.reset();
   if(typeof interruptBattleSampling==='function')interruptBattleSampling();
   if(hidden()){
@@ -2398,6 +2440,11 @@ function setDisplayQuality(quality){
   if(screen==='battle'){resetBattlePerformance();resizeBattle();}
 }
 function resolveBattleTier(resolutionScale=1){
+  const pacer=typeof hostPacing!=='undefined'&&hostPacing;
+  if(pacer?.level){
+    const tier=resolveDisplayTier(pacer.quality(settings.quality),window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale:Math.min(resolutionScale,pacer.scale)});
+    return {...tier,hostReducedDpr:true};
+  }
   return resolveDisplayTier(settings.quality,window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale});
 }
 function resizeBattle(deferMsaa=false){
@@ -2408,7 +2455,7 @@ function resizeBattle(deferMsaa=false){
   const tier=resolveBattleTier(displayPerformance?.resolutionScale);
   displayOptions={quality:settings.quality,groundDetail:tier.groundDetail,msaaSamples:tier.msaaSamples};
   renderer.resize(box.width,box.height,tier.dpr,nativeDpr,tier,deferMsaa);
-  renderer.setPostOptions?.({quality:settings.quality,fps});
+  renderer.setPostOptions?.({quality:typeof hostPacing!=='undefined'&&hostPacing?hostPacing.quality(settings.quality):settings.quality,fps});
   battleLayoutDirty=battleScaleDirty=false;
   battleDisplayDirty=true;
   return true;
@@ -2451,7 +2498,7 @@ function fpsClass(value){
 }
 
 function updateBattleFps(fps){
-  if(screen==='battle')renderer?.setPostOptions?.({quality:settings.quality,fps});
+  if(screen==='battle')renderer?.setPostOptions?.({quality:typeof hostPacing!=='undefined'&&hostPacing?hostPacing.quality(settings.quality):settings.quality,fps});
   const counter=$('#fps');
   counter.textContent=`${fps} FPS`;
   counter.className=('fps '+fpsClass(fps)).trim();
@@ -2509,7 +2556,12 @@ function frame(now){
     const activeSim=!panelVisible&&!world.paused&&!world.winner&&!frozen;
     const online=typeof coopBridge!=='undefined'&&coopBridge;
     let onlineAlpha;
-    if(online){
+    const pacing=online?.role==='host'&&typeof hostPacing!=='undefined'&&hostPacing;
+    if(pacing){
+      onlineAlpha=pacing.alpha(now);
+      if(!frozen){audio.tickBattleSounds(world);if(activeSim&&pacing.frame(now))battleScaleDirty=true;}
+      if(battleLocked()!==battle.classList.contains('is-locked'))syncBattleState();
+    }else if(online){
       const v=!activeSim||modalType||document.hidden||battleState().inputBlocked?{x:0,y:0}:moveVector();
       online.setInput({x:v.x,y:v.y});
       if(!frozen){
@@ -2568,6 +2620,8 @@ function frame(now){
     const resting=!layoutPending&&!scalePending&&(frozenStill||(frozenCanvas&&now-frame.lastFrozenPaint<200));
     drawBattle=!loading&&!resting&&!!drawBattle&&!renderer.lost&&
       (!(layoutPending||scalePending)||resizeBattle());
+    const skipHostPaint=drawBattle&&pacing&&!frozen&&!pacing.allowDraw(now,layoutPending||scalePending||world.winner);
+    if(skipHostPaint)drawBattle=false;
     const refreshBattleHud=drawBattle&&typeof battleDisplayDirty!=='undefined'&&battleDisplayDirty;
     if(drawBattle){
       const drawTime=frozen?0:Math.min(renderTime,.1);
@@ -2576,17 +2630,20 @@ function frame(now){
       const panY=pointerSeen&&lastPointerType==='mouse'&&!aimDragging
         ?pointerPan(pointerY,pointerHeight,{reach,maxOffset:1}):0;
       if(typeof coopBridge!=='undefined')coopBridge?.noteDraw?.(now);
-      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:settings.quality,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      const hostDraw=typeof hostPacing!=='undefined'&&hostPacing;
+      const drawStart=hostDraw?performance.now():0;
+      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:hostDraw?hostDraw.quality(settings.quality):settings.quality,omitAmbient:hostDraw?.level===2,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      if(hostDraw)hostDraw.didDraw(now,performance.now()-drawStart);
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
       if(frozen&&renderer.is3D){frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=panInput;}
       renderTime=0;if(typeof battleDisplayDirty!=='undefined')battleDisplayDirty=false;
     }
     if(moveRipples.size)updateMoveRipples();
     if(drawBattle&&activeSim&&!world.winner&&!modalType&&!renderer.lost)sampleBattleFrame(now);
-    else if(lastBattleDraw!==null)interruptBattleSampling();
+    else if(!skipHostPaint&&lastBattleDraw!==null)interruptBattleSampling();
     updateGuideArrow();
     hudTime+=dt;if(refreshBattleHud||hudTime>.1||(world.winner&&!resultShown&&lastEventId<(world.events?.at(-1)?.id??0))){updateHUD();hudTime=0;}
-    if(!loading&&!resting)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
+    if(!loading&&!resting&&!skipHostPaint)drawMinimap(minimap,world,renderer,{now:world.time,ping:world.ping,alerts:world.alerts});
     if(frozenCanvas&&(loading||drawBattle))frame.lastFrozenPaint=typeof performance!=='undefined'&&typeof performance?.now==='function'?performance.now():(Number.isFinite(now)?now:Date.now());
     if(world.winner&&!resultShown)scheduleResult();
   }else if(!loading){drawStars(frozen?0:now/1000);if(screen==='selection'&&heroStage&&!modalType)heroStage.draw(frozen?0:dt);}
@@ -2597,6 +2654,7 @@ requestAnimationFrame(frame);
 window.addEventListener('error',e=>{if(e.message&&!/ResizeObserver/.test(e.message))console.error('Game error:',e.message);});
 // Read-mostly handle for automated tests and debugging (tests/*.test.mjs drive the game through it).
 window.__starfall={
+  get hostPacing(){return hostPacing?.view(settings.quality)??null;},
   get world(){return world;},get coopTeam(){return coopBridge?(coopBridge.team||'blue'):null;},get renderer(){return renderer;},get screen(){return screen;},get joystick(){return joystick;},get stage(){return heroStage;},get input(){return moveVector();},get audio(){return audio;},get settings(){return {...settings};},
   start:options=>startMatch({tutorial:false,...options}),select:()=>heroSelect(),
   // Repeated mouse/keyboard gestures must use the same queue as the initial tap.
@@ -2636,7 +2694,9 @@ if(coopBridge){
     coopBridge.observeDisplay?.(()=>{syncFullscreenButton();resize();});
     const connectionPanel=$('#coop-connection');
     $('#coop-connection-exit').addEventListener('click',()=>coopBridge.leave?.());
+    coopBridge.observeInputEpoch?.(()=>syncHostInputEpoch(!!coopBridge.inputSuspended,true));
     coopBridge.observeConnection?.(({state,text})=>{
+      syncHostInputEpoch(state!=='ready');
       connectionPanel.hidden=state==='ready';
       $('#coop-connection-status').textContent=text;
       if(screen==='battle')syncBattleState();
