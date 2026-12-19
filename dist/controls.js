@@ -188,6 +188,7 @@ export function bindKeyboardMouse(view) {
     attackSuppressed = false;
   }
   function repeatAttack(world) {
+    if (!heldAttacks.size) return;
     if (world !== app()?.world || blocked()) {
       heldAttacks.clear();
       endAttack();
@@ -438,10 +439,21 @@ export function bindKeyboardMouse(view) {
     // The stock keyup only dismisses a scoreboard opened by a held Tab.
     if (app()?.screen === 'battle') keyEvent('keyup', 'Tab', view);
   }
+  // A network input epoch is not a blur: disarm the input owners without
+  // synthesizing Escape, a right click, or a scoreboard hotkey on resume.
+  function discardRoomGestures() {
+    aim=null; pendingRight=null; mouse=null;
+    endRight(); heldAttacks.clear(); endAttack();
+    cancelSkillPress(doc);
+    for (const [id,target] of hudPointers) cancelHudPointer(id,target);
+    hudPointers.clear();
+  }
   view.addEventListener('blur', reset);
   doc.addEventListener('visibilitychange', () => {
     if (doc.hidden) reset();
   });
+  return discardRoomGestures;
 }
 
-if (typeof window !== 'undefined' && window.document) bindKeyboardMouse(window);
+export const discardCoopGestures = typeof window !== 'undefined' && window.document
+  ? bindKeyboardMouse(window) : null;
