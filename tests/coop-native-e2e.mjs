@@ -21,6 +21,11 @@ const profiles={
  unshaped:{oneWayMs:0,jitterMs:0,drop:0},
  'relay-extra':{oneWayMs:55,jitterMs:5,drop:0},
 };
+// Optional larger identical A/B window. The stock 20-snapshot minimum cannot
+// be lowered; expose window length alongside evidence. A long window measures
+// live play after the scripted convergence, not a permanently fixed AI crowd.
+const fightSnapshots=Number(process.env.COOP_E2E_FIGHT_SNAPSHOTS??20);
+assert.ok(Number.isInteger(fightSnapshots)&&fightSnapshots>=20&&fightSnapshots<=600,'fight snapshot count 20..600 required');
 const chosen=process.env.COOP_E2E_COOP_ONLY?[]:(process.env.COOP_E2E_PROFILES||'same-city,provincial,mobile,weak').split(',');
 for(const p of chosen)assert.ok(profiles[p],'unknown profile '+p);
 const helper=await import(process.env.COOP_E2E_RELAY?pathToFileURL(path.resolve(process.env.COOP_E2E_RELAY)).href:
@@ -154,7 +159,23 @@ const readFrame=page=>page.locator('#game').evaluate(frame=>{
 });
 const installDrawProbe=page=>page.locator('#game').evaluate(frame=>{
  const f=frame.contentWindow,s=f.__starfall,r=s.renderer,a=s.audio;
- const logs=f.__coopE2eLog={draws:[],sounds:[],input:[]};
+ const logs=f.__coopE2eLog={draws:[],sounds:[],input:[],accepted:[]};
+ // Observe the thin client's authoritative time setter after validated decode.
+ // World.step(1/30) runs only on the host; never touch that world's descriptor.
+ // These timestamps describe application commit, NOT the wire receive callback.
+ const parentClock=()=>frame.ownerDocument.defaultView.performance.now();
+ logs.clock={frameTimeOrigin:f.performance.timeOrigin,parentTimeOrigin:frame.ownerDocument.defaultView.performance.timeOrigin};
+ if(frame.ownerDocument.defaultView.__starfallCoopBridge?.role==='guest'){
+   const w=s.world, desc=Object.getOwnPropertyDescriptor(w,'time');
+   if(!desc?.configurable||!desc.writable||!Number.isFinite(desc.value))throw Error('unexpected thin-world time contract');
+   let authoritative=desc.value;
+   Object.defineProperty(w,'time',{configurable:true,enumerable:desc.enumerable,
+     get(){return authoritative;},set(value){
+       authoritative=value;
+       logs.accepted.push({at:parentClock(),frameAt:f.performance.now(),worldTime:value,
+         tickFromFixedStep:Math.round(value*30)});
+     }});
+ }
  f.addEventListener('keydown',e=>{
   if(e.repeat||!['KeyW','Space'].includes(e.code))return;
   const p=s.world.player;logs.input.push({t:f.performance.now(),code:e.code,x:p.x,y:p.y});
@@ -289,6 +310,19 @@ async function round(flow) {
    } finally{await guest.keyboard.up('KeyW');}
    await mark('guest-input');
    if(mode==='pk'){
+    // Do not teleport under an earlier, still-in-flight real joystick command.
+    // First movement was already measured above. Require the host-controlled
+    // guest actor to stay stationary for >=4 fixed simulation steps; never
+    // erase input, fabricate an acknowledgement or widen the arrival assertion.
+    const stabilized=await host.waitForFunction(()=>{
+     const f=document.querySelector('#game')?.contentWindow,w=f?.__starfall.world;
+     const e=w?.entities.find(x=>x.type==='hero'&&x.isHuman&&x.team==='red');
+     if(!e)return false;
+     const z=f.__coopE2eLog,p=z.quietAfterKeyUp;
+     if(!p||e.moving||Math.hypot(e.x-p.x,e.y-p.y)>.01){z.quietAfterKeyUp={x:e.x,y:e.y,at:w.time};return false;}
+     return w.time-p.at>=4/30-1e-7?{start:p.at,end:w.time,x:e.x,y:e.y}:false;
+    },null,{timeout:10000});
+    gates.hostStationaryBeforeFixture=await stabilized.jsonValue();await stabilized.dispose();
     // Arrange a reproducible nearby fight on the real host World. Do not
     // trigger attacks, manufacture snapshots, or toggle the renderer here.
     const arranged=await host.locator('#game').evaluate(f=>{
@@ -347,7 +381,9 @@ async function round(flow) {
     const fightStart=(await topInfo(guest)).received;
     const fightDrawStart=await guest.locator('#game').evaluate(f=>f.contentWindow.performance.now());
     await guest.keyboard.down('Space');await sleep(950);await guest.keyboard.up('Space');
-    await guest.waitForFunction(r=>coopGame.view().received>=r+20,fightStart,{timeout:45000});
+    await guest.waitForFunction(target=>coopGame.view().received>=target,fightStart+fightSnapshots,
+      {timeout:Math.max(45000,450* fightSnapshots)});
+    gates.fightSnapshotTarget=fightSnapshots;
     gates.cluster=await mark('opposing-minion-waves-and-ai');
     gates.fightDrawRange=[fightDrawStart,await guest.locator('#game').evaluate(f=>f.contentWindow.performance.now())];
     await images(host,guest,label+'-cluster');

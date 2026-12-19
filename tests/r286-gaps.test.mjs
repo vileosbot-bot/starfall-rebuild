@@ -103,9 +103,18 @@ test('GAP-159: visibilitychange without global timers or an unlocked audio conte
   doc.hidden=false;state.onVisibilityChange();assert.deepEqual(calls.slice(-3),['joystick','resize','pause']);
 });
 
-test('GAP-285: existing battle HUD wires passive, XP and equipment detail tooltips (no speculative text change)',()=>{
+test('GAP-285: battle HUD omits the unused passive badge but keeps portrait, level, resources, skills, XP and equipment tooltips',()=>{
   const update=section('function updateHUD(', 'function resetTutorial(');
-  assert.match(update,/passiveTooltip\(getHero\(p.heroId\)\)/);
+  const html=readFileSync(new URL('../dist/index.html',import.meta.url),'utf8');
+  const portrait=html.match(/<div class="hc-portrait">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(portrait,'portrait wrapper');
+  assert.equal(/passive-icon|hc-passive/.test(html+css+update),false,'no passive badge or runtime binding');
+  assert.doesNotMatch(portrait,/>\s*被\s*</);
+  assert.match(portrait,/id="player-portrait"/);
+  assert.match(portrait,/id="player-level"/);
+  for(const id of ['health-bar','health-fill','health-text','mana-fill','mana-text','xp-bar','skill-controls']){
+    assert.ok(html.includes(`id="${id}"`),id);
+  }
   assert.match(update,/xpTooltip\(p\);\$\('#xp-bar'\)\.title=xpTip;\$\('#player-level'\)\.title=xpTip/);
   assert.match(update,/btn\.title=itemTooltip\(getItem\(id\)\)/);
 });

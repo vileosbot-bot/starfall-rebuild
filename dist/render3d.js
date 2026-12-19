@@ -9,6 +9,11 @@ import { campTerrain, Geo, VERTEX_STRIDE, MAT, M, Q, TAU, clamp, lerp, smooth, h
 import { HERO_BUILDERS, HERO_JOINTS, HERO_SPECS, TEAM_MAIN, TANK_STANCE_ARM_L, MAGE_CRADLE_POSE, ASSASSIN_SCROLL_SPEC, MARKSMAN_BOW_SPEC, FIGHTER_AXE_SPEC, computeHeroWorldScale, buildFieldUnit, fieldUnitScale, fieldUnitPose, standardPose, fieldPartMatrix, tower, core, addTree, addRock, addMushroom, addGrassTuft, addLilyPad, addWall, addSpawnDais, addCampMark, TEAM } from './models3d.js';
 import { drawMinimap, relativeTeam } from './minimap.js';
 import { VfxController, EnvFxTracker, aimGeometry, prepareFloatingTexts, VFX_PALETTES, groundRingPlan, RING_TICK_R, RING_TICK_HALF, RING_TICK_WIDTH, rewardFloatSpec, DECAL_XRAY_ALPHA, xrayPlan, shieldBodyPlan, ATTACH_POINTS, MODEL_ATTACH_POINTS, prewarmPlan, classifyDecalCue, telegraphReadabilityPlan, VFX_CUE_PRIORITY, viewerEffectColor } from './vfx.js';
+function drawUnitTriangles(gl, mesh, count) {
+  if (mesh.indexBuf) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+  else gl.drawArrays(gl.TRIANGLES, 0, count);
+}
+
 
 export const CAMERA_PITCH = 46 * Math.PI / 180;
 export const CAMERA_FOV = 32 * Math.PI / 180;
@@ -2926,8 +2931,8 @@ class GLBase {
     let m = this.models.get(key);
     if (!m) {
       const src = build();
-      const meshes = Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null]));
-      const extraMeshes = src.extras ? Object.fromEntries(Object.entries(src.extras).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline }) : null])) : null;
+      const meshes = Object.fromEntries(Object.entries(src.groups).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline, indexedUnit: true }) : null]));
+      const extraMeshes = src.extras ? Object.fromEntries(Object.entries(src.extras).map(([k, g]) => [k, g.count ? mesh(this.gl, g, { outline, indexedUnit: true }) : null])) : null;
       m = { ...src, hasOutline: outline, meshes, extraMeshes };
       m.drawCalls = Object.values(m.meshes).filter(Boolean).length;
       this.models.set(key, m);
@@ -2958,7 +2963,7 @@ class GLBase {
       this.models.set(key, null);
       return null;
     }
-    const model = { rig: 'rigid-minion', variant, team: faction, teamBaked: true, mesh: mesh(this.gl, data), drawCalls: 1 };
+    const model = { rig: 'rigid-minion', variant, team: faction, teamBaked: true, mesh: mesh(this.gl, data, { indexedUnit: true }), drawCalls: 1 };
     this.models.set(key, model);
     return model;
   }
@@ -2987,13 +2992,13 @@ class GLBase {
     if (this._shadowPass) {
       gl.uniformMatrix4fv(this.shadowP.u.uM, false, matrix);
       gl.bindVertexArray(m.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, drawCount);
+      drawUnitTriangles(gl, m, drawCount);
       return;
     }
     if (!materialBound) this._meshMaterial(tint, add, flash, teamCol, teamMix);
     gl.uniformMatrix4fv(this.meshP.u.uM, false, matrix);
     gl.bindVertexArray(m.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, drawCount);
+    drawUnitTriangles(gl, m, drawCount);
   }
   // Hierarchical 16-joint hero draw + backface-extruded screen-constant outline pass.
   _drawHero16(model, root, st, tint, add, flash = 0, teamCol = null, teamMix = 0, allowOutline = true, rimCol = null) {
@@ -3211,14 +3216,14 @@ class GLBase {
         const mj = G[j]; if (!mj || !mj.hasOutline) continue;
         gl.uniformMatrix4fv(u.uM, false, W[j]);
         gl.bindVertexArray(mj.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, mj.count);
+        drawUnitTriangles(gl, mj, mj.count);
         calls++;
       }
       for (const ex of extraDraws) {
         if (!ex.mesh.hasOutline) continue;
         gl.uniformMatrix4fv(u.uM, false, ex.mat);
         gl.bindVertexArray(ex.mesh.vao);
-        gl.drawArrays(gl.TRIANGLES, 0, ex.mesh.count);
+        drawUnitTriangles(gl, ex.mesh, ex.mesh.count);
         calls++;
       }
       gl.disable(gl.CULL_FACE); gl.cullFace(gl.BACK);
@@ -6873,7 +6878,7 @@ export class HeroStage extends GLBase {
         const vaos = new Set(), buffers = new Set();
         for (const m of meshes) {
           if (!m) continue;
-          for (const buf of [m.buf, m.outBuf, m.patBuf]) if (buf) buffers.add(buf);
+          for (const buf of [m.buf, m.outBuf, m.patBuf, m.indexBuf]) if (buf) buffers.add(buf);
           if (m.vao && !vaos.has(m.vao)) {
             vaos.add(m.vao);
             // glkit.mesh() binds cloth weights to attribute 5 but does not

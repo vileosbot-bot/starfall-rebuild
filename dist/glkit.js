@@ -639,7 +639,34 @@ export function program(gl, vs, fs, uniforms) {
     throw error;
   }
 }
-export function mesh(gl, geo, { outline = false } = {}) {
+// Animated units reuse their immutable vertices in every pass. Index the existing
+// streams without welding seams or reordering triangles (including outline / cloth).
+export function unitVertexIndices(data, cloth = null, normals = null, patterns = null) {
+  const count = data.length / VERTEX_STRIDE;
+  if (count < 72 || count > 65535) return null; // small parts do not pay back the IBO
+  let slots = 1; while (slots < count * 2) slots *= 2;
+  const tab = new Int32Array(slots), indices = new Uint16Array(count);
+  const bits = a => new Uint32Array(a.buffer, a.byteOffset, a.length);
+  const v = bits(data), c = cloth && bits(cloth), n = normals && bits(normals), p = patterns && bits(patterns);
+  let unique = 0;
+  for (let i = 0, s = 0; i < count; i++, s += VERTEX_STRIDE) {
+    // Position narrows the bucket; equality still requires every shader input.
+    let h = Math.imul(v[s] ^ (v[s] >>> 16), 0x9e3779b1) ^ Math.imul(v[s+1] ^ (v[s+1] >>> 16), 0x85ebca6b) ^ v[s+2];
+    h = (h ^ h >>> 16) & (slots-1);
+    for (;;) {
+      const j = tab[h] - 1;
+      if (j < 0) { tab[h] = i+1; indices[i] = i; unique++; break; }
+      if ((!c || c[i] === c[j]) && (!p || p[i] === p[j]) &&
+          (!n || (n[i*3] === n[j*3] && n[i*3+1] === n[j*3+1] && n[i*3+2] === n[j*3+2]))) {
+        let k = 0; while (k < VERTEX_STRIDE && v[s+k] === v[j*VERTEX_STRIDE+k]) k++;
+        if (k === VERTEX_STRIDE) { indices[i] = j; break; }
+      }
+      h = (h + 1) & (slots-1);
+    }
+  }
+  return unique <= count * .88 ? indices : null;
+}
+export function mesh(gl, geo, { outline = false, indexedUnit = false } = {}) {
   const data = geo instanceof Float32Array ? geo : geo.data(), vao = gl.createVertexArray(), buf = gl.createBuffer();
   const strideBytes = VERTEX_STRIDE * 4;
   gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -653,9 +680,9 @@ export function mesh(gl, geo, { outline = false } = {}) {
     gl.enableVertexAttribArray(5);
     gl.vertexAttribPointer(5, 1, gl.FLOAT, false, 0, 0);
   }
-  let outBuf = null;
+  let outBuf = null, outNormals = null;
   if (outline) {
-    const outNormals = computeOutlineNormals(data, VERTEX_STRIDE);
+    outNormals = computeOutlineNormals(data, VERTEX_STRIDE);
     outBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, outBuf);
     gl.bufferData(gl.ARRAY_BUFFER, outNormals, gl.STATIC_DRAW);
@@ -671,8 +698,17 @@ export function mesh(gl, geo, { outline = false } = {}) {
     gl.enableVertexAttribArray(6);
     gl.vertexAttribPointer(6, 1, gl.FLOAT, false, 0, 0);
   }
+  let indexBuf = null;
+  if (indexedUnit && typeof gl.drawElements === 'function') {
+    const idx = unitVertexIndices(data, geo.clothWeights, outNormals, patBuf && patData);
+    if (idx) {
+      indexBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    }
+  }
   gl.bindVertexArray(null);
-  return { vao, buf, outBuf, patBuf, count: data.length / VERTEX_STRIDE, hasOutline: outline, hasPattern: !!patBuf };
+  return { vao, buf, outBuf, patBuf, indexBuf, count: data.length / VERTEX_STRIDE, hasOutline: outline, hasPattern: !!patBuf };
 }
 export function canvasTexture(gl, canvas, { repeat = false, mip = true } = {}) {
   const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);

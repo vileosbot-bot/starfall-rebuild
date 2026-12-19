@@ -42,11 +42,23 @@ export function installRtcProbe({seed=42}={}) {
   const next=()=>{rng=(Math.imul(rng,1664525)+1013904223)>>>0;return rng / 2**32;};
   const size=data=>typeof data==='string'?new TextEncoder().encode(data).byteLength:data?.size??data?.byteLength??0;
   const boundedPush=(array,value)=>{if(array.length>=20000)array.shift();array.push(value);};
+  // Trystero 0.27.0 v3 inline binary 'game-snap' header (36 bytes).
+  // Record only the public simulation tick, never room, credentials or payload.
+  const decoder=new TextDecoder(), snap=[103,97,109,101,45,115,110,97,112,0];
+  const snapshotTick=(data)=>{
+    try{
+      const u=data instanceof ArrayBuffer?new Uint8Array(data):ArrayBuffer.isView(data)?new Uint8Array(data.buffer,data.byteOffset,data.byteLength):null;
+      if(!u||u.length<36||u[0]!==3||u[1]!==32||!snap.every((v,i)=>u[i+2]===v))return {};
+      const n=(u[34]<<8)|u[35];if(!n||n>2048||n>u.length-36)return {};
+      const t=JSON.parse(decoder.decode(u.subarray(36,36+n))).tick;
+      return Number.isSafeInteger(t)&&t>=0?{tick:t}:{};
+    }catch{return {};}
+  };
   function trackChannel(dc) {
     if(channelIds.has(dc)) return dc;
     const id=++counter;
     channelIds.set(dc,id);
-    dc.addEventListener('message', e=>boundedPush(rx,{at:performance.now(),id,bytes:size(e.data)}));
+    dc.addEventListener('message', e=>boundedPush(rx,{at:performance.now(),id,bytes:size(e.data),...snapshotTick(e.data)}));
     return dc;
   }
   window.RTCPeerConnection=class extends NativePC {
@@ -71,7 +83,7 @@ export function installRtcProbe({seed=42}={}) {
     const id=channelIds.get(this);
     const bytes=size(data), at=performance.now();
     if(!id) return originalSend.call(this,data);
-    if(!(shape.oneWayMs||shape.jitterMs||shape.drop)) { originalSend.call(this,data);pushTx({at,id,bytes,wireAt:performance.now(),targetMs:0});return; }
+    if(!(shape.oneWayMs||shape.jitterMs||shape.drop)) { originalSend.call(this,data);pushTx({at,id,bytes,wireAt:performance.now(),targetMs:0,...snapshotTick(data)});return; }
     // Keep small control/ack/input frames reliable even on loss tiers. A lost
     // large user message dies here, not within SCTP. Delay all frames by tier.
     const chance=next(), delay=Math.max(0,shape.oneWayMs+shape.jitterMs*(next()*2-1));
