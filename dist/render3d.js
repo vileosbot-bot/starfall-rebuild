@@ -1,7 +1,7 @@
 // WebGL2 3D renderer for Starfall. Same public interface as the Canvas2D Renderer in
 // render.js (see CONTRACT.md), so app.js can fall back to it when WebGL2 is unavailable.
 // All geometry, textures and shaders are generated procedurally at start-up.
-import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, solveCloth } from './cloth3d.js';
+import { CAPES, plumeRig, tasselRig, clothRig, clothSpheres, copyClothHistory, solveCloth } from './cloth3d.js';
 import { HEROES, MAP } from './sim.js';
 import { resolveDisplayEffects, resolveDisplayTier } from './display.js';
 import { addJungleWall } from './glkit.js';
@@ -5013,7 +5013,7 @@ export class Renderer3D extends GLBase {
       if (isStructure(e)) continue;
       const friendly = e.team === team || e.team === 'neutral';
       const visible = friendly || (e.visibleTo?.[team] !== false && !(e.invisibleTimer > 0));
-      const plan = e.type === 'hero' && quality !== 'low' ? st.heroFrame?.xray
+      const plan = e.type === 'hero' ? st.heroFrame?.xray
         : xrayPlan({ isPlayer: e.id === this.playerId, team: e.team, playerTeam: team, alive: !!e.alive, spawnT: st.spawnT, visible });
       if (plan) calls += this._unit(e, st, p, T, fa, 0, quality, { alpha: plan.alpha, rgb: hex(plan.color).slice(0, 3), dt });
     }
@@ -5122,7 +5122,7 @@ export class Renderer3D extends GLBase {
         const playerTeam = world.player?.team || 'blue';
         const visible = e.team === playerTeam || e.team === 'neutral' ||
           (e.visibleTo?.[playerTeam] !== false && !(e.invisibleTimer > 0));
-        const willXray = quality !== 'low' && !st.hidden && xrayPlan({
+        const willXray = !st.hidden && xrayPlan({
           isPlayer: e.id === world.player?.id, team: e.team, playerTeam, alive: !!e.alive, spawnT: st.spawnT, visible,
         });
         // X-ray actors share one scratch sample with the shadow and opaque passes;
@@ -5192,7 +5192,7 @@ export class Renderer3D extends GLBase {
       st.x = rx; st.y = ry; st.gy = groundY(rx, ry);
       st.yaw = e.facing || 0; st.yawVel = 0; st.move = 0; st.moveHold = 0;
       st.blendState = { action: null, curPose: null, fromPose: null, blendT: 1, blendDur: 0.12 };
-      st.cape = null; st.simpleCape = null; st.standards = null;
+      st.cape = st.spareCape = null; st.simpleCape = null; st.standards = null;
       if (e.type === 'hero') {
         st.basicWindup = null; st.atk = -1;
         st.basicSnapshot = this.prevPos?.get(e.id)?.basicWindup;
@@ -5385,7 +5385,9 @@ export class Renderer3D extends GLBase {
     }
     // The occlusion prepass predicts the same frame pose without advancing the live
     // cape/flag solvers or blend state before the opaque draw (even dt=0 can mutate them).
-    const frame = isHero && st.heroFrame?.T === T ? st.heroFrame : null;
+    // Low quality uses a simple angular cape only in the color passes.
+    // An explicitly forced shadow still uses the original bind pose.
+    const frame = isHero && st.heroFrame?.T === T && !(shadowOnly && quality === 'low') ? st.heroFrame : null;
     if (xray && ((isHero && !frame) || e.variant === 'super')) st = structuredClone(st);
     if (xray) dt = xray.dt ?? dt;
     let model, scale = 1;
@@ -5436,10 +5438,17 @@ export class Renderer3D extends GLBase {
     const activeSkillProg = fighterSpinning ? clamp((spinAura ? spinAura.age : (T % 3)) / 3, 0, 1)
       : vp?.active && ((activeSkill === 's1' && (e.heroId === 'tank' || e.heroId === 'assassin')) || (activeSkill === 's2' && (e.heroId === 'fighter' || e.heroId === 'marksman')) || (activeSkill === 'ult' && e.heroId === 'tank')) ? vp.t
       : (st.skill ? clamp((st.skillT || 0) / Math.max(0.05, st.skillDur || 0.6), 0, 1) : 0);
-    if (frame && !frame.cloth) {
-      frame.cloth = !st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime
-        ? newCapeState() : (shadowOnly || xray ? structuredClone(st.cape) : st.cape);
+    if (frame && !frame.prepared) {
+      frame.prepared = true;
       frame.blendState = st.blendState ? { ...st.blendState } : null;
+      if (quality === 'low') {
+        frame.cloth = null;
+        frame.simpleCape = st.simpleCape ? { ...st.simpleCape } : newSimpleCape();
+        frame.angles = stepSimpleCape(frame.simpleCape, frame.dt, st.move, st.yawVel, T, e.id*.9);
+      } else {
+        frame.cloth = !st.cape || T - st.lastClothTime > .15 || T < st.lastClothTime
+          ? newCapeState() : (shadowOnly || xray ? copyClothHistory(st.cape, st.spareCape ?? undefined) : st.cape);
+      }
     }
     if (!frame && isHero && !shadowOnly) {
       if (quality === 'low') st.cape = null;
@@ -5456,7 +5465,8 @@ export class Renderer3D extends GLBase {
       standards: !shadowOnly && e.variant === 'super' ? (st.standards ??= []) : null,
       cloth: frame ? frame.cloth : st.cape, clothDt: frame ? frame.dt : dt, phase: e.id * .9,
       heroFrame: frame,
-      capeAngles: !shadowOnly && quality === 'low' && isHero ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null,
+      capeAngles: frame?.angles ?? (!shadowOnly && quality === 'low' && isHero
+        ? stepSimpleCape(st.simpleCape ??= newSimpleCape(), dt, st.move, st.yawVel, T, e.id*.9) : null),
       spawnT: isHero ? st.spawnT : 1,
       hitAmp: isHero && e.alive ? computeHitPoseAmp(this.time - st.lastFlashStart) : 0,
       blendState: frame ? frame.blendState : st.blendState,
@@ -5473,7 +5483,11 @@ export class Renderer3D extends GLBase {
       ? this._drawModel(model, root, poseInput, [0, 0, 0, xray.alpha], xray.rgb, 0, null, 0, false, null)
       : this._drawModel(model, root, poseInput, tint, unitAdd, heroFlash, hex(teamHex), teamMix, !stealth, rimCol);
     if (!xray && frame) {
+      // Swap only after the opaque pass. The other passes share the same
+      // solve without advancing or overwriting the live cloth.
+      if (st.cape !== frame.cloth) st.spareCape = st.cape;
       st.cape = frame.cloth;
+      if (frame.simpleCape) st.simpleCape = frame.simpleCape;
       st.blendState = frame.blendState;
       st.lastClothTime = T;
     }

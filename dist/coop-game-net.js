@@ -40,7 +40,7 @@ if (roomDisplay) {
 }
 const heroIds = HEROES.map(h => h.id), fixed = 1 / 30;
 const SNAPSHOT_EVERY_TICKS = 3; // 15 Hz needs a measured wire-size and weak-link gate.
-const SNAPSHOT_GRACE_MS = 1500, RECONNECT_GRACE_MS = 12000, RESUME_RETRY_MS = 900;
+const SNAPSHOT_GRACE_MS = 1500, RECONNECT_GRACE_MS = 30000, RESUME_RETRY_MS = 900;
 const testing = window.__COOP_NETWORK_TEST;
 delete window.__COOP_NETWORK_TEST;
 const signalUrl = testing?.signalUrl;
@@ -56,7 +56,7 @@ let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTic
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
 let inFlightTick = -1, pendingPublishTick = -1, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
 let connectionListener, connection = { state:'ready', text:'' };
-let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity;
+let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity, redialAttempted = false;
 let resultLog = [], rejected = 0, sent = 0, received = 0, submitted = 0, inputVec = null;
 let lastStickAt = -Infinity;
 let guestDifficulty = DEFAULT_GAME_DIFFICULTY, difficultyListener;
@@ -119,7 +119,7 @@ function connectionStatus(state, text='') {
 const roomWinner = () => host?.world.winner || guest?.world.winner;
 function clearRecovery() {
   clearTimeout(recoveryTimer); recoveryTimer = undefined;
-  recoveryDeadline = 0; resumeNonce = null; lastResumeAt = -Infinity;
+  recoveryDeadline = 0; resumeNonce = null; lastResumeAt = -Infinity; redialAttempted = false;
 }
 function resetTransport() {
   wireEpoch++; inFlightTick = pendingPublishTick = -1; inputVec = null; lastStickAt = -Infinity;
@@ -446,7 +446,8 @@ async function open(side, spec, chosenMode) {
     const config = { appId:spec.appId, password:spec.password, identity:'none', maxUsers:2, trickleIce:true };
     if (signalUrl) config.relayConfig = { urls:[signalUrl] };
     if (testing?.iceServers) config.rtcConfig = { iceServers:testing.iceServers, iceTransportPolicy:testing.iceTransportPolicy ?? 'all' };
-    wireRoom(joinRoom(config, spec.roomId), side, run);
+    const joinCurrentRoom = () => joinRoom(config, spec.roomId);
+    wireRoom(joinCurrentRoom(), side, run, joinCurrentRoom);
   } catch {
     if (generation === run) {
       void close(side === 'host' ? '开房失败，请重试。' : '加入失败，请重试。');
@@ -477,7 +478,12 @@ function losePeer(explicit) {
     else void close('房主已离开，请重新加入房间。', {retry:true});
     return;
   }
-  if (disconnected && !explicit) return;
+  if (disconnected && !explicit) {
+    // A replacement transport can disappear while its RESUME/ACK is still in flight.
+    // Invalidate the old nonce and write completions, but never renew the seat deadline.
+    resetTransport(); resumeNonce = null; lastResumeAt = -Infinity;
+    return;
+  }
   disconnected = true; route = null;
   resetTransport(); host?.dropGuest?.(); guest?.resetPlayback();
   clearRecovery();
@@ -488,7 +494,7 @@ function losePeer(explicit) {
     return;
   }
   recoveryDeadline = performance.now() + RECONNECT_GRACE_MS;
-  if (!roomWinner()) connectionStatus('reconnecting', peerLabel() + '连接中断，正在等待原玩家恢复。');
+  refreshRecoveryNotice(performance.now());
   const run = generation;
   recoveryTimer = setTimeout(() => {
     if (generation !== run || !disconnected) return;
@@ -497,8 +503,15 @@ function losePeer(explicit) {
   }, RECONNECT_GRACE_MS);
 }
 const canResume = () => (started || !!guest) && (!disconnected || recoveryDeadline > performance.now());
+function refreshRecoveryNotice(now) {
+  if (!disconnected || recoveryDeadline <= now || roomWinner()) return;
+  // Derive from the seat's absolute deadline, not a counter that drifts when a tab is hidden.
+  const seconds = Math.ceil((recoveryDeadline - now) / 1000);
+  connectionStatus('reconnecting', peerLabel() + '连接中断，正在等待原玩家恢复（剩余 ' + seconds + ' 秒）。');
+}
 function attemptResume() {
   const now = performance.now();
+  refreshRecoveryNotice(now);
   if (disconnected && resumeNonce && canResume() && now - lastResumeAt >= RESUME_RETRY_MS) {
     lastResumeAt = now;
     void safeSend(control, {kind:'resume', nonce:resumeNonce}, peer);
@@ -525,12 +538,45 @@ function watchSnapshots() {
     connectionStatus('stalled', '暂未收到房主画面，正在等待同步。');
   }
 }
-function wireRoom(current, side, run) {
+function wireRoom(current, side, run, joinCurrentRoom) {
   room = current;
   control = current.makeAction('game-ctrl');
   inputs = current.makeAction('game-input');
   snapshots = current.makeAction('game-snap');
   const fresh = () => room === current && generation === run;
+  async function redial() {
+    if (!disconnected || !canResume() || resumeNonce || redialAttempted || typeof current.getSelf !== 'function') return;
+    redialAttempted = true;
+    const deadline = recoveryDeadline;
+    const seatStillWaiting = () => generation === run && disconnected && recoveryDeadline === deadline && canResume();
+    let replacement;
+    try {
+      const {peerId: originalSelf} = await current.getSelf();
+      if (!originalSelf || !fresh() || !seatStillWaiting() || resumeNonce || current.getPeers()[peer]) return;
+      room = null;
+      resetTransport();
+      await current.leave();
+      if (!seatStillWaiting()) return;
+      // A fresh SDK membership pulses discovery again. The same SDK module
+      // and room use the existing ephemeral identity. Confirm this before any
+      // match messages; never change the remote peer, match or deadline.
+      replacement = room = joinCurrentRoom();
+      const {peerId: replacementSelf} = await replacement.getSelf();
+      if (room === replacement && seatStillWaiting() && replacementSelf === originalSelf) {
+        record('transport-redial');
+        wireRoom(replacement, side, run, joinCurrentRoom);
+        return;
+      }
+      if (room === replacement) room = null;
+      await replacement.leave();
+    } catch {
+      if (replacement && room === replacement) {
+        room = null;
+        await replacement.leave().catch(() => {});
+      }
+      if (generation === run) record('transport-redial-failed');
+    }
+  }
   const rightRoom = msg => msg?.v === GAME_VERSION && msg.mode === mode;
   const valid = (msg, from) => fresh() && rightRoom(msg) && from === peer && msg.match === match && !disconnected;
   // Bound the SDK's incoming offer before it begins assembling a payload.
@@ -599,8 +645,9 @@ function wireRoom(current, side, run) {
     if (sameSeat && msg.kind === 'resume' && canResume() && roomKeyOk(msg.nonce)) {
       // Reply on the currently connected channel, bound to the original
       // peer and random match ID rather than just reusing the room code.
+      const epoch = wireEpoch;
       void safeSend(control, {kind:'resume-ack', nonce:msg.nonce}, from).then(ok => {
-        if (!ok || !fresh() || from !== peer || !canResume()) return;
+        if (!ok || !fresh() || wireEpoch !== epoch || from !== peer || !canResume()) return;
         if (disconnected) restorePeer();
         else if (side === 'host') {
           // The far end may have lost its route while this side saw no
@@ -709,8 +756,10 @@ function wireRoom(current, side, run) {
   current.onError(error => {
     if (!fresh()) return;
     record('transport-error', {code:error.code || 'unknown'});
+    if (error.code === 'peer-connect-failed' && error.peerId === peer) void redial();
     if (!peer && !conflictedHosts.size) status('正在尝试连接信令；若一直未连接，请检查网络后重试。');
   });
+  clearInterval(poll);
   poll = setInterval(() => { attemptResume(); watchSnapshots(); void inspectPair().catch(() => {}); }, 350);
 }
 async function close(message='已离开联机房间。', {retry=false, farewell=false}={}) {

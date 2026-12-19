@@ -26,6 +26,9 @@ const profiles={
 // live play after the scripted convergence, not a permanently fixed AI crowd.
 const fightSnapshots=Number(process.env.COOP_E2E_FIGHT_SNAPSHOTS??20);
 assert.ok(Number.isInteger(fightSnapshots)&&fightSnapshots>=20&&fightSnapshots<=600,'fight snapshot count 20..600 required');
+const holdMs=Number(process.env.COOP_E2E_HARD_HOLD_MS||0);
+assert.ok(Number.isInteger(holdMs)&&holdMs>=0&&holdMs<=60000);
+const expectInterruption=process.env.COOP_E2E_EXPECT_INTERRUPTION==='1';
 const chosen=process.env.COOP_E2E_COOP_ONLY?[]:(process.env.COOP_E2E_PROFILES||'same-city,provincial,mobile,weak').split(',');
 for(const p of chosen)assert.ok(profiles[p],'unknown profile '+p);
 const helper=await import(process.env.COOP_E2E_RELAY?pathToFileURL(path.resolve(process.env.COOP_E2E_RELAY)).href:
@@ -146,7 +149,10 @@ const topInfo=async page=>page.evaluate(async()=>{
  const rtc=probe.connections.map(p=>({...p,data:p.channels}));
  const signaling=probe.sockets.map(s=>({host:new URL(s.endpoint).hostname,state:s.state,code:s.code,errored:s.errored}));
  const {role,mode,viewTeam,stage,connection,received,sent,hostTick,guestTick,renderedTick,playback,publishing,disconnected}=v;
- return {t:performance.now(),role,mode,viewTeam,stage,connection,received,sent,hostTick,guestTick,renderedTick,
+ const panel=document.querySelector('#game')?.contentDocument?.querySelector('#coop-connection');
+ const recoveryUI=panel&&!panel.hidden?{text:panel.querySelector('#coop-connection-status')?.textContent,
+   exit:!!panel.querySelector('#coop-connection-exit')?.getClientRects().length}:null;
+ return {t:performance.now(),recoveryUI,hostId:v.hostId,guestId:v.guestId,role,mode,viewTeam,stage,connection,received,sent,hostTick,guestTick,renderedTick,
   playback,publishing,disconnected,routeKind:v.route?.kind??null, events:v.events.map(e=>({type:e.type,code:e.code,tick:e.tick})),
   fullscreen:full?{tag:full.tagName,id:full.id,size:[r.width,r.height],view:[innerWidth,innerHeight]}:null,rtc,signaling};
 });
@@ -389,22 +395,59 @@ async function round(flow) {
     await images(host,guest,label+'-cluster');
     const attemptRecovery=transport.kind.startsWith('local-rtc')&&transport.profile==='same-city';
     if(attemptRecovery){
-     const prior=await topInfo(guest);
-     const count=await guest.evaluate(()=>window.__rtcEvidence.closePeers());
-     assert.ok(count>0,'interrupted actual native peer');
-     // Existing page/room ID remain. Test native signaling's actual behavior;
-     // do not fabricate peer events or internally set the game state.
-     try {
-      await guest.waitForFunction(({received,tick})=>{
-       const v=coopGame.view();
-       return v.events.some(e=>e.type==='reconnected')&&v.received>=received+4&&v.guestTick>tick&&v.connection==='ready';
-      },{received:prior.received,tick:prior.guestTick},{timeout:18000});
-      const recovered=await topInfo(guest);
-      gates.reconnect={state:'same native peer recovered',received:[prior.received,recovered.received],tick:[prior.guestTick,recovered.guestTick],
-       newNativeChannel:recovered.rtc.some(p=>p.state==='closed'||p.connection==='closed')&&recovered.rtc.some(p=>p.data.some(d=>d.state==='open'&&d.messagesReceived>0))};
-     }catch{
-      gates.reconnect='connection close did not become stable with four new snapshots in 18s; refresh/rejoin fallback will be evidenced separately';
+     const prior=await topInfo(guest),priorHost=await topInfo(host),seatBefore=(await readFrame(guest)).player;
+     const start=now(), cut={holdMs,expected:expectInterruption?'interrupted':'original-seat-and-settle',
+       start, events:[], fixture:'ordinary: close original guest PC; timed holds: close both original PCs and gate all peer datagrams on guest TURN leg, leaving signaling live'};gates.hardCut=cut;
+     if(holdMs){assert.ok(proxy?.setBlackhole,'timed hard cut requires native TURN proxy');proxy.setBlackhole(true);}
+     try{
+       const close=p=>p.evaluate(()=>window.__rtcEvidence.closePeers());
+       const counts=await Promise.all(holdMs?[close(guest),close(host)]:[close(guest)]);
+       assert.ok(counts.every(n=>n>0),'closed actual original native peer(s)');cut.closedOriginalCounts=counts;
+       if(holdMs){
+         // Keep the game page, authentic Trystero identities, close events and
+         // all product timers live. Time the blackout from the wire AND the
+         // original-seat recovery state transition on each side.
+         const appCut=async p=>{
+           const h=await p.waitForFunction(()=>{const v=coopGame.view();return v.disconnected&&v.connection==='reconnecting';},null,{timeout:7500});
+           await h.dispose();return now()-start;
+         };
+         try{
+           const entered=await Promise.all([appCut(host),appCut(guest)]);
+           cut.observedRecoveryStartMs={host:entered[0],guest:entered[1]};
+           await sleep(Math.max(0,Math.max(...entered)+holdMs-(now()-start)));
+         }catch(e){cut.productLossDetectionError=e.message;await sleep(Math.max(0,holdMs-(now()-start)));}
+       }
+     }finally{if(holdMs)proxy.setBlackhole(false);cut.restoreMs=now()-start;}
+     cut.blackholedDatagrams=proxy?.view().raw.filter(x=>x.blackhole).length??0;
+     const dl=now()+(expectInterruption?7000:34000);
+     let sig=null,firstResumedRx=null;
+     while(now()<dl){
+       const [left,right]=await Promise.all([topInfo(host),topInfo(guest)]);
+       const id=[left.stage,left.connection,right.stage,right.connection,right.received].join('/');
+       if(id!==sig){cut.events.push({elapsedMs:now()-start,left:[left.stage,left.connection,left.hostTick,left.recoveryUI],
+           right:[right.stage,right.connection,right.guestTick,right.received,right.recoveryUI]});sig=id;}
+       if(expectInterruption&&left.stage==='interrupted'&&right.stage==='interrupted'&&
+         left.connection==='lost'&&right.connection==='lost'&&left.recoveryUI?.exit&&right.recoveryUI?.exit){
+         const pair=await Promise.all([readFrame(host),readFrame(guest)]);
+         cut.expiredWithoutWinner=pair.every(q=>!q.winner);cut.returnButtonAvailable=true;
+         gates.reconnect={state:'expired',noWinner:cut.expiredWithoutWinner,bothDisconnected:true};break;
+       }
+       if(!expectInterruption&&left.events.some(e=>e.type==='reconnected')&&right.events.some(e=>e.type==='reconnected')&&right.connection==='ready'){
+         firstResumedRx??=right.received;
+         if(right.received>=firstResumedRx+4&&right.guestTick>prior.guestTick&&left.stage==='live'&&right.stage==='live'){
+          const seat=(await readFrame(guest)).player;
+          cut.originalSeat=Number.isSafeInteger(left.hostId)&&Number.isSafeInteger(left.guestId)&&left.hostId!==left.guestId&&left.hostId===priorHost.hostId&&left.guestId===priorHost.guestId&&seat.id===seatBefore.id&&
+            seat.hero===seatBefore.hero&&seat.team===seatBefore.team;
+          cut.newChannel=right.rtc.some(p=>p.connection==='closed')&&right.rtc.some(p=>p.connection==='connected'&&p.data.some(d=>d.state==='open'&&d.messagesReceived>0));
+          gates.reconnect={state:'recovered',sameSeat:cut.originalSeat,newNativeChannel:cut.newChannel,
+           received:[prior.received,firstResumedRx,right.received],guestTick:[prior.guestTick,right.guestTick],wallMs:now()-start};
+          break;
+         }
+       }
+       if(!expectInterruption&&(left.stage==='interrupted'||right.stage==='interrupted'))break;
+       await sleep(180);
      }
+     if(!gates.reconnect)gates.reconnect={state:'failed',expected:cut.expected};
      await mark('native-link-interruption');
     }
     if((await topInfo(guest)).connection==='ready'){
@@ -502,7 +545,12 @@ async function round(flow) {
   emit('round',totals);
   return totals;
  } catch(e){
-  await writeFile(path.join(output,label+'.partial.json'),JSON.stringify({timeline,marks,gates,errors,error:e.stack,host:await diagnostics(host,'host').catch(()=>null),guest:await diagnostics(guest,'guest').catch(()=>null)},null,2)+'\n');
+  const safeLogs=page=>page.locator('#game').count().then(n=>n?getLogs(page).catch(()=>null):null);
+  const capture=page=>page.evaluate(()=>window.__rtcEvidence.view({traffic:true})).catch(()=>null);
+  await writeFile(path.join(output,label+'.partial.json'),JSON.stringify({timeline,marks,gates,errors,error:e.stack,
+    host:await diagnostics(host,'host').catch(()=>null),guest:await diagnostics(guest,'guest').catch(()=>null),
+    hostDraw:await safeLogs(host),guestDraw:archivedGuestDraw??await safeLogs(guest),
+    traffic:[await capture(host),archivedGuestRtc??await capture(guest)],impairment:proxy?.view()??null},null,2)+'\n');
   throw e;
  } finally {await Promise.all([host.context().close(),guest.context().close()]);}
 }
@@ -536,7 +584,8 @@ try{
       catch(e){emit('native-signaling-attempt-failed',{profile,attempt,error:e.message});if(attempt===2)throw e;}
     }
     const review=await round(candidate);success=true;
-    if(!review.gates.swing?.full||typeof review.gates.settlement!=='object')
+    if(!review.gates.swing?.full||(expectInterruption?!(review.gates.reconnect?.state==='expired'&&review.gates.reconnect.noWinner):
+      (typeof review.gates.settlement!=='object'||(profile==='same-city'&&!(review.gates.reconnect?.sameSeat&&review.gates.reconnect?.newNativeChannel)))))
      incomplete.push({profile,reason:'incomplete-swing-or-settlement'});
    }catch(e){incomplete.push({profile,reason:e.message});emit('profile-failed',{profile,error:e.message});}
   }
