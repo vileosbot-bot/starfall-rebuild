@@ -55,7 +55,7 @@ const conflictedHosts = new Set();
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
 let inFlightTick = -1, pendingPublishTick = -1, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
-let inputEpochListener, connectionListener, connection = { state:'ready', text:'' };
+let snapshotListener, inputEpochListener, connectionListener, connection = { state:'ready', text:'' };
 let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity, redialAttempted = false;
 let resultLog = [], rejected = 0, sent = 0, received = 0, submitted = 0, inputVec = null;
 let lastStickAt = -Infinity;
@@ -211,6 +211,7 @@ async function sendLatestSnapshot() {
     outbound.commit?.();
     lastSentTick = tickAtSend;
     sent++;
+    snapshotListener?.(sentAt);
   } catch {
     if (valid()) { metrics.failed++; record('snapshot-send-failed', { tick:tickAtSend }); }
   } finally {
@@ -326,6 +327,7 @@ window.__starfallCoopBridge = {
   displayToggle() { roomDisplay?.toggle(); },
   displayState() { return roomDisplay?.state(); },
   observeDisplay(listener) { displayListener = listener; listener(); },
+  observeSnapshotSend(listener) { snapshotListener = listener; },
   observeInputEpoch(listener) { inputEpochListener = listener; },
   observeConnection(listener) {
     connectionListener = listener;
@@ -476,7 +478,7 @@ function resetHostDraft() {
   const keepDifficulty = roomDifficulty();
   if (pickWait) rejectPick('disconnected');
   frame?.remove(); frame = null;
-  difficultyListener = inputEpochListener = connectionListener = null;
+  difficultyListener = snapshotListener = inputEpochListener = connectionListener = null;
   pending = peer = requested = picks = null;
   peerSnapshotCodec=false;
   route = null; disconnected = false; clearRecovery();
@@ -814,7 +816,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   clearInterval(poll);
   clearTimeout(connectTimeout);
   if (pickWait) rejectPick('disconnected');
-  frame?.remove(); frame = null; difficultyListener = inputEpochListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
+  frame?.remove(); frame = null; difficultyListener = snapshotListener = inputEpochListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
   mode = helloNonce = pending = null;
   peerSnapshotCodec=false;

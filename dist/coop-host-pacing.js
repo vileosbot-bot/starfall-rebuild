@@ -3,14 +3,43 @@
 export function makeHostPacing() {
   let previous=null, due=0, phase=0, calls=0, steps=0, discarded=0, maxDebt=0;
   let level=0, frames=0, drawn=0, skipped=0, lastFrame=null, lastDraw=null;
-  let gapEMA=1000/60, costEMA=0, highSince=null, lowSince=null, lastChange=-Infinity;
-  let congestedFrames=0, clearFrames=0, transitions=0;
+  let gapEMA=1000/60, costEMA=0, transitions=0;
+
   // Only completed, not-yet-sampled taps need buffering. Analog move events
   // within one held contact coalesce into its latest vector. Cap input debt.
   let contact=null, sampled=false, overflow=0;
   const taps=[];
-  const qualities=['low','medium','high'], scales=[1,.8,.6];
-  const quality=manual=>qualities[Math.min(qualities.includes(manual)?qualities.indexOf(manual):2,2-level)];
+  // First reserve render turns and cut effects, then spend pixels in 5% steps.
+  const qualities=['low','medium','high'], scales=[1,1,1,.95,.90,.85];
+  const quality=manual=>qualities[Math.min(qualities.includes(manual)?qualities.indexOf(manual):2,Math.max(0,2-level))];
+  const entries=scales.map(()=>0), gaps=[];
+  let lastSend=null, windowStart=null, lateSends=0, intervals=0, downshifts=0, dirty=false;
+  function resetSends(){
+    lastSend=windowStart=null;
+    gaps.length=0;
+  }
+  // Successful snapshot dispatch timestamps, all in the parent page clock.
+  // Nominal period is 100ms. Ignore one-off stalls and catch-up bursts.
+  function noteSend(ms){
+    if(!Number.isFinite(ms))return;
+    const gap=ms-lastSend;
+    if(lastSend===null||gap<0||gap>5000){
+      resetSends();lastSend=windowStart=ms;return;
+    }
+    lastSend=ms;intervals++;
+    if(gap>135)lateSends++;
+    gaps.push(gap);
+    if(gaps.length>9)gaps.shift();
+    const pressure=level<scales.length-1&&ms-windowStart>=800&&
+      gaps.slice(-6).filter(x=>x>135).length>=3;
+    const stable=level>0&&ms-windowStart>=900&&gaps.length===9&&
+      gaps.every(x=>x<=135)&&gaps.filter(x=>x<=120).length>=8;
+    if(!pressure&&!stable)return;
+    level+=pressure?1:-1;
+    if(pressure)downshifts++;
+    entries[level]++;transitions++;dirty=true;
+    gaps.length=0;windowStart=ms;
+  }
   function latch(v){
     if(v.x||v.y){
       if(!contact)sampled=false;
@@ -46,33 +75,22 @@ export function makeHostPacing() {
     }
   }
   return {
-    pulse, step(){steps++;},
+    pulse, noteSend, resetSends, step(){steps++;},
     latch,
     sampleVector,
-    resetClock(){previous=null;due=phase=0;clearInput();},
+    resetClock(){resetSends();previous=null;due=phase=0;clearInput();},
     alpha(ms){return Math.max(0,Math.min(1,phase+(previous===null?0:Math.max(0,ms-previous)*.03)));},
     quality, get scale(){return scales[level];}, get level(){return level;},
     frame(ms){
       frames++;const dt=lastFrame===null?0:ms-lastFrame;lastFrame=ms;
-      if(dt<=0||dt>1000){highSince=lowSince=null;congestedFrames=clearFrames=0;return false;}
-      // Measure all RAF opportunities, not intentional skipped draws; otherwise
-      // a recovered device would stay pinned to low quality forever.
-      const gain=1-Math.exp(-dt/310);
-      gapEMA+=(Math.min(dt,300)-gapEMA)*gain;
-      const high=level<2&&(gapEMA>(level?41:29)||costEMA>(level?23:18));
-      const low=level>0&&gapEMA<22&&costEMA<13;
-      highSince=high?(highSince??ms):null;lowSince=low?(lowSince??ms):null;
-      congestedFrames=high?congestedFrames+1:0;clearFrames=low?clearFrames+1:0;
-      if((high&&congestedFrames>=3&&ms-highSince>=320&&ms-lastChange>=450)||
-         (low&&clearFrames>=48&&ms-lowSince>=3200&&ms-lastChange>=3500)){
-        level+=high?1:-1;transitions++;lastChange=ms;highSince=lowSince=null;congestedFrames=clearFrames=0;return true;
-      }
-      return false;
+      if(dt>0&&dt<=1000)gapEMA+=(Math.min(dt,300)-gapEMA)*(1-Math.exp(-dt/310));
+      const changed=dirty;dirty=false;
+      return changed;
     },
     allowDraw(ms,force=false){
       // Severe overload reserves main-thread turns for timer and send callbacks.
       // Always honor layout/settlement redraws; never reduce guest or solo draws.
-      if(!force&&level===2&&lastDraw!==null&&ms-lastDraw<Math.max(49, Math.min(160, 2.4*costEMA))){skipped++;return false;}
+      if(!force&&level>0&&lastDraw!==null&&ms-lastDraw<Math.max(level===1?32:49, Math.min(160, 2.4*costEMA))){skipped++;return false;}
       return true;
     },
     didDraw(ms,cost){
@@ -81,6 +99,6 @@ export function makeHostPacing() {
     },
     view(manual){return {level,quality:quality(manual),renderScale:scales[level],frames,drawn,skipped,
       rafGapEmaMs:gapEMA,drawCostEmaMs:costEMA,timerCalls:calls,steps,backlogMs:due,maxDebtMs:maxDebt,
-      discardedMs:discarded,inputOverflow:overflow,pendingTaps:taps.length,transitions};}
+      discardedMs:discarded,inputOverflow:overflow,pendingTaps:taps.length,transitions,downshifts,entries:[...entries],intervals,lateSends};}
   };
 }

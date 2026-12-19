@@ -106,7 +106,10 @@ if (!process.execArgv.includes('--experimental-vm-modules')) {
     };
     const advance=()=>context.window.__starfallCoopBridge.advance(1/30);
     for(let i=0;i<2;i++)await flush();
-    return {view,sends,commits,get peak(){return peak;},roomHost,wire,probe,advance,flush,
+    const dispatches=[];
+    if(!process.env.COOP_PUBLISH_BASELINE)
+      context.window.__starfallCoopBridge.observeSnapshotSend(ms=>dispatches.push(ms));
+    return {view,sends,commits,dispatches,get peak(){return peak;},roomHost,wire,probe,advance,flush,
       time(ms){now=ms;}, holdPrepare(){let finish;prepareGate=new Promise(r=>{finish=r;});return finish;}};
   }
   for(const hold of [50,110,180,250])test(`latest-only drains newest completed tick with ${hold} ms send`,async()=>{
@@ -127,6 +130,8 @@ if (!process.execArgv.includes('--experimental-vm-modules')) {
     assert.ok(c.sends.every((s,i)=>s.tick===s.worldTick && (i===0 || s.tick>c.sends[i-1].tick)));
     assert.equal(c.sends.at(-1).tick,36);
     assert.equal(c.view().sent,c.sends.length);
+    if(!process.env.COOP_PUBLISH_BASELINE)
+      assert.deepEqual(c.dispatches,c.sends.map(s=>s.start),'record dispatch start, not promise completion');
     if(hold>=110)assert.ok(c.sends.some((s,i)=>i>0&&s.start===c.sends[i-1].end),
       'pending send drains immediately on promise settlement');
     assert.ok(data.publishing,'latest-only telemetry is present');
@@ -163,6 +168,8 @@ if (!process.execArgv.includes('--experimental-vm-modules')) {
     assert.equal(c.view().sent,1);
     assert.equal(c.view().publishing.inFlightTick,-1);
     assert.deepEqual(c.commits,[3]);
+    if(!process.env.COOP_PUBLISH_BASELINE)
+      assert.deepEqual(c.dispatches,[50],'only the current transport can influence host resolution');
   });
   test('authoritative final tick replaces any queued ordinary snapshot',async()=>{
     const c=await room(110);

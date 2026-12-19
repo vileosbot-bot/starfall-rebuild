@@ -103,3 +103,18 @@ test('FPS sampling forwards the existing value without changing quality or requi
   assert.equal(counter.textContent, '50 FPS');
   assert.equal(posts.length, 2);
 });
+
+test('host effects preserve manual DPR cap and ignore generic FPS scaling',()=>{
+  const {ctx,sizes}=setup('high');
+  ctx.hostPacing={quality:()=> 'low',scale:1};
+  for(const scale of [1,.95,.9,.85]){
+    ctx.hostPacing.scale=scale;
+    const tier=ctx.resolveBattleTier(.6);
+    assert.equal(tier.dpr,2*scale);
+    assert.equal(tier.msaaSamples,0);
+    ctx.resizeBattle();
+    assert.deepEqual(sizes.at(-1).slice(2,4),[2*scale,2]);
+  }
+  ctx.settings.quality='medium';
+  assert.equal(ctx.resolveBattleTier(.6).dpr,1.5*.85);
+});

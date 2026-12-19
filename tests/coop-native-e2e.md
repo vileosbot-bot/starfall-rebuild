@@ -26,3 +26,13 @@ COOP_E2E_TURN_PORT=43478 node tests/coop-native-e2e.mjs /tmp/starfall-rtc-eviden
 - 允许用 `CHROMIUM_PATH` 指定已安装 Chromium，用 `COOP_E2E_DIST` 指向基线/候选 dist，用 `COOP_E2E_VARIANT` 区分文件名；`STARFALL_RTC_BUNDLES` 可指向按原始 URL 缓存的两个公开 SDK 上游 bundle 文件，见 fixture 中固定 URL；未设置则从原始 URL 加载。缓存只替换精确相同的 SDK 字节，不替换协议路径。
 - 日志是两独立浏览器进程真实输入、渲染、授权主机大战状态和客户端视图。软件 WebGL 压力场景使用真实引擎移动/波次 API 布置，显式的摆位调用带传送标记以不污染普通位置跳变。结算由真实胜负代码生成，但测试先准备临界塔/水晶状态，不宣称自然打完一整局。同一浏览器连接断开后才能用原身份复连；刷新不能冒充原位置。
 - 实时对局 发布名义 10 Hz，另报 wall time 内真实发送/接受频率和间隔。每一输入刚好错开快照时，额外等待范围 0–100 ms（均匀相位时平均约 50 ms），之外还要算传输、编解码与播放缓存。首个本地预测位移从页面键盘事件时钟量，不等于权威响应或选中候选 RTT。软件 GPU 结果不外推真机。
+
+### 主机画质与同机双浏览器
+
+同机分屏自对战时，两侧共享 CPU、GPU、内存带宽和散热预算。分别记录哪侧开房、浏览器、设备、分屏尺寸、DPR、画质和 FPS，保持两侧可见。交换开房方再试，另用两台真机作对照。单机左 10 FPS、右 24 FPS 不能推断异地对战的帧率或网络情况。房主只发送世界参数快照，调低画质是为了留出主线程发包时间，不会按画布像素数节省流量。
+
+可设 `COOP_E2E_SKIP_COOP=1 COOP_E2E_FIGHT_SNAPSHOTS=80` 跑四档 PK，保持基线和候选使用相同软件渲染环境。默认房主 Canvas2D、客机 WebGL2。每轮 raw.json 中：
+
+- `timeline[].host.frame` 记录实际 dpr 和 hostPacing。后者的 level、renderScale 是当前档位与相对手动画质的比例。entries 按 0 至 5 档统计进入次数，不计初始档。downshifts 只计降档，transitions 含恢复。intervals、lateSends 统计有效发送间隔及其中超过 135ms 的次数。
+- `totals` 在团战采样结束时记录 hostPacing、sendHz、underrunPct 和 freezeGate.maxRemoteStep。四档欠载取中位数，位移看每档普通远端移动峰值。画龄 stateAgeP95Ms 沿用 clock-pressure 的客机时钟口径，按每次绘制时已提交的两个快照插值估计呈现状态距提交的时间。只计能被包围的样本，数量见 stateAgeSamples，排除外推和启动无样本段。它不含发送到接收的网络耗时。
+- 对照同一阶段的 *-host.png。若要比较细节，固定种子、镜头、世界时刻及 CSS 视口，另记录底图像素尺寸。双进程软件 GPU 负载与手机分屏仍有差异。
