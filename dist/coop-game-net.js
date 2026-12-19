@@ -554,6 +554,9 @@ function watchSnapshots() {
     guest.resetPlayback();
     inputVec = null; lastStickAt = -Infinity;
     connectionStatus('stalled', '暂未收到房主画面，正在等待同步。');
+    // A lost last snapshot has no later tick to replace it. Ask once on
+    // entering a stall, without changing seats or the input epoch.
+    void safeSend(control,{kind:'check-result'});
   }
 }
 function wireRoom(current, side, run, joinCurrentRoom) {
@@ -607,6 +610,7 @@ function wireRoom(current, side, run, joinCurrentRoom) {
   control.onReceive?.(({peerId:from,metadata,byteLength})=>metadata?.final===true ?
     side==='guest'&&codecHeader(metadata,from,true)&&snapshotActionBytes(byteLength,metadata)<SNAPSHOT_WIRE_LIMIT :
     fresh()&&byteLength<=SNAPSHOT_DECODE_LIMIT);
+  let resultResent = false;
   let waitingForReady = false, decodeTail=Promise.resolve(), decodePending=0;
   function receiveBinary(data,meta,from,arrivedAt) {
     const final=meta?.final===true;
@@ -688,6 +692,14 @@ function wireRoom(current, side, run, joinCurrentRoom) {
       return;
     }
     if (disconnected) return;
+    if (sameSeat && side === 'host' && msg.kind === 'check-result') {
+      if (started && host?.world.winner && !resultResent && lastSentTick === tick) {
+        resultResent = true;
+        lastSentTick = -1;
+        publish();
+      }
+      return;
+    }
     if (side === 'host' && stage === 'connecting' && msg.kind === 'room-host' && modeOk(msg.mode)) {
       conflictedHosts.add(from);
       if (pending) {
