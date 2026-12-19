@@ -92,24 +92,55 @@ test('between-tick direction is latched once; release, focus loss, most recent h
   let n=0;for(const ms of [0,12,6500,6512])p.pulse(ms,s=>{n+=s;return .3;});
   assert.equal(n,.024);assert.equal(p.view('high').discardedMs,6488);assert.equal(p.alpha(6512),.3);assert.equal(p.alpha(6800),1);
 });
-test('severe host pressure drops quality with hysteresis, keeps forced first paints, then recovers one level at a time',()=>{
-  const p=makeHostPacing();let now=0;const changes=[];
-  const frames=(n,spacing,cost)=>{for(let i=0;i<n;i++){
-    now+=spacing;if(p.frame(now))changes.push([now,p.level]);
-    if(p.allowDraw(now))p.didDraw(now,cost);
-  }};
-  frames(20,16,8);assert.equal(p.level,0);frames(40,70,36);assert.equal(p.level,2);
-  assert.equal(p.quality('high'),'low');assert.equal(p.scale,.6);assert.equal(p.quality('low'),'low');
-  assert.ok(p.view('medium').skipped>0);assert.ok(p.allowDraw(now,true),'never drop an exposure/resize/settlement repaint');
-  frames(60,16,7);assert.equal(p.level,2,'one second of calm does not thrash the tier');
-  frames(520,16,7);assert.equal(p.level,0);assert.equal(p.quality('high'),'high');
-  assert.deepEqual(changes.map(x=>x[1]),[1,2,1,0]);assert.equal(p.view('low').transitions,4);
+test('10 FPS and expensive rendering alone never reduce detail, even with sparse late sends',()=>{
+  const p=makeHostPacing();
+  for(let i=0;i<180;i++){
+    const ms=i*100;
+    if(i>60)p.noteSend(ms+(i%5===0?65:0));
+    assert.equal(p.frame(ms),false);
+    assert.ok(p.allowDraw(ms));p.didDraw(ms,80);
+  }
+  assert.ok(p.view('high').lateSends>20);
+  assert.equal(p.view('high').transitions,0);
+  assert.equal(p.scale,1);
+});
+test('sustained send pressure cuts effects before pixels and recovers one level per clean window',()=>{
+  const p=makeHostPacing();let now=0;
+  p.noteSend(now);
+  const send=(gap,n)=>{for(let i=0;i<n;i++)p.noteSend(now+=gap);};
+  for(const [i,scale] of [1,1,.95,.90,.85].entries()){
+    send(160,4);assert.equal(p.level,i);
+    send(160,1);assert.ok(p.frame(now));assert.equal(p.frame(now+1),false);
+    assert.equal(p.level,i+1);assert.equal(p.scale,scale);
+    assert.equal(p.quality('high'),i?'low':'medium');assert.equal(p.quality('low'),'low');
+    p.didDraw(now,20);assert.equal(p.allowDraw(now+16),false);
+    assert.ok(p.allowDraw(now+16,true),'layout and settlement redraws');
+  }
+  send(160,10);assert.equal(p.level,5);
+  send(125,20);assert.equal(p.level,5,'dead band');
+  send(136,1); // the previous nine must be clean before recovering
+  for(let i=5;i>0;i--){
+    send(100,8);assert.equal(p.level,i);
+    send(100,1);assert.equal(p.level,i-1);
+  }
+  const view=p.view('high');
+  assert.equal(view.transitions,10);assert.equal(view.downshifts,5);
+  assert.deepEqual(view.entries,[1,2,2,2,2,1]);
+  assert.equal(view.skipped,5);assert.equal(view.quality,'high');
+});
+test('partial send pressure cannot cross a reconnect or sleep boundary',()=>{
+  for(const reset of [p=>p.resetSends(),p=>p.resetClock(),p=>p.noteSend(6500)]){
+    const p=makeHostPacing();
+    for(const t of [0,400,800])p.noteSend(t);
+    reset(p);p.noteSend(6800);p.noteSend(7300);
+    assert.equal(p.level,0);
+  }
 });
 test('Canvas2D backing resolution falls only on an authorized host tier without moving CSS geometry, camera or input coordinates',()=>{
   const r={canvas:{},setCameraDistance(){},cameraDistance:'medium'};
   const resize=(tier,dpr=.6)=>Renderer.prototype.resize.call(r,844,390,dpr,1,tier);
   resize();assert.equal(r.dpr,1);const geometry=[r.width,r.height,r.originX,r.originY,r._baseScale];
-  resize({hostReducedDpr:true});assert.deepEqual([r.canvas.width,r.canvas.height,r.dpr],[506,234,.6]);
+  resize({hostReducedDpr:true});assert.deepEqual([r.canvas.width,r.canvas.height,r.dpr],[717,332,.85]);
   assert.deepEqual([r.width,r.height,r.originX,r.originY,r._baseScale],geometry);
   resize();assert.deepEqual([r.canvas.width,r.canvas.height,r.dpr],[844,390,1]);
 });

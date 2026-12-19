@@ -55,7 +55,7 @@ const conflictedHosts = new Set();
 let host, guest, draft, pickWait, requested, picks, seq = 0, tick = 0, remoteTick = -1;
 let lastRx = -Infinity, lastSentTick = -1, accumulator = 0, generation = 0;
 let inFlightTick = -1, pendingPublishTick = -1, wireEpoch = 0, poll, route, newestFrame, started = false, disconnected = false;
-let inputEpochListener, connectionListener, connection = { state:'ready', text:'' };
+let snapshotListener, inputEpochListener, connectionListener, connection = { state:'ready', text:'' };
 let recoveryDeadline = 0, recoveryTimer, resumeNonce, lastResumeAt = -Infinity, redialAttempted = false;
 let resultLog = [], rejected = 0, sent = 0, received = 0, submitted = 0, inputVec = null;
 let lastStickAt = -Infinity;
@@ -211,6 +211,7 @@ async function sendLatestSnapshot() {
     outbound.commit?.();
     lastSentTick = tickAtSend;
     sent++;
+    snapshotListener?.(sentAt);
   } catch {
     if (valid()) { metrics.failed++; record('snapshot-send-failed', { tick:tickAtSend }); }
   } finally {
@@ -326,6 +327,7 @@ window.__starfallCoopBridge = {
   displayToggle() { roomDisplay?.toggle(); },
   displayState() { return roomDisplay?.state(); },
   observeDisplay(listener) { displayListener = listener; listener(); },
+  observeSnapshotSend(listener) { snapshotListener = listener; },
   observeInputEpoch(listener) { inputEpochListener = listener; },
   observeConnection(listener) {
     connectionListener = listener;
@@ -476,7 +478,7 @@ function resetHostDraft() {
   const keepDifficulty = roomDifficulty();
   if (pickWait) rejectPick('disconnected');
   frame?.remove(); frame = null;
-  difficultyListener = inputEpochListener = connectionListener = null;
+  difficultyListener = snapshotListener = inputEpochListener = connectionListener = null;
   pending = peer = requested = picks = null;
   peerSnapshotCodec=false;
   route = null; disconnected = false; clearRecovery();
@@ -552,6 +554,9 @@ function watchSnapshots() {
     guest.resetPlayback();
     inputVec = null; lastStickAt = -Infinity;
     connectionStatus('stalled', '暂未收到房主画面，正在等待同步。');
+    // A lost last snapshot has no later tick to replace it. Ask once on
+    // entering a stall, without changing seats or the input epoch.
+    void safeSend(control,{kind:'check-result'});
   }
 }
 function wireRoom(current, side, run, joinCurrentRoom) {
@@ -605,6 +610,7 @@ function wireRoom(current, side, run, joinCurrentRoom) {
   control.onReceive?.(({peerId:from,metadata,byteLength})=>metadata?.final===true ?
     side==='guest'&&codecHeader(metadata,from,true)&&snapshotActionBytes(byteLength,metadata)<SNAPSHOT_WIRE_LIMIT :
     fresh()&&byteLength<=SNAPSHOT_DECODE_LIMIT);
+  let resultResent = false;
   let waitingForReady = false, decodeTail=Promise.resolve(), decodePending=0;
   function receiveBinary(data,meta,from,arrivedAt) {
     const final=meta?.final===true;
@@ -686,6 +692,14 @@ function wireRoom(current, side, run, joinCurrentRoom) {
       return;
     }
     if (disconnected) return;
+    if (sameSeat && side === 'host' && msg.kind === 'check-result') {
+      if (started && host?.world.winner && !resultResent && lastSentTick === tick) {
+        resultResent = true;
+        lastSentTick = -1;
+        publish();
+      }
+      return;
+    }
     if (side === 'host' && stage === 'connecting' && msg.kind === 'room-host' && modeOk(msg.mode)) {
       conflictedHosts.add(from);
       if (pending) {
@@ -814,7 +828,7 @@ async function close(message='已离开联机房间。', {retry=false, farewell=
   clearInterval(poll);
   clearTimeout(connectTimeout);
   if (pickWait) rejectPick('disconnected');
-  frame?.remove(); frame = null; difficultyListener = inputEpochListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
+  frame?.remove(); frame = null; difficultyListener = snapshotListener = inputEpochListener = connectionListener = displayListener = null; guestDifficulty = DEFAULT_GAME_DIFFICULTY;
   room = role = peer = match = host = guest = route = picks = newestFrame = requested = draft = null;
   mode = helloNonce = pending = null;
   peerSnapshotCodec=false;

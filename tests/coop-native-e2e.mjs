@@ -158,7 +158,7 @@ const topInfo=async page=>page.evaluate(async()=>{
 });
 const readFrame=page=>page.locator('#game').evaluate(frame=>{
  const s=frame.contentWindow.__starfall,w=s.world,p=w.player;
- return {time:w.time,player:{id:p.id,hero:p.heroId,team:p.team,x:p.x,y:p.y,hp:p.hp},winner:w.winner,score:w.score,
+ return {hostPacing:s.hostPacing,dpr:s.renderer.dpr,time:w.time,player:{id:p.id,hero:p.heroId,team:p.team,x:p.x,y:p.y,hp:p.hp},winner:w.winner,score:w.score,
   nearby:w.entities.filter(e=>e.alive&&Math.hypot(e.x-p.x,e.y-p.y)<12).reduce((a,e)=>(a[e.type+'-'+e.team]=(a[e.type+'-'+e.team]||0)+1,a),{}),
   tail:w.events.slice(-32).map(e=>({id:e.id,type:e.type,key:e.key,auto:e.auto,team:e.team})),
   source:frame.contentDocument.querySelector('#battle')?.dataset.renderer};
@@ -521,6 +521,19 @@ async function round(flow) {
    if(row.presentationTime!==a.cursor){a.cursor=row.presentationTime;a.start=row.t;}
    a.max=Math.max(a.max,row.t-a.start);return a;
   },{cursor:null,start:0,max:0}).max;
+  // Same-receiver clock, as in coop-game-clock-pressure. Only interpolate
+  // between authoritative commits available by the start of this draw.
+  const ages=[];
+  for(const draw of measureDraws){
+   const commits=guestDraw.accepted;
+   for(let i=commits.length-1;i>0;i--){
+    const a=commits[i-1],b=commits[i];
+    if(b.frameAt>draw.t||draw.presentationTime<a.worldTime||draw.presentationTime>=b.worldTime)continue;
+    const fraction=(draw.presentationTime-a.worldTime)/(b.worldTime-a.worldTime);
+    ages.push(draw.t-a.frameAt-fraction*(b.frameAt-a.frameAt));
+    break;
+   }
+  }
   const held=measureHold(measureDraws);
   const n=last[1].playback?.playbackFrames-first[1].playback?.playbackFrames;
   const fightDraws=gates.fightDrawRange?guestDraw.draws.filter(d=>d.t>=gates.fightDrawRange[0]&&d.t<=gates.fightDrawRange[1]):[];
@@ -530,6 +543,7 @@ async function round(flow) {
     const delays=rows.filter(x=>x.forwardAt!=null).map(x=>x.forwardAt-x.at);
     return [direction,{packets:rows.length,dropped:rows.filter(x=>x.dropped).length,actualDelayP50Ms:quantile(delays,.5),actualDelayP95Ms:quantile(delays,.95)}];
    })):null,gates,host:measured(hostDraw.draws),guest:measured(guestDraw.draws),
+   hostPacing:perfEnd.host.frame.hostPacing,stateAgeP95Ms:quantile(ages,.95),stateAgeSamples:ages.length,
    fightDraw:measured(fightDraws),activeSeconds:dt,sendHz:(last[0].sent-first[0].sent)/dt,arrivalHz:(last[1].received-first[1].received)/dt,
    underrunPct:n>0?100*(last[1].playback.underrunFrames-first[1].playback.underrunFrames)/n:null,
    longestPresentationHoldMs:held,longestFightPresentationHoldMs:measureHold(fightDraws),

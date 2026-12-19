@@ -218,6 +218,23 @@ await run('host and guest have independent initialized auto-buy settings',async 
   const [hw,gw]=await Promise.all([H,G]);const st=[hw.player.autoBuy,hw.getEntity(host.state().guestId).autoBuy,gw.player.autoBuy];
   return {pass:JSON.stringify(st)==='[false,true,true]',start:st};
 });
+await run('lost terminal snapshot recovers on a connected but stalled seat without leaving',async h=>{
+  const {host,guest}=await h.pair('pk');
+  const [hw,gw]=await Promise.all([host.pick('tank'),guest.pick('marksman')]);
+  const core=hw.entities.find(e=>e.type==='core'&&e.team==='red');
+  const step=hw.step.bind(hw);
+  hw.step=dt=>{step(dt);if(!hw.winner)hw._kill(core,hw.player);};
+  h.pausedSnapshots.add('peer-2');
+  host.bridge.advance(.12);await h.settle();
+  assert.equal(hw.winner,'blue');assert.equal(gw.winner,null);
+  const before=host.state().sent;
+  h.pausedSnapshots.delete('peer-2');
+  await h.tick(1800);await h.tick(1800);
+  assert.equal(host.state().sent,before+1);
+  assert.equal(h.bus.traffic.filter(x=>x.k==='check-result').length,1);
+  return {pass:gw.winner==='blue'&&guest.state().connection==='ready'&&
+    guest.state().guestTick===host.state().hostTick&&gw.events.filter(e=>e.type==='gameOver').length===1};
+});
 await run('legitimate PK core elimination reaches both seats once for each winner',async h=>{
   const rows=[];
   for(const winTeam of ['blue','red']){

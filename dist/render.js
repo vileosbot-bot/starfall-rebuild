@@ -219,7 +219,7 @@ export class Renderer {
   }
 
   resize(width, height, dpr = 1, _nativeDpr, tier) {
-    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, tier?.hostReducedDpr ? .6 : 1, 2);
+    this.width = Math.max(1, width); this.height = Math.max(1, height); this.dpr = clamp(dpr, tier?.hostReducedDpr ? .85 : 1, 2);
     this.canvas.width = Math.round(this.width * this.dpr); this.canvas.height = Math.round(this.height * this.dpr);
     this._baseScale = clamp(Math.min(this.width / 36, this.height / 23), 13, 52);
     this.originX = this.width * .5; this.originY = this.height * .51;

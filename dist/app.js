@@ -35,6 +35,7 @@ function syncHostInputEpoch(suspended,force=false){
     if(typeof discardCoopGestures==='function')discardCoopGestures();
     pressed.clear();if(typeof joystick!=='undefined')joystick?.reset();autoAttackHeld=false;
     if(typeof aimSlot!=='undefined'){aimSlot=null;aimDragging=aimCancel=flashAim=false;syncAimCancel();}
+    hostPacing?.resetSends();
     hostPacing?.sampleVector(null,true);
     hostWasSuspended=suspended;
   }else if(suspended){hostPacing?.sampleVector(null,true);}
@@ -43,6 +44,10 @@ function stopHostTimer(){if(hostInterval!==null)clearInterval(hostInterval);host
 function startHostTimer(){
   if(coopBridge?.role!=='host'||screen!=='battle'||!world||hostInterval!==null)return;
   hostPacing??=makeHostPacing();
+  coopBridge.observeSnapshotSend?.(ms=>{
+    if(!frozen&&!document.hidden&&!coopBridge.inputSuspended)hostPacing.noteSend(ms);
+    else hostPacing.resetSends();
+  });
   const pulse=()=>{
     if(screen!=='battle'||!world||frozen){hostPacing.resetClock();return;}
     syncHostInputEpoch(coopBridge.inputSuspended);
@@ -2441,9 +2446,11 @@ function setDisplayQuality(quality){
 }
 function resolveBattleTier(resolutionScale=1){
   const pacer=typeof hostPacing!=='undefined'&&hostPacing;
-  if(pacer?.level){
-    const tier=resolveDisplayTier(pacer.quality(settings.quality),window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale:Math.min(resolutionScale,pacer.scale)});
-    return {...tier,hostReducedDpr:true};
+  if(pacer){
+    // Keep the user's pixel budget independent of effects and the solo FPS scaler.
+    const base=resolveDisplayTier(settings.quality,window.devicePixelRatio,{resolutionScale:pacer.scale});
+    const effects=resolveDisplayTier(pacer.quality(settings.quality),window.devicePixelRatio,{msaaSamples:battleMsaaOverride});
+    return {...effects,dprCap:base.dprCap,dpr:base.dpr,hostReducedDpr:pacer.scale<1};
   }
   return resolveDisplayTier(settings.quality,window.devicePixelRatio,{msaaSamples:battleMsaaOverride,resolutionScale});
 }
@@ -2508,7 +2515,8 @@ function interruptBattleSampling(){
   lastBattleDraw=null;
 }
 function resetBattlePerformance(){
-  displayPerformance=new DisplayPerformance({adaptiveResolution:renderer.is3D&&!navigator.webdriver});
+  displayPerformance=new DisplayPerformance({adaptiveResolution:renderer.is3D&&!navigator.webdriver&&
+    !(typeof coopBridge!=='undefined'&&coopBridge?.role==='host')});
   lastBattleDraw=null;
   battleScaleDirty=false;
   updateBattleFps(displayPerformance.fps);
@@ -2632,7 +2640,7 @@ function frame(now){
       if(typeof coopBridge!=='undefined')coopBridge?.noteDraw?.(now);
       const hostDraw=typeof hostPacing!=='undefined'&&hostPacing;
       const drawStart=hostDraw?performance.now():0;
-      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:hostDraw?hostDraw.quality(settings.quality):settings.quality,omitAmbient:hostDraw?.level===2,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
+      renderer.draw(world,{aim,panY,pointer:pointerSeen?pointer:null,...displayOptions,quality:hostDraw?hostDraw.quality(settings.quality):settings.quality,omitAmbient:hostDraw?.level>0,fps,fpsTier:frozen?'high':undefined,dt:drawTime,alpha,showRanges:aimSlot!==null});
       if(hostDraw)hostDraw.didDraw(now,performance.now()-drawStart);
       if(!document.hidden&&!world.paused&&!renderer.lost)stepDelayedShakes(drawTime);
       if(frozen&&renderer.is3D){frame.frozenWorld=world;frame.frozenCamera=settings.cameraDistance;frame.frozenPan=panInput;}
