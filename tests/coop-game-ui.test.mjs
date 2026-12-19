@@ -120,16 +120,16 @@ export function joinRoom(config, roomId) {
       }
     }
     if (m.type === 'leave' && peers.delete(m.from)) leaves.forEach(fn => fn({peerId:m.from}));
-    if (m.type === 'data') handlers.get(m.action)?.(m.data,{ peerId:m.from });
+    if (m.type === 'data') handlers.get(m.action)?.(m.data,{ peerId:m.from,metadata:m.metadata });
   };
   publish({ type:'presence' });
   return {
     makeAction(action) { return {
-      async send(data, { target:to }) {
+      async send(data, { target:to,metadata }) {
         if(data.kind==='ready' && window.testPairHoldReady) {
           await new Promise(resolve=>{window.testPairReleaseReady=resolve;});
         }
-        publish({ type:'data',action,data,to });
+        publish({ type:'data',action,data,to,metadata });
       },
       onMessage(fn) { handlers.set(action,fn); },
     }; },

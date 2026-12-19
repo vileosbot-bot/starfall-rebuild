@@ -46,7 +46,7 @@ test('coop Pages artifacts contain the complete local static and lazy module clo
   build();
   const names = readdirSync(staging).sort();
   assert.deepEqual(names, [
-    'controls.js', 'coop-app.js', 'coop-game-lobby.js', 'coop-game-net.js',
+    'controls.js', 'coop-app.js', 'coop-game-codec.js', 'coop-game-lobby.js', 'coop-game-net.js',
     'coop-game-world.js', 'coop-game.html', 'coop-host.js', 'coop-protocol.js', 'coop.html',
     'index.html', 'sim.js', 'touch.js',
   ]);

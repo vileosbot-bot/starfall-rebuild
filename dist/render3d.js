@@ -5217,7 +5217,9 @@ export class Renderer3D extends GLBase {
     if (field) {
       const w = e.type === 'minion' ? e._minionWindup : e._basicWindup;
       const cue = e.variant === 'star_colossus' ? .366 : e.variant === 'melee' || e.variant === 'super' ? .38 : .5;
-      if (!e.alive || (culled && (!w || w === st.windup || e.attackFlash !== .24))) {
+      if (e._coopBasicAttack !== undefined) {
+        this._updateCoopBasicPose(e, st, cue);
+      } else if (!e.alive || (culled && (!w || w === st.windup || e.attackFlash !== .24))) {
         st.windup = w; st.atk = -1; // Ignore old pending identities on re-entry.
       } else if (w) {
         if (w !== st.windup) {
@@ -5293,12 +5295,23 @@ export class Renderer3D extends GLBase {
     }
     return st;
   }
+  _updateCoopBasicPose(e, st, cue) {
+    const pose=e._coopBasicAttack;
+    if(!e.alive||!pose) {st.atk=-1;return;}
+    if(st.coopAttackSeq!==pose.seq) {
+      st.coopAttackSeq=pose.seq;
+      st.atkCount=((st.atkCount||0)+1)%3;
+    }
+    const phase=pose.follow ? cue+pose.progress/.42 : Math.min(cue-1e-5,cue*pose.progress);
+    st.atk=phase>=1 ? -1 : phase;
+  }
   _updateBasicPose(e, st, dt) {
     if (!e.alive) { st.basicWindup = null; st.atk = -1; return; }
     // Marksman's arrow separates at authored a=.35; mage's pluck glow peaks
     // at a=.38. The melee contact key is phase .55. Keep these pose curves.
     const cue = e.heroId === 'marksman' ? .4 + (.35 - .30) * .6 / .7 + 1e-8
       : e.heroId === 'mage' ? .4 + (.38 - .30) * .6 / .7 : .55;
+    if(e._coopBasicAttack!==undefined) {this._updateCoopBasicPose(e,st,cue);return;}
     const pending = e._basicWindup;
     if (Number.isFinite(pending?.at)) {
       st.basicSnapshot = pending;
