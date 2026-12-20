@@ -286,7 +286,13 @@ test('r24 WebGL2 offscreen 3D portraits, HeroStage 5-hero showcase & select/HUD 
   try {
     const { context, page, errors } = await openGame(browser, server.url, { width: 960, height: 540 });
     await page.evaluate(() => window.__starfall.select());
-    await page.waitForFunction(() => !!window.__starfall.stage, null, { timeout: 30000 });
+    // Stage readiness and the five independent 3D readbacks can now arrive
+    // separately; wait for the real PNGs, not just for their stage sibling.
+    await page.waitForFunction(() => {
+      const imgs=[...document.querySelectorAll('#roster .hero-card img')];
+      return !!window.__starfall.stage && imgs.length===5 &&
+        imgs.every(img=>img.complete && img.naturalWidth===192 && img.src.startsWith('data:image/png;base64,'));
+    }, null, { timeout: 30000 });
 
     const selectCheck = await page.evaluate(() => {
       const imgs = [...document.querySelectorAll('#roster .hero-card')].map(card => ({
