@@ -23,7 +23,7 @@ function battleFrames() {
     shake(strength) { shakes.push(strength); },
   };
   const state = {
-    screen: 'battle', world, renderer, peek: { step(dt) { peeks.push(dt); } },
+    screen: 'battle', screenRevision: 0, world, renderer, peek: { step(dt) { peeks.push(dt); } },
     renderTime: 0, lastFrame: 0, frameCount: 0, fpsTime: 0, hudTime: 0,
     modalType: null, aimSlot: null, pointerSeen: false, frozen: false,
     moveRipples: new Map(), settings: {}, displayOptions: {}, document: { hidden: false, body: { dataset: {} } },
@@ -94,9 +94,12 @@ test('GAP-404/406: pending shakes use the focus of the due frame and are cleared
 
   queueShake({ x: 40, y: -3 }, .2, .1);
   changeScreen('home');
+  assert.equal(state.screenRevision, 1, 'actual screen changes invalidate the old loading revision');
   state.screen = 'battle';
   tick(100);
   assert.deepEqual(shakes, [.4]);
+  changeScreen('battle');
+  assert.equal(state.screenRevision, 1, 'same screen does not invalidate the revision again');
 });
 
 test('GAP-406: attenuation starts at the unshaken ground focus in both renderers', () => {

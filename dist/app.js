@@ -4,7 +4,7 @@ import { canFullscreen, DisplayPerformance, enterGameDisplay, normalizeScreenOri
 import { makeHostPacing } from './coop-host-pacing.js';
 import { makeRoomDisplay } from './coop-game-display.js';
 import { Renderer } from './render.js';
-import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, renderHeroPortraits } from './render3d.js';
+import { CAMERA_DISTANCE_ORDER, normalizeCameraDistance, Renderer3D, HeroStage, webgl2Available, scheduleHeroPortraits } from './render3d.js';
 import { enableBattleAnimations } from './models3d.js';
 import { drawMinimap, miniToMap, createMinimapPeek, viewedLane } from './minimap.js';
 import { portraitSVG, portraitURL, iconSVG, enableHeroShowcase } from './portraits.js';
@@ -128,6 +128,7 @@ window.addEventListener('touchend',unlockAudio,{passive:true,capture:true});
 window.addEventListener('keydown',unlockAudio,{passive:true,capture:true});
 const query = new URLSearchParams(location.search);
 const battleMsaaOverride = query.get('aa') === '0' ? 0 : undefined;
+let soloColdLoading = false, screenRevision = 0;
 let screen='home', selectedHero='fighter', detailSkill=0, difficulty='normal', world=null, renderer=null, heroStage=null, heroStageFailed=false;
 let modalType=null, pauseForModal=false, heldScoreboard=false, scoreboardPinned=false, aimSlot=null, aimCancel=false, flashAim=false;
 let pausedMatch=null, guideWasEdge=false, aimDragging=false;
@@ -141,14 +142,46 @@ const delayedShakes = [];
 let shakeTime = 0;
 let lastBattleDraw=null;
 const portraits = Object.fromEntries(HEROES.map(h=>[h.id,portraitURL(h.id)]));
-let portraits3DAttempted = false;
+let portraits3DAttempted = false, resumePortraitWarmup=null;
 function ensurePortraits3D(){
-  if(portraits3DAttempted||query.get('renderer')==='2d'||!webgl2Available())return;
+  if(resumePortraitWarmup&&screen!=='battle'){
+    const resume=resumePortraitWarmup;
+    resumePortraitWarmup=null;
+    resume();
+  }
+  if(portraits3DAttempted||query.get('renderer')==='2d')return;
   portraits3DAttempted=true;
-  const rendered=renderHeroPortraits(HEROES.map(h=>h.id),192);
-  if(rendered)for(const [id,url] of Object.entries(rendered))if(url)portraits[id]=url;
+  // Draw one bust at a time, after a natural paint opportunity. The click
+  // handler can expose the roster and start button without synchronously
+  // reading back and encoding every 3D card. Keep the same art when it arrives.
+  const deferBust = draw => {
+    const blocked=()=>document.hidden||soloColdLoading||!$('#loading').hidden||!$('#match-loading').hidden;
+    const schedule=()=>nextLoadingFrame().then(()=>{
+      const idle=()=>{
+        if(blocked()){setTimeout(schedule,120);return;}
+        // Do not move an entry hitch into a live match. On a quick start,
+        // keep the same-source SVG until selection is visited again.
+        if(screen==='battle'){resumePortraitWarmup=schedule;return;}
+        draw();
+      };
+      if(window.scheduler?.postTask)window.scheduler.postTask(idle,{priority:'background'});
+      else setTimeout(idle,60);
+    });
+    // Keep a quick room/selection handoff ahead of decorative GL readbacks.
+    // No wait is imposed on either selection or the start button (also on
+    // devices without scheduler.postTask).
+    setTimeout(schedule,600);
+  };
+  scheduleHeroPortraits(HEROES.map(h=>h.id), {
+    size:192, requestIdle:deferBust,
+    onPortrait(id,url){
+      portraits[id]=url;
+      for(const image of $$('.starfall-portrait[data-portrait-hero="'+id+'"]'))image.src=url;
+    },
+  });
 }
-const portrait = (id,cls='') => { ensurePortraits3D(); return `<img class="${cls}" src="${portraits[id]}" alt="${escape(getHero(id).name)}" draggable="false">`; };
+const portrait = (id,cls='') => { ensurePortraits3D(); return `<img class="${cls} starfall-portrait" data-portrait-hero="${id}" src="${portraits[id]}" alt="${escape(getHero(id).name)}" draggable="false">`; };
+
 const battle = $('#battle'), overlayCanvas = $('#battle-overlay');
 let canvas = $('#battlefield');
 
@@ -292,7 +325,7 @@ function syncMatchPause(){
   }
   if(!stateSynced)syncBattleState();
 }
-function changeScreen(next){if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle(true);}
+function changeScreen(next){if(next!==screen)screenRevision++;if(next==='home'&&typeof coopBridge!=='undefined'&&coopBridge){coopBridge.leave?.();return;}clearMusicReturnTimer();if(next!=='battle'){if(typeof peek!=='undefined'&&peek?.pointerId!=null)followHero();resetDelayedShakes();interruptBattleSampling();audio.syncAreaSounds(null);audio.setTrack('menu');}screen=next;if(typeof syncMatchPause==='function')syncMatchPause();for(const id of ['home','selection','battle'])$('#'+id).hidden=id!==next;$('#stars').hidden=next==='battle';document.body.dataset.screen=next;if(next==='battle'&&renderer&&typeof resizeBattle==='function')resizeBattle(true);}
 // GAP-497: orig-ref X8 @1394926. Preserve the outer opener across modal replacements.
 let modalReturnFocus=null,modalLeavingTimer=null,modalLeavingAnimation=null;
 function modalTabStops(modal){
@@ -418,7 +451,7 @@ const SELECTION_GUIDANCE = {
 function renderSelected(){
   const h=getHero(selectedHero),s=h.skills[detailSkill];$('#selection').style.setProperty('--hero',h.color);$('#selection').style.setProperty('--hero-ink',contrastInk(h.color));
   $('#stage-name').textContent=h.name;$('#stage-title').textContent=h.title;$('#stage-role').textContent=h.role;
-  if(!heroStage&&!heroStageFailed&&webgl2Available()){try{heroStage=new HeroStage($('#hero-stage-canvas'));enableHeroShowcase(heroStage);}catch(err){console.warn('hero stage falls back to 2D art',err);heroStageFailed=true;}}
+  if(!heroStage&&!heroStageFailed){try{heroStage=new HeroStage($('#hero-stage-canvas'));enableHeroShowcase(heroStage);}catch(err){console.warn('hero stage falls back to 2D art',err);heroStageFailed=true;}}
   if(heroStage){heroStage.setHero(h.id);$('#hero-art').hidden=true;$('#hero-stage-canvas').hidden=false;}
   else{$('#hero-stage-canvas').hidden=true;$('#hero-art').hidden=false;$('#hero-art').innerHTML=portraitSVG(h.id,{idPrefix:'stage',full:false});}
   const ratings={tank:[5,2,2,4],fighter:[4,4,3,3],mage:[2,5,2,4],marksman:[2,5,3,2],assassin:[2,5,5,3]}[h.id],st=h.stats;
@@ -569,9 +602,15 @@ function makeRenderer(){
       r.setCameraDistance?.(settings.cameraDistance,{immediate:true});
       overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';return r;
     }
-    catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);}
+    catch(err){console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);replaceBattleCanvas();}
     finally{battlePrograms?.dispose();battlePrograms=null;}
   }
+  return makeBattleCanvas2D(viewerTeam, room);
+}
+function replaceBattleCanvas() {
+  const fresh=canvas.cloneNode(false);canvas.replaceWith(fresh);canvas=fresh;bindCanvas(canvas);
+}
+function makeBattleCanvas2D(viewerTeam, room) {
   // Only the offscreen, write-once terrain bake needs a software surface.
   // Keep thousands of tiny paths out of the present queue during match entry;
   // the visible battle canvas keeps its normal accelerated context.
@@ -583,6 +622,46 @@ function makeRenderer(){
   }
   overlayCanvas.hidden=true;battle.dataset.renderer='canvas2d';const r=new BattleCanvas(canvas,{viewerTeam,online:!!room});r.setCameraDistance?.(settings.cameraDistance,{immediate:true});r.setCameraShake?.(settings.cameraShake);return r;
 }
+function nextLoadingFrame() {
+  // Do not strand a tab whose frames are suspended, or invent frames or a
+  // minimum progress-bar duration. A real frame gets one chance to present.
+  if (document.hidden) return new Promise(resolve=>setTimeout(resolve,0));
+  return new Promise(resolve=>{
+    const fallback=setTimeout(()=>{cancelAnimationFrame(frame);resolve();},100);
+    const frame=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,0);});
+  });
+}
+function releaseColdBatch(batch, discard) {
+  if(!batch||battlePrograms!==batch)return;
+  battlePrograms=null;
+  if(discard&&typeof batch.cancel==='function')batch.cancel();
+  else batch.dispose();
+}
+async function makeFreshSoloRenderer(canContinue) {
+  const startupCanvas=canvas, batch=battlePrograms;
+  let r, ready=false;
+  try {
+    const displayTier=resolveBattleTier(displayPerformance?.resolutionScale);
+    r=await Renderer3D.createDuringLoad(startupCanvas,overlayCanvas,
+      {displayTier,antialias:displayTier.msaaSamples>0,viewerTeam:'blue'},canContinue,nextLoadingFrame);
+    if(r&&canContinue()){
+      if(typeof enableBattleAnimations==='function')enableBattleAnimations(r);
+      r.setCameraShake?.(settings.cameraShake);
+      r.setCameraDistance?.(settings.cameraDistance,{immediate:true});
+      overlayCanvas.hidden=false;battle.dataset.renderer='webgl2';
+      ready=true;
+      return r;
+    }
+  } catch(err) {
+    console.warn('WebGL2 renderer failed, falling back to Canvas2D',err);
+  } finally {
+    releaseColdBatch(batch,!ready);
+  }
+  // Never publish or reuse a half-initialized GL canvas after cancellation.
+  // Only replace the canvas that belonged to this still-exclusive startup.
+  if(canvas===startupCanvas&&!renderer) replaceBattleCanvas();
+  return canContinue() ? makeBattleCanvas2D('blue',false) : null;
+}
 let battlePrograms=null;
 function prepareBattle(){
   if(renderer||battlePrograms||query.get('renderer')==='2d')return;
@@ -590,6 +669,7 @@ function prepareBattle(){
   catch(error){console.warn('Battle shader preparation failed',error);}
 }
 async function startMatch(options={}){
+  if(soloColdLoading)return;
   const online=typeof coopBridge!=='undefined'&&coopBridge;
   if(online){
     if(coopStarting||world||options.resume)return;
@@ -600,17 +680,23 @@ async function startMatch(options={}){
   closeModal();audio.unlock();pressed.clear();
   if(!online)$('#loading').hidden=false;
   const resumed=options.resume;
+  const coldRevision=!online&&!resumed&&!renderer&&screen==='selection'&&query.get('renderer')!=='2d'?screenRevision:null;
+  let coldWorld=null,coldBatch=null,coldSucceeded=false;
+  const isCurrentColdLoad=()=>screen==='selection'&&screenRevision===coldRevision&&world===coldWorld;
   const paintLoading=()=>new Promise(resolve=>{
     // Give the opening panel a paint opportunity even on a slow display,
     // but don't strand match startup if animation frames are suspended.
     const fallback=setTimeout(()=>{cancelAnimationFrame(frameId);resolve();},500);
     const frameId=requestAnimationFrame(()=>{clearTimeout(fallback);setTimeout(resolve,80);});
   });
-  if(!online&&!resumed){
-    prepareBattle();
-    await paintLoading();
-  }
+  if(coldRevision!==null)soloColdLoading=true;
   try{
+    if(!online&&!resumed){
+      prepareBattle();
+      if(coldRevision!==null)coldBatch=battlePrograms;
+      await paintLoading();
+      if(coldRevision!==null&&(screen!=='selection'||screenRevision!==coldRevision))return;
+    }
     audio.syncAreaSounds(null);
       resetDelayedShakes();renderTime=0;
       if(online){
@@ -631,10 +717,17 @@ async function startMatch(options={}){
       }else{
         if(options.heroId)selectedHero=options.heroId;
         world=new World({heroId:selectedHero,difficulty:options.difficulty||difficulty,seed:options.seed??Math.floor(Date.now()%2147483647)});
+        if(coldRevision!==null)coldWorld=world;
         world.command({type:'autoBuy',enabled:settings.autoBuy});
       }
+    if(coldRevision!==null)coldBatch=battlePrograms;
     if(battlePrograms)await battlePrograms.wait();
-    renderer??=makeRenderer();
+    if(coldRevision!==null&&!isCurrentColdLoad())return;
+    if(!renderer&&coldRevision!==null&&query.get('renderer')!=='2d'&&(battlePrograms||webgl2Available())){
+      const readyRenderer=await makeFreshSoloRenderer(isCurrentColdLoad);
+      if(!readyRenderer)return;
+      renderer=readyRenderer;
+    }else renderer??=makeRenderer();
     // Rotate only the red online seat's view. Simulation and packets keep world coordinates.
     renderer.viewSign=online&&world.player.team==='red'?-1:1;
     renderer.setCameraDistance?.(settings.cameraDistance,{immediate:true});
@@ -663,14 +756,24 @@ async function startMatch(options={}){
     if(!resumed)audio.play('start');
     audio.setTrack('battle');updateHUD();canvas.focus({preventScroll:true});lastFrame=performance.now();
     if(online?.role==='host')startHostTimer();
+    if(coldRevision!==null)coldSucceeded=true;
   }catch(err){
+    if(coldRevision!==null&&coldWorld&&world===coldWorld)world=null;
+    if(coldRevision!==null&&!renderer&&(screen!=='selection'||screenRevision!==coldRevision))return;
     if(online){world=null;notify(err?.message||'联机战场未就绪，请重试。','warn');}
     else{console.error(err);notify('战场载入遇到问题，请返回重试。','warn');}
     changeScreen('selection');
   }
   finally{
     if(online){coopStarting=false;setCoopHeroLock(false);$('#enter-match').disabled=false;$('#enter-match').textContent='确认英雄';}
-    $('#loading').hidden=true;
+    if(coldRevision!==null){
+      try { releaseColdBatch(coldBatch,!coldSucceeded); }
+      finally {
+        if(!coldSucceeded&&coldWorld&&world===coldWorld)world=null;
+        soloColdLoading=false;
+        $('#loading').hidden=true;
+      }
+    }else $('#loading').hidden=true;
   }
 }
 $('#enter-match').addEventListener('click',event=>{

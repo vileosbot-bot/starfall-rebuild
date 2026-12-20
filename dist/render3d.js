@@ -3540,7 +3540,7 @@ const CELL = i => { const u = (i % 5) * ATLAS_STEP, v = Math.floor(i / 5) * ATLA
 const UV = Array.from({ length: 25 }, (_, i) => CELL(i));
 const BLOB = 0, RING = 1, CRACKS = 2, SPARK = 3, CRESCENT = 4, SHIELD_MARK = 5, SHIELD_PLATE = 6, MOON = 7, SWIRL = 8, GOOSE = 9, PLUME = 10, DUST = 11, STREAK = 12, DEBRIS = 13, RECT_GUIDE = 14, LOCK_RING = 15, INK_STROKE = 16, INK_BLOT = 17, SCROLL = 18, DAGGER = 19, ARROW = 20, GLINT = 21, GRASS = 22, SILK = 23, BOW_ARC = 24;
 
-function maskCanvases(trees) {
+function* maskCanvases(trees) {
   const S = 1024, k = S / (EXTENT * 2), X = v => (v + EXTENT) * k, mk = () => { const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#000'; g.fillRect(0, 0, S, S); g.globalCompositeOperation = 'lighter'; g.lineCap = g.lineJoin = 'round'; return [c, g]; };
   // Edges are softened by a two-step downsample (1024 -> 512 -> 256) instead of a blur filter; the shader
   // thresholds the bilinear gradient and adds noise, so 256 px is plenty.
@@ -3611,7 +3611,9 @@ function maskCanvases(trees) {
   }
   for (const [x,z,r] of trees) shadeDisk(x+.65*r,z-.65*r,1.65*r,.42);
   for (const t of MAP.towers) shadeDisk(t.x+.45,t.y-.45,3.4,.50);
-  return [soften(ca), soften(cb)];
+  const ma = soften(ca);
+  yield;
+  return [ma, soften(cb)];
 }
 
 // Preserve the existing high-detail ground and trim its grass layers on lower tiers.
@@ -3668,6 +3670,7 @@ function stoneSize() {
   return navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches ? 256 : 512;
 }
 const battleContextAttributes = { alpha: true, antialias: false };
+const stagedColdStart = Symbol('staged cold renderer start');
 export class Renderer3D extends GLBase {
   static prepare(canvas, groundDetail = 0) {
     const gl = rendererContext(canvas, battleContextAttributes);
@@ -3677,19 +3680,53 @@ export class Renderer3D extends GLBase {
       [GROUND_VS, BATTLE_GROUND_FS], [FX_VS, FX_FS], [SHADOW_VS, SHADOW_FS],
       [POST_VS, BLOOM_EXTRACT_FS], [POST_VS, BLOOM_BLUR_FS], [POST_VS, BLOOM_COMPOSITE_FS],
     ]);
+    let stonePreparation;
     if (groundDetail > 0 && globalThis.requestIdleCallback) {
       const size = stoneSize(), job = stoneTextureJob(size);
-      preparedStones.set(gl, { size, job });
+      stonePreparation = { size, job };
+      preparedStones.set(gl, stonePreparation);
       requestIdleCallback(function bake(deadline) {
         if (preparedStones.get(gl)?.job !== job) return;
         while (deadline.timeRemaining() > 2) if (job.step()) return;
         requestIdleCallback(bake);
       });
     }
-    return batch;
+    return {
+      ...batch,
+      cancel() {
+        if (stonePreparation && preparedStones.get(gl) === stonePreparation) preparedStones.delete(gl);
+        batch.dispose();
+      },
+    };
   }
 
-  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples, viewerTeam = 'blue' } = {}) {
+  _bindContextLifecycle(canvas) {
+    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.models.clear();
+      this._projMeshes?.clear();
+      this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
+      this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
+      this.dummyShadowTex = createDummyShadowTex(this.gl);
+      this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
+      this._init();
+      this._msaaTarget = null;
+      this.lost = false;
+      this._syncMsaaTarget();
+      this._prewarmed = false;
+      this.prewarm();
+      const focus = this.fxWorld?.player;
+      this.resetCamera(focus);
+      if (!focus) this.hasCamera = false;
+    });
+  }
+  static async createDuringLoad(canvas, overlay, options, canContinue, nextFrame) {
+    if (!canContinue()) return null;
+    const renderer = new Renderer3D(canvas, overlay, options, stagedColdStart);
+    return await renderer._finishInLoadingStages(canvas, canContinue, nextFrame) ? renderer : null;
+  }
+
+  constructor(canvas, overlay, { antialias = true, displayTier, groundDetail, msaaSamples, viewerTeam = 'blue' } = {}, startMode) {
     // Match RGBA8 when resolving to the canvas. Scene draws only write RGB.
     super(canvas, battleContextAttributes);
     const initialQuality = groundDetail === 0 ? 'low' : groundDetail === 1 ? 'medium' : 'high';
@@ -3726,29 +3763,35 @@ export class Renderer3D extends GLBase {
       mapDetail: true, riverDetail: 1, grassLayer: 1, jungleDecal: 1, baseDecor: 1, detailTriangles: 0, triangles: 0,
       foliage: 1, props: 1, sceneryRank: 3,
     };
+    if (startMode === stagedColdStart) return;
     this._init();
-    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
-    canvas.addEventListener('webglcontextrestored', () => {
-      this.models.clear();
-      this._projMeshes?.clear();
-      this.meshP = program(this.gl, MESH_VS, MESH_FS, MESH_UNIFORMS);
-      this.outlineP = program(this.gl, OUTLINE_VS, OUTLINE_FS, OUTLINE_UNIFORMS);
-      this.dummyShadowTex = createDummyShadowTex(this.gl);
-      this._shadowState = { active: false, tex: this.dummyShadowTex, strength: 0, texel: 1, pcf: 0 };
-      this._init();
-      this._msaaTarget = null;
-      this.lost = false;
-      this._syncMsaaTarget();
-      this._prewarmed = false;
-      this.prewarm();
-      const focus = this.fxWorld?.player;
-      this.resetCamera(focus);
-      if (!focus) this.hasCamera = false;
-    });
+    this._bindContextLifecycle(canvas);
     this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, this.displayTier.dpr);
     this.prewarm();
   }
+  async _finishInLoadingStages(canvas, canContinue, nextFrame) {
+    const between = async () => {
+      if (!canContinue()) return false;
+      await nextFrame();
+      if (!canContinue()) return false;
+      if (this.gl.isContextLost()) throw new Error('WebGL context lost during cold start');
+      return true;
+    };
+    // The object is local to the loading task, never the active renderer. The
+    // old batches stay ordered; only give the browser a frame between jobs.
+    if (!await between()) return false;
+    for (const _ of this._initStages()) if (!await between()) return false;
+    this.resize(canvas.clientWidth || 1280, canvas.clientHeight || 720, this.displayTier.dpr);
+    if (!await between()) return false;
+    this.prewarm();
+    if (this.gl.isContextLost()) throw new Error('WebGL context lost during cold start');
+    this._bindContextLifecycle(canvas);
+    return true;
+  }
   _init() {
+    for (const _ of this._initStages()) { /* default and context restore are synchronous */ }
+  }
+  *_initStages() {
     const gl = this.gl;
     this.cloudP = program(gl, GROUND_VS, CLOUD_FS, ['uVP', 'uEye', 'uHeight', 'uNoise', 'uTime', 'uLayers',
       'uSun', 'uSky', 'uHorizon', 'uZenith', 'uCloud']);
@@ -3756,12 +3799,16 @@ export class Renderer3D extends GLBase {
     this.groundP = program(gl, GROUND_VS, BATTLE_GROUND_FS, ['uCloudShadow', 'uVP', 'uMaskA', 'uMaskB', 'uNoise', 'uStone', 'uTime', 'uExtent', 'uDetail', 'uViewport', 'uEye', 'uShadowMap', 'uLightVP', 'uShadowStrength', 'uShadowTexel', 'uShadowPcf', 'uShadowBias', 'uNormalBias', 'uShadowRadius', 'uAtmo', 'uMapDetail']);
     this.fxP = program(gl, FX_VS, FX_FS, ['uVP', 'uTex']);
     this._initEffects();
+    yield;
     const trees = this._buildScenery();
     this._buildMapDetails();
-    const [ma, mb] = maskCanvases(trees); this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
+    yield;
+    const [ma, mb] = yield* maskCanvases(trees);
+    this.maskA = canvasTexture(gl, ma, { mip: false }); this.maskB = canvasTexture(gl, mb, { mip: false }); this.atlas = canvasTexture(gl, atlasCanvas()); this.noiseTex = dataTexture(gl, noiseTexture()); this.stoneTex = null;
     this.ground = mesh(gl, battleGroundGeometry());
     this.fx = { ground: this._fxBuffer(8192), glow: this._fxBuffer(8192), xray: this._fxBuffer(2048) };
     this.towerModels = new Map(); this.coreModels = new Map();
+    yield;
   }
   _initEffects() {
     const gl = this.gl;
@@ -6983,11 +7030,14 @@ function getPortraitStage(size = 192, stageFactory = null) {
     _portraitStageSingleton = stageFactory(size);
     return _portraitStageSingleton;
   }
-  if (typeof document === 'undefined' || !webgl2Available()) return null;
+  if (typeof document === 'undefined') return null;
   const renderSize = Math.max(1, Math.round(size * PORTRAIT_SUPERSAMPLE));
   const c = document.createElement('canvas');
   c.width = renderSize; c.height = renderSize;
-  _portraitStageSingleton = new PortraitStage(c);
+  // Probe with the real context, not a disposable context that must be
+  // created and lost while the visible HeroStage is already submitting.
+  try { _portraitStageSingleton = new PortraitStage(c); }
+  catch { return null; }
   return _portraitStageSingleton;
 }
 
