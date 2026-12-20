@@ -31,7 +31,10 @@ test('r358 step contact tint is local to both ends; original geometry and non-RG
 
 test('r358 existing two wall contact strokes feather outward without extra passes or darker seams', () => {
   const text = readFileSync(new URL('../dist/render3d.js', import.meta.url), 'utf8');
-  const wall = text.slice(text.indexOf('function maskCanvases('), text.indexOf('function shadeDisk('));
+  const start = text.search(/function\s*\*?\s+maskCanvases\s*\(/);
+  const end = text.indexOf('function shadeDisk(', start);
+  assert.ok(start >= 0 && end > start, 'wall mask section exists');
+  const wall = text.slice(start, end);
   const strokes = [...wall.matchAll(/b\.strokeStyle\s*=\s*'rgba\(0,0,0,([.\d]+)\)';\s*b\.lineWidth\s*=\s*([.\d]+)\s*\*\s*k/g)];
   assert.equal(strokes.length, 2);
   assert.equal((wall.match(/for \(const w of MAP\.walls\).*b\.stroke\(\)/g) || []).length, 2);
