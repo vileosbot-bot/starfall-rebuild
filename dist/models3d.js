@@ -714,17 +714,6 @@ function plate(geo, pts, thick, m) {
   geo.at(M.chain(m, M.rotX(-Math.PI / 2))).prism(pts.map(p => [p[0], p[1]]), -thick / 2, thick / 2).at(null);
 }
 
-// Smooth band between two narrow raised piping lines.
-function inlayBand(mesh, band, highlight, seg, r0, r1, height, y) {
-  const start = mesh.n;
-  mesh.color(band).cyl(r0,r1,height,seg,0,y,0,{caps:false});
-  for (let i=start; i<mesh.n; i+=VERTEX_STRIDE) {
-    const tone = mesh.buf[i+1] < y+height*.5 ? .81 : 1;
-    for (let ch=6; ch<9; ch++) mesh.buf[i+ch] *= tone;
-  }
-  mesh.style({ mat: MAT.metal }).color(highlight).cyl(r0+.004,r0+.004,.014,seg,0,y,0,{caps:false})
-    .cyl(r1+.004,r1+.004,.014,seg,0,y+height-.014,0,{caps:false});
-}
 
 // ---- heroes (16-segment stylized base; hero-specific visual redesigns in r22-r24) ----
 /** Build Cheng Yaojin (fighter, orig chijin SU @1144109): Xuan-Tie dark iron cuirass + dual 3D brass round chest mirrors + crimson cape & multi-plate war-skirt + round iron helmet with cheek/neck guards & flexible multi-segment red plume + wide toothy grin & 9-tuft reddish-brown beard/mustache + 1.86m Bagua Xuanhua double-bladed axe with blazing orange edge & flexible red tassel. */
@@ -2683,7 +2672,7 @@ function assassin(team) {
   for (let r = 0; r < FURL_ROWS; r++) {
     const geo = new Geo();
     const v0 = r / FURL_ROWS, v1 = (r + 1) / FURL_ROWS;
-    const pTop = scrollPt(0.5, v0), pBot = scrollPt(0.5, v1);
+    const pBot = scrollPt(0.5, v1);
     const col0 = lerpCol(cSilk0, cSilk1, v0), col1 = lerpCol(cSilk0, cSilk1, v1);
     geo.style({ mat: MAT.cloth, team: 0, line: 0.85, ao: 1.0 });
     // Local panel relative to row anchor pBot so row collapse cleanly stacks along the scroll curve
