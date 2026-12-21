@@ -721,7 +721,6 @@ function applyFighterPose(pose, spec, st, t, move, stride, br, base) {
   let foreL = lerp3(idleForeL, runForeL, move);
   let wepL = [0, 0, 0];
   let twoHandGrip = move < 0.25 ? 1 : 0; // 1 = left hand grips shaft via IK
-  let gripLocalY = A.gripLY;
   let rootSpinY = 0;
   let axeGlow = 1.0 + 0.12 * Math.sin(t * 3);
   let plumeWhip = move * 0.45;
@@ -4768,7 +4767,7 @@ export class Renderer3D extends GLBase {
     this._push(b, [[x0 - nx, y, z0 - nz], [x1 - nx, y, z1 - nz], [x1 + nx, y, z1 + nz], [x0 + nx, y, z0 + nz]], [um, u[1], um + .001, u[3]], c);
   }
   _ribbon3d(b, x0, y0, z0, x1, y1, z1, w, c, inner = null) { // camera-aligned 3D ribbon between two 3D endpoints
-    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, len = Math.hypot(dx, dy, dz) || 1;
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
     const vx = this.eye[0] - (x0 + x1) * .5, vy = this.eye[1] - (y0 + y1) * .5, vz = this.eye[2] - (z0 + z1) * .5;
     let nx = dy * vz - dz * vy, ny = dz * vx - dx * vz, nz = dx * vy - dy * vx;
     const nl = Math.hypot(nx, ny, nz) || 1; nx = nx / nl * w; ny = ny / nl * w; nz = nz / nl * w;
