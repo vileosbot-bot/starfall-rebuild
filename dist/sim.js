@@ -2532,7 +2532,6 @@ const HERO_BY_ID = new Map(HEROES.map(h => [h.id, h]));
 const ITEM_BY_ID = new Map(ITEMS.map(i => [i.id, i]));
 const TEAMS = ['blue', 'red'];
 const OTHER = { blue: 'red', red: 'blue' };
-const SKILL_SLOTS = ['s1', 's2', 'ult'];
 const MULTI_KILL_KEYS = [null, null, 'double_kill', 'triple_kill', 'quadra_kill', 'penta_kill'];
 const STREAK_KEYS = { 3: 'killing_spree', 5: 'unstoppable', 7: 'legendary' };
 const ANNOUNCE_LABELS = {

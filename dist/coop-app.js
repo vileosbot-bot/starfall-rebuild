@@ -153,9 +153,6 @@ function pushCommand(command) {
   void send(inputs,patched(input),target).catch(()=>note('input-send-failed',{seq:input.seq}));
   return true;
 }
-function connected() {
-  return keyOk(matchId)&&Number.isSafeInteger(epoch)&&epoch>0;
-}
 function disconnectPeer(from) {
   if(role==='host'&&from===activePeer){
     host?.dropGuest(from);

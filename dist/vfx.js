@@ -3205,7 +3205,6 @@ export class VfxController {
 
   _spawnMageUltWave(fx, quality, scaleN) {
     this.stats.mageUltWaves++;
-    const P = VFX_PALETTES.mage;
     const radius = fx.radius || 5.2;
     const r = makeRng((fx.id * 613 + (fx.wave || 0) * 97 + 11) >>> 0);
     // 3 diving glowing geese per wave at randomized landing spots inside the storm radius
