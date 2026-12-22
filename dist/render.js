@@ -24,10 +24,10 @@ const PALETTE = {
 };
 const HERO_STYLE = {
   tank: { cloth: '#7a4e30', light: '#7c8898', metal: '#d9a441', dark: '#343b46', hair: '#221c1c', skin: '#d9a67c', lacquer: '#1b181d', red: '#a8302a', steel: '#c9d2da' },
-  fighter: { cloth: '#cc3a26', light: '#7c767a', metal: '#e2a13a', dark: '#2c2729', hair: '#7a2e1c', skin: '#d99e72', redDark: '#8a2018', redLight: '#e9613a', steel: '#c8ccd4', edge: '#ffb057', shaft: '#5a2c22', robe: '#9a6a3c' },
+  fighter: { cloth: '#cc3a26', light: '#7c767a', metal: '#e2a13a', dark: '#2c2729', hair: '#7a2e1c', skin: '#d99e72', redLight: '#e9613a', steel: '#c8ccd4', edge: '#ffb057', shaft: '#5a2c22' },
   mage: { cloth: '#aa2448', light: '#f3ede0', metal: '#f0c060', dark: '#701737', hair: '#1c1a22', skin: '#f6d5c2', fur: '#faf7f0', trim: '#2f5d7c', wood: '#e2c08a', woodDeep: '#7c4a26' },
-  marksman: { cloth: '#2f6f78', light: '#e9e2cf', metal: '#c99a45', dark: '#1d4a52', hair: '#2a2a2e', hairHi: '#6a6a70', skin: '#d9a47e', cap: '#1c1b20', pheasant: '#a07242', pheasantTip: '#2a1c12', leather: '#8a6238', lacquer: '#3a2a22', bone: '#e8dcc0', silk: '#b0342a', jade: '#e6efe0' },
-  assassin: { cloth: '#242030', light: '#ece8de', metal: '#9fc2c8', dark: '#18141f', hair: '#18161c', skin: '#e2b690', sash: '#4a3a78', ink: '#1a1626', tube: '#5a2a1e', bronze: '#a8843c', edge: '#d8f4f2', plain: '#b8bcc4' },
+  marksman: { cloth: '#2f6f78', light: '#e9e2cf', metal: '#c99a45', dark: '#1d4a52', hair: '#2a2a2e', hairHi: '#6a6a70', skin: '#d9a47e', cap: '#1c1b20', pheasant: '#a07242', pheasantTip: '#2a1c12', leather: '#8a6238', lacquer: '#3a2a22', bone: '#e8dcc0', silk: '#b0342a' },
+  assassin: { cloth: '#242030', light: '#ece8de', metal: '#9fc2c8', dark: '#18141f', hair: '#18161c', skin: '#e2b690', ink: '#1a1626', tube: '#5a2a1e', bronze: '#a8843c', edge: '#d8f4f2', plain: '#b8bcc4' },
 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const smoothstep = (near, far, value) => {
