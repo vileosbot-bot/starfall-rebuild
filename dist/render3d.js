@@ -1491,7 +1491,7 @@ export function evaluateHeroPose(model, st) {
   }
   if (heroId === 'assassin') {
     return applyAssassinPose(pose, spec, st, t, move, stride, br, {
-      hipOffX, hipOffY, hipsRx, hipsRy, torsoRx, torsoRy, headRx, headRy,
+      hipOffX, hipOffY, hipsRy, torsoRy, headRy,
       thighLRx, shinLRx, thighRRx, shinRRx,
     });
   }
