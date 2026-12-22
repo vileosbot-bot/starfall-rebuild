@@ -3086,7 +3086,7 @@ export class World {
       invulnerableTimer: 0, invisibleTimer: 0, lastHitTime: -100, targetId: null, moveTarget: null, moving: false,
       _path: [], _pathIndex: 0, _navAt: 0, _think: 0, _deadAt: -1, visible: true, visibleTo: { blue: true, red: true } };
   }
-  getEntity(id) { return this.entities.find(e => e.id === id); }
+  getEntity(id) { if (id === null || id === undefined) return undefined; return this.entities.find(e => e.id === id); }
   /** Read-only jungle camp status for HUD/minimap: seconds until (re)spawn, 0 while alive. */
   get camps() { return this._camps.map(c => ({ id: c.id, variant: c.variant, x: c.x, y: c.y, side: c.side, radius: c.radius, alive: c.members.length > 0, respawnIn: c.members.length ? 0 : Math.max(0, c.spawnAt - this.time) })); }
   _event(type, text, team, extra = {}) {
