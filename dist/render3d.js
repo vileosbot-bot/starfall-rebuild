@@ -4970,29 +4970,30 @@ export class Renderer3D extends GLBase {
     this._drawCloudSea(env.cloudLayers);
     // static scenery
     this._useMesh(0); const I = IDENT; calls += 2;
+    // _useMesh(0) binds the neutral material used by every static chunk below.
     gl.uniform1f(this.meshP.u.uWind, env.wind);
     if (profile.windScale !== 1) gl.uniform1f(this.meshP.u.uWind, env.wind * profile.windScale);
     gl.uniform1f(this.meshP.u.uGrassWind, 0);
     for (const c of this.chunks) if (near(c.x0, c.x1, c.z0, c.z1)) {
       const n = sceneryDrawCount(c, profile.props);
-      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, false, n); calls++; }
+      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, true, n); calls++; }
     }
     if (profile.riverDetail > 0.001 && this.detailRiverChunks) {
-      for (const c of this.detailRiverChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+      for (const c of this.detailRiverChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I, null, null, 0, null, 0, true); calls++; }
     }
     if (profile.baseDecor > 0.001 && this.detailBaseChunks) {
-      for (const c of this.detailBaseChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+      for (const c of this.detailBaseChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I, null, null, 0, null, 0, true); calls++; }
     }
     gl.uniform1f(this.meshP.u.uGrassWind, profile.grassWind);
     if (profile.foliage > 0) for (const c of this.tuftChunks) if (near(c.x0, c.x1, c.z0, c.z1)) {
       const n = sceneryDrawCount(c, profile.foliage);
-      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, false, n); calls++; }
+      if (n > 0) { this._draw(c.mesh, I, null, null, 0, null, 0, true, n); calls++; }
     }
     if (profile.riverDetail > 0.001 && this.detailRiverGrassChunks) {
-      for (const c of this.detailRiverGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+      for (const c of this.detailRiverGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I, null, null, 0, null, 0, true); calls++; }
     }
     if (profile.grassLayer > 0.001 && this.detailGrassChunks) {
-      for (const c of this.detailGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I); calls++; }
+      for (const c of this.detailGrassChunks) if (near(c.x0, c.x1, c.z0, c.z1)) { this._draw(c.mesh, I, null, null, 0, null, 0, true); calls++; }
     }
 
     gl.uniform1f(this.meshP.u.uWind, 0);
