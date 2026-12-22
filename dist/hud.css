@@ -308,12 +308,10 @@
 .sk-attack .sk-face{width:calc(var(--sk) * 1.62);border-width:3px;background:radial-gradient(circle at 38% 28%,rgba(74,66,38,.72),rgba(23,19,10,.76))}
 .sk .cooldown{position:absolute;inset:0;z-index:2;display:grid;place-items:center;font-size:calc(var(--sk) * .5);font-weight:800;color:#fff;text-shadow:0 2px 4px #000;font-variant-numeric:tabular-nums;pointer-events:none}
 .sk.on-cooldown .sk-face{border-color:#8a7a4a}
-.sk.on-cooldown .sk-face>svg,.sk.on-cooldown .skill-art{filter:brightness(.62) saturate(.6)}
 .sk.on-cooldown .sk-face:before{content:"";position:absolute;inset:0;z-index:1;border-radius:50%;background:conic-gradient(rgba(5,7,12,.78) var(--cd-pct,100%),transparent 0);pointer-events:none}
 .sk-lock{display:none;position:absolute;inset:0;background:#080c16c7 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M16 22v-6a8 8 0 0116 0v6' fill='none' stroke='%23d9dee8' stroke-width='4'/%3E%3Crect x='11' y='22' width='26' height='19' rx='4' fill='%23d9dee8'/%3E%3Ccircle cx='24' cy='31' r='3' fill='%23333a48'/%3E%3C/svg%3E") center/52% no-repeat}
 .sk.locked .sk-lock{display:block}.sk.locked .skill-art{filter:brightness(.4)}.sk.locked .sk-face{border-color:#7a7f8c}
 .sk.is-mana .sk-face{border-color:#78bcf2;background:radial-gradient(#486580,#152d4d)}
-.sk.is-mana .skill-art{filter:saturate(.18) brightness(.72)}
 .sk.is-ban .sk-face::after{content:"";position:absolute;z-index:1;width:94%;height:7%;transform:rotate(-45deg);background:#ff6861;box-shadow:0 0 0 1px #67191a,0 0 5px #ff4136;pointer-events:none}
 .sf-hud__sk-pips{position:absolute;bottom:9%;z-index:3;display:flex;justify-content:center;width:54%;gap:3%;pointer-events:none}
 .sf-hud__sk-pips>i{width:14%;height:clamp(2px,.45vmin,4px);background:#333e50;border-radius:1px;box-shadow:0 0 0 1px #101522}
@@ -419,14 +417,10 @@
 }
 /* portrait phones: stack the hero card above the controls */
 @media(orientation:portrait){
-  .hud{--sk:clamp(44px,12.5vw,62px)}
   .scorebar{left:auto;right:max(10px,env(safe-area-inset-right));transform:none}.sb-wave{left:50%}
-  .hud-top-right{top:calc(max(10px,env(safe-area-inset-top)) + 62px);right:max(10px,env(safe-area-inset-right))}
   .objective{top:calc(max(10px,env(safe-area-inset-top)) + clamp(110px,30vw,170px) + 58px);max-width:92vw}
   .tutorial-pill,.kill-banner{top:calc(max(10px,env(safe-area-inset-top)) + clamp(110px,30vw,170px) + 96px)}
   .team-strip{display:none}.killfeed{top:calc(max(10px,env(safe-area-inset-top)) + 112px);right:10px}
-  .hero-card-hud{bottom:calc(max(22px,env(safe-area-inset-bottom)) + clamp(118px,25vmin,190px) + 150px);width:92vw}
-  .vstick{width:clamp(118px,34vw,170px)}
 }
 
 /* Toasts sit just above the bottom hero card so they never collide with top banners. */
