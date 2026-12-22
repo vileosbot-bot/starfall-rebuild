@@ -6805,7 +6805,7 @@ export class World {
     this._processPending();
     if (!this.winner) this._advanceZones();
     if (this._aiProjectiles) this._aiProjectiles = this._aiProjectiles.filter(p => p.at > this.time && this.getEntity(p.sourceId)?.alive);
-    const prevPos = new Map(this.entities.filter(e => e.type === 'hero').map(e => [e, { x: e.x, y: e.y }]));
+    const prevPos = new Map(); for (const e of this.entities) if (e.type === 'hero') prevPos.set(e, { x: e.x, y: e.y });
     if (!this.winner) this._runBots(dt);
     const length = this.entities.length;
     for (let i = 0; i < length; i++) {
