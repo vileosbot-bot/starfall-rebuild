@@ -1601,9 +1601,10 @@ export class GameAudio {
     return true;
   }
   syncAreaSounds(world) {
-    const live=new Set();
+    let live=null;
     let trackedBrush=false;
     if(world?.player&&!world.paused&&!world.winner&&this.ctx&&this.ctx.state!=='closed') {
+      live=new Set();
       const {player}=world;
       const sync=(id,key,mix,smoothing=.03)=>{
         live.add(id);
@@ -1639,7 +1640,7 @@ export class GameAudio {
     }
     if(!trackedBrush) this._brushTrack=null;
     for(const id of this.areaVoices.keys()) {
-      if(!live.has(id)) this.areaEnd(id);
+      if(!live || !live.has(id)) this.areaEnd(id);
     }
     this._syncDrakeBreath(world);
     this._syncRecallChannel(world);
