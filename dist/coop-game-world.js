@@ -6,6 +6,7 @@ const entityFields = ('id type team heroId variant name role lane tier color x y
   'isPlayer level xp xpToNext gold goldEarned kills deaths assists cs items cooldowns skillLevels flashCooldown healCooldown recallCooldown recallTimer respawnTimer ' +
   'autoBuy ad ap armor mr speed attackSpeed range attackFlash attackTimer lastHitTime invulnerableTimer invisibleTimer stunTimer slowTimer airborneTimer shield '+
   'crit critDamage lifesteal tenacity penetration magicPen cooldownReduction hpRegen mpRegen _teleportedAt _castAt _spinUntil _castingUntil _shieldSlowUntil _passiveUntil _passiveHits _passiveStacks _empoweredUntil _critUntil').split(' ');
+const hiddenEntityFields = 'id type heroId team name role tier lane radius maxHp maxMp color level'.split(' ');
 const publicScoreFields = 'kills deaths assists cs goldEarned'.split(' ');
 const resultFields = [...publicScoreFields, 'items', 'gold', 'heroDamage', 'damageTaken', 'structureDamage'];
 const itemIds = new Set(ITEMS.map(x=>x.id));
@@ -282,7 +283,7 @@ export function makeHostGame({seed=1122,hostHero,guestHero,mode='coop',difficult
     const entities=world.entities.filter(e=>anchor(e,team)||e.type==='hero'||e.type==='core'||e.type==='tower').map(e=>{
       if(!anchor(e,team)) {
         const fixed=e.type==='tower'||e.type==='core';
-        return {...short(e, 'id type heroId team name role tier lane radius maxHp maxMp color level'.split(' ')),
+        return {...short(e, hiddenEntityFields),
           x:fixed?e.x:0,y:fixed?e.y:0,visible:false,visibleTo:{[team]:false},
           alive:e.alive,hp:fixed?e.hp:0,mp:0,isPlayer:false,isHuman:!!e.isHuman,hidden:true,items:[null,null,null,null,null,null],
           // Keep the same public scoreboard counters on both seats; fog still
