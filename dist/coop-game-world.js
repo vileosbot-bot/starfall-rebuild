@@ -813,7 +813,7 @@ export function makeGuestGame({mode='coop',guestHero,difficulty=DEFAULT_GAME_DIF
     // of a second full entity map and copies at every render. Copy so the
     // accepted transport object remains untouched for diagnostics/replay.
     if (Array.isArray(s.attacks)) s={...s,entities:s.entities.map(e=>attacksAllowed.has(e.type)?{...e,_coopBasicAttack:null}:e)};
-    const byId=new Map(s.entities.map(e=>[e.id,e]));
+    const byId=new Map(); for (const e of s.entities) byId.set(e.id,e);
     attacks.accept(s,byId);
     updateRemote(byId,s.tick);
     Object.assign(world,short(s,worldFields));
