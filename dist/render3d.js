@@ -3062,8 +3062,12 @@ class GLBase {
       for (const [name, spec] of Object.entries(ATTACH_POINTS)) {
         const joint = leftWeapon && (name === 'weapon' || name === 'muzzle') ? 'weaponL' : spec.joint;
         const piv = P[joint], o = spec.offset;
-        const w = M.project(W[joint], piv[0] + o[0], piv[1] + o[1], piv[2] + o[2]);
-        record[name] = [w[0], w[1], w[2]];
+        const m = W[joint], x = piv[0] + o[0], y = piv[1] + o[1], z = piv[2] + o[2];
+        record[name] = [
+          m[0] * x + m[4] * y + m[8] * z + m[12],
+          m[1] * x + m[5] * y + m[9] * z + m[13],
+          m[2] * x + m[6] * y + m[10] * z + m[14],
+        ];
       }
       (this.attachPoints ??= new Map()).set(st.attachId, record);
     }
