@@ -61,7 +61,15 @@ test('controller counts hits and misses and keeps its resolver across reset', ()
 test('renderer owns pose records and the two S1 flashes consume them', () => {
   assert.ok(render.includes('this.vfx.attachResolver = id => this.attachPoints.get(id) || null;'));
   assert.ok(render.includes('attachId: !xray && isHero && e.alive ? e.id : null,'));
-  assert.ok(render.includes('M.project(W[joint], piv[0] + o[0], piv[1] + o[1], piv[2] + o[2])'));
+  assert.ok(render.replace(/\s+/g, ' ').includes([
+    'const piv = P[joint], o = spec.offset;',
+    'const m = W[joint], x = piv[0] + o[0], y = piv[1] + o[1], z = piv[2] + o[2];',
+    'record[name] = [',
+    'm[0] * x + m[4] * y + m[8] * z + m[12],',
+    'm[1] * x + m[5] * y + m[9] * z + m[13],',
+    'm[2] * x + m[6] * y + m[10] * z + m[14],',
+    '];',
+  ].join(' ')), 'attachment record must store the inline XYZ projection of pivot + offset');
   assert.ok(render.includes('this.attachPoints.clear();'));
   for (const name of ['muzzle', 'weapon']) {
     assert.ok(vfx.includes(`this.attachPoint(fx, '${name}',`));
