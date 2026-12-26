@@ -1,0 +1,31 @@
+name: Deploy starfall-cute to Cloudflare Pages
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy-cute:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout starfall-cute cute-reskin
+        uses: actions/checkout@v4
+        with:
+          repository: vileosbot-bot/starfall-cute
+          ref: cute-reskin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build pages-dist
+        run: |
+          npm install --no-save --package-lock=false esbuild@0.28.2
+          npm run check
+          rm -rf pages-dist
+          node scripts/build-pages.mjs . pages-dist
+          ls -la pages-dist
+          cat pages-dist/version.json
+      - name: Deploy to Cloudflare Pages starfall-cute
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy pages-dist --project-name=starfall-cute --branch=main
